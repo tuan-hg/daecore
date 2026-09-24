@@ -1,0 +1,352 @@
+"""Indexed documents: rows, outlines, anchors, shared text and its retention."""
+
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+
+from daecore import storage
+from daecore.documents import outline_document
+from daecore.evidence_identity import EvidenceKind, parse_canonical
+from daecore.storage import documents
+from daecore.storage.encrypted import DB_ERRORS
+from daecore.storage.index_payloads import reference_batches, unreferenced_payloads, verify_payloads
+
+MARKDOWN = (
+    '# Guide\n\nIntro é.\n\n<a id="top-anchor"></a>\n\n'
+    '## Setup {#setup}\n\nSteps to follow.\n\n## Setup\n\nAgain.\n'
+)
+
+
+@pytest.fixture
+def conn(tmp_path):
+    connection = storage.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
+    storage.init_schema(connection)
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def _document(
+    text: str | None = MARKDOWN,
+    *,
+    path: str = 'docs/guide.md',
+    workspace: str = 'ws-a',
+    state: str = 'live',
+    markdown: bool = True,
+) -> documents.IndexedDocument:
+    raw = (text or 'record bytes').encode('utf-8')
+    return documents.IndexedDocument(
+        workspace_id=workspace,
+        source_path=path,
+        corpus_state=state,
+        input_sha256=hashlib.sha256(raw).hexdigest(),
+        outline=outline_document(text, markdown=markdown) if text is not None else None,
+    )
+
+
+def _write(conn, document) -> bool:
+    conn.execute('BEGIN')
+    changed = documents.write_document(conn, document)
+    conn.commit()
+    return changed
+
+
+def _rows(conn, table: str, doc_id: str) -> int:
+    return conn.execute(
+        f'SELECT COUNT(*) FROM {table} WHERE document_id = ?', (doc_id,),
+    ).fetchone()[0]
+
+
+def test_a_document_round_trips_with_its_outline_anchors_and_text(conn) -> None:
+    document = _document()
+    assert _write(conn, document) is True
+
+    stored = documents.read_document(conn, 'ws-a', 'docs/guide.md', include_text=True)
+    assert stored is not None
+    assert (stored.format, stored.corpus_state) == ('markdown', 'live')
+    assert stored.entries == document.outline.entries
+    assert stored.anchors == document.outline.anchors
+    assert stored.text_length == len(MARKDOWN.encode('utf-8'))
+    assert stored.text_sha256 == hashlib.sha256(MARKDOWN.encode('utf-8')).hexdigest()
+    assert stored.text == MARKDOWN
+    assert documents.read_document(conn, 'ws-a', 'docs/guide.md').text is None
+
+
+def test_a_nested_heading_without_anchor_text_is_stored_without_failing(conn) -> None:
+    assert _write(conn, _document('# Top\n\n> ## !!!\n\nBody.\n')) is True
+    assert documents.read_document(conn, 'ws-a', 'docs/guide.md').anchors == ()
+
+
+class _WriteBetweenReads:
+    """A reader whose first document-row read lets another writer commit an edit."""
+
+    def __init__(self, reader, on_first_row) -> None:
+        self._reader = reader
+        self._on_first_row = on_first_row
+        self.payloads = reader.payloads
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._reader.in_transaction
+
+    def execute(self, sql, parameters=()):
+        cursor = self._reader.execute(sql, parameters)
+        if self._on_first_row is not None and 'FROM documents WHERE id' in sql:
+            row = cursor.fetchone()
+            self._on_first_row()
+            self._on_first_row = None
+            return _OneRow(row)
+        return cursor
+
+    def rollback(self) -> None:
+        self._reader.rollback()
+
+
+class _OneRow:
+    def __init__(self, row) -> None:
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+def test_a_document_read_is_one_snapshot_while_an_edit_commits(tmp_path) -> None:
+    path = tmp_path / 'shared.db'
+    writer = storage.open_db(path, encryption_key=b'x' * 32)
+    storage.init_schema(writer)
+    reader = storage.open_db_readonly(path, encryption_key=b'x' * 32, allow_wal=True)
+    reader.payloads.pause()
+    try:
+        _write(writer, _document())
+        edited = '# Replaced\n\nEntirely different words.\n\n## Only\n\nOne section.\n'
+
+        def _commit_edit() -> None:
+            _write(writer, _document(edited))
+
+        stored = documents.read_document(
+            _WriteBetweenReads(reader, _commit_edit), 'ws-a', 'docs/guide.md', include_text=True,
+        )
+        # The read saw one revision whole: the text it names is the text whose
+        # outline it returned, never the old text beside the new headings.
+        assert stored.text == MARKDOWN
+        assert stored.entries == outline_document(MARKDOWN, markdown=True).entries
+        assert documents.read_document(reader, 'ws-a', 'docs/guide.md', include_text=True).text == edited
+    finally:
+        reader.close()
+        writer.close()
+
+
+def test_ids_are_typed_deterministic_and_the_root_entry_shares_the_file_id(conn) -> None:
+    _write(conn, _document())
+    stored = documents.read_document(conn, 'ws-a', 'docs/guide.md')
+
+    assert parse_canonical(stored.id).kind is EvidenceKind.DOCUMENT
+    assert stored.entry_ids[0] == stored.id == documents.document_id('ws-a', './docs//guide.md')
+    assert len(set(stored.entry_ids)) == len(stored.entry_ids)
+    first, second = (entry for entry in stored.entries if entry.title == 'Setup')
+    assert first.path == second.path
+    assert documents.heading_id('ws-a', 'docs/guide.md', first.path, 0) != documents.heading_id(
+        'ws-a', 'docs/guide.md', second.path, 1,
+    )
+    assert documents.document_id('ws-b', 'docs/guide.md') != stored.id
+    # Real filename whitespace must not collapse into another file's identity.
+    assert documents.document_id('ws-a', ' docs/guide.md') != stored.id
+    assert documents.document_id('ws-a', 'docs/guide.md ') != stored.id
+
+
+def test_an_unchanged_document_is_left_alone_and_a_changed_one_replaced(conn) -> None:
+    _write(conn, _document())
+    assert _write(conn, _document()) is False
+
+    edited = '# Other\n\nNew words.\n'
+    assert _write(conn, _document(edited)) is True
+    stored = documents.read_document(conn, 'ws-a', 'docs/guide.md', include_text=True)
+    assert [entry.title for entry in stored.entries[1:]] == ['Other']
+    assert stored.anchors == ()
+    assert stored.text == edited
+    assert _write(conn, _document(edited, state='sealed')) is True
+    assert documents.read_document(conn, 'ws-a', 'docs/guide.md').corpus_state == 'sealed'
+
+
+def test_a_record_file_is_a_document_without_text_or_outline(conn) -> None:
+    _write(conn, _document(None, path='data/rows.csv'))
+    stored = documents.read_document(conn, 'ws-a', 'data/rows.csv', include_text=True)
+
+    assert stored.format == 'records'
+    assert (stored.text_sha256, stored.text_length, stored.entries, stored.text) == (
+        None, None, (), None,
+    )
+
+
+def test_failed_document_replacement_rolls_back_structure_text_and_withdrawals(conn) -> None:
+    _write(conn, _document(LINKED))
+    before = documents.read_document(conn, 'ws-a', 'docs/guide.md', include_text=True)
+    withdrawals = [tuple(row) for row in conn.execute('SELECT reference FROM payload_withdrawals ORDER BY reference')]
+    conn.execute('BEGIN')
+    with pytest.raises(DB_ERRORS, match='CHECK constraint'):
+        documents.write_document(conn, _document('# Replacement\n', state='invalid'))
+    conn.rollback()
+    assert documents.read_document(conn, 'ws-a', 'docs/guide.md', include_text=True) == before
+    assert [tuple(row) for row in conn.execute('SELECT reference FROM payload_withdrawals ORDER BY reference')] == withdrawals
+    assert _write(conn, _document('# Replacement\n')) is True
+    assert documents.read_document(conn, 'ws-a', 'docs/guide.md', include_text=True).text == '# Replacement\n'
+
+
+def test_deleting_a_document_removes_its_outline_and_anchors(conn) -> None:
+    _write(conn, _document())
+    doc_id = documents.document_id('ws-a', 'docs/guide.md')
+    assert _rows(conn, 'document_outline', doc_id) and _rows(conn, 'document_anchors', doc_id)
+
+    conn.execute('BEGIN')
+    assert documents.delete_document(conn, 'ws-a', 'docs/guide.md') is True
+    conn.commit()
+
+    assert documents.read_document(conn, 'ws-a', 'docs/guide.md') is None
+    assert _rows(conn, 'document_outline', doc_id) == 0
+    assert _rows(conn, 'document_anchors', doc_id) == 0
+
+
+def test_replacing_a_workspace_keeps_other_workspaces(conn) -> None:
+    _write(conn, _document(workspace='ws-a'))
+    _write(conn, _document(workspace='ws-b'))
+    keep = _document('# Kept\n', path='docs/kept.md', workspace='ws-a')
+
+    conn.execute('BEGIN')
+    documents.replace_workspace_documents(conn, 'ws-a', [keep])
+    conn.commit()
+
+    assert documents.read_document(conn, 'ws-a', 'docs/guide.md') is None
+    assert documents.read_document(conn, 'ws-a', 'docs/kept.md') is not None
+    assert documents.read_document(conn, 'ws-b', 'docs/guide.md') is not None
+
+
+def test_document_text_is_retained_while_any_row_references_it(conn) -> None:
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    digest = hashlib.sha256(MARKDOWN.encode('utf-8')).digest()
+    _write(conn, _document())
+    assert unreferenced_payloads(conn, [digest]) == set()
+
+    # The same bytes as a searchable passage: one catalog object, two owners.
+    chunk = project_chunks([make_chunk(MARKDOWN, source='docs')], source_name='docs')[0]
+    storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=0)
+    conn.commit()
+
+    conn.execute('BEGIN')
+    documents.delete_document(conn, 'ws-a', 'docs/guide.md')
+    conn.commit()
+    withdrawn = {row[0] for row in conn.execute('SELECT reference FROM payload_withdrawals')}
+    assert digest.hex() in withdrawn
+    assert unreferenced_payloads(conn, [digest]) == set()
+
+    conn.execute('DELETE FROM chunks')
+    conn.commit()
+    assert unreferenced_payloads(conn, [digest]) == {digest}
+
+
+def test_a_file_edited_undone_and_edited_again_before_reclamation_is_indexed(conn) -> None:
+    first = '# Guide\n\nFirst words.\n'
+    _write(conn, _document(first))
+    _write(conn, _document('# Guide\n\nSecond words.\n'))
+    _write(conn, _document(first))
+    # Its first words leave a second time while their first withdrawal still waits.
+    assert _write(conn, _document('# Guide\n\nThird words.\n'))
+    withdrawn = [row[0] for row in conn.execute('SELECT reference FROM payload_withdrawals')]
+    assert withdrawn.count(hashlib.sha256(first.encode('utf-8')).hexdigest()) == 1
+
+
+def test_root_membership_walks_every_document_text(conn) -> None:
+    _write(conn, _document())
+    _write(conn, _document(None, path='data/rows.csv'))
+    references = {key for batch in reference_batches(conn) for key in batch}
+
+    assert hashlib.sha256(MARKDOWN.encode('utf-8')).digest() in references
+
+
+def test_publication_verification_rejects_a_mismatched_document_text(conn) -> None:
+    _write(conn, _document())
+    verify_payloads(conn)
+
+    conn.execute('UPDATE documents SET text_length = text_length + 1')
+    conn.commit()
+    with pytest.raises(storage.SchemaMismatchError, match='document text length'):
+        verify_payloads(conn)
+
+
+def test_document_tables_are_part_of_the_checked_layout(conn) -> None:
+    assert documents.document_schema_faults(conn) == []
+
+    conn.execute('DROP INDEX document_anchor_name')
+    conn.commit()
+    assert documents.document_schema_faults(conn) == ['document_anchor_name']
+    with pytest.raises(storage.SchemaMismatchError, match='document_anchor_name'):
+        storage.verify_schema(conn)
+    with pytest.raises(storage.SchemaMismatchError, match='cold'):
+        storage.init_schema(conn)
+
+
+LINKED = (
+    '---\nname: linked-note\n---\n# Linked\n\nSee [guide](guide.md#setup) and `specs/storage.md`.\n\n'
+    '## Later\n\n[[other]]\n'
+)
+
+
+def test_written_links_and_the_declared_name_round_trip(conn) -> None:
+    document = _document(LINKED, path='docs/linked.md')
+    _write(conn, document)
+    stored = documents.read_document(conn, 'ws-a', 'docs/linked.md')
+
+    assert stored.links == document.outline.links
+    assert [(link.kind, link.entry) for link in stored.links] == [
+        ('markdown', 1), ('code', 1), ('wiki', 2),
+    ]
+    assert stored.declared_name == 'linked-note'
+
+
+def test_rewriting_or_deleting_a_document_replaces_its_links(conn) -> None:
+    doc_id = documents.document_id('ws-a', 'docs/linked.md')
+    _write(conn, _document(LINKED, path='docs/linked.md'))
+    assert _rows(conn, 'document_links', doc_id) == 3
+    before = list(documents.document_payload_membership(conn))
+
+    _write(conn, _document(LINKED.replace('[[other]]', 'No link.'), path='docs/linked.md'))
+    assert _rows(conn, 'document_links', doc_id) == 2
+    assert list(documents.document_payload_membership(conn)) != before
+
+    conn.execute('BEGIN')
+    documents.delete_document(conn, 'ws-a', 'docs/linked.md')
+    conn.commit()
+    assert _rows(conn, 'document_links', doc_id) == 0
+
+
+def test_integrity_checks_find_misplaced_links(conn) -> None:
+    def link_faults() -> set[str]:
+        return {fault for fault in documents.document_integrity_faults(conn) if 'link' in fault}
+
+    _write(conn, _document(LINKED, path='docs/linked.md'))
+    assert link_faults() == set()
+
+    conn.execute('UPDATE document_links SET entry = 9 WHERE ordinal = 0')
+    conn.execute('UPDATE document_links SET end_byte = 100000 WHERE ordinal = 1')
+    conn.commit()
+    assert link_faults() == {'link outside its outline', 'link beyond its text'}
+
+    conn.execute('DELETE FROM documents')
+    conn.commit()
+    assert 'link without its text document' in link_faults()
+
+
+def test_integrity_checks_find_orphans_and_passage_mismatches(conn) -> None:
+    assert documents.document_integrity_faults(conn) == []
+    _write(conn, _document())
+
+    assert documents.document_integrity_faults(conn) == ['document without projected passages']
+    conn.execute('DELETE FROM documents')
+    conn.commit()
+    assert set(documents.document_integrity_faults(conn)) == {
+        'outline entry without its document',
+        'anchor without its document',
+    }

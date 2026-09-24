@@ -48,6 +48,11 @@ def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_pat
             conn.execute('CREATE TABLE payload_withdrawals (reference TEXT PRIMARY KEY)')
             conn.commit()
             assert {key for batch in reference_batches(conn) for key in batch} == set(keys)
+            digest_column = 'text_sha256' if stored_hex else 'text_sha256_bytes'
+            conn.execute(f'INSERT INTO search_atoms ({digest_column}) VALUES (NULL)')
+            with pytest.raises(storage.SchemaMismatchError, match='invalid shared-payload reference'):
+                list(reference_batches(conn))
+            conn.rollback()
             statements = []
             conn.set_trace_callback(statements.append)
             assert unreferenced_payloads(conn, [*keys, orphan]) == {orphan}

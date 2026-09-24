@@ -53,6 +53,15 @@ RETENTION_DDL = (
             ('lexical_pages', 'reference'),
         )
     ),
+    # A record document stores no text, so its reference column is nullable.
+    'CREATE INDEX IF NOT EXISTS document_payload_reference ON documents(text_sha256_bytes)',
+    'CREATE TRIGGER IF NOT EXISTS documents_payload_delete AFTER DELETE ON documents '
+    'WHEN OLD.text_sha256_bytes IS NOT NULL BEGIN '
+    'INSERT OR IGNORE INTO payload_withdrawals VALUES(lower(hex(OLD.text_sha256_bytes))); END',
+    'CREATE TRIGGER IF NOT EXISTS documents_payload_update AFTER UPDATE OF text_sha256_bytes '
+    'ON documents WHEN OLD.text_sha256_bytes IS NOT NULL '
+    'AND OLD.text_sha256_bytes IS NOT NEW.text_sha256_bytes BEGIN '
+    'INSERT OR IGNORE INTO payload_withdrawals VALUES(lower(hex(OLD.text_sha256_bytes))); END',
 )
 
 
@@ -94,6 +103,13 @@ def _digest_storage(conn, table: str, name: str) -> tuple[str, bool]:
     raise SchemaMismatchError(f'Index has no unambiguous stored {table}.{name} payload reference.')
 
 
+def _holds_documents(conn) -> bool:
+    """Retained predecessor descriptors from before document text have no such table."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='documents'"
+    ).fetchone() is not None
+
+
 def unreferenced_payloads(conn, keys: list[bytes]) -> set[bytes]:
     """Check a bounded cleanup batch through inverse indexes, never body scans."""
     if not keys:
@@ -104,6 +120,10 @@ def unreferenced_payloads(conn, keys: list[bytes]) -> set[bytes]:
     parent, parent_hex = _digest_storage(conn, 'chunk_parents', 'content_ref')
     text_reference = 'lower(hex(r.reference))' if text_hex else 'r.reference'
     parent_reference = 'lower(hex(r.reference))' if parent_hex else 'r.reference'
+    documents = (
+        'AND NOT EXISTS (SELECT 1 FROM documents WHERE text_sha256_bytes=r.reference) '
+        if _holds_documents(conn) else ''
+    )
     values = ','.join('(?)' for _ in keys)
     rows = conn.execute(
         f'WITH requested(reference) AS (VALUES {values}) SELECT reference FROM requested r '
@@ -111,6 +131,7 @@ def unreferenced_payloads(conn, keys: list[bytes]) -> set[bytes]:
         f'AND NOT EXISTS (SELECT 1 FROM chunk_parents WHERE {parent}={parent_reference}) '
         'AND NOT EXISTS (SELECT 1 FROM vec_chunks WHERE embedding_ref=r.reference) '
         'AND NOT EXISTS (SELECT 1 FROM lexical_pages WHERE reference=r.reference) '
+        f'{documents}'
         'AND NOT EXISTS (SELECT 1 FROM lexical_pending WHERE text_sha256=lower(hex(r.reference)))', keys,
     )
     return {row[0] for row in rows}
@@ -363,14 +384,20 @@ def reference_batches(conn):
     the catalog's indexed insertion deduplicates them without a corpus-sized
     Python set or SQL temporary sort.
     """
-    for table, column, hexadecimal in (
+    tables = [
         ('search_atoms', *_digest_storage(conn, 'search_atoms', 'text_sha256')),
         ('chunk_parents', *_digest_storage(conn, 'chunk_parents', 'content_ref')),
         ('lexical_pending', 'text_sha256', True),
         ('vec_chunks', 'embedding_ref', False),
         ('lexical_pages', 'reference', False),
-    ):
-        cursor = conn.execute(f'SELECT {column} FROM {table}')
+    ]
+    if _holds_documents(conn):
+        tables.append(('documents', 'text_sha256_bytes', False))
+    for table, column, hexadecimal in tables:
+        # Only record documents have an optional text reference. A missing
+        # reference elsewhere is damaged metadata, not an empty membership.
+        optional = f' WHERE {column} IS NOT NULL' if table == 'documents' else ''
+        cursor = conn.execute(f'SELECT {column} FROM {table}{optional}')
         while rows := cursor.fetchmany(BATCH_ROWS):
             try:
                 yield [bytes.fromhex(row[0]) if hexadecimal else bytes(row[0]) for row in rows]
@@ -423,6 +450,16 @@ def verify_payloads(conn) -> None:
             values = owner.read(row[0] for row in rows)
             if any(len(value) != row[1] for value, row in zip(values, rows, strict=True)):
                 raise SchemaMismatchError('Index keyword page length differs from its shared payload.')
+        if _holds_documents(conn):
+            cursor = conn.execute(
+                'SELECT text_sha256_bytes,text_length FROM documents WHERE text_sha256_bytes IS NOT NULL'
+            )
+            while rows := cursor.fetchmany(BATCH_ROWS):
+                values = owner.read(bytes(row[0]) for row in rows)
+                for value, row in zip(values, rows, strict=True):
+                    if len(value) != row[1]:
+                        raise SchemaMismatchError('Index document text length differs from its shared payload.')
+                    value.decode('utf-8')
     except (TypeError, ValueError) as exc:
         raise SchemaMismatchError('Index contains an invalid shared retrieval payload.') from exc
     finally:

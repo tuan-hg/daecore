@@ -1,0 +1,970 @@
+"""Indexed documents: one row per indexed file, its outline, anchors and written links.
+
+Every file the index projects has a document row keyed by a ``doc_`` id derived
+from its workspace and normalized path. A text document (Markdown or plain
+text) also stores its normalized text as a shared catalog payload, the name its
+front matter declares, its outline entries -- the file itself at ordinal 0, then
+every heading -- its anchors, and its written links with their unresolved
+targets. A record file (JSON, JSON Lines, CSV, logs) is a document with no
+stored text: its records are its passages. Rows are derived and rebuildable;
+they are written in the same transaction as the file's passages.
+
+The root outline entry shares the file's ``doc_`` id, so every walk handle a
+document offers -- the file and each heading -- lives in the one outline table.
+``IndexLinkView`` shows one reader the documents it may see, for resolving
+links when they are read.
+
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import posixpath
+import sys
+from collections.abc import Mapping, Sequence
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from typing import Literal
+
+from daecore.documents import (
+    DocumentOutline,
+    OutlineAnchor,
+    OutlineEntry,
+    VisibleDocument,
+    WrittenLink,
+    fold_path,
+)
+from daecore.evidence_identity import EvidenceKind, derive, sql_reference_check
+from daecore.sqlite_identity import sql_contract_tokens
+from daecore.storage.schema import normalize_path
+
+StoredFormat = Literal['markdown', 'text', 'records']
+DocumentOrigin = Literal['corpus', 'imported']
+
+_DOCUMENT_CHECK = sql_reference_check('id', EvidenceKind.DOCUMENT)
+
+
+def _digest_ddl(column: str, *, nullable: bool = False) -> str:
+    shape = f"typeof({column}) = 'blob' AND length({column}) = 32"
+    if nullable:
+        return f'{column} BLOB CHECK ({column} IS NULL OR ({shape}))'
+    return f'{column} BLOB NOT NULL CHECK ({shape})'
+
+
+DOCUMENT_DDL = (
+    f"""CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY CHECK ({_DOCUMENT_CHECK}),
+    workspace_id TEXT NOT NULL CHECK (length(workspace_id) > 0),
+    source_path TEXT NOT NULL CHECK (length(source_path) > 0),
+    source_path_key TEXT NOT NULL CHECK (length(source_path_key) > 0),
+    folder_key TEXT NOT NULL,
+    file_name_key TEXT NOT NULL CHECK (length(file_name_key) > 0),
+    file_stem_key TEXT NOT NULL,
+    declared_name_key TEXT,
+    origin TEXT NOT NULL CHECK (origin IN ('corpus', 'imported')),
+    format TEXT NOT NULL CHECK (format IN ('markdown', 'text', 'records')),
+    corpus_state TEXT NOT NULL CHECK (corpus_state IN ('live', 'sealed')),
+    {_digest_ddl('input_sha256_bytes')},
+    {_digest_ddl('text_sha256_bytes', nullable=True)},
+    text_length INTEGER CHECK (text_length IS NULL OR text_length >= 0),
+    declared_name TEXT CHECK (declared_name IS NULL OR length(declared_name) > 0),
+    CHECK ((format = 'records') = (text_sha256_bytes IS NULL)),
+    CHECK ((text_sha256_bytes IS NULL) = (text_length IS NULL)),
+    CHECK (format = 'markdown' OR declared_name IS NULL),
+    CHECK ((declared_name IS NULL) = (declared_name_key IS NULL)),
+    CHECK (origin = 'corpus' OR format <> 'records'),
+    UNIQUE (workspace_id, source_path)
+)""",
+    """CREATE INDEX IF NOT EXISTS document_path_case
+    ON documents(workspace_id, source_path_key)""",
+    """CREATE INDEX IF NOT EXISTS document_file_name
+    ON documents(workspace_id, folder_key, file_name_key, source_path)""",
+    """CREATE INDEX IF NOT EXISTS document_file_stem
+    ON documents(workspace_id, folder_key, file_stem_key, source_path)""",
+    """CREATE INDEX IF NOT EXISTS document_declared_name
+    ON documents(workspace_id, folder_key, declared_name_key, source_path)""",
+    f"""CREATE TABLE IF NOT EXISTS document_outline (
+    id TEXT PRIMARY KEY CHECK ({_DOCUMENT_CHECK}),
+    document_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    level INTEGER NOT NULL CHECK (level BETWEEN 0 AND 6),
+    parent_ordinal INTEGER CHECK (
+        parent_ordinal IS NULL OR (parent_ordinal >= 0 AND parent_ordinal < ordinal)
+    ),
+    title TEXT,
+    title_key TEXT,
+    section_number TEXT,
+    path TEXT NOT NULL,
+    duplicate INTEGER NOT NULL CHECK (duplicate >= 0),
+    slug TEXT,
+    start_byte INTEGER NOT NULL CHECK (start_byte >= 0),
+    heading_end_byte INTEGER NOT NULL,
+    own_end_byte INTEGER NOT NULL,
+    subtree_end_byte INTEGER NOT NULL,
+    {_digest_ddl('own_fingerprint')},
+    {_digest_ddl('body_fingerprint')},
+    {_digest_ddl('subtree_fingerprint')},
+    CHECK (start_byte <= heading_end_byte AND heading_end_byte <= own_end_byte
+           AND own_end_byte <= subtree_end_byte),
+    CHECK ((ordinal = 0) = (level = 0)),
+    CHECK ((ordinal = 0) = (parent_ordinal IS NULL)),
+    CHECK ((level = 0) = (title IS NULL)),
+    CHECK ((title IS NULL) = (title_key IS NULL)),
+    CHECK ((level = 0) = (slug IS NULL)),
+    CHECK ((ordinal = 0) = (id = document_id)),
+    UNIQUE (document_id, ordinal)
+)""",
+    """CREATE INDEX IF NOT EXISTS document_outline_slug
+    ON document_outline(document_id, slug)""",
+    """CREATE INDEX IF NOT EXISTS document_outline_title
+    ON document_outline(document_id, title, ordinal)""",
+    """CREATE INDEX IF NOT EXISTS document_outline_title_key
+    ON document_outline(document_id, title_key, ordinal)""",
+    """CREATE INDEX IF NOT EXISTS document_outline_number
+    ON document_outline(document_id, section_number, ordinal)""",
+    """CREATE INDEX IF NOT EXISTS document_outline_children
+    ON document_outline(document_id, parent_ordinal, ordinal)""",
+    """CREATE TABLE IF NOT EXISTS document_anchors (
+    document_id TEXT NOT NULL,
+    name TEXT NOT NULL CHECK (length(name) > 0),
+    kind TEXT NOT NULL CHECK (kind IN ('heading', 'html', 'attribute')),
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    offset_byte INTEGER NOT NULL CHECK (offset_byte >= 0),
+    PRIMARY KEY (document_id, offset_byte, kind, name)
+) WITHOUT ROWID""",
+    """CREATE INDEX IF NOT EXISTS document_anchor_name
+    ON document_anchors(document_id, name)""",
+    """CREATE TABLE IF NOT EXISTS document_links (
+    document_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    entry INTEGER NOT NULL CHECK (entry >= 0),
+    start_byte INTEGER NOT NULL CHECK (start_byte >= 0),
+    end_byte INTEGER NOT NULL,
+    form TEXT NOT NULL CHECK (form IN ('explicit', 'mention')),
+    kind TEXT NOT NULL CHECK (
+        kind IN ('markdown', 'html', 'wiki', 'code', 'prose', 'section')
+    ),
+    written TEXT NOT NULL CHECK (length(written) > 0),
+    target_kind TEXT NOT NULL CHECK (
+        target_kind IN ('self', 'path', 'rooted', 'absolute', 'name', 'address')
+    ),
+    target TEXT NOT NULL,
+    fragment TEXT,
+    section TEXT,
+    CHECK (start_byte < end_byte),
+    CHECK ((kind = 'section') = (section IS NOT NULL)),
+    PRIMARY KEY (document_id, ordinal)
+) WITHOUT ROWID""",
+    """CREATE INDEX IF NOT EXISTS document_link_position
+    ON document_links(document_id, start_byte, ordinal)""",
+
+)
+
+_CONTRACTS = {}
+for _statement in DOCUMENT_DDL:
+    _tokens = sql_contract_tokens(_statement.replace('IF NOT EXISTS ', '', 1))
+    _CONTRACTS[_tokens[2]] = (_tokens[1], _tokens)
+
+
+def init_document_schema(conn) -> None:
+    """Create the document tables; the payload retention triggers follow them."""
+    for statement in DOCUMENT_DDL:
+        conn.execute(statement)
+
+
+def document_schema_faults(conn) -> list[str]:
+    """Names of document tables or indexes whose definition is not current."""
+    present = {
+        row[0]: (row[1], row[2])
+        for row in conn.execute('SELECT name, type, sql FROM sqlite_master')
+    }
+    faults = []
+    for name, (kind, expected) in _CONTRACTS.items():
+        actual_kind, definition = present.get(name, (None, None))
+        try:
+            matches = actual_kind == kind and sql_contract_tokens(definition or '') == expected
+        except ValueError:
+            matches = False
+        if not matches:
+            faults.append(name)
+    return sorted(faults)
+
+
+def document_id(workspace_id: str, source_path: str) -> str:
+    """The ``doc_`` id of one indexed file: its workspace and normalized path."""
+    return derive(
+        EvidenceKind.DOCUMENT,
+        f'document\nfile\nworkspace:{workspace_id}\n{normalize_path(source_path)}',
+    )
+
+
+def heading_id(
+    workspace_id: str,
+    source_path: str,
+    path: tuple[str, ...],
+    duplicate: int,
+) -> str:
+    """The ``doc_`` id of one heading: its file, heading path and duplicate number."""
+    if not path:
+        return document_id(workspace_id, source_path)
+    heading_path = json.dumps(list(path), ensure_ascii=False, separators=(',', ':'))
+    return derive(
+        EvidenceKind.DOCUMENT,
+        f'document\nheading\nworkspace:{workspace_id}\n{normalize_path(source_path)}\n'
+        f'{heading_path}\n{duplicate}',
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class IndexedDocument:
+    """One projected file as the index records it."""
+
+    workspace_id: str
+    source_path: str
+    corpus_state: str
+    input_sha256: str
+    outline: DocumentOutline | None
+    # A workspace file, or a mirrored note file whose scope is its consent unit.
+    origin: DocumentOrigin = 'corpus'
+
+    @property
+    def id(self) -> str:
+        return document_id(self.workspace_id, self.source_path)
+
+    @property
+    def format(self) -> StoredFormat:
+        return self.outline.format if self.outline is not None else 'records'
+
+
+@dataclass(frozen=True, slots=True)
+class StoredDocument:
+    """A document row with its outline, anchors and written links, and its text
+    when it was asked for."""
+
+    id: str
+    workspace_id: str
+    source_path: str
+    format: StoredFormat
+    corpus_state: str
+    input_sha256: str
+    text_sha256: str | None
+    text_length: int | None
+    declared_name: str | None
+    entries: tuple[OutlineEntry, ...]
+    entry_ids: tuple[str, ...]
+    anchors: tuple[OutlineAnchor, ...]
+    links: tuple[WrittenLink, ...]
+    text: str | None = None
+
+    def outline(self) -> DocumentOutline | None:
+        """The text document read with its text; None for a records file, which keeps none."""
+        if self.text is None:
+            if self.format != 'records':
+                raise ValueError('a text document was read without its text')
+            return None
+        return DocumentOutline(self.format, self.text, self.entries, self.anchors, self.links, self.declared_name)
+
+
+@contextmanager
+def _one_snapshot(conn, *, protect_payloads: bool):
+    """Every statement of one multi-part read sees the same committed state.
+
+    A caller already inside a transaction owns the snapshot. Otherwise the read
+    opens one and ends it, and shared payloads it hydrates stay protected for
+    the whole read, beginning before its first statement.
+    """
+    from daecore.storage.index_payloads import payloads
+
+    with ExitStack() as stack:
+        if protect_payloads:
+            stack.enter_context(payloads(conn).lease())
+        own = not conn.in_transaction
+        if own:
+            conn.execute('BEGIN')
+        try:
+            yield
+        finally:
+            if own:
+                conn.rollback()
+
+
+def _delete_children(conn, doc_id: str) -> None:
+    conn.execute('DELETE FROM document_links WHERE document_id = ?', (doc_id,))
+    conn.execute('DELETE FROM document_anchors WHERE document_id = ?', (doc_id,))
+    conn.execute('DELETE FROM document_outline WHERE document_id = ?', (doc_id,))
+
+
+def delete_document_by_id(conn, doc_id: str) -> bool:
+    """Remove one document with its outline, anchors and links; False when absent."""
+    _delete_children(conn, doc_id)
+    removed = conn.execute('DELETE FROM documents WHERE id = ?', (doc_id,)).rowcount > 0
+    return removed
+
+
+def delete_document(conn, workspace_id: str, source_path: str) -> bool:
+    """Remove one file's document; False when the index held none."""
+    return delete_document_by_id(conn, document_id(workspace_id, source_path))
+
+
+def write_document(conn, document: IndexedDocument) -> bool:
+    """Record one file's document inside the caller's transaction.
+
+    A document whose parser input, format and state are unchanged is left as
+    it is: its outline and links are a pure function of that input under the
+    current resolver contract. Returns whether anything was written.
+    """
+    from daecore.storage.index_payloads import payloads
+
+    doc_id = document.id
+    source_path = normalize_path(document.source_path)
+    filename = source_path.rsplit('/', 1)[-1]
+    folder_key = fold_path(source_path.rpartition('/')[0])
+    declared = document.outline.declared_name if document.outline is not None else None
+    name_keys = (filename.casefold(), filename.rsplit('.', 1)[0].casefold(), declared.casefold() if declared else None)
+    input_digest = bytes.fromhex(document.input_sha256)
+    text = document.outline.text.encode('utf-8') if document.outline is not None else None
+    text_digest = hashlib.sha256(text).digest() if text is not None else None
+    existing = conn.execute(
+        'SELECT workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
+        'text_sha256_bytes, origin, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key '
+        'FROM documents WHERE id = ?',
+        (doc_id,),
+    ).fetchone()
+    if existing is not None and (
+        existing[6] == document.origin
+        and existing[0] == document.workspace_id
+        and existing[1] == normalize_path(document.source_path)
+        and existing[7] == fold_path(normalize_path(document.source_path))
+        and tuple(existing[8:11]) == name_keys
+        and existing[11] == folder_key
+        and existing[2] == document.format
+        and existing[3] == document.corpus_state
+        and bytes(existing[4]) == input_digest
+        and (bytes(existing[5]) if existing[5] is not None else None) == text_digest
+    ):
+        return False
+    if text is not None and payloads(conn).stage(text) != text_digest:
+        raise ValueError('document text payload identity does not match its bytes')
+    _delete_children(conn, doc_id)
+    values = (
+        document.workspace_id,
+        source_path,
+        fold_path(source_path),
+        folder_key,
+        *name_keys,
+        document.origin,
+        document.format,
+        document.corpus_state,
+        input_digest,
+        text_digest,
+        len(text) if text is not None else None,
+        declared,
+    )
+    # A plain update, never an upsert: an upsert's conflict handling would
+    # override the retention trigger's, and a text withdrawn again while its
+    # first withdrawal still waits would then fail the write.
+    if existing is None:
+        conn.execute(
+            'INSERT INTO documents(workspace_id, source_path, source_path_key, folder_key, file_name_key, file_stem_key, declared_name_key, '
+            'origin, format, corpus_state, '
+            'input_sha256_bytes, text_sha256_bytes, text_length, declared_name, id) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (*values, doc_id),
+        )
+    else:
+        conn.execute(
+            'UPDATE documents SET workspace_id = ?, source_path = ?, source_path_key = ?, folder_key = ?, '
+            'file_name_key = ?, file_stem_key = ?, declared_name_key = ?, origin = ?, format = ?, '
+            'corpus_state = ?, input_sha256_bytes = ?, text_sha256_bytes = ?, text_length = ?, '
+            'declared_name = ? WHERE id = ?',
+            (*values, doc_id),
+        )
+    if document.outline is not None:
+        _write_outline(conn, doc_id, document)
+    return True
+
+
+def _write_outline(conn, doc_id: str, document: IndexedDocument) -> None:
+    """A text document's outline entries, anchors and written links."""
+    from daecore.documents.links import heading_key, heading_number
+
+    conn.executemany(
+        'INSERT INTO document_outline(id, document_id, ordinal, level, parent_ordinal, title, '
+        'title_key, section_number, path, duplicate, slug, start_byte, heading_end_byte, own_end_byte, subtree_end_byte, '
+        'own_fingerprint, body_fingerprint, subtree_fingerprint) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+            (
+                heading_id(document.workspace_id, document.source_path, entry.path, entry.duplicate),
+                doc_id,
+                entry.ordinal,
+                entry.level,
+                entry.parent,
+                entry.title,
+                heading_key(entry.title) if entry.title is not None else None,
+                heading_number(entry.title) if entry.title is not None else None,
+                json.dumps(list(entry.path), ensure_ascii=False, separators=(',', ':')),
+                entry.duplicate,
+                entry.slug,
+                entry.start,
+                entry.heading_end,
+                entry.own_end,
+                entry.subtree_end,
+                entry.own_fingerprint,
+                entry.body_fingerprint,
+                entry.subtree_fingerprint,
+            )
+            for entry in document.outline.entries
+        ],
+    )
+    conn.executemany(
+        'INSERT INTO document_anchors(document_id, name, kind, ordinal, offset_byte) '
+        'VALUES (?, ?, ?, ?, ?)',
+        sorted({
+            (doc_id, anchor.name, anchor.kind, anchor.entry, anchor.offset)
+            for anchor in document.outline.anchors
+        }),
+    )
+    conn.executemany(
+        'INSERT INTO document_links(document_id, ordinal, entry, start_byte, end_byte, form, '
+        'kind, written, target_kind, target, fragment, section) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+            (
+                doc_id, link.ordinal, link.entry, link.start, link.end, link.form, link.kind,
+                link.written, link.target_kind, link.target, link.fragment, link.section,
+            )
+            for link in document.outline.links
+        ],
+    )
+
+
+def replace_workspace_documents(conn, workspace_id: str, documents) -> None:
+    """Make one workspace's documents exactly ``documents``, inside the caller's transaction."""
+    wanted = {document.id: document for document in documents}
+    stale = [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT id FROM documents WHERE workspace_id = ? AND origin = 'corpus'", (workspace_id,),
+        )
+        if str(row[0]) not in wanted
+    ]
+    for doc_id in stale:
+        delete_document_by_id(conn, doc_id)
+    for document in wanted.values():
+        if document.workspace_id != workspace_id:
+            raise ValueError('a workspace document belongs to another workspace')
+        write_document(conn, document)
+
+
+def _entry_from_row(row) -> OutlineEntry:
+    return OutlineEntry(
+        ordinal=int(row['ordinal']),
+        level=int(row['level']),
+        title=row['title'],
+        path=tuple(json.loads(row['path'])),
+        duplicate=int(row['duplicate']),
+        slug=row['slug'],
+        parent=row['parent_ordinal'],
+        start=int(row['start_byte']),
+        heading_end=int(row['heading_end_byte']),
+        own_end=int(row['own_end_byte']),
+        subtree_end=int(row['subtree_end_byte']),
+        own_fingerprint=bytes(row['own_fingerprint']),
+        body_fingerprint=bytes(row['body_fingerprint']),
+        subtree_fingerprint=bytes(row['subtree_fingerprint']),
+    )
+
+
+_LINK_COLUMNS = (
+    'ordinal, entry, start_byte, end_byte, form, kind, written, target_kind, target, '
+    'fragment, section'
+)
+
+
+def _link_from_row(row) -> WrittenLink:
+    return WrittenLink(
+        ordinal=int(row[0]),
+        entry=int(row[1]),
+        start=int(row[2]),
+        end=int(row[3]),
+        form=row[4],
+        kind=row[5],
+        written=str(row[6]),
+        target_kind=row[7],
+        target=str(row[8]),
+        fragment=row[9],
+        section=row[10],
+    )
+
+
+def read_document_links(
+    conn, doc_id: str, *, first: int, last: int | None, after: tuple[int, int] | None, limit: int,
+) -> tuple[WrittenLink, ...]:
+    """A bounded page of links starting in a file or passage, in byte order."""
+    if limit < 1:
+        raise ValueError('a link page needs a positive limit')
+    rows = conn.execute(
+        f'SELECT {_LINK_COLUMNS} FROM document_links WHERE document_id = ? AND start_byte >= ? '
+        + ('AND start_byte < ? ' if last is not None else '')
+        + ('AND (start_byte, ordinal) > (?, ?) ' if after is not None else '')
+        + 'ORDER BY start_byte, ordinal LIMIT ?',
+        (doc_id, first, *((last,) if last is not None else ()), *(after or ()), limit),
+    ).fetchall()
+    return tuple(_link_from_row(row) for row in rows)
+
+
+def _anchors(conn, doc_id: str) -> tuple[OutlineAnchor, ...]:
+    return tuple(
+        OutlineAnchor(str(anchor[0]), anchor[1], int(anchor[2]), int(anchor[3]))
+        for anchor in conn.execute(
+            'SELECT name, kind, ordinal, offset_byte FROM document_anchors '
+            'WHERE document_id = ? ORDER BY offset_byte, ordinal, kind, name',
+            (doc_id,),
+        ).fetchall()
+    )
+
+
+def read_document_by_id(
+    conn, doc_id: str, *, include_text: bool = False, include_navigation: bool = True,
+) -> StoredDocument | None:
+    """One document with its outline, anchors and links, all from one committed state.
+
+    ``include_text`` also hydrates a text document's normalized text inside
+    that same read, so the text and the byte ranges always belong to one
+    revision of the file. Citation-only reads omit navigation: anchors and
+    written links cannot affect a locator's status.
+    """
+    with _one_snapshot(conn, protect_payloads=include_text):
+        row = conn.execute(
+            'SELECT id, workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
+            'text_sha256_bytes, text_length, declared_name FROM documents WHERE id = ?',
+            (doc_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        entry_rows = conn.execute(
+            'SELECT * FROM document_outline WHERE document_id = ? ORDER BY ordinal',
+            (doc_id,),
+        ).fetchall()
+        anchors = _anchors(conn, doc_id) if include_navigation else ()
+        links = tuple(
+            _link_from_row(link)
+            for link in conn.execute(
+                f'SELECT {_LINK_COLUMNS} FROM document_links WHERE document_id = ? ORDER BY ordinal',
+                (doc_id,),
+            ).fetchall()
+        ) if include_navigation else ()
+        text = None
+        if include_text and row[6] is not None:
+            from daecore.storage.index_payloads import read_text_payloads
+
+            text = read_text_payloads(conn, [bytes(row[6])])[0]
+    return StoredDocument(
+        id=str(row[0]),
+        workspace_id=str(row[1]),
+        source_path=str(row[2]),
+        format=row[3],
+        corpus_state=str(row[4]),
+        input_sha256=bytes(row[5]).hex(),
+        text_sha256=bytes(row[6]).hex() if row[6] is not None else None,
+        text_length=int(row[7]) if row[7] is not None else None,
+        declared_name=row[8],
+        entries=tuple(_entry_from_row(entry) for entry in entry_rows),
+        entry_ids=tuple(str(entry['id']) for entry in entry_rows),
+        anchors=anchors,
+        links=links,
+        text=text,
+    )
+
+
+def read_document_text(conn, doc_id: str) -> str | None:
+    """Normalized text alone for an excerpt, without hydrating the outline."""
+    from daecore.storage.index_payloads import read_text_payloads
+
+    with _one_snapshot(conn, protect_payloads=True):
+        row = conn.execute('SELECT text_sha256_bytes FROM documents WHERE id = ?', (doc_id,)).fetchone()
+        return read_text_payloads(conn, [bytes(row[0])])[0] if row is not None and row[0] is not None else None
+
+
+def read_document(
+    conn, workspace_id: str, source_path: str, *, include_text: bool = False,
+) -> StoredDocument | None:
+    """One file's document, or None when the index holds none."""
+    return read_document_by_id(
+        conn, document_id(workspace_id, source_path), include_text=include_text,
+    )
+
+
+def document_membership(conn):
+    """Ordered ``document:<id>`` items, one per document row."""
+    return (
+        f'document:{row[0]}'
+        for row in conn.execute("SELECT id FROM documents WHERE origin = 'corpus' ORDER BY id")
+    )
+
+
+def document_payload_membership(conn):
+    """Ordered document items bound to every stored value of the row, outline,
+    anchors and links."""
+    for row in conn.execute(
+        'SELECT id, workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
+        'text_sha256_bytes, text_length, declared_name, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key '
+        "FROM documents WHERE origin = 'corpus' ORDER BY id"
+    ):
+        doc_id = str(row[0])
+        entries = [
+            [value.hex() if isinstance(value, bytes) else value for value in entry]
+            for entry in conn.execute(
+                'SELECT id, ordinal, level, parent_ordinal, title, title_key, section_number, path, duplicate, slug, '
+                'start_byte, heading_end_byte, own_end_byte, subtree_end_byte, own_fingerprint, '
+                'body_fingerprint, subtree_fingerprint FROM document_outline '
+                'WHERE document_id = ? ORDER BY ordinal',
+                (doc_id,),
+            )
+        ]
+        anchors = [
+            list(anchor)
+            for anchor in conn.execute(
+                'SELECT name, kind, ordinal, offset_byte FROM document_anchors '
+                'WHERE document_id = ? ORDER BY offset_byte, kind, name',
+                (doc_id,),
+            )
+        ]
+        links = [
+            list(link)
+            for link in conn.execute(
+                f'SELECT {_LINK_COLUMNS} FROM document_links WHERE document_id = ? ORDER BY ordinal',
+                (doc_id,),
+            )
+        ]
+        payload = json.dumps(
+            [
+                [value.hex() if isinstance(value, bytes) else value for value in row],
+                entries,
+                anchors,
+                links,
+            ],
+            ensure_ascii=False,
+            separators=(',', ':'),
+        )
+        yield f'document:{doc_id}\x00{payload}'
+
+
+def document_integrity_faults(conn) -> list[str]:
+    """Structural consistency of the document tables, checked at build publication."""
+    checks = {
+        'text document without its whole-file entry': (
+            "SELECT 1 FROM documents d WHERE d.format <> 'records' AND NOT EXISTS ("
+            'SELECT 1 FROM document_outline o WHERE o.document_id = d.id AND o.ordinal = 0) LIMIT 1'
+        ),
+        'record document with an outline': (
+            "SELECT 1 FROM documents d WHERE d.format = 'records' AND EXISTS ("
+            'SELECT 1 FROM document_outline o WHERE o.document_id = d.id) LIMIT 1'
+        ),
+        'outline entry without its document': (
+            'SELECT 1 FROM document_outline o LEFT JOIN documents d ON d.id = o.document_id '
+            'WHERE d.id IS NULL LIMIT 1'
+        ),
+        'anchor without its document': (
+            'SELECT 1 FROM document_anchors a LEFT JOIN documents d ON d.id = a.document_id '
+            'WHERE d.id IS NULL LIMIT 1'
+        ),
+        'link without its text document': (
+            'SELECT 1 FROM document_links l LEFT JOIN documents d ON d.id = l.document_id '
+            "WHERE d.id IS NULL OR d.format = 'records' LIMIT 1"
+        ),
+        'link beyond its text': (
+            'SELECT 1 FROM document_links l JOIN documents d ON d.id = l.document_id '
+            'WHERE l.end_byte > d.text_length LIMIT 1'
+        ),
+        'link outside its outline': (
+            'SELECT 1 FROM document_links l WHERE NOT EXISTS (SELECT 1 FROM document_outline o '
+            'WHERE o.document_id = l.document_id AND o.ordinal = l.entry) LIMIT 1'
+        ),
+        'outline beyond its text': (
+            'SELECT 1 FROM document_outline o JOIN documents d ON d.id = o.document_id '
+            'WHERE o.subtree_end_byte > d.text_length LIMIT 1'
+        ),
+        'document without projected passages': (
+            "SELECT 1 FROM documents d WHERE d.origin = 'corpus' AND NOT EXISTS (SELECT 1 FROM chunks c "
+            'WHERE c.memory_id IS NULL AND c.workspace_id = d.workspace_id '
+            'AND c.source_path = d.source_path) LIMIT 1'
+        ),
+        'projected passages without their document': (
+            'SELECT 1 FROM chunks c WHERE c.memory_id IS NULL AND NOT EXISTS ('
+            'SELECT 1 FROM documents d WHERE d.workspace_id = c.workspace_id '
+            'AND d.source_path = c.source_path) LIMIT 1'
+        ),
+    }
+    return [name for name, query in checks.items() if conn.execute(query).fetchone()]
+
+
+_FOLD_ROOT_CASE = os.name == 'nt' or sys.platform == 'darwin'
+_VISIBLE_COLUMNS = 'id, workspace_id, source_path, format, corpus_state, declared_name'
+
+
+def _absolute_form(path: str) -> str:
+    return posixpath.normpath(path.replace('\\', '/'))
+
+
+class IndexLinkView:
+    """The documents one reader may see, for resolving written links.
+
+    ``selected`` names the reader's workspaces and ``imports`` the import
+    sources its consent admits, whose mirrored note files are documents too.
+    ``roots`` holds every registered workspace's root. A path belongs to the
+    deepest registered root that holds it, however the link spelled it, so a
+    path into a registered workspace that is not selected is unavailable
+    rather than found in an enclosing selected one. Archived documents are
+    visible only with ``history``. Paths try exact spelling, then a unique
+    case-insensitive fallback; roots compare as the platform's filesystem does. Use one view inside one read
+    transaction: its lookups are cached for its lifetime.
+    """
+
+    def __init__(
+        self,
+        conn,
+        selected: Sequence[str],
+        *,
+        history: bool = False,
+        roots: Mapping[str, str] | None = None,
+        imports: Sequence[str] = (),
+        fold_case: bool = _FOLD_ROOT_CASE,
+    ) -> None:
+        self._conn = conn
+        self._selected = tuple(dict.fromkeys(selected))
+        self._imports = frozenset(imports)
+        self._visible_workspaces = frozenset(self._selected) | self._imports
+        self._history = history
+        self._fold_case = fold_case
+        self._roots = {
+            workspace_id: _absolute_form(root).rstrip('/')
+            for workspace_id, root in (roots or {}).items()
+        }
+        self._compared_roots = {
+            workspace_id: self._compared(root) for workspace_id, root in self._roots.items()
+        }
+        self._documents: dict[tuple[str, str], VisibleDocument | None] = {}
+        self._case_documents: dict[tuple[str, str], tuple[VisibleDocument, ...]] = {}
+        self._named_documents: dict[tuple[str, str, str, tuple[str, ...], bool], tuple[VisibleDocument, ...]] = {}
+        self._admissions: dict[str, tuple[str, tuple[str, ...]]] = {}
+        self._entries: dict[tuple[str, int], tuple[OutlineEntry, str] | None] = {}
+        self._heading_matches: dict[tuple[str, str, str], tuple[tuple[OutlineEntry, str], ...]] = {}
+        self._anchor_matches: dict[tuple[str, str], tuple[OutlineEntry, str] | None] = {}
+
+    def _visible(self, row) -> VisibleDocument | None:
+        archived = row[4] == 'sealed'
+        if archived and not self._history:
+            return None
+        return VisibleDocument(
+            id=str(row[0]),
+            workspace_id=str(row[1]),
+            path=str(row[2]),
+            format=str(row[3]),
+            archived=archived,
+            declared_name=row[5],
+        )
+
+    def selected(self) -> Sequence[str]:
+        return self._selected
+
+    def _owner(self, workspace_id: str, path: str) -> tuple[str, str] | None:
+        """The selected workspace owning a workspace-relative path, and the path
+        within it; None when the owner is not selected."""
+        if workspace_id not in self._roots:
+            return (workspace_id, path) if workspace_id in self._visible_workspaces else None
+        located = self.locate(workspace_id, path or '.')
+        if located is None:
+            return None
+        owner, relative = located
+        return owner, '' if relative == './' else relative
+
+    def document(self, workspace_id: str, path: str) -> VisibleDocument | None:
+        key = (workspace_id, path)
+        if key not in self._documents:
+            found = None
+            owned = self._owner(workspace_id, path)
+            if owned is not None and owned[1]:
+                row = self._conn.execute(
+                    f'SELECT {_VISIBLE_COLUMNS} FROM documents '
+                    'WHERE workspace_id = ? AND source_path = ? AND origin = ?',
+                    (*owned, self._origin(owned[0])),
+                ).fetchone()
+                found = self._visible(row) if row is not None else None
+            self._documents[key] = found
+        return self._documents[key]
+
+    def case_matches(self, workspace_id: str, path: str) -> Sequence[VisibleDocument]:
+        key = (workspace_id, path)
+        if key not in self._case_documents:
+            owned = self._owner(workspace_id, path)
+            if owned is None:
+                found = ()
+            else:
+                eligible, params = self._admission(owned[0])
+                rows = self._conn.execute(
+                    f'SELECT {_VISIBLE_COLUMNS} FROM documents '
+                    f'WHERE workspace_id = ? AND source_path_key = ? AND {eligible} ORDER BY source_path LIMIT 2',
+                    (owned[0], fold_path(owned[1]), *params),
+                ).fetchall()
+                found = tuple(self._visible(row) for row in rows)
+            self._case_documents[key] = found
+        return self._case_documents[key]
+
+    def _admission(self, workspace_id: str) -> tuple[str, tuple[str, ...]]:
+        """Archive and nested workspace ownership, before a candidate limit."""
+        if workspace_id not in self._admissions:
+            clauses, params = ['origin = ?'], [self._origin(workspace_id)]
+            if not self._history:
+                clauses.append("corpus_state <> 'sealed'")
+            root = self._compared_roots.get(workspace_id)
+            if root is not None:
+                nested = [other[len(root) + 1:] for other in self._compared_roots.values() if other.startswith(root + '/')]
+                if nested:
+                    column = 'source_path_key' if self._fold_case else 'source_path'
+                    clauses.append('NOT EXISTS (SELECT 1 FROM json_each(?) shadow '
+                                   f"WHERE {column} = shadow.value OR ({column} > shadow.value || '/' "
+                                   f"AND {column} < shadow.value || '0'))")
+                    params.append(json.dumps(nested))
+            self._admissions[workspace_id] = ' AND '.join(clauses), tuple(params)
+        return self._admissions[workspace_id]
+
+    def find_documents(
+        self, workspace_id: str, folder: str, kind: str, names: Sequence[str], *, case_insensitive: bool = False,
+    ) -> Sequence[VisibleDocument]:
+        key = workspace_id, folder, kind, tuple(names), case_insensitive
+        if key not in self._named_documents:
+            rows = []
+            owned = self._owner(workspace_id, folder)
+            if owned is not None:
+                workspace_id, folder = owned
+                name_column = {'file': 'file_name_key', 'stem': 'file_stem_key', 'declared': 'declared_name_key'}[kind]
+                eligible, params = self._admission(workspace_id)
+                lookup = (
+                    f'SELECT {_VISIBLE_COLUMNS} FROM documents '
+                    f'WHERE workspace_id = ? AND folder_key = ? AND {name_column} = ? AND {eligible} '
+                )
+                exact_folder, bounds = '', ()
+                if folder and not case_insensitive:
+                    # The folder key excludes descendants; these bounds retain
+                    # exact folder spelling before considering a case fallback.
+                    exact_folder = 'AND source_path > ? AND source_path < ? '
+                    bounds = (f'{folder}/', f'{folder}0')
+                # Names are in preference order. Stop at the first visible name:
+                # only a second match of that name can make the target ambiguous.
+                # Each query seeks one folder/name and hydrates at most two rows.
+                for name in names:
+                    rows = self._conn.execute(
+                        lookup + exact_folder + 'ORDER BY source_path LIMIT 2',
+                        (workspace_id, fold_path(folder), name, *params, *bounds),
+                    ).fetchall()
+                    if rows:
+                        break
+            self._named_documents[key] = tuple(self._visible(row) for row in rows)
+        return self._named_documents[key]
+
+    def _compared(self, path: str) -> str:
+        """A path as roots compare it: folded where the filesystem folds case."""
+        return fold_path(path) if self._fold_case else path
+
+    def _origin(self, scope: str) -> str:
+        """Where the documents of a visible scope come from: an admitted import
+        source's are its mirrored note files, a workspace's are indexed."""
+        return 'imported' if scope in self._imports else 'corpus'
+
+    @property
+    def roots(self) -> Mapping[str, str]:
+        """Every registered workspace's root, normalized."""
+        return self._roots
+
+    def locate(self, workspace_id: str | None, path: str) -> tuple[str, str] | None:
+        if workspace_id is None:
+            written = _absolute_form(path)
+        else:
+            base = self._roots.get(workspace_id)
+            if base is None:
+                return None
+            written = _absolute_form(f'{base}/{path}')
+        compared = self._compared(written)
+        holder: tuple[str, str] | None = None
+        for candidate, root in self._roots.items():
+            root_compared = self._compared_roots[candidate]
+            if compared == root_compared:
+                relative = './'
+            elif compared.startswith(root_compared + '/'):
+                relative = written[len(root) + 1:]
+            else:
+                continue
+            if holder is None or len(root) > len(self._roots[holder[0]]):
+                holder = (candidate, relative)
+        if holder is None or holder[0] not in self._visible_workspaces:
+            return None
+        return holder
+
+    def outline_entry(self, document: VisibleDocument, ordinal: int) -> tuple[OutlineEntry, str] | None:
+        key = document.id, ordinal
+        if key not in self._entries:
+            row = self._conn.execute('SELECT * FROM document_outline WHERE document_id = ? AND ordinal = ?', key).fetchone()
+            self._entries[key] = (_entry_from_row(row), str(row['id'])) if row is not None else None
+        return self._entries[key]
+
+    def find_headings(self, document: VisibleDocument, kind: str, value: str) -> tuple[tuple[OutlineEntry, str], ...]:
+        column = {'slug': 'slug', 'title': 'title', 'key': 'title_key', 'number': 'section_number'}[kind]
+        key = document.id, kind, value
+        if key not in self._heading_matches:
+            rows = self._conn.execute(
+                f'SELECT * FROM document_outline WHERE document_id = ? AND {column} = ? '
+                'AND ordinal > 0 ORDER BY ordinal LIMIT 2', (document.id, value),
+            ).fetchall()
+            self._heading_matches[key] = tuple((_entry_from_row(row), str(row['id'])) for row in rows)
+        return self._heading_matches[key]
+
+    def anchor(self, document: VisibleDocument, name: str) -> tuple[OutlineEntry, str] | None:
+        key = document.id, name
+        if key not in self._anchor_matches:
+            row = self._conn.execute(
+                'SELECT o.* FROM document_anchors a JOIN document_outline o '
+                'ON o.document_id = a.document_id AND o.ordinal = a.ordinal '
+                'WHERE a.document_id = ? AND a.name = ? ORDER BY a.offset_byte, a.ordinal, a.kind LIMIT 1', key,
+            ).fetchone()
+            self._anchor_matches[key] = (_entry_from_row(row), str(row['id'])) if row is not None else None
+        return self._anchor_matches[key]
+
+    def children(self, document: VisibleDocument, parent: int, *, after: int, limit: int) -> tuple[tuple[OutlineEntry, str], ...]:
+        rows = self._conn.execute(
+            'SELECT * FROM document_outline WHERE document_id = ? AND parent_ordinal = ? '
+            'AND ordinal > ? ORDER BY ordinal LIMIT ?', (document.id, parent, after, limit),
+        ).fetchall()
+        return tuple((_entry_from_row(row), str(row['id'])) for row in rows)
+
+    def child_count(self, document: VisibleDocument, parent: int) -> int:
+        return int(self._conn.execute(
+            'SELECT COUNT(*) FROM document_outline WHERE document_id = ? AND parent_ordinal = ?', (document.id, parent),
+        ).fetchone()[0])
+
+__all__ = [
+    'read_document_links',
+    'read_document_text',
+    'DOCUMENT_DDL',
+    'DocumentOrigin',
+    'IndexLinkView',
+    'IndexedDocument',
+    'StoredDocument',
+    'StoredFormat',
+    'delete_document',
+    'delete_document_by_id',
+    'document_id',
+    'document_integrity_faults',
+    'document_membership',
+    'document_payload_membership',
+    'document_schema_faults',
+    'heading_id',
+    'init_document_schema',
+    'read_document',
+    'read_document_by_id',
+    'replace_workspace_documents',
+    'write_document',
+]

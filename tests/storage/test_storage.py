@@ -4,6 +4,7 @@ import unittest
 import pytest
 
 from daecore import storage
+from daecore.storage.documents import init_document_schema
 from daecore.storage.search_atoms import code_table_ddl, init_search_schema
 from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
@@ -90,6 +91,7 @@ class VerifySchemaTests(unittest.TestCase):
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(self.conn)
+        init_document_schema(self.conn)
         from daecore.storage.index_payloads import initialize_retention
 
         if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
@@ -200,6 +202,7 @@ class EmbedderMismatchTests(unittest.TestCase):
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(self.conn)
+        init_document_schema(self.conn)
         from daecore.storage.index_payloads import initialize_retention
 
         if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
@@ -239,6 +242,7 @@ class EmbedderMismatchTests(unittest.TestCase):
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(c2)
+        init_document_schema(c2)
         from daecore.storage.index_payloads import initialize_retention
 
         initialize_retention(c2)

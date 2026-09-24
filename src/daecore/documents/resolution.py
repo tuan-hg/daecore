@@ -1,0 +1,330 @@
+"""Where a written link lands, among the documents its reader may see.
+
+Resolution runs when a link is read. It consults only a ``LinkView``: indexed
+documents in the reader's selected workspaces (archived ones only when history
+is asked for), their outlines, and the registered workspaces' roots. It never
+touches a disk, so text cannot probe whether an
+arbitrary path exists, and every ambiguity is judged among visible candidates
+only. These rules are part of the resolver contract
+(``RESOLVER_CONTRACT_VERSION``); changing them rebuilds derived links, never a
+stored citation.
+
+Targets:
+
+- A relative path in a document is relative to that document's folder; a path
+  starting with ``/`` is relative to its workspace root. Every path, however it
+  is written -- relative, rooted, climbing out of the workspace or absolute --
+  belongs to the deepest registered workspace root that holds it, and lands
+  only if that workspace is selected.
+- A path mention (inline code or prose) may be relative to the document's folder
+  or to its workspace root; it names a file only when exactly one of those is a
+  visible document.
+- Memory and note text has no folder: a path resolves only when exactly one
+  selected workspace holds a visible document at that workspace-relative path.
+- A folder resolves to its README, else its index file, preferring Markdown.
+- A wiki name matches, within the linking document's own folder, a document's
+  declared ``name`` and then its file name, ignoring case.
+- A web address, a code repository's included, stays external.
+
+Headings, in order: the heading's GitHub anchor, including numbered duplicates
+and after dropping GitHub's ``user-content-`` prefix; an explicit anchor; for a
+wiki link, the heading text as written; and last the heading-text fallback
+(``links.heading_key``), which is labelled ``fallback``. An empty fragment or
+``top`` names the whole file. A link into a document that is not Markdown lands
+on the whole file. A section number written after a link names the one heading
+whose title starts with that number.
+
+Outcomes: a resolved link names a ``doc_`` file or heading and how it matched.
+Otherwise it carries one reason: ``not available here`` (no such visible
+document or heading, whatever the cause), ``ambiguous``, or ``web address``.
+An explicit link always counts; a path or section mention counts only when it
+names a visible document, since a path that names nothing is only text. Prose paths count only once qualified
+(``links.PROSE_PATHS_QUALIFIED``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Literal, Protocol
+
+from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
+from daecore.documents.links import (
+    PROSE_PATHS_QUALIFIED,
+    WrittenLink,
+    heading_key,
+    join_path,
+)
+from daecore.documents.outline import OutlineEntry
+
+Reason = Literal['not available here', 'ambiguous', 'web address']
+Match = Literal['exact', 'fallback']
+
+# A folder's page: README before index, Markdown before other text.
+_FOLDER_PAGES = tuple(
+    f'{stem}{suffix}'
+    for stem in ('readme', 'index')
+    for suffix in ('.md', '.markdown', '.mdx', '.txt', '.rst', '.adoc', '.org')
+)
+
+
+@dataclass(frozen=True, slots=True)
+class VisibleDocument:
+    """An indexed document the reader may see."""
+
+    id: str
+    workspace_id: str
+    path: str
+    format: str
+    archived: bool = False
+    declared_name: str | None = None
+
+    @property
+    def file_name(self) -> str:
+        return self.path.rsplit('/', 1)[-1]
+
+
+class LinkView(Protocol):
+    """What one reader may see. Every method returns visible documents only."""
+
+    def selected(self) -> Sequence[str]:
+        """The selected workspaces, in a fixed order."""
+
+    def document(self, workspace_id: str, path: str) -> VisibleDocument | None:
+        """The visible document at a workspace-relative path."""
+
+    def case_matches(self, workspace_id: str, path: str) -> Sequence[VisibleDocument]:
+        """Visible documents matching the path apart from letter case."""
+
+    def find_documents(
+        self, workspace_id: str, folder: str, kind: str, names: Sequence[str], *, case_insensitive: bool = False,
+    ) -> Sequence[VisibleDocument]:
+        """At most two visible matches for the first available preferred name."""
+
+    def locate(self, workspace_id: str | None, path: str) -> tuple[str, str] | None:
+        """The selected workspace and relative path an absolute path names, or a
+        path climbing out of ``workspace_id``'s root; None when no selected
+        workspace holds it. Pure path arithmetic over registered roots."""
+
+    def find_headings(self, document: VisibleDocument, kind: str, value: str) -> Sequence[tuple[OutlineEntry, str]]:
+        """At most two headings matching a slug, exact title, title key or number."""
+
+    def anchor(self, document: VisibleDocument, name: str) -> tuple[OutlineEntry, str] | None:
+        """The first written anchor of this name, including the file root."""
+
+
+@dataclass(frozen=True, slots=True)
+class LinkSource:
+    """Where the linking text lives: a document, or memory or note text."""
+
+    workspace_id: str | None = None
+    path: str | None = None
+
+    @property
+    def folder(self) -> str:
+        if self.path is None or '/' not in self.path:
+            return ''
+        return self.path.rsplit('/', 1)[0]
+
+
+@dataclass(frozen=True, slots=True)
+class Resolution:
+    """Where one link landed, or the one reason it did not."""
+
+    counted: bool
+    target: str | None = None
+    document: VisibleDocument | None = None
+    heading: OutlineEntry | None = None
+    match: Match | None = None
+    reason: Reason | None = None
+    path_case_fallback: bool = False
+
+    @property
+    def resolved(self) -> bool:
+        return self.target is not None
+
+
+_UNCOUNTED = Resolution(counted=False)
+_UNAVAILABLE = Resolution(counted=True, reason='not available here')
+_AMBIGUOUS = Resolution(counted=True, reason='ambiguous')
+_WEB_ADDRESS = Resolution(counted=True, reason='web address')
+
+
+def _folder_page(
+    view: LinkView, workspace_id: str, folder: str, *, case_insensitive: bool,
+) -> tuple[VisibleDocument, ...]:
+    return tuple(view.find_documents(workspace_id, folder, 'file', _FOLDER_PAGES, case_insensitive=case_insensitive))
+
+
+def _at(
+    view: LinkView, workspace_id: str, path: str, *, case_insensitive: bool,
+) -> tuple[VisibleDocument, ...]:
+    """The document a workspace-relative path names: a file, else a folder's page."""
+    if path.startswith('../') or path == '..':
+        located = view.locate(workspace_id, path)
+        return _at(view, *located, case_insensitive=case_insensitive) if located is not None else ()
+    if path.endswith('/'):
+        return _folder_page(view, workspace_id, '' if path == './' else path[:-1], case_insensitive=case_insensitive)
+    if case_insensitive:
+        documents = tuple(view.case_matches(workspace_id, path))
+    else:
+        document = view.document(workspace_id, path)
+        documents = (document,) if document is not None else ()
+    return documents or _folder_page(view, workspace_id, path, case_insensitive=case_insensitive)
+
+
+def _unique(documents) -> tuple[VisibleDocument, ...]:
+    return tuple({document.id: document for document in documents}.values())
+
+
+def _wiki(name: str, source: LinkSource, view: LinkView) -> tuple[VisibleDocument, ...]:
+    if source.workspace_id is None or source.path is None or '/' in name:
+        return ()
+    wanted = name.casefold()
+    declared = view.find_documents(source.workspace_id, source.folder, 'declared', (wanted,))
+    if declared:
+        return _unique(declared)
+    suffix = '.' + wanted.rsplit('.', 1)[-1] if '.' in wanted else ''
+    if suffix in PARSER_DOCUMENT_SUFFIXES:
+        return _unique(view.find_documents(source.workspace_id, source.folder, 'file', (wanted,)))
+    return _unique(view.find_documents(source.workspace_id, source.folder, 'stem', (wanted,)))
+
+
+def _documents(
+    link: WrittenLink, source: LinkSource, view: LinkView, *, case_insensitive: bool = False,
+) -> tuple[VisibleDocument, ...]:
+    kind = link.target_kind
+    if kind == 'self':
+        if source.workspace_id is None or source.path is None:
+            return ()
+        document = view.document(source.workspace_id, source.path)
+        return (document,) if document is not None else ()
+    if kind == 'name':
+        return _wiki(link.target, source, view)
+    if kind == 'absolute':
+        located = view.locate(None, link.target)
+        return _at(view, *located, case_insensitive=case_insensitive) if located is not None else ()
+    if source.workspace_id is None or source.path is None:
+        if link.target.startswith('../') or link.target == '..':
+            return ()
+        return _unique(
+            document
+            for workspace_id in view.selected()
+            for document in _at(view, workspace_id, link.target, case_insensitive=case_insensitive)
+        )
+    if kind == 'rooted':
+        return _at(view, source.workspace_id, link.target, case_insensitive=case_insensitive)
+    joined = join_path(source.folder, link.target)
+    if link.form == 'explicit':
+        return _at(view, source.workspace_id, joined, case_insensitive=case_insensitive)
+    return _unique(
+        document
+        for path in dict.fromkeys((joined, join_path('', link.target)))
+        for document in _at(view, source.workspace_id, path, case_insensitive=case_insensitive)
+    )
+
+
+def _heading(document: VisibleDocument, fragment: str, view: LinkView, *, wiki: bool) -> Resolution | None:
+    """The heading a fragment names, or None when the document has no such heading."""
+    name = fragment.removeprefix('user-content-') or fragment
+
+    def landed(entry: OutlineEntry, entry_id: str, match: Match) -> Resolution:
+        return Resolution(True, entry_id, document, entry, match)
+
+    exact = view.find_headings(document, 'slug', name)
+    if exact:
+        return landed(*exact[0], 'exact')
+    anchor = view.anchor(document, name)
+    if anchor is not None:
+        if anchor[0].ordinal == 0:
+            return Resolution(True, document.id, document, None, 'exact')
+        return landed(*anchor, 'exact')
+    if wiki:
+        titled = view.find_headings(document, 'title', fragment)
+        if len(titled) == 1:
+            return landed(*titled[0], 'exact')
+        if titled:
+            return _AMBIGUOUS
+    if name.casefold() == 'top':
+        return Resolution(True, document.id, document, None, 'exact')
+    key = heading_key(fragment)
+    if key:
+        near = view.find_headings(document, 'key', key)
+        if len(near) == 1:
+            return landed(*near[0], 'fallback')
+        if near:
+            return _AMBIGUOUS
+    return None
+
+
+def _within(document: VisibleDocument, link: WrittenLink, view: LinkView) -> Resolution | None:
+    """Where a link lands inside the one document it names; None when it names
+    a heading or section the document does not have."""
+    if link.section is not None:
+        if document.format != 'markdown':
+            return None
+        numbered = view.find_headings(document, 'number', link.section)
+        if len(numbered) == 1:
+            entry, entry_id = numbered[0]
+            return Resolution(True, entry_id, document, entry, 'exact')
+        return _AMBIGUOUS if numbered else None
+    if not link.fragment or document.format != 'markdown':
+        return Resolution(True, document.id, document, None, 'exact')
+    return _heading(document, link.fragment, view, wiki=link.kind == 'wiki')
+
+
+def resolve_fragment(document: VisibleDocument, fragment: str, view: LinkView) -> Resolution | None:
+    """Where ``#fragment`` lands in one visible document, exactly as a Markdown
+    link to it would; None when the document has no such heading."""
+    if document.format != 'markdown':
+        return None
+    return _heading(document, fragment, view, wiki=False)
+
+
+def resolve_link(
+    link: WrittenLink,
+    source: LinkSource,
+    view: LinkView,
+    *,
+    prose_paths: bool = PROSE_PATHS_QUALIFIED,
+) -> Resolution:
+    """Resolve one written link for one reader."""
+    if link.kind == 'prose' and not prose_paths:
+        return _UNCOUNTED
+    if link.target_kind == 'address':
+        return _WEB_ADDRESS
+    documents = _documents(link, source, view)
+    path_case_fallback = False
+    if not documents:
+        documents = _documents(link, source, view, case_insensitive=True)
+        path_case_fallback = bool(documents)
+    counts = link.form == 'explicit'
+    if len(documents) > 1:
+        return _AMBIGUOUS
+    if not documents:
+        return _UNAVAILABLE if counts else _UNCOUNTED
+    landed = _within(documents[0], link, view)
+    if landed is not None:
+        return replace(landed, path_case_fallback=True) if landed.resolved and path_case_fallback else landed
+    if link.kind == 'section':
+        return _UNCOUNTED
+    return _UNAVAILABLE
+
+
+def fold_path(path: str) -> str:
+    """A path as a case-folding filesystem compares it. A character whose lower
+    case is longer stays as written, so every offset is the written one."""
+    return ''.join(lower if len(lower := character.lower()) == 1 else character for character in path)
+
+
+__all__ = [
+    'LinkSource',
+    'LinkView',
+    'Match',
+    'Reason',
+    'Resolution',
+    'VisibleDocument',
+    'fold_path',
+    'resolve_fragment',
+    'resolve_link',
+]

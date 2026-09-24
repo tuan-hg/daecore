@@ -401,7 +401,8 @@ def sha256_file(path: Path | str) -> str:
 
 
 def normalize_path(value: str) -> str:
-    path = str(value or "").strip().replace("\\", "/")
+    # Whitespace is part of a filename, not formatting around an input field.
+    path = str(value or "").replace("\\", "/")
     while path.startswith("./"):
         path = path[2:]
     return re.sub(r"/+", "/", path)

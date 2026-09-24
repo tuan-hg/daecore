@@ -198,13 +198,17 @@ both directions, so those cycles are counted too.
 
 ```
 root leaves   relay · paths · envconf · cpu_capacity · document_formats · filesystem_walk
-              · json_records · evidence_identity · health_readiness · model_ids
+              · documents · json_records · evidence_identity · health_readiness · model_ids
               · sqlite_identity · time_utils · term · _version · _branding
               · schema_versions · subprocesses · _atomic_file · _exclusive_lock
               (avoid feature-package imports at module load.
               `relay` is the stdlib-only owner of the relay/daemon wire
               contract; `paths` and `time_utils` import it so the published
-              relay copy and the package share one definition)
+              relay copy and the package share one definition. `documents`
+              owns what an indexed document's normalized text, outline,
+              GitHub anchors, fingerprints and written links are, and where
+              a written link lands, so indexing and reads apply one
+              definition)
 
 file lifetime work                    (shared disposable files and publication)
               backup · daemon · inference · setup · storage ─→ work
@@ -515,7 +519,11 @@ Each index generation contains these coordinated tables:
 
 | Table | Role |
 |---|---|
-| `chunks` | exact content references and provenance (source, source_path, section_path, date, type, title), and the character offset where a passage starts after parser-added headings |
+| `chunks` | exact content references and provenance (source, source_path, section_path, date, type, title), and the length of the title and heading frame the parser prepended |
+| `documents` | one row per projected file: its `doc_` id, format, corpus state, parser-input hash, indexed path/name lookup keys and, for a text document, its normalized text in the shared catalog and the name its front matter declares |
+| `document_outline` | every heading of a text document and the file itself: level, title, heading path, duplicate number, GitHub anchor, UTF-8 byte ranges, word fingerprints, and indexed title/section-number lookup keys |
+| `document_anchors` | explicit HTML and attribute anchors, and headings nested in quotes or lists, with the section that holds each |
+| `document_links` | every written link of a text document in text order: its exact written text and byte span, the section holding it, whether it is explicit or a mention, and its unresolved target, resolved against visible documents only when read |
 | `search_atoms` | one stable identity per exact passage text |
 | `chunk_search_atoms` | occurrence membership, eligibility and indexed source dates |
 | `lexical_*` | Keyword page references and live term statistics, committed with source changes |
@@ -531,10 +539,12 @@ missing current column, or retired column refuses both retrieval lanes.
 Within the current layout, an unavailable FTS or vector component can visibly
 degrade to the remaining healthy lane. `daecore refresh --all` builds a new
 encrypted current-schema generation and atomically flips the serving pointer.
-Schema 26 adds the parser header length to passage metadata. It stores text,
-vectors and native keyword pages once in a shared,
-encrypted catalog beside the generation files, and holds each SHA-256 identity
-as 32 bytes behind a virtual column that reads as the familiar lowercase hex.
+Schema 26 stores text, vectors, native keyword pages and each text document's
+normalized text once in a shared, encrypted catalog beside the generation
+files. Passage SHA-256 identities are stored as 32 bytes behind a virtual
+column that reads as the familiar lowercase hex. Document rows, outlines and
+written links share a transaction; their writer uses the same encrypted
+payload retention as searchable passages.
 Each generation retains its own searchable metadata. Payloads are durable
 before metadata can refer to them; readers and rollback snapshots protect
 everything they still need. Existing

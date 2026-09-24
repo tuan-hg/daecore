@@ -9,6 +9,7 @@ import json
 import sqlite3
 
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
+from daecore.storage.documents import document_schema_faults, init_document_schema
 from daecore.storage.model_policy import EMBED_DIM
 from daecore.storage.profiles import SchemaMismatchError, chunk_column_diff
 from daecore.storage.schema import (
@@ -223,6 +224,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         or any(chunk_column_diff(cur))
         or any(chunk_column_diff(cur, 'chunk_parents'))
         or bool(search_schema_faults(conn))
+        or bool(document_schema_faults(conn))
     )
     if needs_rebuild:
         raise SchemaMismatchError(
@@ -260,6 +262,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         cur.execute(statement)
 
     init_search_schema(conn)
+    init_document_schema(conn)
     from daecore.storage.index_payloads import initialize_retention
 
     initialize_retention(conn)

@@ -1,7 +1,10 @@
-"""Shared outlines, written links and citation locators for source documents.
+"""Shared evidence rules for indexed corpus and mirrored source files.
 
-Locators preserve what was cited and compare indexed text when read. These
-rules are independent of search-passage chunking and read no store or filesystem.
+Format-specific extraction supplies normalized text, an outline where the
+format has reliable structure, anchors and written links. Index writers,
+citation resolution and navigation share these definitions. Plain text has
+a file outline without headings; record files retain only file identity.
+The model and resolver depend on no memory store, server or filesystem reader.
 """
 
 from daecore.documents.links import (
@@ -37,6 +40,15 @@ from daecore.documents.outline import (
     match_heading,
     outline_document,
 )
+from daecore.documents.resolution import (
+    LinkSource,
+    LinkView,
+    Resolution,
+    VisibleDocument,
+    fold_path,
+    resolve_fragment,
+    resolve_link,
+)
 from daecore.documents.slugs import SlugCounter, github_slug
 from daecore.documents.text import (
     RESOLVER_CONTRACT_VERSION,
@@ -58,17 +70,22 @@ __all__ = [
     'HeadingMatch',
     'LinkForm',
     'LinkKind',
+    'LinkSource',
+    'LinkView',
     'LocatorError',
     'LocatorReading',
     'OutlineAnchor',
     'OutlineEntry',
+    'Resolution',
     'SlugCounter',
     'TargetKind',
     'TextPositions',
+    'VisibleDocument',
     'WrittenLink',
     'code_path',
     'document_words',
     'fingerprint',
+    'fold_path',
     'github_slug',
     'heading_key',
     'link_target',
@@ -80,5 +97,7 @@ __all__ = [
     'outline_document',
     'passage_span',
     'read_locator',
+    'resolve_fragment',
+    'resolve_link',
     'written_links',
 ]

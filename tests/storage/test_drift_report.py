@@ -6,6 +6,7 @@ import unittest
 import pytest
 
 from daecore import storage
+from daecore.storage.documents import init_document_schema
 from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
 from tests._helpers.execution_profile import stamp_active_embedding_execution
 
@@ -74,6 +75,7 @@ class CheckVersionDriftTests(unittest.TestCase):
         for statement in code_table_ddl(_DIM):
             self.conn.execute(statement)
         init_search_schema(self.conn)
+        init_document_schema(self.conn)
         from daecore.storage.index_payloads import initialize_retention
 
         if with_parents and 'content_ref_bytes' not in omit_columns:
