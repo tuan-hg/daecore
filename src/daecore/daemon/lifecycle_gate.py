@@ -262,6 +262,17 @@ class LifecycleLease:
     _stop_heartbeat: threading.Event = field(default_factory=threading.Event)
     _heartbeat_thread: threading.Thread | None = None
 
+    def read_decision(self) -> MaintenanceDecision:
+        """Read ownership without racing this lease's heartbeat or release.
+
+        Ordinary observers use the best-effort diagnostic readers instead.
+        """
+        with self._write_guard:
+            label = 'host-config writer' if self.mode is LifecycleMode.HOST_CONFIG else 'lifecycle'
+            if self._released:
+                return MaintenanceDecision(active=False, reason=f'{label} lease is released')
+            return _read_lease_decision(self.path, label=label)
+
     def start_heartbeat(self) -> None:
         def run() -> None:
             while not self._stop_heartbeat.wait(_HEARTBEAT_SECONDS):

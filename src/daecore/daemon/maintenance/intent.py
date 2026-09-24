@@ -16,7 +16,6 @@ from daecore.daemon.lifecycle_gate import (
     lifecycle_lock_path,
     lifecycle_state_dir,
     process_start_identity,
-    read_lifecycle_decision,
 )
 from daecore.relay import (
     MAINTENANCE_INTENT_SCHEMA_VERSION,
@@ -140,7 +139,7 @@ def validate_maintenance_lease(lease: LifecycleLease) -> tuple[int, str]:
         raise MaintenanceIntentError(
             "current process identity is unavailable for maintenance intent"
         )
-    decision = read_lifecycle_decision()
+    decision = lease.read_decision()
     if not decision.active:
         raise MaintenanceIntentError("maintenance lease is not active")
     if (

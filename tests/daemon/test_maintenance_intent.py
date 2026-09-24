@@ -3,14 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from daecore.daemon import lifecycle_gate
 from daecore.daemon.lifecycle_gate import (
     LifecycleMode,
-    MaintenanceDecision,
     acquire_lifecycle_lease,
     lifecycle_state_dir,
     process_start_identity,
@@ -26,6 +27,7 @@ from daecore.daemon.maintenance.intent import (
     maintenance_intent_path,
     read_maintenance_intent,
 )
+from daecore.daemon.spawn_guard import daemon_spawn_refusal
 
 
 @pytest.fixture
@@ -226,6 +228,92 @@ def test_same_live_lease_reuses_exact_existing_record(isolated_control: Path) ->
     assert second == first
 
 
+@pytest.mark.parametrize("action", ["begin", "clear"])
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_intent_validation_serializes_with_heartbeat(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    write_fails: bool,
+) -> None:
+    lease = _maintenance_lease()
+    paused = threading.Event()
+    finish_write = threading.Event()
+    handle = lease._handle
+    guard = lease._write_guard
+
+    class PausedTruncation:
+        def __getattr__(self, name):
+            return getattr(handle, name)
+
+        def truncate(self):
+            # BufferedRandom flushes pending bytes before resizing. Expose that
+            # real window while a shorter heartbeat leaves trailing old bytes.
+            handle.flush()
+            paused.set()
+            assert finish_write.wait(timeout=5)
+            if write_fails:
+                raise OSError("heartbeat truncation failed")
+            return handle.truncate()
+
+    class ResumeHeartbeatOnLock:
+        def __enter__(self):
+            if threading.current_thread() is not lease._heartbeat_thread:
+                finish_write.set()
+            guard.acquire()
+
+        def __exit__(self, *_exc):
+            guard.release()
+
+    try:
+        lease._stop_heartbeat.set()
+        lease._heartbeat_thread.join(timeout=5)
+        assert not lease._heartbeat_thread.is_alive()
+        lease._payload["heartbeat_at"] = int(lease._payload["heartbeat_at"]) + 0.125
+        lease.path.write_text(
+            json.dumps(lease._payload, sort_keys=True, separators=(",", ":")), encoding="utf-8",
+        )
+        if action == "clear":
+            begin_maintenance_intent(lease=lease)
+        path = maintenance_intent_path()
+        before = path.read_bytes() if path.exists() else None
+        heartbeat = float(int(lease._payload["heartbeat_at"]) + 1)
+        monkeypatch.setattr(lifecycle_gate.time, "time", lambda: heartbeat)
+        monkeypatch.setattr(lifecycle_gate, "_HEARTBEAT_SECONDS", 0.001)
+        lease._handle = PausedTruncation()
+        lease._write_guard = ResumeHeartbeatOnLock()
+        lease._stop_heartbeat.clear()
+        lease.start_heartbeat()
+        assert paused.wait(timeout=5)
+        lease._stop_heartbeat.set()
+
+        # Observers must still see the held OS lock without waiting for JSON.
+        decision = lifecycle_gate.read_lifecycle_decision()
+        assert decision.active is True
+        assert decision.owner_pid is None
+        assert daemon_spawn_refusal().active is True
+
+        operation = begin_maintenance_intent if action == "begin" else clear_maintenance_intent
+        if write_fails:
+            with pytest.raises(MaintenanceIntentError, match="does not match"):
+                operation(lease=lease)
+            assert (path.read_bytes() if path.exists() else None) == before
+        elif action == "begin":
+            record = operation(lease=lease)
+            assert record == read_maintenance_intent()
+            assert record.correlation_id == lease.correlation_id
+            assert record.owner_pid == os.getpid()
+        else:
+            assert operation(lease=lease) is True
+            assert read_maintenance_intent() is None
+    finally:
+        finish_write.set()
+        lease._stop_heartbeat.set()
+        lease._heartbeat_thread.join(timeout=5)
+        lease.release()
+    assert not lease._heartbeat_thread.is_alive()
+
+
 def test_valid_intent_from_another_owner_is_not_overwritten(
     isolated_control: Path,
 ) -> None:
@@ -304,20 +392,15 @@ def test_released_lease_cannot_publish_intent(isolated_control: Path) -> None:
 
 def test_mismatched_live_decision_cannot_publish_intent(
     isolated_control: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     lease = _maintenance_lease()
-    mismatch = MaintenanceDecision(
-        active=True,
-        mode=LifecycleMode.MAINTENANCE,
-        operation=lease.operation,
-        retryable=True,
-        owner_pid=os.getpid(),
-        owner_start_identity=process_start_identity(os.getpid()),
-        correlation_id="0" * 32,
-    )
-    monkeypatch.setattr(intent_module, "read_lifecycle_decision", lambda: mismatch)
     try:
+        lease._stop_heartbeat.set()
+        lease._heartbeat_thread.join(timeout=5)
+        assert not lease._heartbeat_thread.is_alive()
+        mismatch = json.loads(lease.path.read_bytes())
+        mismatch["correlation_id"] = "0" * 32
+        lease.path.write_text(json.dumps(mismatch), encoding="utf-8")
         with pytest.raises(MaintenanceIntentError, match="does not match"):
             begin_maintenance_intent(lease=lease)
     finally:

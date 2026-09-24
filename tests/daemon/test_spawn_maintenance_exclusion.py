@@ -263,8 +263,9 @@ def test_sdk_launcher_does_not_recreate_home_after_completed_purge(
             'external uninstall refusal must precede the spawn lock',
         ),
     )
-    monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
+    # Import the server before replacing a dependency used by SDK annotations.
     monkeypatch.setattr('daecore.server.run_stdio', _popen_must_not_run)
+    monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
     with pytest.raises(SystemExit) as exc:
         mcp_launcher.main()
