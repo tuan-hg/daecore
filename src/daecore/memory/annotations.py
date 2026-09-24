@@ -13,7 +13,6 @@ from datetime import datetime
 from typing import Any
 
 from daecore.memory.schema import (
-    ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
     MemoryEventType,
@@ -211,7 +210,6 @@ def annotations_match(materialized: list[dict[str, Any]], replayed: list[dict[st
 
 
 __all__ = [
-    'ANNOTATIONS_CAP',
     'MORE_NOTES_HINT',
     'AnnotationError',
     'active_annotations',

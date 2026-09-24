@@ -774,9 +774,9 @@ def annotate_memory(
     wrong or stale, use ``supersede_memory`` instead.
 
     **Operations:** ``add`` (default) needs `content`; an identical active
-    note is reported `unchanged`. A memory holds at most 16 active notes and
-    the seventeenth is refused rather than evicting one: edit or withdraw
-    first. ``edit`` needs the note's `annotation_event_id` and current
+    note is reported `unchanged`. Additions stop at four active notes; existing
+    larger sets stay editable. Edit or withdraw notes to make room.
+    ``edit`` needs the note's `annotation_event_id` and current
     `annotation_revision` (from inspect or the note's last result) plus the
     replacement `content`; omitted `citations` keep the note's citations only
     if their quoted words still occur once in the new text, `[]` clears them,

@@ -54,7 +54,11 @@ MEMORY_RECORD_VALIDATOR_REVISION = 5
 # branches on a caller-supplied interpretation.
 ANNOTATIONS_KEY = 'annotations'
 ANNOTATIONS_STALE_KEY = 'annotations_stale'
-ANNOTATIONS_CAP = 16
+ANNOTATIONS_ACTIVE_CAP = 4
+# Existing records and transfers may retain notes written under the former
+# 16-note ceiling. Keep them readable/editable and preserve the archived
+# summary; admission alone limits new notes until the active count is below 4.
+ANNOTATIONS_STORED_CAP = 16
 # Exact incoming wording preserved when a near-duplicate write is suppressed,
 # and when continuity transfer folds normalized-equivalent native memories onto
 # one owned identity. These are memory BODIES, not structural references: like
@@ -230,8 +234,8 @@ def validate_annotation_collections(metadata: object) -> None:
         raw_annotations = metadata.get(key, [])
         if not isinstance(raw_annotations, list):
             raise ValueError(f'{key} must be a list')
-        if len(raw_annotations) > ANNOTATIONS_CAP:
-            raise ValueError(f'{key} must contain at most {ANNOTATIONS_CAP} notes')
+        if len(raw_annotations) > ANNOTATIONS_STORED_CAP:
+            raise ValueError(f'{key} must contain at most {ANNOTATIONS_STORED_CAP} notes')
         for annotation in raw_annotations:
             validated = validate_annotation_entry(annotation)
             event_id = validated['event_id']
@@ -960,7 +964,7 @@ class MemoryEvent:
                 raise ValueError('an inactive arrival cannot receive lifecycle credit')
             TierMode(self.metadata['tier_mode'])
             pointers = self.metadata['active_annotation_ids']
-            if not isinstance(pointers, list) or len(pointers) > ANNOTATIONS_CAP:
+            if not isinstance(pointers, list) or len(pointers) > ANNOTATIONS_STORED_CAP:
                 raise ValueError('arrived active_annotation_ids exceeds the note bound')
             for pointer in pointers:
                 require_canonical_kind(pointer, EvidenceKind.EVENT, operation='arrival note membership')

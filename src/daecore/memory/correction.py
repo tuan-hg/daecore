@@ -48,7 +48,7 @@ from daecore.memory.citations import (
 from daecore.memory.coordinate_runtime import correction_rights
 from daecore.memory.schema import (
     ANNOTATION_CONTENT_MAX,
-    ANNOTATIONS_CAP,
+    ANNOTATIONS_ACTIVE_CAP,
     ANNOTATIONS_KEY,
     MemoryEvent,
     MemoryEventType,
@@ -1140,11 +1140,11 @@ def _note_result(target: MemoryRecord, outcome: str, entry: dict[str, Any] | Non
 
 
 def _require_annotation_room(target: MemoryRecord, active: list[dict[str, Any]]) -> None:
-    if len(active) >= ANNOTATIONS_CAP:
+    if len(active) >= ANNOTATIONS_ACTIVE_CAP:
         raise AnnotationError(
             'annotation_capacity',
-            f'{target.id} already carries {ANNOTATIONS_CAP} active notes; edit or '
-            'withdraw one before adding another',
+            f'{target.id} carries {len(active)} active notes; edit existing notes or '
+            f'withdraw notes until fewer than {ANNOTATIONS_ACTIVE_CAP} remain before adding another',
         )
 
 
@@ -1168,7 +1168,8 @@ def annotate_record(
     event. ``citations`` belong to the note only and are resolved under the
     commit lock with the note text as their source. A note identical in text
     and citation bindings to an active one is reported ``unchanged`` with no
-    new event; the seventeenth active note is refused, never evicted.
+    new event; a distinct addition at four or more active notes is refused,
+    never evicting an existing note.
     Content, lifecycle, facet confidence, and ranking are untouched.
     """
     content = _note_content(content)

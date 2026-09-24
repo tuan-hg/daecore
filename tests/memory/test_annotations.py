@@ -19,7 +19,7 @@ from daecore.memory.correction import (
     edit_annotation,
     withdraw_annotation,
 )
-from daecore.memory.schema import ANNOTATIONS_CAP, MemoryEventType, annotation_revision
+from daecore.memory.schema import ANNOTATIONS_ACTIVE_CAP, MemoryEventType, annotation_revision
 from daecore.memory.store import MemoryStore
 from daecore.memory.validation import RecordValidationError, validate_record
 from tests._helpers.annotations import make_annotation
@@ -124,21 +124,65 @@ def test_a_note_is_its_own_versioned_statement_with_its_own_citations(store) -> 
     assert after.updated_at == target.updated_at and after.citations == [] and after.dormant_at == target.dormant_at
 
 
-def test_an_identical_note_is_unchanged_and_the_seventeenth_is_refused(store) -> None:
+@pytest.mark.parametrize('imported', [False, True])
+def test_existing_larger_note_sets_remain_editable_until_reduced_below_four(store, tmp_path, monkeypatch, imported):
+    from types import SimpleNamespace
+
+    from daecore.memory.coordinates import Origin
+    from tests._helpers.annotations import make_annotated_event
+    from tests._helpers.native_import import _grant_consent, _wire_home
+    from tests._helpers.records import make_created_event
+
+    if imported:
+        home = _wire_home(monkeypatch, tmp_path)
+        _grant_consent(SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                                       path=home / 'notes', segment_key='', files=()))
+    target = make_record('A memory written under the former note limit.',
+                         origin=Origin.IMPORTED if imported else Origin.AUTHORED, created_at=NOW, updated_at=NOW)
+    notes = [make_annotation(f'Existing note {number}.', at='2026-09-17T00:00:00Z') for number in range(16)]
+    target.metadata = {**(target.metadata or {}), 'annotations': notes}
+    # Seed the complete pre-change state and its history. Product mutations
+    # below must preserve it, as conversion must preserve existing mem_/imp_.
+    store.backend.commit_record_events([target], [make_created_event(target.id, at=NOW), *(
+        make_annotated_event(target.id, note) for note in notes
+    )])
+    assert active_annotations(store.get(target.id)) == notes
+    with pytest.raises(AnnotationError, match='active notes'):
+        annotate_record(store, target.id, content='New note while above the limit.', now=NOW)
+    first = notes[0]
+    edit_annotation(store, target.id, annotation_event_id=first['event_id'], annotation_revision=first['revision'],
+                    content='Revised existing note.', now=NOW)
+    assert len(active_annotations(store.get(target.id))) == 16
+    assert {note['event_id'] for note in active_annotations(store.get(target.id))} == {note['event_id'] for note in notes}
+    for note in notes[4:]:
+        withdraw_annotation(store, target.id, annotation_event_id=note['event_id'],
+                            annotation_revision=note['revision'], now=NOW)
+    with pytest.raises(AnnotationError):
+        annotate_record(store, target.id, content='Still full at four.', now=NOW)
+    withdraw_annotation(store, target.id, annotation_event_id=notes[3]['event_id'],
+                        annotation_revision=notes[3]['revision'], now=NOW)
+    annotate_record(store, target.id, content='Now there is room.', now=NOW)
+    active = active_annotations(store.get(target.id))
+    replayed, consistent = reduce_annotations(_note_events(store, target.id))
+    assert len(active) == 4 and consistent and annotations_match(active, replayed)
+
+
+def test_an_identical_note_is_unchanged_and_an_addition_at_capacity_is_refused(store) -> None:
     target = store.remember('the pool size is ten', now=NOW).record
     first = annotate_record(store, target.id, content='note 0', now=NOW)
     again = annotate_record(store, target.id, content='note 0', now=NOW + timedelta(seconds=1))
     assert again['outcome'] == 'unchanged' and again['annotation_event_id'] == first['annotation_event_id']
     assert len(_note_events(store, target.id)) == 1, 'no duplicate note or event'
 
-    for index in range(1, ANNOTATIONS_CAP):
+    for index in range(1, 4):
         annotate_record(store, target.id, content=f'note {index}', now=NOW + timedelta(seconds=index + 1))
-    assert len(active_annotations(store.get(target.id))) == ANNOTATIONS_CAP
+    before = active_annotations(store.get(target.id))
+    assert len(before) == 4
     events_before = len(store.list_events())
     with pytest.raises(AnnotationError) as refused:
         annotate_record(store, target.id, content='one too many', now=NOW + timedelta(minutes=1))
     assert refused.value.code == 'annotation_capacity'
-    assert len(active_annotations(store.get(target.id))) == ANNOTATIONS_CAP and len(store.list_events()) == events_before
+    assert active_annotations(store.get(target.id)) == before and len(store.list_events()) == events_before
     assert annotate_record(store, target.id, content='note 3', now=NOW + timedelta(minutes=2))['outcome'] == 'unchanged'
 
 
@@ -190,7 +234,7 @@ def test_full_note_set_skips_unnecessary_corpus_reads_but_rechecks_possible_dupl
     citations = (CitationInput(source_id),)
     first = annotate_record(store, parent.id, content='Cited note.', citations=citations,
                             corpus_resolver=resolve, now=NOW)
-    for index in range(ANNOTATIONS_CAP - 1):
+    for index in range(ANNOTATIONS_ACTIVE_CAP - 1):
         annotate_record(store, parent.id, content=f'Other note {index}.', now=NOW)
     lookups.clear()
     with pytest.raises(AnnotationError) as full:
@@ -206,7 +250,7 @@ def test_full_note_set_skips_unnecessary_corpus_reads_but_rechecks_possible_dupl
         annotate_record(store, parent.id, content='Cited note.', citations=citations,
                         corpus_resolver=resolve, now=NOW)
     assert changed.value.code == 'annotation_capacity' and lookups == [source_id, source_id]
-    assert len(_note_events(store, parent.id)) == ANNOTATIONS_CAP
+    assert len(_note_events(store, parent.id)) == ANNOTATIONS_ACTIVE_CAP
 
 
 def test_edit_authors_a_new_version_and_withdraw_retains_history(store) -> None:

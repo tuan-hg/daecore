@@ -20,7 +20,7 @@ from daecore.memory.lifecycle import (
     TierMode,
     derive_lifecycle,
 )
-from daecore.memory.schema import ANNOTATIONS_CAP
+from daecore.memory.schema import ANNOTATIONS_ACTIVE_CAP
 from daecore.memory.store import MemoryStore
 
 NOW = datetime(2026, 6, 24, tzinfo=UTC)
@@ -66,9 +66,9 @@ def test_concurrent_annotation_and_tier_writes_lose_no_events_or_state(
     tmp_path,
 ) -> None:
     iterations = 30
-    # A memory holds at most ANNOTATIONS_CAP active notes, so the annotator
-    # fills the ceiling while the pinner keeps flipping the tier past it.
-    notes = ANNOTATIONS_CAP
+    # Fill the new-note admission limit while the pinner keeps flipping the
+    # tier past it. Retained older collections may contain more notes.
+    notes = ANNOTATIONS_ACTIVE_CAP
     store = MemoryStore(tmp_path)
     try:
         record = store.remember("a record with concurrent additive notes").record

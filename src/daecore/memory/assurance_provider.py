@@ -49,9 +49,9 @@ def inspect_memory_connection(
     )
     from daecore.memory.record_holds import decode_record, payload_sha256
     from daecore.memory.schema import (
-        ANNOTATIONS_CAP,
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
+        ANNOTATIONS_STORED_CAP,
         MemoryEvent,
         MemoryEventType,
         format_time,
@@ -226,7 +226,7 @@ def inspect_memory_connection(
         # note must be exactly what the record's own note events replay to,
         # and a replayed note may be absent only because a body change
         # archived it. The archive is a capped FIFO: once it holds
-        # ANNOTATIONS_CAP notes, older archived notes are gone from the
+        # ANNOTATIONS_STORED_CAP notes, older archived notes are gone from the
         # record while their creation events still replay, so an absence
         # is a fault only while the archive has room. A note deleted from a
         # record whose archive is full is the one case this cannot tell.
@@ -241,7 +241,7 @@ def inspect_memory_connection(
         if (
             not notes_consistent
             or not annotations_match(active_notes, present)
-            or (absent and len(stale_notes) < ANNOTATIONS_CAP)
+            or (absent and len(stale_notes) < ANNOTATIONS_STORED_CAP)
         ):
             correction_faults += 1
         # An archived note is one exact version of its chain: the version its

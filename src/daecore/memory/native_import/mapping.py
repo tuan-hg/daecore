@@ -21,9 +21,9 @@ from daecore.memory.coordinates import (
 )
 from daecore.memory.native_import.consent import _utc_now
 from daecore.memory.schema import (
-    ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
+    ANNOTATIONS_STORED_CAP,
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEvent,
     MemoryEventType,
@@ -653,7 +653,7 @@ def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord) -> list[Me
     if active:
         metadata[ANNOTATIONS_KEY] = active
     if stale:
-        metadata[ANNOTATIONS_STALE_KEY] = stale[-ANNOTATIONS_CAP:]
+        metadata[ANNOTATIONS_STALE_KEY] = stale[-ANNOTATIONS_STORED_CAP:]
     return events
 
 

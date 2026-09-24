@@ -325,26 +325,6 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     assert [c['target_id'] for c in stored['citations']] == [target.id]
 
 
-def test_active_notes_are_a_ceiling_never_a_queue(store) -> None:
-    from daecore.memory.annotations import AnnotationError
-
-    target = _remember(store, "Bounded annotation target.")
-    for index in range(16):
-        annotate_record(
-            store,
-            target.id,
-            content=f"annotation-{index}",
-            now=NOW + timedelta(seconds=index),
-        )
-
-    with pytest.raises(AnnotationError, match='16 active notes'):
-        annotate_record(store, target.id, content='annotation-16', now=NOW + timedelta(seconds=16))
-    annotations = active_annotations(store.get(target.id))
-    assert len(annotations) == 16
-    assert annotations[0]["content"] == "annotation-0"
-    assert annotations[-1]["content"] == "annotation-15"
-
-
 def test_annotation_refuses_oversized_content_without_partial_storage(store) -> None:
     target = _remember(store, "Bounded annotation target.")
     before_events = list(store.list_events())
