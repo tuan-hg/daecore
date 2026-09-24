@@ -10,10 +10,13 @@ links come from a single parse with exact positions.
 from __future__ import annotations
 
 import re
+import tomllib
 from functools import cache
 
+import yaml
 from markdown_it import MarkdownIt
 from markdown_it.rules_inline import autolink, backtick, html_inline, image, link
+from yaml.nodes import MappingNode, ScalarNode
 
 _FRONT_MATTER = re.compile(r'\A(---|\+\+\+)[ \t]*\n(.*?)\n\1[ \t]*(?:\n|\Z)', re.DOTALL)
 # Nothing is rendered, so only destinations that can never name a document --
@@ -69,4 +72,50 @@ def mask_front_matter(text: str) -> str:
     return re.sub(r'[^\n]', ' ', match.group(0)) + text[match.end():]
 
 
-__all__ = ['front_matter', 'markdown', 'mask_front_matter']
+def front_matter_scalars(block: str, delimiter: str) -> list[tuple[str, str | None]] | None:
+    """Top-level text fields, retaining YAML duplicates for the caller to reject.
+
+    None means invalid metadata; a field's None value means non-text or block
+    content, never a guessed identifier. Compose YAML nodes without constructing
+    objects or expanding aliases. Each format keeps its own quoting rules.
+    """
+    try:
+        if delimiter == '+++':
+            fields = tomllib.loads(block)
+            return [(key, value if isinstance(value, str) and '\n' not in value and '\r' not in value else None)
+                    for key, value in fields.items()]
+        node = yaml.compose(block, Loader=yaml.SafeLoader)
+        if node is None:
+            return []
+        if not isinstance(node, MappingNode):
+            return None
+        return [(key.value, value.value if isinstance(value, ScalarNode)
+                 and value.tag == 'tag:yaml.org,2002:str' and value.style not in ('|', '>') else None)
+                for key, value in node.value if isinstance(key, ScalarNode)]
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
+        return None
+
+
+def declared_name(text: str) -> str | None:
+    """The ``name`` a document declares in its front matter, if any.
+
+    The value must be one unambiguous top-level text field in valid metadata.
+    """
+    match = front_matter(text)
+    if match is None:
+        return None
+    fields = front_matter_scalars(match.group(2), match.group(1))
+    if fields is None:
+        return None
+    names = [value for key, value in fields if key == 'name']
+    if len(names) != 1 or names[0] is None:
+        return None
+    value = names[0]
+    # A name is an identifier: one with control characters names nothing.
+    if any(ord(character) < 0x20 or ord(character) == 0x7F or 0xD800 <= ord(character) <= 0xDFFF
+           for character in value):
+        return None
+    return value.strip() or None
+
+
+__all__ = ['declared_name', 'front_matter', 'front_matter_scalars', 'markdown', 'mask_front_matter']

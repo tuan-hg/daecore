@@ -8,6 +8,7 @@ from daecore.documents import (
     code_path,
     heading_key,
     link_target,
+    outline_document,
     written_links,
 )
 
@@ -91,7 +92,7 @@ def test_html_links_and_wiki_links_are_explicit() -> None:
 
 @pytest.mark.parametrize('repeats', [1, 1_000])
 @pytest.mark.parametrize('tail', ['', '\n<a href="hidden.md" id="hidden">hidden</a>'])
-def test_unfinished_html_comments_never_expose_links(repeats, tail, monkeypatch):
+def test_unfinished_html_comments_never_expose_links_or_anchors(repeats, tail, monkeypatch):
     from html.parser import HTMLParser
 
     data_calls = []
@@ -105,8 +106,9 @@ def test_unfinished_html_comments_never_expose_links(repeats, tail, monkeypatch)
     monkeypatch.setattr(HTMLParser, 'handle_data', measured_data)
     text = ('<div>\n<a href="before.md" id="before">visible</a>\n'
             + '<!--' * repeats + tail)
-    links = _links(text)
-    assert [link.target for link in links] == ['before.md']
+    outline = outline_document(text, markdown=True)
+    assert [link.target for link in outline.links] == ['before.md']
+    assert [anchor.name for anchor in outline.anchors] == ['before']
 
 
 def test_html_comments_preserve_complete_tags_and_quoted_comment_markers():
@@ -114,10 +116,12 @@ def test_html_comments_preserve_complete_tags_and_quoted_comment_markers():
             '<!-- <a href="hidden.md" id="hidden">hidden</a> -->\n'
             '<script>"<a href=\'example.md\' id=\'example\'>"</script>\n'
             '<a href="after.md" id="after"/>\n</div>')
-    links = _links(text)
-    assert [link.target for link in links] == ['before.md', 'after.md']
+    outline = outline_document(text, markdown=True)
+    assert [link.target for link in outline.links] == ['before.md', 'after.md']
+    # Anchors in one HTML block share its position and sort by name.
+    assert [anchor.name for anchor in outline.anchors] == ['after', 'before']
     raw = text.encode('utf-8')
-    assert all(raw[link.start:link.end].decode('utf-8') == link.written for link in links)
+    assert all(raw[link.start:link.end].decode('utf-8') == link.written for link in outline.links)
 
 
 def test_code_paths_are_mentions_and_code_that_is_not_a_path_is_not() -> None:
@@ -219,20 +223,32 @@ def test_excluded_syntax_does_not_hide_an_enclosing_link(text: str, expected) ->
     assert [(link.kind, link.target_kind, link.target) for link in links] == expected
 
 
+def test_links_carry_the_outline_entry_holding_them() -> None:
+    outline = outline_document(
+        'Lead [a](a.md).\n\n# One\n\n[b](b.md)\n\n## Two [c](c.md)\n\nText [d](d.md).\n',
+        markdown=True,
+    )
+    assert [(link.target, link.entry) for link in outline.links] == [
+        ('a.md', 0), ('b.md', 1), ('c.md', 2), ('d.md', 2),
+    ]
 
 
 def test_plain_text_counts_only_prose_paths() -> None:
     # Plain text has no link or code syntax: brackets and backticks are characters.
-    links = written_links(
+    outline = outline_document(
         'See [x](x.md), `y/z.md`, https://gitlab.com/g/r/-/blob/dev/a.md and notes/b.txt.\n',
-        markdown_text=False,
+        markdown=False,
     )
-    assert [(link.kind, link.target) for link in links] == [
+    assert [(link.kind, link.target) for link in outline.links] == [
         ('prose', 'y/z.md'),
         ('prose', 'notes/b.txt'),
     ]
 
 
+def test_a_front_matter_name_is_declared() -> None:
+    assert outline_document('---\nname: my-note\ntype: x\n---\nBody.\n', markdown=True).declared_name == 'my-note'
+    assert outline_document('+++\nname = "toml-note"\n+++\nBody.\n', markdown=True).declared_name == 'toml-note'
+    assert outline_document('No front matter.\n', markdown=True).declared_name is None
 
 
 @pytest.mark.parametrize(('href', 'expected'), [
@@ -288,6 +304,7 @@ def test_supported_filenames_are_link_mentions(suffix: str) -> None:
 def test_a_malformed_file_address_stays_an_unresolved_link_without_failing() -> None:
     [link] = _links('A broken [bad](file://[) link.\n')
     assert (link.form, link.target_kind) == ('explicit', 'absolute')
+    assert outline_document('# T\n\n[bad](file://[)\n', markdown=True).links
 
 
 def test_escaped_wiki_brackets_are_text() -> None:
@@ -381,3 +398,54 @@ def test_a_wide_table_does_not_rescan_its_source_for_every_cell() -> None:
 
     [link] = _links(CountedSource(text))
     assert (link.target, link.written, link.start) == ('last.md', '[last](last.md)', text.index('[last]'))
+
+
+@pytest.mark.parametrize('text', [
+    '---\nname: "\\u0000note"\n---\nBody.\n',
+    '---\nname: "\\0note"\n---\nBody.\n',
+    '---\nname: "line\\nbreak"\n---\nBody.\n',
+    '---\nname: "\\nname"\n---\nBody.\n',
+    '---\nname: "\\uD800"\n---\nBody.\n',
+    '---\nname: "\\U00110000"\n---\nBody.\n',
+    '---\nname: "\\UFFFFFFFF"\n---\nBody.\n',
+])
+def test_a_declared_name_with_invalid_characters_is_not_declared(text: str) -> None:
+    assert outline_document(text, markdown=True).declared_name is None
+
+
+def test_the_parser_replaces_a_nul_before_any_anchor_is_named() -> None:
+    outline = outline_document('# T\n\n<a id="\x00x"></a> <a id="ok"></a>\n', markdown=True)
+    names = {anchor.name for anchor in outline.anchors if anchor.kind == 'html'}
+    assert names == {'�x', 'ok'}
+
+
+@pytest.mark.parametrize(('front', 'name'), [
+    ('---\nname: guide # public name\n---\n', 'guide'),
+    ('---\nname: "a # b"  # comment\n---\n', 'a # b'),
+    ("---\nname: 'it''s'\n---\n", "it's"),
+    ('---\nname: "say \\"hi\\""\n---\n', 'say "hi"'),
+    ('+++\nname = "toml-note" # c\n+++\n', 'toml-note'),
+    ("+++\nname = 'C:\\notes'\n+++\n", 'C:\\notes'),
+    ('---\nname: tag#inside\n---\n', 'tag#inside'),
+    ('---\nname:   \n---\n', None),
+    ('---\nname: "caf\\u00e9"\n---\n', 'café'),
+    ('+++\nname = "caf\\u00e9 \\U0001F600"\n+++\n', 'café \U0001F600'),
+    ('---\nname: "tab\\there"\n---\n', None),
+    # An escape the decoder does not know leaves the document without a declared name.
+    ('---\nname: "odd\\qescape"\n---\n', None),
+])
+def test_a_declared_name_follows_yaml_and_toml_scalar_rules(front: str, name) -> None:
+    assert outline_document(front + 'Body.\n', markdown=True).declared_name == name
+
+
+@pytest.mark.parametrize('front', [
+    '---\nname: "alpha" garbage\n---\n',
+    '---\nname: alpha\nname: beta\n---\n',
+    '---\nname: [alpha, beta]\n---\n',
+    '---\nname: |\n  alpha\n---\n',
+    '+++\n[other]\nname = "alpha"\n+++\n',
+    "+++\nname = 'it''s'\n+++\n",
+    '+++\nname = "alpha"\nname = "beta"\n+++\n',
+])
+def test_invalid_or_nested_metadata_does_not_invent_a_file_name(front):
+    assert outline_document(front + 'Body.\n', markdown=True).declared_name is None

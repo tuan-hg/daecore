@@ -36,6 +36,8 @@ def test_explicit_opening_status_survives_supported_header_forms(status, templat
     '---\nstatus: archived\nstatus: current\n---\n# Guide',
     '---\nstatus: archived\nstatus: archived\n---\n# Guide',
     '---\nstatus: "archived\n---\n# Guide',
+    '---\nstatus: "\\U00110000"\n---\n# Guide',
+    '---\nstatus: "\\UFFFFFFFF"\n---\n# Guide',
     '---\nstatus: archived\n# Never closed',
     '+++\nstatus = "archived"\nstatus = "current"\n+++',
     '---\nstatus: current\n---\n# Guide\n\n> Status: Archived',

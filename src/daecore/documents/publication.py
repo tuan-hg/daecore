@@ -9,12 +9,8 @@ Path and operator-configuration rules are applied separately by the projector.
 from __future__ import annotations
 
 import re
-import tomllib
 
-import yaml
-from yaml.nodes import MappingNode, ScalarNode
-
-from daecore.documents._markdown import front_matter
+from daecore.documents._markdown import front_matter, front_matter_scalars
 from daecore.documents._markdown import markdown as parse_markdown
 
 HEADER_CHARACTERS = 8192
@@ -23,26 +19,6 @@ _HISTORICAL = frozenset({'archived', 'sealed', 'superseded', 'retired', 'withdra
 _HEADER_FIELDS = frozenset({'status', 'title', 'date', 'created', 'updated', 'owner', 'author', 'authors', 'version'})
 _FIELD = re.compile(r'(?P<key>[A-Za-z][A-Za-z _-]*?)[ \t]*:[ \t]*(?P<value>.*)\Z')
 _PROMOTED = re.compile(r'promoted[ \t]*;[ \t]*sealed as history[.!]?\Z', re.IGNORECASE)
-
-
-def _front_status(block: str, delimiter: str) -> list[str | None] | None:
-    """Top-level status scalars; None means the metadata could not be read."""
-    try:
-        if delimiter == '+++':
-            fields = tomllib.loads(block)
-            return [value if isinstance(value, str) and '\n' not in value and '\r' not in value else None
-                    for key, value in fields.items() if key.casefold() == 'status']
-        node = yaml.compose(block, Loader=yaml.SafeLoader)
-        if node is None:
-            return []
-        if not isinstance(node, MappingNode):
-            return None
-        return [value.value if isinstance(value, ScalarNode) and value.tag == 'tag:yaml.org,2002:str'
-                and value.style not in ('|', '>') else None
-                for key, value in node.value
-                if isinstance(key, ScalarNode) and key.value.casefold() == 'status']
-    except (yaml.YAMLError, tomllib.TOMLDecodeError, RecursionError):
-        return None
 
 
 def _fields(inline) -> list[tuple[str, str | None]] | None:
@@ -95,8 +71,11 @@ def document_is_sealed(text: str, *, markdown: bool, complete_input: bool = True
         front = front_matter(head)
         if front is None:
             return False
-        declared = _front_status(front.group(2), front.group(1))
-        if declared is None or len(declared) > 1:
+        fields = front_matter_scalars(front.group(2), front.group(1))
+        if fields is None:
+            return False
+        declared = [value for key, value in fields if key.casefold() == 'status']
+        if len(declared) > 1:
             return False
         statuses.extend(declared)
         head = head[front.end():]

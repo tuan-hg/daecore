@@ -1,7 +1,7 @@
-"""Shared text and written-link rules for source documents.
+"""Shared text, outlines and written links for source documents.
 
-Extraction retains normalized UTF-8 positions and unresolved targets.
-These definitions depend on no store, server or filesystem reader.
+Format-specific structure is independent of search-passage chunking. Plain
+text has one whole-file entry. These definitions read no store or filesystem.
 """
 
 from daecore.documents.links import (
@@ -15,6 +15,18 @@ from daecore.documents.links import (
     link_target,
     written_links,
 )
+from daecore.documents.outline import (
+    AnchorKind,
+    DocumentFormat,
+    DocumentOutline,
+    HeadingLocator,
+    HeadingMatch,
+    OutlineAnchor,
+    OutlineEntry,
+    match_heading,
+    outline_document,
+)
+from daecore.documents.slugs import SlugCounter, github_slug
 from daecore.documents.text import (
     RESOLVER_CONTRACT_VERSION,
     TextPositions,
@@ -24,18 +36,29 @@ from daecore.documents.text import (
 )
 
 __all__ = [
-    'LinkForm',
-    'LinkKind',
     'PROSE_PATHS_QUALIFIED',
     'RESOLVER_CONTRACT_VERSION',
+    'AnchorKind',
+    'DocumentFormat',
+    'DocumentOutline',
+    'HeadingLocator',
+    'HeadingMatch',
+    'LinkForm',
+    'LinkKind',
+    'OutlineAnchor',
+    'OutlineEntry',
+    'SlugCounter',
     'TargetKind',
     'TextPositions',
     'WrittenLink',
     'code_path',
     'document_words',
     'fingerprint',
+    'github_slug',
     'heading_key',
     'link_target',
+    'match_heading',
     'normalize_document_text',
+    'outline_document',
     'written_links',
 ]
