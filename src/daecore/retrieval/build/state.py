@@ -16,6 +16,11 @@ from daecore.retrieval.build.contract import (
     SourceSnapshotItem,
     _is_sha256,
 )
+from daecore.storage.documents import (
+    document_integrity_faults,
+    document_membership,
+    document_payload_membership,
+)
 from daecore.storage.schema import CHUNK_COLUMNS
 
 
@@ -224,6 +229,10 @@ CREATE TABLE IF NOT EXISTS build_desired_chunks (
 );
 
 CREATE TABLE IF NOT EXISTS build_desired_chunk_parents (
+    id TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS build_desired_documents (
     id TEXT PRIMARY KEY
 );
 
@@ -822,7 +831,11 @@ def clear_finalized_build_receipt(conn: sqlite3.Connection) -> None:
 
 
 def corpus_membership(conn: sqlite3.Connection) -> Iterable[str]:
-    """Return the complete, collision-safe canonical row membership."""
+    """Return the complete, collision-safe canonical row membership.
+
+    Chunks, then source documents, then overflow parents: the item prefixes
+    sort in that order, so the stream stays strictly increasing.
+    """
 
     chunks = (
         f"chunk:{row[0]}"
@@ -831,7 +844,7 @@ def corpus_membership(conn: sqlite3.Connection) -> Iterable[str]:
     parents = (
         f"parent:{row[0]}" for row in conn.execute("SELECT id FROM chunk_parents ORDER BY id")
     )
-    return chain(chunks, parents)
+    return chain(chunks, document_membership(conn), parents)
 
 
 def vector_membership(conn: sqlite3.Connection) -> Iterable[str]:
@@ -848,27 +861,31 @@ def vector_membership(conn: sqlite3.Connection) -> Iterable[str]:
     )
 
 
+def _chunk_payload_membership(
+    conn: sqlite3.Connection, table: str, prefix: str, predicate: str,
+) -> Iterable[str]:
+    columns = ", ".join(CHUNK_COLUMNS)
+    rows = conn.execute(f"SELECT {columns} FROM {table} {predicate} ORDER BY id")
+    for row in rows:
+        # Digest bytes are bound as their hex form, the identity a row
+        # exposes and the one the JSON payload can carry.
+        payload = json.dumps(
+            [value.hex() if isinstance(value, bytes) else value
+             for value in (row[column] for column in CHUNK_COLUMNS)],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        yield f"{prefix}:{row['id']}\x00{payload}"
+
+
 def _corpus_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
     """Return ordered row identities bound to every persisted column value."""
 
-    columns = ", ".join(CHUNK_COLUMNS)
-    for table, prefix, predicate in (
-        ("chunks", "chunk", "WHERE memory_id IS NULL"),
-        ("chunk_parents", "parent", ""),
-    ):
-        rows = conn.execute(
-            f"SELECT {columns} FROM {table} {predicate} ORDER BY id"
-        )
-        for row in rows:
-            # Digest bytes are bound as their hex form, the identity a row
-            # exposes and the one the JSON payload can carry.
-            payload = json.dumps(
-                [value.hex() if isinstance(value, bytes) else value
-                 for value in (row[column] for column in CHUNK_COLUMNS)],
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            yield f"{prefix}:{row['id']}\x00{payload}"
+    return chain(
+        _chunk_payload_membership(conn, "chunks", "chunk", "WHERE memory_id IS NULL"),
+        document_payload_membership(conn),
+        _chunk_payload_membership(conn, "chunk_parents", "parent", ""),
+    )
 
 
 def _vector_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
@@ -891,6 +908,11 @@ def _verify_search_integrity(conn: sqlite3.Connection) -> None:
     if faults:
         raise BuildStateIntegrityError(
             f'candidate search ownership is inconsistent: {", ".join(faults)}'
+        )
+    document_faults = document_integrity_faults(conn)
+    if document_faults:
+        raise BuildStateIntegrityError(
+            f'candidate source documents are inconsistent: {", ".join(document_faults)}'
         )
     from daecore.storage.lexical import verify_integrity
     from daecore.storage.profiles import SchemaMismatchError
@@ -1085,6 +1107,7 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     for table in (
         "build_desired_chunks",
         "build_desired_chunk_parents",
+        "build_desired_documents",
         "build_sources",
         "build_stages",
         "build_event_hints",
@@ -1195,6 +1218,7 @@ def rebase_source_revision(
     conn.execute("DELETE FROM build_stages")
     conn.execute("DELETE FROM build_desired_chunks")
     conn.execute("DELETE FROM build_desired_chunk_parents")
+    conn.execute("DELETE FROM build_desired_documents")
     conn.execute("DELETE FROM build_sources")
     _insert_sources(conn, source_revision)
     conn.execute(

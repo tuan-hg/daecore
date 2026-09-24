@@ -571,8 +571,7 @@ def test_probe_reports_a_typed_dense_integrity_fault(native_text_searcher, monke
     assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 1)
 
 
-@pytest.mark.parametrize('field,value', [('corpus_state', 'sealed'), ('invalid_at', '2026-09-09'),
-                                       ('served_to', '2026-09-09')])
+@pytest.mark.parametrize('field,value', [('corpus_state', 'sealed'), ('invalid_at', '2026-09-09')])
 def test_retrieval_assurance_probe_uses_the_same_population_for_selection_and_scoring(native_text_searcher, field, value):
     from daecore.retrieval.assurance_provider import _functional_retrieval_probe
     from tests.retrieval.test_unique_text_ranking import _put

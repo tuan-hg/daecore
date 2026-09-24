@@ -9,6 +9,7 @@ from pathlib import Path
 
 from daecore import storage
 from daecore.storage import index_generations as generations
+from daecore.storage.documents import replace_workspace_documents
 
 
 @dataclass
@@ -55,6 +56,7 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                     prepared.removed_chunks += len(ids)
                 conn.execute('DELETE FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,))
                 conn.execute('DELETE FROM chunk_parents WHERE workspace_id = ?', (workspace_id,))
+                replace_workspace_documents(conn, workspace_id, ())
                 conn.execute('DELETE FROM ingestion_reports WHERE workspace_id = ?', (workspace_id,))
                 storage.delete_meta(conn, _ws_source_manifest_key(workspace_id))
                 storage.delete_meta(conn, _ws_discovery_inventory_key(workspace_id))

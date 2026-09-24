@@ -2310,19 +2310,27 @@ def _reembed_content_drift_reason(config: Config) -> str | None:
     return None
 
 
-def _geometry_meta_values(geometry) -> dict[str, str]:
+def _build_contract_meta_values(geometry) -> dict[str, str]:
+    """Contracts a per-file update must share with the index it writes into.
+
+    Passage geometry decides where passages are cut; the resolver contract
+    decides what a document's outline and anchors are. Neither can be mixed
+    within one generation, so a mismatch needs a whole-index rebuild.
+    """
     from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+    from daecore.documents import RESOLVER_CONTRACT_VERSION
 
     return {
         "chunking_contract_version": str(CHUNKING_CONTRACT_VERSION),
         "geometry_version": GEOMETRY_VERSION,
         "passage_counter_sha256": geometry.counter.identity,
         "passage_total_tokens": str(geometry.max_total_tokens),
+        "resolver_contract_version": str(RESOLVER_CONTRACT_VERSION),
     }
 
 
-def _geometry_meta_mismatches(conn, geometry) -> dict[str, tuple[str | None, str]]:
-    expected = _geometry_meta_values(geometry)
+def _build_contract_meta_mismatches(conn, geometry) -> dict[str, tuple[str | None, str]]:
+    expected = _build_contract_meta_values(geometry)
     return {
         key: (storage.get_meta(conn, key), value)
         for key, value in expected.items()
@@ -2473,13 +2481,16 @@ def _reembed_geometry_drift(db_path: str, geometry) -> str | None:
     try:
         conn = storage.open_db(db_path)
         try:
-            mismatches = _geometry_meta_mismatches(conn, geometry)
+            mismatches = _build_contract_meta_mismatches(conn, geometry)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 - uncertainty requires a full rebuild
-        return f"the existing passage geometry cannot be verified ({type(exc).__name__}: {exc})"
+        return (
+            "the existing passage geometry and document rules cannot be verified "
+            f"({type(exc).__name__}: {exc})"
+        )
     if mismatches:
-        return f"the existing passage geometry is not current ({mismatches})"
+        return f"the existing passage geometry or document rules are not current ({mismatches})"
     return None
 
 
@@ -2679,11 +2690,11 @@ def delta_update_for_file(
             from daecore.retrieval.build.identity import passage_geometry_for_config
 
             geometry = passage_geometry_for_config(config)
-        mismatched_geometry = _geometry_meta_mismatches(conn, geometry)
-        if mismatched_geometry:
+        mismatched_contracts = _build_contract_meta_mismatches(conn, geometry)
+        if mismatched_contracts:
             raise storage.PassageGeometryMismatchError(
-                "index passage geometry does not match the active tokenizer "
-                f"contract ({mismatched_geometry}); run `daecore refresh --all`"
+                "index passage geometry or document rules do not match this "
+                f"runtime ({mismatched_contracts}); run `daecore refresh --all`"
             )
         compat_fault = _embed_compat_mismatch(conn)
         if compat_fault:
@@ -2768,6 +2779,7 @@ def delta_update_for_file(
         # children inherit that one stamp; classifying children independently
         # would make a source's label depend on the passage cut points.
         facets_restamped = False
+        document = None
         if file_is_projected and canonical_chunks:
             # Sections whose content survived the edit keep their stored
             # stamps (the classifier is keyed by content, and the cache is
@@ -2809,6 +2821,13 @@ def delta_update_for_file(
             projection = geometry.project(canonical_chunks)
             parsed_chunks = projection.passages
             overflow_parents = projection.overflow_parents
+            from daecore.retrieval.document_projection import document_for_file
+
+            document = document_for_file(
+                workspace_id=resolved_workspace_id,
+                outcome=parse_outcome,
+                projected_chunks=canonical_chunks,
+            )
 
         new_ids = [
             storage.resolve_chunk_id(chunk, workspace_id=workspace_id)
@@ -2918,6 +2937,16 @@ def delta_update_for_file(
                 emb = new_embeddings[cid]
                 storage.insert_chunk(
                     conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
+                )
+            from daecore.storage import documents as indexed_documents
+
+            # The file's document moves with its passages: rewritten when its
+            # bytes changed, removed when the file no longer projects any.
+            if document is not None:
+                indexed_documents.write_document(conn, document)
+            else:
+                indexed_documents.delete_document(
+                    conn, str(workspace_id or ''), source_path_str,
                 )
 
             # Re-stamp the facet + corpus_date columns of chunks that survived
@@ -5291,6 +5320,7 @@ def build_workspace_index(
         try:
             _validate_source_preimages(expected_source_preimages)
             ingestion_entries = []
+            parse_outcomes: dict[tuple[str, str], object] = {}
 
             def _record_parse(source, path, outcome, chunks):
                 ingestion_entries.extend(
@@ -5302,6 +5332,13 @@ def build_workspace_index(
                         chunks,
                     )
                 )
+                if chunks:
+                    from daecore.storage.schema import normalize_path
+
+                    parse_outcomes.setdefault(
+                        (source.name, normalize_path(str(chunks[0].get('source_path') or ''))),
+                        outcome,
+                    )
 
             raw = _collect_chunks(pcfg, on_parsed=_record_parse)
             for c in raw:
@@ -5325,6 +5362,7 @@ def build_workspace_index(
                 effective_embedder=effective_embedder, effective_dim=effective_dim,
                 allow_empty=allow_empty,
                 ingestion_entries=ingestion_entries,
+                parse_outcomes=parse_outcomes,
                 geometry=geometry,
                 started_epoch=build_started_epoch,
                 started_micro=build_started_micro,
@@ -5418,7 +5456,7 @@ def _workspace_refresh_requires_global(config: Config, registry, workspace_id: s
         return True
     if indexed_embedding_semantics != expected_embedding_semantics:
         return True
-    expected_geometry_meta = _geometry_meta_values(expected_geometry)
+    expected_geometry_meta = _build_contract_meta_values(expected_geometry)
     try:
         probe = storage.open_db(str(serving))
         try:
@@ -5437,6 +5475,7 @@ def _build_workspace_rows_into(
     workspace_id: str, entry, effective_embedder: str, effective_dim: int,
     allow_empty: bool,
     ingestion_entries=(),
+    parse_outcomes=None,
     geometry,
     started_epoch: int | None = None, started_micro: float | None = None,
 ) -> dict:
@@ -5444,6 +5483,8 @@ def _build_workspace_rows_into(
 
     ``started_*`` carry the caller's pre-source-read watermark; see the global
     core for why the stamp must predate the read rather than the commit.
+    ``parse_outcomes`` maps each parsed file, by source name and path, to its
+    parse outcome, so each projected file gets its document.
     """
     conn = storage.open_db(str(target))
     try:
@@ -5476,6 +5517,26 @@ def _build_workspace_rows_into(
             pcfg.sources,
             archive=pcfg.archive,
         )
+        from daecore.retrieval.document_projection import document_for_file
+        from daecore.storage.schema import normalize_path
+
+        files: dict[tuple[str, str], list[dict]] = {}
+        for chunk in raw:
+            files.setdefault(
+                (str(chunk.get('source') or ''), normalize_path(str(chunk.get('source_path') or ''))),
+                [],
+            ).append(chunk)
+        documents = {}
+        for (source_name, source_path), file_chunks in files.items():
+            if source_path in documents:
+                continue  # the first source occurrence of a file owns its document
+            document = document_for_file(
+                workspace_id=workspace_id,
+                outcome=(parse_outcomes or {}).get((source_name, source_path)),
+                projected_chunks=file_chunks,
+            )
+            if document is not None:
+                documents[source_path] = document
         cache = _read_existing_embeddings(
             conn, embedder_model=effective_embedder, embed_dim=effective_dim,
         )
@@ -5675,6 +5736,9 @@ def _build_workspace_rows_into(
                     storage.insert_chunk(
                         conn, chunk=c, embedding=emb, now_epoch=now_epoch,
                     )
+                from daecore.storage.documents import replace_workspace_documents
+
+                replace_workspace_documents(conn, workspace_id, documents.values())
                 storage.set_meta(conn, 'embedder_model', effective_embedder)
                 from daecore.inference.model.registry import embed_model_fingerprint
                 storage.set_meta(
@@ -5719,6 +5783,13 @@ def _build_workspace_rows_into(
                     conn,
                     "passage_total_tokens",
                     str(geometry.max_total_tokens),
+                )
+                from daecore.documents import RESOLVER_CONTRACT_VERSION
+
+                storage.set_meta(
+                    conn,
+                    "resolver_contract_version",
+                    str(RESOLVER_CONTRACT_VERSION),
                 )
                 _record_ingest_perf(
                     conn, _ingest_perf_sig(effective_embedder, ws_classifier),

@@ -541,10 +541,10 @@ degrade to the remaining healthy lane. `daecore refresh --all` builds a new
 encrypted current-schema generation and atomically flips the serving pointer.
 Schema 26 stores text, vectors, native keyword pages and each text document's
 normalized text once in a shared, encrypted catalog beside the generation
-files. Passage SHA-256 identities are stored as 32 bytes behind a virtual
-column that reads as the familiar lowercase hex. Document rows, outlines and
-written links share a transaction; their writer uses the same encrypted
-payload retention as searchable passages.
+files, and holds each SHA-256 identity as 32 bytes behind a virtual column that
+reads as the familiar lowercase hex. A file's document rows are written in the
+same transaction as its passages by every build path, so per-file, full, cold
+and workspace builds record the same document for the same bytes.
 Each generation retains its own searchable metadata. Payloads are durable
 before metadata can refer to them; readers and rollback snapshots protect
 everything they still need. Existing

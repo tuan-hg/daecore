@@ -1,0 +1,373 @@
+"""Source documents: every build path records the same document for the same bytes.
+
+The fixture workspace holds each form a workspace indexes: real repository
+documentation (this repository's own architecture guide), a heading-rich guide
+with H5/H6, numbered duplicates, explicit anchors and a section long enough to
+be split into passages, a plain-text notes file and a JSON Lines record file.
+"""
+from __future__ import annotations
+
+import shutil
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from daecore import storage
+from daecore.config import Config, LiveReindexConfig, SourceConfig
+from daecore.documents import HeadingLocator, match_heading
+from daecore.retrieval import indexer
+from daecore.storage import documents
+from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from tests._helpers.model_stubs import model_free_release_stack
+
+_WSID = 'ws-docs'
+_ARCHITECTURE = Path(__file__).resolve().parents[2] / 'docs' / 'ARCHITECTURE.md'
+
+# Longer than the section cap with H3 headings: the chunker splits it at them.
+_LONG_SECTION = '\n\n'.join(
+    f'### Step {number}\n\n' + ' '.join(['Each careful step keeps its reasoning visible.'] * 12)
+    for number in range(1, 13)
+)
+# Longer than the section cap with no heading beneath it: the chunker cuts parts.
+_WALL = ' '.join(['A sentence with no heading anywhere beneath it.'] * 160)
+GUIDE = (
+    '# Operator Guide\n\nWhy this guide exists.\n\n'
+    '## Install\n\nRun the installer once.\n\n'
+    '<a id="legacy-install"></a>\n\n'
+    '## Install\n\nA repeated heading gets a numbered anchor.\n\n'
+    '## Deep Dive {#deep}\n\nThe deep dive explains the internals.\n\n'
+    '##### Level five\n\nRarely used.\n\n'
+    '###### Level six\n\nEven rarer.\n\n'
+    '## Long Section\n\n' + _LONG_SECTION + '\n\n'
+    '## Wall of Text\n\n' + _WALL + '\n'
+)
+# A declared name and links of several forms, one of them a malformed address
+# that must stay an unresolved link rather than stop the build.
+NAMED = (
+    '---\nname: named-note # shown to readers\n---\n# Named\n\n'
+    'See [the guide](guide.md#install-1), `notes/field-notes.txt`, [[guide]] and '
+    '[bad](file://[).\n'
+)
+
+
+def _config(repo: Path) -> Config:
+    return Config(
+        repo_root=repo,
+        config_path=None,
+        index_path=repo / 'index.db',
+        embedder_model=storage.DEFAULT_EMBED_MODEL,
+        reranker_model=storage.DEFAULT_RERANKER_MODEL,
+        sources=(
+            SourceConfig(name='docs', path_glob='docs/**/*.md', parser='auto', recursive=True),
+            SourceConfig(name='notes', path_glob='notes/**/*.txt', parser='auto', recursive=True),
+            SourceConfig(name='data', path_glob='data/**/*.jsonl', parser='auto', recursive=True),
+        ),
+        live_reindex=LiveReindexConfig(),
+        workspace_id=_WSID,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _model_free(monkeypatch):
+    with model_free_release_stack(monkeypatch=monkeypatch):
+        yield
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    repo = tmp_path / 'repo'
+    (repo / 'docs').mkdir(parents=True)
+    (repo / 'notes').mkdir()
+    (repo / 'data').mkdir()
+    shutil.copyfile(_ARCHITECTURE, repo / 'docs' / 'architecture.md')
+    (repo / 'docs' / 'guide.md').write_text(GUIDE, encoding='utf-8')
+    (repo / 'docs' / 'windows.md').write_bytes(
+        '\ufeff# Windows File\r\n\r\nWritten with CRLF line endings.\r\n'.encode(),
+    )
+    (repo / 'docs' / 'named.md').write_text(NAMED, encoding='utf-8')
+    (repo / 'notes' / 'field-notes.txt').write_text(
+        'Plain notes about the rollout.\nNo headings here.\n', encoding='utf-8',
+    )
+    (repo / 'data' / 'events.jsonl').write_text(
+        '{"title": "first", "body": "One event with enough words to index."}\n'
+        '{"title": "second", "body": "Another event with enough words to index."}\n',
+        encoding='utf-8',
+    )
+    register_workspace(WorkspaceEntry(
+        workspace_id=_WSID, display_name=_WSID, root_path=str(repo),
+        added_at='2026-09-23T00:00:00Z',
+    ))
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    sync_authority_with_registry()
+    return repo
+
+
+def _build(cfg: Config, *, cold: bool = False) -> None:
+    with mock.patch.object(indexer, '_resolve_workspace_config', return_value=cfg):
+        indexer.build_global_index(cfg, load_registry(), cold=cold)
+
+
+def _documents(cfg: Config) -> dict[str, tuple]:
+    conn = storage.open_db(cfg.index_path)
+    try:
+        result = {}
+        for (doc_id,) in conn.execute('SELECT id FROM documents ORDER BY id').fetchall():
+            stored = documents.read_document_by_id(conn, doc_id, include_text=True)
+            result[stored.source_path] = (stored, stored.text)
+        return result
+    finally:
+        conn.close()
+
+
+def test_per_file_full_and_cold_builds_record_identical_documents(workspace) -> None:
+    cfg = _config(workspace)
+    _build(cfg)
+    first = _documents(cfg)
+    assert {path: stored.format for path, (stored, _text) in first.items()} == {
+        'docs/architecture.md': 'markdown',
+        'docs/guide.md': 'markdown',
+        'docs/windows.md': 'markdown',
+        'docs/named.md': 'markdown',
+        'notes/field-notes.txt': 'text',
+        'data/events.jsonl': 'records',
+    }
+    assert len(first['docs/architecture.md'][0].entries) > 10
+    # Real documentation carries written links; every build path must agree on them too.
+    assert len(first['docs/architecture.md'][0].links) > 10
+    named = first['docs/named.md'][0]
+    assert named.declared_name == 'named-note'
+    assert [(link.kind, link.target_kind) for link in named.links] == [
+        ('markdown', 'path'), ('code', 'path'), ('wiki', 'name'), ('markdown', 'absolute'),
+    ]
+
+    guide = workspace / 'docs' / 'guide.md'
+    guide.write_text(GUIDE.replace('## Deep Dive', '## Deeper Dive') + '\n## Added\n\nNew.\n',
+                     encoding='utf-8')
+    (workspace / 'docs' / 'named.md').write_text(
+        NAMED.replace('named-note', 'renamed-note').replace('[[guide]]', '[[windows]]'),
+        encoding='utf-8',
+    )
+    (workspace / 'docs' / 'added.md').write_text('# Added File\n\nFresh words.\n', encoding='utf-8')
+    for path in (guide, workspace / 'docs' / 'named.md', workspace / 'docs' / 'added.md'):
+        indexer.delta_update_for_file(cfg, path)
+    by_delta = _documents(cfg)
+    assert by_delta['docs/guide.md'][0].input_sha256 != first['docs/guide.md'][0].input_sha256
+    assert by_delta['docs/named.md'][0].declared_name == 'renamed-note'
+    assert [link.target for link in by_delta['docs/named.md'][0].links if link.kind == 'wiki'] == ['windows']
+    assert by_delta['docs/architecture.md'] == first['docs/architecture.md']
+
+    _build(cfg)
+    assert _documents(cfg) == by_delta
+    _build(cfg, cold=True)
+    assert _documents(cfg) == by_delta
+
+
+def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(workspace) -> None:
+    from dataclasses import replace
+
+    source = workspace / ' guide.md'
+    source.write_text('# Guide\n\nOriginal evidence.\n', encoding='utf-8')
+    cfg = replace(_config(workspace), sources=(SourceConfig(name='root', path_glob='*.md', parser='auto'),))
+    _build(cfg)
+    first = _documents(cfg)
+    assert set(first) == {' guide.md'}
+    source.write_text('# Guide\n\nChanged evidence.\n', encoding='utf-8')
+    indexer.delta_update_for_file(cfg, source)
+    changed = _documents(cfg)
+    assert set(changed) == {' guide.md'}
+    assert changed[' guide.md'][0].id == first[' guide.md'][0].id
+    assert changed != first
+    _build(cfg, cold=True)
+    assert _documents(cfg) == changed
+
+
+def test_a_changed_resolver_contract_recomputes_every_document(workspace) -> None:
+    cfg = _config(workspace)
+    _build(cfg)
+    built = _documents(cfg)
+    # Documents computed under an earlier resolver contract: their inputs are
+    # unchanged, but the stored outline is not what today's rules compute.
+    conn = storage.open_db(cfg.index_path)
+    try:
+        conn.execute("UPDATE document_outline SET title = 'Stale' WHERE ordinal = 1")
+        storage.set_meta(conn, 'resolver_contract_version', '1')
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(storage.PassageGeometryMismatchError, match='document rules'):
+        indexer.delta_update_for_file(cfg, workspace / 'docs' / 'guide.md')
+    _build(cfg)
+
+    assert _documents(cfg) == built
+
+
+@pytest.mark.parametrize('mode', ['delta', 'full'])
+def test_a_document_write_failure_keeps_the_served_passages_and_document(workspace, monkeypatch, mode):
+    from daecore.retrieval.build import rows
+    from daecore.storage.index_generations import read_pointer
+
+    cfg = _config(workspace)
+    _build(cfg)
+    before = _documents(cfg)
+    pointer = read_pointer(cfg.index_path)
+    guide = workspace / 'docs' / 'guide.md'
+    guide.write_text(GUIDE + '\n## New evidence\n\nChanged words.\n', encoding='utf-8')
+    with closing(storage.open_db(cfg.index_path)) as conn:
+        passages = [tuple(row) for row in conn.execute(
+            'SELECT id, content_ref FROM chunks ORDER BY id',
+        )]
+
+    def update():
+        if mode == 'delta':
+            indexer.delta_update_for_file(cfg, guide)
+        else:
+            _build(cfg)
+
+    write_document = documents.write_document
+
+    def fail_after_write(conn, document):
+        write_document(conn, document)
+        raise OSError('injected document write failure')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(documents, 'write_document', fail_after_write)
+        fault.setattr(rows, 'write_document', fail_after_write)
+        with pytest.raises(OSError, match='injected document write failure'):
+            update()
+        assert read_pointer(cfg.index_path) == pointer
+        assert _documents(cfg) == before
+        with closing(storage.open_db(cfg.index_path)) as conn:
+            assert [tuple(row) for row in conn.execute(
+                'SELECT id, content_ref FROM chunks ORDER BY id',
+            )] == passages
+
+    update()
+    assert _documents(cfg)['docs/guide.md'][1] == guide.read_text(encoding='utf-8')
+
+
+def test_documents_keep_every_heading_level_anchor_and_duplicate(workspace) -> None:
+    cfg = _config(workspace)
+    _build(cfg)
+    stored, text = _documents(cfg)['docs/guide.md']
+
+    assert text == GUIDE
+    titles = [(entry.level, entry.title, entry.slug) for entry in stored.entries[1:]]
+    assert (5, 'Level five', 'level-five') in titles
+    assert (6, 'Level six', 'level-six') in titles
+    assert [slug for _level, title, slug in titles if title == 'Install'] == ['install', 'install-1']
+    assert {(anchor.name, anchor.kind) for anchor in stored.anchors} == {
+        ('legacy-install', 'html'), ('deep', 'attribute'),
+    }
+    long_section = next(entry for entry in stored.entries if entry.title == 'Long Section')
+    steps = [entry for entry in stored.entries if entry.parent == long_section.ordinal]
+    assert len(steps) == 12
+    wall = next(entry for entry in stored.entries if entry.title == 'Wall of Text')
+    assert long_section.subtree_end == wall.start
+    assert wall.subtree_end == len(GUIDE.encode('utf-8'))
+
+
+def test_split_sections_stay_whole_outline_sections(workspace) -> None:
+    cfg = _config(workspace)
+    _build(cfg)
+    conn = storage.open_db(cfg.index_path)
+    try:
+        sections = [
+            row[0] for row in conn.execute(
+                "SELECT section_path FROM chunks WHERE source_path = 'docs/guide.md'",
+            )
+        ]
+    finally:
+        conn.close()
+    assert sum('## Long Section > ### Step' in (section or '') for section in sections) == 12
+    assert sum('## Wall of Text (part' in (section or '') for section in sections) > 1
+    stored, _text = _documents(cfg)['docs/guide.md']
+    assert [entry.title for entry in stored.entries].count('Long Section') == 1
+    assert [entry.title for entry in stored.entries].count('Wall of Text') == 1
+
+
+def test_a_windows_file_is_normalized_once_for_every_position(workspace) -> None:
+    cfg = _config(workspace)
+    _build(cfg)
+    stored, text = _documents(cfg)['docs/windows.md']
+
+    assert text == '# Windows File\n\nWritten with CRLF line endings.\n'
+    assert [entry.title for entry in stored.entries[1:]] == ['Windows File']
+    assert stored.entries[1].start == 0
+
+
+def test_deleting_a_file_removes_only_its_document(workspace) -> None:
+    cfg = _config(workspace)
+    _build(cfg)
+    before = _documents(cfg)
+    notes = workspace / 'notes' / 'field-notes.txt'
+    notes.unlink()
+
+    result = indexer.delta_update_for_file(cfg, notes)
+
+    assert result['action'] == 'deleted'
+    after = _documents(cfg)
+    assert 'notes/field-notes.txt' not in after
+    assert after == {path: value for path, value in before.items() if path != 'notes/field-notes.txt'}
+
+
+def test_a_renamed_heading_is_found_again_by_the_words_beneath_it(workspace) -> None:
+    cfg = _config(workspace)
+    _build(cfg)
+    before, _text = _documents(cfg)['docs/guide.md']
+    deep = next(entry for entry in before.entries if entry.title == 'Deep Dive')
+    locator = HeadingLocator(
+        path=deep.path, duplicate=deep.duplicate, own_fingerprint=deep.own_fingerprint,
+        body_fingerprint=deep.body_fingerprint, ordinal=deep.ordinal,
+        heading_count=len(before.entries) - 1,
+    )
+    guide = workspace / 'docs' / 'guide.md'
+    guide.write_text(GUIDE.replace('## Deep Dive {#deep}', '## Renamed Dive {#deep}'),
+                     encoding='utf-8')
+    indexer.delta_update_for_file(cfg, guide)
+
+    after, text = _documents(cfg)['docs/guide.md']
+    from daecore.documents import outline_document
+
+    found = match_heading(outline_document(text, markdown=True), locator)
+    assert found.rule == 'body' and found.entry.title == 'Renamed Dive'
+    assert [entry.title for entry in after.entries if entry.ordinal == deep.ordinal] == ['Renamed Dive']
+
+
+def test_section_passages_record_the_frame_their_parser_prepended(workspace) -> None:
+    cfg = _config(workspace)
+    _build(cfg)
+    conn = storage.open_db(cfg.index_path)
+    try:
+        from daecore.storage.index_payloads import hydrate_text_rows
+
+        rows = hydrate_text_rows(conn, conn.execute(
+            "SELECT id, content_ref, header_length, section_path, passage_ordinal FROM chunks "
+            "WHERE source_path = 'docs/guide.md'",
+        ).fetchall())
+    finally:
+        conn.close()
+    install = [row for row in rows if row['section_path'] == '## Install']
+    assert install and install[0]['content'][:install[0]['header_length']] == (
+        'Operator Guide\n\n## Install\n\n'
+    )
+    # Every part of a cut section repeats the frame, so each part's first
+    # passage records it; a later passage cut by the token window starts
+    # mid-body and records none.
+    parts = [row for row in rows if (row['section_path'] or '').startswith('## Wall of Text (part')]
+    first = [row for row in parts if row['passage_ordinal'] == 0]
+    later = [row for row in parts if row['passage_ordinal'] > 0]
+    assert len(first) > 1 and later
+    assert {row['content'][:row['header_length']] for row in first} == {
+        'Operator Guide\n\n## Wall of Text\n\n',
+    }
+    assert all(row['header_length'] == 0 for row in later)
+    assert not any(row['content'].startswith('Operator Guide') for row in later)
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(index_and_store_write_authority):
+    yield

@@ -175,6 +175,12 @@ def test_html_section_mentions_follow_the_complete_link(text):
     assert links[-1].start == text.encode().index('§7'.encode())
 
 
+@pytest.mark.parametrize('suffix', ['7zip', '7.2alpha', '7_guide', '7.2.3beta'])
+def test_a_numeric_prefix_of_a_word_is_not_a_section_reference(suffix):
+    [link] = _links(f'[guide](guide.md) §{suffix}')
+    assert link.kind == 'markdown' and link.target == 'guide.md'
+
+
 @pytest.mark.parametrize('text', [
     'See <a href="x.md"> §7 inside</a>.',
     '<div><a href="x.md"> §7 inside</a></div>',

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from daecore import storage
 from daecore.config import Config
 from daecore.retrieval import indexer
-from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.chunks import make_chunk, project_chunks
 
 
@@ -86,7 +86,7 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
     geometry = character_geometry()
     conn = storage.open_db(db)
     try:
-        stamp_geometry_meta(conn, geometry)
+        stamp_build_contract_meta(conn, geometry)
     finally:
         conn.close()
     entries = (

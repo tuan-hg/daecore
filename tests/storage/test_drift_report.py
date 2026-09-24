@@ -7,7 +7,7 @@ import pytest
 
 from daecore import storage
 from daecore.storage.documents import init_document_schema
-from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.execution_profile import stamp_active_embedding_execution
 
 _DIM = 768
@@ -88,7 +88,7 @@ class CheckVersionDriftTests(unittest.TestCase):
         if embedder_model is not None:
             storage.set_meta(self.conn, 'embedder_model', embedder_model)
         if with_geometry_meta:
-            stamp_geometry_meta(self.conn, character_geometry())
+            stamp_build_contract_meta(self.conn, character_geometry())
         stamp_active_embedding_execution(self.conn)
         self.conn.commit()
         if not with_lexical:
@@ -287,7 +287,7 @@ if __name__ == '__main__':
 def _drift(searcher):
     # The native fixture stamps no geometry or execution metadata; the drift
     # check needs both before it reaches the lane verdicts.
-    stamp_geometry_meta(searcher.conn, character_geometry())
+    stamp_build_contract_meta(searcher.conn, character_geometry())
     stamp_active_embedding_execution(searcher.conn)
     searcher.conn.commit()
     return storage.check_version_drift(searcher.conn, embed_dim=3)

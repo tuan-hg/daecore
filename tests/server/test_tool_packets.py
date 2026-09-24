@@ -101,13 +101,13 @@ def projected_memory_index(harness, monkeypatch):
 
     from daecore import storage
     from daecore.storage import index_generations as gens
-    from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+    from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.execution_profile import stamp_embedding_execution
 
     base = serving_context().config().index_path
     with closing(storage.open_db(base)) as conn:
         storage.init_schema(conn, embed_dim=3)
-        stamp_geometry_meta(conn, character_geometry())
+        stamp_build_contract_meta(conn, character_geometry())
         stamp_embedding_execution(conn)
         conn.commit()
     monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
@@ -653,9 +653,9 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     # The index still says the old copies are active, including on a warm query.
     for record in originals:
         row = projected_memory_index.conn.execute(
-            'SELECT invalid_at, served_to FROM chunks WHERE memory_id=?', (record.id,),
+            'SELECT invalid_at FROM chunks WHERE memory_id=?', (record.id,),
         ).fetchone()
-        assert tuple(row) == (None, None)
+        assert tuple(row) == (None,)
         assert not store.get(record.id).is_current
         inspected = _checked(harness['inspect'], harness['inspect'](id=record.id), tool='inspect')
         assert inspected['inspection']['record']['content'] == record.content

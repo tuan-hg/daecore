@@ -274,7 +274,6 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
 
     _pkg.set_meta(conn, 'schema_version', str(SCHEMA_VERSION))
     _pkg.set_meta(conn, 'embedder_dim', str(embed_dim))
-    _pkg.set_meta(conn, 'graph_projection', 'disabled')
     _pkg.set_meta(conn, 'projection_identity_schema', PROJECTION_IDENTITY_SCHEMA)
     # set_meta's INSERT opens an implicit tx (Python sqlite3 default mode);
     # close it so callers can open their own explicit BEGIN later.

@@ -58,9 +58,14 @@ def iter_workspace_chunk_windows(
     source_plan=None,
     on_started=None,
     on_parsed=None,
+    on_projected=None,
     on_completed=None,
 ):
-    """Parse the frozen source plan one file at a time."""
+    """Parse the frozen source plan one file at a time.
+
+    ``on_projected`` sees each file's canonical chunks after corpus projection,
+    before any of its windows is yielded.
+    """
     from daecore.parsers import source_text_overrides
     from daecore.retrieval import indexer as ix
 
@@ -90,6 +95,8 @@ def iter_workspace_chunk_windows(
                     for chunk in chunks:
                         chunk["workspace_id"] = workspace_id
                     projector.project_source(chunks, source, archive=config.archive)
+                if on_projected is not None:
+                    on_projected(source, path, outcome, chunks)
                 yield from logical_windows(chunks, max_groups=max_groups)
                 if on_completed is not None:
                     on_completed(source, path, outcome, chunks)

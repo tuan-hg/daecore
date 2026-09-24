@@ -8,6 +8,7 @@ import pytest
 
 from daecore import storage
 from daecore.retrieval.indexer import build_workspace_index
+from daecore.storage.documents import document_id, read_document_by_id
 from daecore.workspace.registry import Registry
 from tests._helpers.chunk_geometry import character_geometry
 from tests.indexing.test_scoped_absorb import (
@@ -41,6 +42,11 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
 
     before = storage.open_db(str(index_path))
     try:
+        doc_a = document_id('ws-a', 'docs/main.md')
+        doc_b = document_id('ws-b', 'docs/main.md')
+        original_a = read_document_by_id(before, doc_a, include_text=True)
+        original_b = read_document_by_id(before, doc_b, include_text=True)
+        assert original_a is not None and original_b is not None
         ws_b_ids = {
             row["id"]
             for row in before.execute(
@@ -84,6 +90,10 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
     assert result.get("scoped") is True
     after = storage.open_db(str(index_path))
     try:
+        updated_a = read_document_by_id(after, doc_a, include_text=True)
+        assert updated_a.text == (root_a / 'docs' / 'main.md').read_text(encoding='utf-8')
+        assert updated_a.input_sha256 != original_a.input_sha256
+        assert read_document_by_id(after, doc_b, include_text=True) == original_b
         ws_a_contents = [
             after.payloads.read([bytes.fromhex(row["content_ref"])])[0].decode("utf-8")
             for row in after.execute(

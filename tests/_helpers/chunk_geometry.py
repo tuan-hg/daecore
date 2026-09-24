@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from daecore import storage
 from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION, HybridChunkGeometry
+from daecore.documents import RESOLVER_CONTRACT_VERSION
 
 CHARACTER_COUNTER_SHA256 = '9' * 64
 
@@ -30,12 +31,14 @@ def character_geometry(limit: int = 1024) -> HybridChunkGeometry:
     )
 
 
-def stamp_geometry_meta(conn, geometry: HybridChunkGeometry) -> None:
+def stamp_build_contract_meta(conn, geometry: HybridChunkGeometry) -> None:
+    """Record the contract metadata a real build stamps on the index it publishes."""
     values = {
         "chunking_contract_version": CHUNKING_CONTRACT_VERSION,
         "geometry_version": GEOMETRY_VERSION,
         "passage_counter_sha256": geometry.counter.identity,
         "passage_total_tokens": geometry.max_total_tokens,
+        "resolver_contract_version": RESOLVER_CONTRACT_VERSION,
     }
     for key, value in values.items():
         storage.set_meta(conn, key, str(value))

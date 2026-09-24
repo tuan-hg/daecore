@@ -12,7 +12,7 @@ import pytest
 from daecore import storage
 from daecore.config import Config
 from daecore.server import lifecycle
-from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -25,7 +25,7 @@ def _index(path: Path) -> None:
     conn = storage.open_db(path)
     try:
         storage.init_schema(conn)
-        stamp_geometry_meta(conn, character_geometry())
+        stamp_build_contract_meta(conn, character_geometry())
     finally:
         conn.close()
 

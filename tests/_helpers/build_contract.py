@@ -30,6 +30,7 @@ def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
         "resolved_config_sha256": "0" * 64,
         "parser_contract_version": 1,
         "chunking_contract_version": 1,
+        "resolver_contract_version": 1,
         "facet_contract_version": 1,
         "embedding_contract_version": 1,
         "projection_contract_version": 1,

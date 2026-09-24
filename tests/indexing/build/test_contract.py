@@ -58,6 +58,7 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
         replace(contract, index_schema_version=str(storage.SCHEMA_VERSION + 1)),
         replace(contract, parser_contract_version=2),
         replace(contract, chunking_contract_version=2),
+        replace(contract, resolver_contract_version=2),
         replace(contract, resolved_config_sha256="6" * 64),
         replace(contract, facet_contract_version=2),
         replace(contract, embedding_contract_version=2),

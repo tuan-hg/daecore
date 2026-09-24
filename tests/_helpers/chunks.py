@@ -63,4 +63,21 @@ def projected_chunk(content: str = "fixture content", **overrides: Any) -> dict[
     return project_chunks([make_chunk(content, **overrides)])[0]
 
 
-__all__ = ["make_chunk", "project_chunks", "projected_chunk"]
+def write_source_document(conn, *, workspace_id: str, source_path: str, text: str) -> None:
+    """Record the document a real build writes beside a source's passages."""
+
+    import hashlib
+
+    from daecore.documents import outline_document
+    from daecore.storage import documents
+
+    documents.write_document(conn, documents.IndexedDocument(
+        workspace_id=workspace_id,
+        source_path=source_path,
+        corpus_state="live",
+        input_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        outline=outline_document(text, markdown=source_path.endswith(".md")),
+    ))
+
+
+__all__ = ["make_chunk", "project_chunks", "projected_chunk", "write_source_document"]

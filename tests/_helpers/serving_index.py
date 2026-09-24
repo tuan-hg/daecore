@@ -2,7 +2,7 @@
 from daecore import storage
 from daecore.config import Config
 from daecore.storage import index_generations as gens
-from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
 
 def config_for_index(path):
@@ -13,7 +13,7 @@ def create_index(path):
     conn = storage.open_db(path)
     try:
         storage.init_schema(conn)
-        stamp_geometry_meta(conn, character_geometry())
+        stamp_build_contract_meta(conn, character_geometry())
     finally:
         conn.close()
 

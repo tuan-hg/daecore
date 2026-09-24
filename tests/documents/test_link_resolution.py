@@ -37,6 +37,8 @@ CORPUS = {
     ('ws-a', 'notes/index.md'): '# Notes\n',
     ('ws-a', 'specs/storage.md'): (
         '# Storage\n\n## 7. Engine\n\n## 7.2 Resolution\n\n## 8 Other\n\n## 8. Again\n'
+        '\n## 7zip\n\n## 7.2alpha\n\n## 9zip\n\n## 9.2alpha\n'
+        '\n## 10: Engine\n\n## 11- Resolution\n'
     ),
     ('ws-a', 'archive/old.md'): '# Old\n',
     ('ws-a', 'docs/links.md'): (
@@ -298,6 +300,9 @@ def test_prose_paths_wait_for_their_audit(index):
     ('[s](../specs/storage.md#8-other) §7', ('ws-a', 'specs/storage.md', '7. Engine', 'exact')),
     ('[s](../specs/storage.md) §8', (True, 'ambiguous')),
     ('[s](../specs/storage.md) §9', (False, None)),
+    ('[s](../specs/storage.md) §9.2', (False, None)),
+    ('[s](../specs/storage.md) §10.', ('ws-a', 'specs/storage.md', '10: Engine', 'exact')),
+    ('[s](../specs/storage.md) §11', ('ws-a', 'specs/storage.md', '11- Resolution', 'exact')),
 ])
 def test_a_section_number_after_a_link_names_a_heading_in_the_linked_document(index, written, expected):
     assert _where(_resolve(index, written, GUIDE)) == expected

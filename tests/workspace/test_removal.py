@@ -13,7 +13,7 @@ from daecore.workspace import config_transaction
 from daecore.workspace.availability import RemovalDeferred, request_removal
 from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry, save_registry
 from tests._authority_fixtures import write_authority
-from tests._helpers.chunks import projected_chunk
+from tests._helpers.chunks import projected_chunk, write_source_document
 from tests._helpers.records import make_record
 
 pytestmark = pytest.mark.usefixtures('absorb_authority')
@@ -41,9 +41,12 @@ def installation(tmp_path, monkeypatch):
     with closing(storage.open_db(base, encryption_key=KEY)) as conn:
         storage.init_schema(conn, embed_dim=3)
         for entry in (first, second):
-            storage.insert_chunk(conn, chunk=projected_chunk(
+            chunk = projected_chunk(
                 'shared exact passage', workspace_id=entry.workspace_id,
-            ), embedding=[1., 0., 0.], now_epoch=1)
+            )
+            storage.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
+            write_source_document(conn, workspace_id=entry.workspace_id,
+                                  source_path=chunk['source_path'], text=chunk['content'])
         project_record(conn, memory, [0., 1., 0.])
         conn.commit()
     return first, second, base, memory
@@ -68,8 +71,10 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
         ])
         verify_payloads(conn)
         assert conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0] == 2
+        assert [row[0] for row in conn.execute('SELECT workspace_id FROM documents')] == [second.workspace_id]
     with closing(storage.open_db_readonly(before, encryption_key=KEY, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
+        assert conn.execute('SELECT count(*) FROM documents').fetchone()[0] == 2
         verify_payloads(conn)
 
 

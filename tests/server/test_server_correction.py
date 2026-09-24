@@ -48,14 +48,14 @@ class _CorrectionToolCase(unittest.TestCase):
         from daecore import storage
         from daecore.memory.index_projection import record_to_chunk
         from daecore.retrieval.searcher import SemanticSearcher
-        from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+        from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
         vector = [1.0] + [0.0] * 767
         path = Path(self._td.name) / 'index.db'
         conn = storage.open_db(path)
         try:
             storage.init_schema(conn, embed_dim=len(vector))
-            stamp_geometry_meta(conn, character_geometry())
+            stamp_build_contract_meta(conn, character_geometry())
             conn.execute('DELETE FROM chunks')
             for record in self._fresh_store().list_records():
                 if record.is_current:

@@ -55,7 +55,9 @@ after their audited sample shows zero wrong links."""
 
 _SCHEME = re.compile(r'([A-Za-z][A-Za-z0-9+.-]+):')
 _DRIVE = re.compile(r'[A-Za-z]:(?:/|\Z)')
-_SECTION_AFTER = re.compile(r'[ \t\u00a0]*(§[ \t\u00a0]*(\d+(?:\.\d+)*))')
+_SECTION_NUMBER = r'\d+(?:\.\d+)*(?!\w|\.\w)'
+_SECTION_AFTER = re.compile(rf'[ \t\u00a0]*(§[ \t\u00a0]*({_SECTION_NUMBER}))')
+_NUMBERED_HEADING = re.compile(rf'\A\s*§?\s*({_SECTION_NUMBER})')
 _WIKI = re.compile(r'(?<!!)\[\[([^\[\]\n|#]*)(?:#([^\[\]\n|]*))?(?:\|[^\[\]\n]*)?\]\]')
 _BARE_ADDRESS = re.compile(r'(?<![\w@/])https?://[^\s<>\[\]"\'`]+', re.IGNORECASE)
 _PROSE_PATH = re.compile(
@@ -189,7 +191,7 @@ def heading_key(text: str) -> str:
 
 def heading_number(title: str) -> str | None:
     """The complete leading section number, preserving its written digits."""
-    match = re.match(r'\s*§?\s*(\d+(?:\.\d+)*)', title)
+    match = _NUMBERED_HEADING.match(title)
     return match.group(1) if match is not None else None
 
 

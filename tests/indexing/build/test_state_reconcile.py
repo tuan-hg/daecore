@@ -36,6 +36,7 @@ from daecore.retrieval.build.state import (
     append_event_hint,
     clear_event_hints,
     complete_stage,
+    corpus_membership,
     count_event_hints,
     finalize_build_state,
     initialize_build_state,
@@ -329,8 +330,9 @@ def test_record_publication_phase_does_not_commit_pending_work(
 
 def _stage_one_row(conn: sqlite3.Connection) -> str:
     # The writer accepts only fully projected rows; stamp through the shared
-    # projection helper (the same CorpusProjector the indexer uses).
-    from tests._helpers.chunks import make_chunk, project_chunks
+    # projection helper (the same CorpusProjector the indexer uses). A real
+    # build records the file's document beside its passage.
+    from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 
     chunk = make_chunk(
         "reconcilable content",
@@ -344,17 +346,20 @@ def _stage_one_row(conn: sqlite3.Connection) -> str:
         chunk["content"], chunk["source_path"], None, workspace_id="ws"
     )
     storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
+    write_source_document(
+        conn, workspace_id="ws", source_path="readme.md", text="reconcilable content",
+    )
     complete_stage(
         conn,
         stage="rows",
-        item_ids=[f"chunk:{chunk_id}"],
+        item_ids=corpus_membership(conn),
         completed_at="2026-07-18T12:01:00Z",
         ordered_unique=True,
     )
     complete_stage(
         conn,
         stage="facets",
-        item_ids=[f"chunk:{chunk_id}"],
+        item_ids=corpus_membership(conn),
         completed_at="2026-07-18T12:01:30Z",
         ordered_unique=True,
     )

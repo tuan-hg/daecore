@@ -229,7 +229,7 @@ class ReembedOnlyTests(unittest.TestCase):
         chunk contents in rowid order. Fixtures use the shared projected-chunk
         helper because the writer accepts only fully projected rows."""
         from daecore import storage
-        from tests._helpers.chunk_geometry import stamp_geometry_meta
+        from tests._helpers.chunk_geometry import stamp_build_contract_meta
         from tests._helpers.chunks import make_chunk, project_chunks
         contents = [f'chunk body number {i}' for i in range(n)]
         conn = storage.open_db(str(db))
@@ -269,7 +269,7 @@ class ReembedOnlyTests(unittest.TestCase):
             storage.set_meta(conn, 'embedder_model', embedder_model)
             storage.set_meta(conn, 'embedder_dim', str(dim))
             storage.set_meta(conn, 'rebuild_nonce', 'test-seed')
-            stamp_geometry_meta(conn, self._geometry)
+            stamp_build_contract_meta(conn, self._geometry)
             conn.commit()
         finally:
             conn.close()

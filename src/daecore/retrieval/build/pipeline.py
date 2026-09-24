@@ -421,12 +421,16 @@ def run_candidate_pipeline(
             and storage.get_meta(serving, 'schema_version') == str(INDEX_SCHEMA_VERSION)
         )
         if seeded:
+            from daecore.storage.documents import document_schema_faults
             from daecore.storage.index_payloads import retention_schema_faults
             from daecore.storage.lexical import require_coverage
 
             required = {'vec_chunks', 'lexical_pages', 'search_atoms', 'chunk_parents'}
             tables = {row[0] for row in serving.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            seeded = required <= tables and 'build_manifest' not in tables and not retention_schema_faults(serving)
+            seeded = (
+                required <= tables and 'build_manifest' not in tables
+                and not retention_schema_faults(serving) and not document_schema_faults(serving)
+            )
             if seeded:
                 try:
                     require_coverage(serving)
@@ -463,6 +467,15 @@ def run_candidate_pipeline(
                 clear = ','.join(f'{name}=NULL' for name in FACET_STAMP_COLUMNS)
                 conn.execute(f'UPDATE chunks SET {clear} WHERE memory_id IS NULL')
                 conn.execute(f'UPDATE chunk_parents SET {clear}')
+                # A document is kept only while its input is unchanged under the
+                # same resolver contract, so a changed contract recomputes all.
+                if storage.get_meta(conn, 'resolver_contract_version') != str(
+                    contract.resolver_contract_version
+                ):
+                    from daecore.storage.documents import delete_document_by_id
+
+                    for (document,) in conn.execute('SELECT id FROM documents').fetchall():
+                        delete_document_by_id(conn, str(document))
                 conn.commit()
             storage.init_schema(conn, embed_dim=contract.embedder_dim)
             if finalized_candidate:
@@ -588,6 +601,25 @@ def run_candidate_pipeline(
                 )
                 conn.commit()
                 pending_ingestion_entries = []
+                pending_documents = []
+
+                def _record_projected(
+                    _source,
+                    path,
+                    outcome,
+                    chunks,
+                    _pending=pending_documents,
+                    _workspace_id=str(entry.workspace_id),
+                ):
+                    from daecore.retrieval.document_projection import document_for_file
+
+                    document = document_for_file(
+                        workspace_id=_workspace_id,
+                        outcome=outcome,
+                        projected_chunks=chunks,
+                    )
+                    if document is not None:
+                        _pending.append(document)
 
                 def _record_started(
                     _source,
@@ -654,6 +686,7 @@ def run_candidate_pipeline(
                         source_plan=workspace_source_plan,
                         on_started=_record_started,
                         on_parsed=_record_parse,
+                        on_projected=_record_projected,
                         on_completed=_record_completed,
                     )
                 )
@@ -680,13 +713,19 @@ def run_candidate_pipeline(
                             checkpoint_cadence=checkpoint_cadence,
                             ingestion_entries=tuple(pending_ingestion_entries),
                             overflow_parents=projection.overflow_parents,
+                            documents=tuple(pending_documents),
                         )
                         pending_ingestion_entries.clear()
+                        pending_documents.clear()
                     if cancel_requested():
                         raise BuildCancelled(
                             "build cancelled after a durable source batch; "
                             "candidate remains resumable"
                         )
+                if pending_documents:
+                    raise RuntimeError(
+                        "a projected source document was never staged with its passages"
+                    )
                 if pending_ingestion_entries:
                     with metrics.measure("write"):
                         stage_ingestion_entry_batch(
@@ -1077,6 +1116,11 @@ def run_candidate_pipeline(
                 conn,
                 "passage_total_tokens",
                 str(contract.passage_total_tokens),
+            )
+            storage.set_meta(
+                conn,
+                "resolver_contract_version",
+                str(contract.resolver_contract_version),
             )
             storage.set_meta(conn, "facet_semantic_sha256", contract.facet_sha256)
             _carry_classifier_anchor(conn, serving)

@@ -285,10 +285,10 @@ def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)
             conn, chunk=record_to_chunk(record), embedding=[0.9, 0.1, 0.0], now_epoch=1,
         )
     conn.commit()
-    from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+    from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.execution_profile import stamp_embedding_execution
 
-    stamp_geometry_meta(conn, character_geometry())
+    stamp_build_contract_meta(conn, character_geometry())
     stamp_embedding_execution(conn)
     conn.commit()
     conn.close()

@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 from daecore import storage
 from daecore.chunking import HybridChunkGeometry
 from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
@@ -16,7 +18,7 @@ from daecore.retrieval.build.state import (
     vector_membership,
 )
 from tests._helpers.build_contract import make_build_semantic_contract
-from tests._helpers.chunks import make_chunk, project_chunks
+from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 
 
 @dataclass(frozen=True)
@@ -55,7 +57,7 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
             started_at="2026-08-05T00:00:00Z",
         )
         parent = make_chunk(
-            "parent content " * 80,
+            '# Long\n\n<a id="kept"></a>\n\n[Other](other.md)\n\n' + "parent content " * 80,
             source="docs",
             source_path="docs/long.md",
             workspace_id="ws",
@@ -74,6 +76,9 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
                 embedding=[0.0, 0.0, 0.0],
                 now_epoch=1,
             )
+        write_source_document(
+            conn, workspace_id="ws", source_path="docs/long.md", text=parent['content'],
+        )
         complete_stage(
             conn,
             stage="rows",
@@ -117,15 +122,26 @@ def _assessment(path: Path):
     )
 
 
-def test_finalized_receipt_rejects_changed_parent_payload(tmp_path: Path) -> None:
+@pytest.mark.parametrize('target', ['parent', 'document', 'outline', 'anchor', 'link'])
+def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target) -> None:
     path = tmp_path / "candidate.db"
     parent_id, _rowid = _finalized_candidate(path)
     conn = storage.open_db(path)
     try:
-        conn.execute(
-            "UPDATE chunk_parents SET content_ref_bytes = ?,content_length=15 WHERE id = ?",
-            (conn.payloads.stage(b'tampered parent'), parent_id),
-        )
+        if target == 'parent':
+            changed = conn.execute(
+                "UPDATE chunk_parents SET content_ref_bytes = ?,content_length=15 WHERE id = ?",
+                (conn.payloads.stage(b'tampered parent'), parent_id),
+            )
+        else:
+            statement = {
+                'document': "UPDATE documents SET declared_name = 'tampered', declared_name_key = 'tampered'",
+                'outline': "UPDATE document_outline SET title = 'tampered' WHERE ordinal = 1",
+                'anchor': "UPDATE document_anchors SET name = 'tampered'",
+                'link': "UPDATE document_links SET written = 'tampered'",
+            }[target]
+            changed = conn.execute(statement)
+        assert changed.rowcount == 1
         conn.commit()
     finally:
         conn.close()

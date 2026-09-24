@@ -93,6 +93,7 @@ class BuildSemanticContract:
     resolved_config_sha256: str
     parser_contract_version: int
     chunking_contract_version: int
+    resolver_contract_version: int
     facet_contract_version: int
     embedding_contract_version: int
     projection_contract_version: int
@@ -130,6 +131,7 @@ class BuildSemanticContract:
             min(
                 self.parser_contract_version,
                 self.chunking_contract_version,
+                self.resolver_contract_version,
                 self.facet_contract_version,
                 self.embedding_contract_version,
                 self.projection_contract_version,

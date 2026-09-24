@@ -1,0 +1,63 @@
+"""Project one parsed source file into the document an index records for it.
+
+Every file whose passages the index projects gets exactly one document, built
+from the same parse: a text document's outline comes from the text its
+passages were cut from, and every document binds the parser input's hash. Full,
+cold, workspace and per-file builds all call this one function, so each of them
+records the same document for the same bytes.
+"""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+
+from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
+from daecore.documents import normalize_document_text, outline_document
+from daecore.storage.documents import IndexedDocument
+from daecore.storage.schema import normalize_path
+
+
+def document_for_file(
+    *,
+    workspace_id: str,
+    outcome,
+    projected_chunks: list[dict],
+) -> IndexedDocument | None:
+    """The document for one file's projected passages; None when it has none.
+
+    ``projected_chunks`` are the file's canonical chunks after corpus
+    projection, so they carry its source path and corpus state. ``outcome`` is
+    the outcome of the parse they came from: it binds the parser input's hash
+    and carries a text document's text.
+    """
+    if not projected_chunks:
+        return None
+    source_paths = {normalize_path(str(chunk.get('source_path') or '')) for chunk in projected_chunks}
+    states = {chunk.get('corpus_state') for chunk in projected_chunks}
+    if len(source_paths) != 1 or '' in source_paths:
+        raise ValueError('one document needs one source path')
+    if len(states) != 1 or None in states:
+        raise ValueError('one document needs one corpus state')
+    input_sha256 = getattr(outcome, 'input_content_hash', None)
+    if input_sha256 is None:
+        raise ValueError('a projected file needs the outcome of the parse its passages came from')
+    source_path = next(iter(source_paths))
+    text = getattr(outcome, 'input_text', None)
+    outline = (
+        outline_document(
+            normalize_document_text(text),
+            markdown=PurePosixPath(source_path).suffix.lower() in MARKDOWN_DOCUMENT_SUFFIXES,
+        )
+        if text is not None
+        else None
+    )
+    return IndexedDocument(
+        workspace_id=str(workspace_id),
+        source_path=source_path,
+        corpus_state=str(next(iter(states))),
+        input_sha256=input_sha256,
+        outline=outline,
+    )
+
+
+__all__ = ['document_for_file']

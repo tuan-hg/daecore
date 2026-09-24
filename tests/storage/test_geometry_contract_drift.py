@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from daecore import storage
-from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
 
 @pytest.fixture
@@ -12,7 +12,7 @@ def current_index(tmp_path):
     storage.init_schema(conn)
     storage.set_meta(conn, "embedder_dim", "768")
     storage.set_meta(conn, "embedder_model", "baseline-model")
-    stamp_geometry_meta(conn, character_geometry())
+    stamp_build_contract_meta(conn, character_geometry())
     try:
         yield conn
     finally:

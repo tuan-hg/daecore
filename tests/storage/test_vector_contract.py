@@ -64,10 +64,10 @@ def test_old_vector_storage_refuses_writes_but_keeps_upgrade_metadata_readable(t
 
 
 def test_missing_width_constraint_is_refused_by_both_read_guards(native_text_searcher):
-    from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+    from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
     conn = native_text_searcher.conn
-    stamp_geometry_meta(conn, character_geometry())
+    stamp_build_contract_meta(conn, character_geometry())
     conn.execute('DROP VIEW chunk_vectors')
     conn.execute('DROP TABLE vec_chunks')
     conn.execute('CREATE TABLE vec_chunks(rowid INTEGER PRIMARY KEY, embedding_ref BLOB NOT NULL)')
