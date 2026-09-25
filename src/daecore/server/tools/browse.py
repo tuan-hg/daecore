@@ -24,7 +24,7 @@ from daecore.server.packets import (
 from daecore.server.scoping import resolve_workspace_selection
 from daecore.server.tool_runtime import mcp_tool_guard
 
-_RETRYABLE_CODES = frozenset({'retrieval_busy', 'snapshot_changed', 'cursor_stale'})
+_RETRYABLE_CODES = frozenset({'retrieval_busy', 'snapshot_changed', 'cursor_stale', 'links_unavailable'})
 logger = logging.getLogger(__name__)
 
 
@@ -60,13 +60,15 @@ def _read_context(workspaces, ctx):
     return selection, policy_snapshot, resolve_workspace
 
 
-def _lanes(filters):
-    """Open only the authorities needed by the requested population."""
+def _lanes(filters, *, links: bool):
+    """Open only the authorities needed by the requested population, and the
+    index when ``links`` are read: citation statuses and written links live
+    there whatever lanes the population reads."""
     from daecore.storage import EmbedderMismatchError, SchemaMismatchError
     from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable
 
     store = get_context().memory_store(prepare=False) if filters.wants_memory else None
-    if not filters.wants_corpus:
+    if not filters.wants_corpus and not links:
         return store, None
     try:
         searcher = get_context().searcher(allow_build=False)
@@ -138,7 +140,14 @@ def browse(
             `contains` (up to 200 characters: memory whose text carries
             that exact sequence of words, in that order; case, accents and
             the punctuation between words are ignored, and source passages
-            are not searched because their index keeps no word order).
+            are not searched because their index keeps no word order),
+            `links` (memory only: `type` cites, links_to, replaced_by or
+            any, default any; `direction` out, in or both, default out;
+            for the citations a memory makes, type cites and direction
+            out, `status` current, modified, stale or unresolved as the
+            index last judged it, or `moved: true` for a cited file that
+            probably moved; `absent: true` lists memory with no such
+            link).
             To discover which values a
             population holds, call `fetch_stats` with `group_by`.
         workspaces: `current`, `all`, or a nonempty list of exact public
@@ -173,7 +182,7 @@ def browse(
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
         compiled = compile_filters(filters, resolve_workspace=resolve_workspace)
-        store, searcher = _lanes(compiled)
+        store, searcher = _lanes(compiled, links=compiled.links is not None)
         page = browse_page(
             compiled, searcher=searcher, memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, order=order, cursor=cursor,
@@ -245,7 +254,7 @@ def fetch_stats(
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
         compiled = compile_filters(filters, resolve_workspace=resolve_workspace)
         dimensions = compile_group_by(group_by)
-        store, searcher = _lanes(compiled)
+        store, searcher = _lanes(compiled, links=compiled.links is not None)
         result = _fetch_stats(
             compiled, searcher=searcher, memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, group_by=dimensions,

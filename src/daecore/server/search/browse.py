@@ -61,7 +61,7 @@ _CONTRIBUTOR_DIMENSIONS = frozenset({'contributor_client', 'contributor_model', 
 _FILTER_KEYS = frozenset({
     'id_prefix', 'state', 'created_by', 'contributed_by', 'source_provider',
     'recorded_from', 'recorded_to', 'facet', 'strict', 'scored', 'lifecycle', 'tier', 'origin_workspace',
-    'contains',
+    'contains', 'links',
 })
 _ATTRIBUTION_KEYS = frozenset({'client', 'model'})
 _CONTRIBUTION_KEYS = _ATTRIBUTION_KEYS | {'action', 'from', 'to'}
@@ -109,6 +109,9 @@ class Filters:
     # index's own tokenizer. Source passages are indexed for keywords without
     # word positions, so they cannot answer it and their lane is not read.
     contains: str | None = None
+    # The compiled links filter (see browse_links.compile_links): memory whose
+    # citations, written links or corrections match, or with ``absent`` none.
+    links: dict[str, Any] | None = None
     public: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -147,6 +150,7 @@ class Filters:
             ('lifecycle', self.lifecycle is not None),
             ('tier', self.tier is not None),
             ('contains', self.contains is not None),
+            ('links', self.links is not None),
         ):
             if excludes:
                 return name
@@ -277,6 +281,14 @@ def compile_filters(raw: Any, *, resolve_workspace) -> Filters:
             raise BrowseError('invalid_filter', 'contains must hold at least one word')
         values['contains'] = text
         public['contains'] = text
+    if 'links' in raw:
+        from daecore.server.search.browse_links import compile_links
+
+        try:
+            values['links'] = compile_links(raw['links'])
+        except ValueError as exc:
+            raise BrowseError('invalid_filter', f'links: {exc}') from exc
+        public['links'] = dict(values['links'])
     compiled = Filters(public=public, **values)
     if not compiled.wants_memory and not compiled.wants_corpus:
         raise BrowseError(
@@ -383,10 +395,11 @@ def _corpus_facet_sql(facet: str) -> tuple[str, list[Any]]:
     return _corpus_chunk_sql(lambda **kwargs: _strong_facet_sql(facet, **kwargs))
 
 
-def _memory_predicate(filters: Filters, *, consent: dict, now_text: str) -> tuple[str, list[Any]]:
+def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
+                      database: str = 'main', link_scopes=()) -> tuple[str, list[Any]]:
     from daecore.memory.policy import canonical_selection_sql
 
-    eligibility, eligible_params = canonical_selection_sql(consent)
+    eligibility, eligible_params = canonical_selection_sql(consent, database=database)
     clauses = [f'({eligibility})']
     params: list[Any] = list(eligible_params)
     prefixes = [prefix for prefix in filters.id_prefixes if prefix != 'corp_']
@@ -447,7 +460,7 @@ def _memory_predicate(filters: Filters, *, consent: dict, now_text: str) -> tupl
     if filters.created_by is not None:
         inner, inner_params = _attribution_sql('e', filters.created_by)
         clauses.append(
-            "EXISTS (SELECT 1 FROM events e WHERE e.record_id = rec.id AND e.event_type = 'created'"
+            f"EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id AND e.event_type = 'created'"
             + ''.join(' AND ' + clause for clause in inner) + ')'
         )
         params.extend(inner_params)
@@ -464,10 +477,16 @@ def _memory_predicate(filters: Filters, *, consent: dict, now_text: str) -> tupl
             inner.append(f"{padded_time_sql('e.created_at')} <= ?")
             inner_params.append(predicate['to'])
         clauses.append(
-            'EXISTS (SELECT 1 FROM events e WHERE e.record_id = rec.id'
+            f'EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id'
             + ''.join(' AND ' + clause for clause in inner) + ')'
         )
         params.extend(inner_params)
+    if filters.links is not None:
+        from daecore.server.search.browse_links import links_sql
+
+        linked, linked_params = links_sql(filters.links, consent=consent, scopes=link_scopes)
+        clauses.append(linked)
+        params.extend(linked_params)
     return ' AND '.join(clauses), params
 
 
@@ -487,9 +506,14 @@ _MEMORY_COLUMNS = (
 
 
 def _memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order: str,
-                 after: tuple[str, str] | None, limit: int | None, include_payload: bool = False):
-    conn = reader._connection()
-    predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text)
+                 after: tuple[str, str] | None, limit: int | None, include_payload: bool = False,
+                 link_read=None):
+    if filters.links is not None and link_read is None:
+        raise ValueError('a links filter requires the paired index and canonical snapshot')
+    conn, scopes = link_read if link_read is not None else (reader._connection(), ())
+    database = 'canonical_memory' if link_read is not None else 'main'
+    predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text,
+                                          database=database, link_scopes=scopes)
     direction = 'DESC' if order == 'recorded_desc' else 'ASC'
     if after is not None:
         comparison = '<' if direction == 'DESC' else '>'
@@ -502,12 +526,13 @@ def _memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, orde
         # Match the same normalized word sequence that the body was indexed
         # with. CROSS JOIN keeps selective text hits as the outer loop even
         # before SQLite has collected statistics for a newly built store.
-        relation = ('records_fts CROSS JOIN record_queries r ON r.rowid = records_fts.rowid '
-                    'CROSS JOIN records rec ON rec.id = r.id')
+        relation = (f'{database}.records_fts CROSS JOIN {database}.record_queries r ON r.rowid = records_fts.rowid '
+                    f'CROSS JOIN {database}.records rec ON rec.id = r.id')
         predicate = 'records_fts MATCH ? AND ' + predicate
         params.insert(0, records_phrase_query(filters.contains))
     else:
-        relation = 'record_queries r INDEXED BY idx_records_timeline CROSS JOIN records rec ON r.id = rec.id'
+        relation = (f'{database}.record_queries r INDEXED BY idx_records_timeline '
+                    f'CROSS JOIN {database}.records rec ON r.id = rec.id')
     sql = (
         f'SELECT {"rec.payload, " if include_payload else ""}{_MEMORY_COLUMNS} '
         f'FROM {relation} '
@@ -643,15 +668,15 @@ def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tu
 
     conn = searcher.conn
     direction = 'DESC' if order == 'recorded_desc' else 'ASC'
-    # Missing recorded time sorts last in either direction.
-    sentinel = '' if direction == 'DESC' else '~'
-    key = 'COALESCE(c.timeline_at, ?)'
+    # Every source passage has a timeline position: its own date, else its
+    # document's date, else when its current revision was first seen.
+    key = 'c.timeline_at'
     clauses, predicate_params = _corpus_predicate(filters, selection)
-    params: list[Any] = [sentinel, *predicate_params]
+    params: list[Any] = [*predicate_params]
     if after is not None:
         comparison = '<' if direction == 'DESC' else '>'
         clauses.append(f'({key}, c.id) {comparison} (?, ?)')
-        params.extend([sentinel, *after])
+        params.extend(after)
     page_sql = (
         f'SELECT c.id, {key} AS recorded_key, c.timeline_at FROM search_occurrences c '
         f'WHERE {" AND ".join(clauses)} ORDER BY recorded_key {direction}, c.id {direction}'
@@ -697,12 +722,16 @@ class _Snapshot:
     """Both lanes' read transactions plus the state digest a cursor binds to."""
 
     def __init__(self, *, searcher, memory_backend, selection, policy_snapshot, stack: ExitStack,
-                 wants_corpus: bool = True, wants_memory: bool = True) -> None:
+                 wants_corpus: bool = True, wants_memory: bool = True, wants_links: bool = False) -> None:
         from daecore import storage
 
         self.policy = policy_snapshot()
         self.degradations: list[str] = []
-        self.searcher = searcher if (wants_corpus and searcher is not None and selection.workspace_ids) else None
+        # Link reads need the index whatever lanes the population reads: the
+        # status cache and memory's written links live there.
+        reads_index = (wants_corpus and selection.workspace_ids) or wants_links
+        self.searcher = searcher if (reads_index and searcher is not None) else None
+        self.links_readable = self.searcher is not None
         # An unreadable corpus lane only degrades a population that reads it.
         # A request whose workspace does not resolve has no corpus lane at all,
         # which is a lane left unread rather than a lane holding nothing.
@@ -713,7 +742,7 @@ class _Snapshot:
         index_state = None
         if self.searcher is not None:
             index_revision = stack.enter_context(self.searcher.read_snapshot(
-                workspace_ids=selection.workspace_ids, include_memory=False, include_vectors=False,
+                workspace_ids=selection.workspace_ids or None, include_memory=False, include_vectors=False,
             ))
             index_state = [self.searcher.resolved_db_path, storage.get_meta(self.searcher.conn, 'rebuild_nonce'),
                            index_revision]
@@ -731,6 +760,25 @@ class _Snapshot:
         self._memory_backend = memory_backend if wants_memory else None
         self._policy_snapshot = policy_snapshot
         self._present = present
+
+    def link_scopes(self, selection) -> tuple[str, ...]:
+        """The scopes whose documents this reader may see: its workspaces and
+        the import sources its consent admits."""
+        from daecore.memory.policy import consented_source_ids
+
+        return (*selection.workspace_ids, *consented_source_ids(self.policy['consent']))
+
+    def link_read(self, filters: Filters, selection):
+        """The paired connection and visible scopes for a links predicate."""
+        if filters.links is None:
+            return None
+        if not self.links_readable:
+            raise BrowseError(
+                'links_unavailable', 'the source index could not be opened, and the links filter reads it; '
+                'retry when it is ready',
+            )
+        self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True)
+        return self.searcher.conn, self.link_scopes(selection)
 
     def recheck(self) -> None:
         if self._policy_snapshot() != self.policy or (
@@ -771,7 +819,7 @@ def browse_page(filters: Filters, *, searcher, memory_backend, selection, policy
         with ExitStack() as stack:
             snapshot = _Snapshot(searcher=searcher, memory_backend=memory_backend, selection=selection,
                                  policy_snapshot=policy_snapshot, stack=stack, wants_corpus=filters.wants_corpus,
-                                 wants_memory=filters.wants_memory)
+                                 wants_memory=filters.wants_memory, wants_links=filters.links is not None)
             if page and page['state'] != snapshot.state:
                 raise BrowseError('cursor_stale', 'metadata or access changed; restart without a cursor')
             after = tuple(page['after']) if page else None
@@ -785,7 +833,8 @@ def browse_page(filters: Filters, *, searcher, memory_backend, selection, policy
 
                 rows = _memory_rows(snapshot.reader, filters, consent=snapshot.policy['consent'],
                                     now_text=now_text, order=order, after=after, limit=PAGE_SIZE + 1,
-                                    include_payload=True).fetchall()
+                                    include_payload=True,
+                                    link_read=snapshot.link_read(filters, selection)).fetchall()
                 ids = [str(row['id']) for row in rows]
                 creators = _creators(snapshot.reader, ids)
                 pending = _pending_classifications(snapshot.reader, ids)
@@ -830,7 +879,8 @@ def browse_page(filters: Filters, *, searcher, memory_backend, selection, policy
 # --------------------------------------------------------------------------
 
 
-def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float):
+def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
+                  link_read=None):
     """Compact per-record facts for the memory population, or an incomplete marker.
 
     ``facets`` holds the stored labels; ``strict_facets`` the contract cut
@@ -846,7 +896,7 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     complete = True
     reason = None
     with closing(_memory_rows(reader, filters, consent=consent, now_text=now_text, order='recorded_asc',
-                              after=None, limit=STATS_RECORD_CAP + 1)) as cursor:
+                              after=None, limit=STATS_RECORD_CAP + 1, link_read=link_read)) as cursor:
         # Every row is already eligible: the SQL predicate is the consent rule
         # recall applies, so no record is decoded to count it.
         while True:
@@ -1154,7 +1204,7 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
         with ExitStack() as stack:
             snapshot = _Snapshot(searcher=searcher, memory_backend=memory_backend, selection=selection,
                                  policy_snapshot=policy_snapshot, stack=stack, wants_corpus=filters.wants_corpus,
-                                 wants_memory=filters.wants_memory)
+                                 wants_memory=filters.wants_memory, wants_links=filters.links is not None)
             facts: list[dict[str, Any]] = []
             complete, reason = True, None
             # A lane the population needs that cannot be opened is not a
@@ -1178,6 +1228,7 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
                         facts, complete, reason = _record_facts(
                             snapshot.reader, filters, consent=snapshot.policy['consent'], now_text=_now_text(),
                             budget_deadline=started + STATS_TIME_BUDGET_SECONDS,
+                            link_read=snapshot.link_read(filters, selection),
                         )
                     if snapshot.reader is not None and facts and complete:
                         contributions, complete, reason = _contributions(

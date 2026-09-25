@@ -638,13 +638,15 @@ class SqlcipherBackend:
         if after != before:
             raise MemoryQueryChanged('canonical memory changed during retrieval')
 
-    def attach_query_snapshot(self, connection: Any, *, link_scopes=None) -> None:
+    def attach_query_snapshot(self, connection: Any, *, link_scopes=None, include_metadata: bool = False) -> None:
         """Expose this validated snapshot to an index reader's native SQL.
 
         The caller owns the read-only outer transaction and must detach
         ``canonical_memory`` after rolling it back. The key stays here. Both
         connections must observe the same eligibility revision before ranking;
         their ordinary closing checks still detect a later canonical write.
+        Metadata consumers also bind the full record revision so annotation,
+        attribution and facet predicates cannot see newer data than hydration.
         """
         from daecore.memory.backend_errors import MemoryQueryChanged
         from daecore.storage.encrypted import _format_key_pragma
@@ -662,14 +664,18 @@ class SqlcipherBackend:
             (self.store_path.resolve().as_uri() + '?mode=ro', _format_key_pragma(self._key)),
         )
         connection.execute(f'PRAGMA canonical_memory.cache_size=-{READ_PAGE_CACHE_KIB}')
-        row = connection.execute(
-            'SELECT value FROM canonical_memory.runtime_state WHERE key=?', (_QUERY_REVISION_KEY,),
-        ).fetchone()
-        value = str(row[0]) if row is not None else '0'
-        if not value.isdecimal():
-            raise MemoryStoreIntegrityError('the attached canonical query revision is invalid')
-        if int(value) != self.query_revision():
-            raise MemoryQueryChanged('canonical memory changed before query attachment')
+        revisions = [(_QUERY_REVISION_KEY, self.query_revision())]
+        if include_metadata:
+            revisions.append((_RECORD_REVISION_KEY, self.record_revision()))
+        for key, expected in revisions:
+            row = connection.execute(
+                'SELECT value FROM canonical_memory.runtime_state WHERE key=?', (key,),
+            ).fetchone()
+            value = str(row[0]) if row is not None else '0'
+            if not value.isdecimal():
+                raise MemoryStoreIntegrityError(f'the attached canonical {key} is invalid')
+            if int(value) != expected:
+                raise MemoryQueryChanged('canonical memory changed before query attachment')
         if link_scopes is not None and self._links_revision_core(
             connection, link_scopes, database='canonical_memory',
         ) != self.links_revision(link_scopes):
