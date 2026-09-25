@@ -14,11 +14,13 @@ import pytest
 
 from daecore.documents import locator_from_binding, normalize_document_text
 from daecore.memory.citations import CitationError, CitationInput
+from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
 )
 from daecore.memory.store import MemoryStore
+from daecore.storage.documents import document_id
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -78,6 +80,11 @@ def test_a_citation_of_mirrored_memory_is_a_locator_into_its_note_file(tmp_path,
     assert {row for row in _reference_rows(cfg) if row[1] == record.id} == {
         ('record', record.id, 'body', mirror.id),
     }
+    with closing(MemoryStore(cfg)) as store:
+        row = store.backend._connection().execute(
+            "SELECT document_id FROM canonical_citations WHERE owner_kind = 'record' AND owner_id = ?", (record.id,),
+        ).fetchone()
+        assert row[0] == document_id(scope, 'raw_memories.md')
 
 
 def test_a_note_file_changed_since_its_sync_refuses_citations_until_the_next_sync(tmp_path, monkeypatch):
@@ -138,3 +145,37 @@ def test_a_quote_holding_the_title_line_recall_shows_is_refused_with_its_reason(
             'staging listens on 3001', citations=(CitationInput(mirror.id, target_quote=words),),
         ).record
     assert [entry['target_quote'] for entry in record.citations] == [words]
+
+
+def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(tmp_path, monkeypatch):
+    """Cleanup and document lookup indexes rebuild the same distinct projections
+    of body, note and correction citations from their canonical payloads."""
+    _home, cfg, _note = _import(tmp_path, monkeypatch)
+    with closing(MemoryStore(cfg)) as store:
+        mirror = _mirror_holding(store, BETA)
+        cited = CitationInput(mirror.id, target_quote=BETA)
+        record = store.remember('beta is documented', citations=(cited,)).record
+        annotate_record(store, record.id, content='Checked against the note.', citations=(cited,))
+        stale = store.remember('beta was never documented').record
+        supersede_record(
+            store, stale.id, reason='corrected against the note',
+            reason_citations=(CitationInput(mirror.id, source_quote='corrected'),),
+        )
+        from daecore.storage.citation_index import CITATION_COLUMNS
+
+        citations_sql = 'SELECT ' + ', '.join(CITATION_COLUMNS) + ' FROM canonical_citations ORDER BY edge_id'
+        citation_rows = [tuple(row) for row in store.backend._connection().execute(citations_sql)]
+        assert len(citation_rows) == 3
+    written = _reference_rows(cfg)
+    assert not any(row[3].startswith('doc_') for row in written)
+    assert {row[2] for row in written if row[3] == mirror.id} == {'body', 'note', 'correction'}
+
+    with closing(MemoryStore(cfg)) as store:
+        conn = store.backend._connection()
+        conn.execute('DELETE FROM durable_reference_index')
+        conn.execute('DELETE FROM canonical_citations')
+        conn.execute("DELETE FROM runtime_state WHERE key = 'durable_reference_index_revision'")
+        conn.commit()
+    assert _reference_rows(cfg) == written
+    with closing(MemoryStore(cfg)) as store:
+        assert [tuple(row) for row in store.backend._connection().execute(citations_sql)] == citation_rows

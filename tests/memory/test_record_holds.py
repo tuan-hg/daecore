@@ -51,6 +51,7 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> No
     key = hashlib.sha256(b"record-hold-test-key").digest()
     backend = SqlcipherBackend(tmp_path, key)
     record = _record() if fault == 'facet' else make_record(origin=Origin.IMPORTED, origin_subtype='codex')
+    scopes = () if record.is_owned else (record.metadata['_daecore_source_id'],)
     with _scope():
         backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
         conn = backend._connection()
@@ -65,7 +66,9 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> No
         conn.execute("UPDATE records SET payload=? WHERE id=?", (malformed, record.id))
         conn.commit()
 
+        links_before = backend.links_revision(scopes)
         assert backend.read_records() == {}
+        assert backend.links_revision(scopes) > links_before
         with pytest.raises(MemoryStoreIntegrityError, match="complete memory read"):
             backend.read_records_exact()
 
@@ -142,11 +145,13 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
         )
         conn.commit()
         backend.set_meta("classifier_version", "classifier-before-release")
+        links_before = backend.links_revision(())
         backend.close()
 
         reopened = SqlcipherBackend(tmp_path, key)
         try:
             restored = reopened.get_record(record.id)
+            assert reopened.links_revision(()) > links_before
             assert restored is not None
             assert restored.content == record.content
             conn = reopened._connection()

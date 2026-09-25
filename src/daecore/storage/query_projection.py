@@ -10,9 +10,12 @@ import hashlib
 import re
 from collections.abc import Mapping, Sequence
 
+from daecore.evidence_identity import EvidenceKind, sql_reference_check
+from daecore.storage.citation_index import CITATION_INDEX_DDL, CITATION_INDEXES
+
 RECORD_QUERY_COLUMNS = (
     'timeline_at', 'content_sha256', 'source_consent_key', 'source_id', 'source_path',
-    'origin', 'invalid_at', 'superseded_by', 'pending_winner_for',
+    'origin', 'invalid_at', 'superseded_by', 'pending_winner_for', 'standing_correction_id',
 )
 
 def padded_time_sql(column: str) -> str:
@@ -33,6 +36,7 @@ def padded_time_sql(column: str) -> str:
 
 def record_query_values(values: Mapping) -> tuple:
     """Derive indexed fields from the same values written to the canonical row."""
+    from daecore.memory.correction import standing_correction_id
     from daecore.time_utils import sortable_time
 
     metadata = values.get('metadata')
@@ -47,7 +51,7 @@ def record_query_values(values: Mapping) -> tuple:
         source_id if isinstance(source_id, str) else None,
         path if isinstance(path, str) else None,
         values['origin'], values.get('invalid_at'), values.get('superseded_by'),
-        values.get('pending_winner_for'),
+        values.get('pending_winner_for'), standing_correction_id(metadata),
     )
 
 
@@ -91,7 +95,7 @@ def records_word_query(words: Sequence[str], *, every: bool) -> str:
     return joiner.join('"' + word.replace('"', '""') + '"' for word in sorted(set(words)))
 
 
-RECORD_QUERIES_DDL = """CREATE TABLE IF NOT EXISTS record_queries (
+RECORD_QUERIES_DDL = f"""CREATE TABLE IF NOT EXISTS record_queries (
     rowid INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
     timeline_at TEXT,
@@ -104,7 +108,10 @@ RECORD_QUERIES_DDL = """CREATE TABLE IF NOT EXISTS record_queries (
     origin TEXT NOT NULL CHECK (origin IN ('authored', 'imported')),
     invalid_at TEXT,
     superseded_by TEXT,
-    pending_winner_for TEXT
+    pending_winner_for TEXT,
+    standing_correction_id TEXT CHECK (standing_correction_id IS NULL OR (
+        {sql_reference_check('standing_correction_id', EvidenceKind.CORRECTION)}
+    ))
 )"""
 
 
@@ -116,13 +123,13 @@ EVENT_ACTIVITY_DDL = """CREATE TABLE IF NOT EXISTS event_activity (
     source_record_id TEXT NOT NULL
 )"""
 
-
 QUERY_TRIGGERS = (
     """CREATE TRIGGER IF NOT EXISTS records_fts_insert AFTER INSERT ON records
         BEGIN INSERT INTO records_fts(rowid, content) VALUES (NEW.rowid, NEW.content); END""",
     """CREATE TRIGGER IF NOT EXISTS records_fts_delete AFTER DELETE ON records
         BEGIN
             DELETE FROM record_queries WHERE rowid=OLD.rowid;
+            DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=OLD.id;
             INSERT INTO records_fts(records_fts, rowid, content)
                 VALUES ('delete', OLD.rowid, OLD.content);
         END""",
@@ -142,12 +149,16 @@ QUERY_TRIGGERS = (
             superseded_by=NEW.superseded_by, pending_winner_for=NEW.pending_winner_for
             WHERE rowid=NEW.rowid; END""",
     """CREATE TRIGGER IF NOT EXISTS events_activity_delete AFTER DELETE ON events
-        BEGIN DELETE FROM event_activity WHERE rowid=OLD.rowid; END""",
+        BEGIN
+            DELETE FROM event_activity WHERE rowid=OLD.rowid;
+            DELETE FROM canonical_citations WHERE owner_kind='event' AND owner_id=OLD.event_id;
+        END""",
 )
 
 
-QUERY_DDL = (RECORD_QUERIES_DDL, EVENT_ACTIVITY_DDL, RECORDS_FTS_DDL, *QUERY_TRIGGERS)
+QUERY_DDL = (RECORD_QUERIES_DDL, EVENT_ACTIVITY_DDL, CITATION_INDEX_DDL, RECORDS_FTS_DDL, *QUERY_TRIGGERS)
 QUERY_INDEX_DDL = (
+    *CITATION_INDEXES,
     'CREATE INDEX IF NOT EXISTS idx_records_timeline ON record_queries(timeline_at, id)',
     'CREATE INDEX IF NOT EXISTS idx_records_consent ON record_queries(origin, source_consent_key, id)',
     'CREATE INDEX IF NOT EXISTS idx_events_activity ON event_activity(activity_at DESC, activity_record_id DESC, rowid DESC)',
@@ -157,7 +168,7 @@ QUERY_INDEX_DDL = (
 )
 
 QUERY_TABLES = frozenset({
-    'record_queries', 'event_activity', 'records_fts',
+    'record_queries', 'event_activity', 'canonical_citations', 'records_fts',
     *(f'records_fts_{suffix}' for suffix in ('data', 'idx', 'docsize', 'config')),
 })
 QUERY_INDEXES = frozenset(statement.split(' ON ', 1)[0].rsplit(' ', 1)[-1] for statement in QUERY_INDEX_DDL)

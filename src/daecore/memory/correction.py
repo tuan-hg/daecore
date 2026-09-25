@@ -23,7 +23,7 @@ superseded". SAC emits ``SUPERSEDED`` with a revert snapshot.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from functools import cache
 from typing import Any
@@ -215,6 +215,14 @@ def build_author_entry(
 
 def author_chain(record: MemoryRecord) -> list[dict[str, Any]]:
     return list((record.metadata or {}).get(AUTHORS_KEY) or [])
+
+
+def standing_correction_id(metadata: Mapping[str, Any]) -> str | None:
+    """The last correction still retiring a record; a later revert clears it."""
+    for entry in reversed(metadata.get(AUTHORS_KEY) or ()):
+        if entry.get('action') in ('superseded', 'reverted'):
+            return entry.get('correction_id') if entry['action'] == 'superseded' else None
+    return None
 
 
 def append_author(record: MemoryRecord, entry: dict[str, Any]) -> None:

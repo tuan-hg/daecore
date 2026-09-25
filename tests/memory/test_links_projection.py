@@ -16,7 +16,7 @@ from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
 from daecore.memory.citations import CitationInput, citations_revision_for
-from daecore.memory.correction import annotate_record
+from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.store import MemoryStore
 from daecore.storage.documents import IndexedDocument, document_id, links_revision, write_document
@@ -193,3 +193,86 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
     assert ranking_rows() == before
     assert calls['project'] == [record.id]
     assert calls['links'] == [record.id] * 3
+
+
+def test_canonical_link_revision_follows_committed_links_not_projection_or_classification(world):
+    store, _index, _drainer, _calls = world
+    record = store.remember('The canonical link counter starts with this memory.').record
+    before = store.backend.links_revision(())
+    assert before > 0
+    complete_pending_classification(store, classifier=None)
+    assert store.backend.links_revision(()) == before
+    annotate_record(store, record.id, content='See [the guide](docs/guide.md).')
+    annotated = store.backend.links_revision(())
+    assert annotated > before
+    current = store.get(record.id)
+    store.update_citations(
+        record.id, citations_revision=citations_revision_for(current), add=(CitationInput(GUIDE_ID),),
+        corpus_resolver=_resolve,
+    )
+    cited = store.backend.links_revision(())
+    assert cited > annotated
+    supersede_record(store, record.id, reason='This claim has been withdrawn.')
+    assert store.backend.links_revision(()) > cited
+
+
+def test_a_failed_canonical_write_rolls_back_its_link_revision(world, monkeypatch):
+    store, _index, _drainer, _calls = world
+    record = store.remember('A failed note must change neither the body nor its links.').record
+    before = store.backend.links_revision(())
+    # Fail at event publication after the real record/counter writes. The
+    # transaction must roll them both back; none of those writes is mocked.
+    def refuse_event(*_args):
+        raise RuntimeError('event publication failed')
+
+    monkeypatch.setattr('daecore.memory.sqlcipher_backend.write_event_activity', refuse_event)
+    with pytest.raises(RuntimeError, match='event publication failed'):
+        annotate_record(store, record.id, content='This note cannot commit.',
+                        citations=(CitationInput(GUIDE_ID),), corpus_resolver=_resolve)
+    assert store.backend.links_revision(()) == before
+    assert not (store.get(record.id).metadata or {}).get('annotations')
+    assert store.backend._connection().execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('imported,admitted', [(False, True), (True, True), (True, False)],
+                         ids=['owned', 'admitted-import', 'hidden-import'])
+def test_link_attachment_refuses_only_visible_annotation_changes(world, imported, admitted):
+    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.memory.coordinates import Origin
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
+
+    store, index, _drainer, _calls = world
+    if imported:
+        from types import SimpleNamespace
+
+        from daecore.memory.native_import import consent_state
+        from daecore.sync.consent import grant_install_sources
+
+        grant_install_sources([SimpleNamespace(
+            kind='codex', consent_key='imported:codex', workspace_id=None,
+            path=index.parent / 'native-notes', segment_key='', files=(),
+        )])
+        source = consent_state()['imported:codex']['source_id']
+        record = make_record('Local annotation on an imported passage.', origin=Origin.IMPORTED,
+                             metadata={'_daecore_source_id': source})
+        set_exact_record_state(store, [record])
+        scopes = (source,) if admitted else ()
+    else:
+        record = store.remember('Annotation edits do not invalidate the ranking revision.').record
+        scopes = ()
+    with store.backend.query_snapshot() as reader:
+        before = reader.links_revision(scopes)
+        annotate_record(store, record.id, content='A note saved between the two read snapshots.')
+        assert (store.backend.links_revision(scopes) > before) is admitted
+        with closing(storage.open_db_readonly(index, allow_wal=True)) as conn:
+            conn.execute('BEGIN')
+            try:
+                if admitted:
+                    with pytest.raises(MemoryQueryChanged, match='links changed before query attachment'):
+                        reader.attach_query_snapshot(conn, link_scopes=scopes)
+                else:
+                    reader.attach_query_snapshot(conn, link_scopes=scopes)
+                    assert conn.execute('SELECT COUNT(*) FROM canonical_memory.records').fetchone()[0] == 1
+            finally:
+                conn.rollback()

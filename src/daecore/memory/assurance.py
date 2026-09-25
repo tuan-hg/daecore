@@ -47,6 +47,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "mcp:update_citations",
         ),
         persisted_authority_refs=(
+            "authority:store:canonical_citations",
             "authority:store:conversations",
             "authority:store:response_writes",
             "authority:store:durable_reference_index",

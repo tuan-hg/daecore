@@ -78,6 +78,7 @@ from daecore.memory.schema import (
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.storage.citation_index import write_event_citations, write_record_citations
 from daecore.storage.encrypted import (
     EncryptedDbUnavailable,
     open_encrypted_db,
@@ -117,7 +118,7 @@ _RECORD_REVISION_KEY = 'record_revision'
 _QUERY_REVISION_KEY = 'query_revision'
 _ACTIVITY_REVISION_KEY = 'activity_event_revision'
 _ERASURE_FLOOR_KEY = ERASURE_GENERATION_FLOOR_META_KEY
-DURABLE_REFERENCE_INDEX_REVISION = 4
+DURABLE_REFERENCE_INDEX_REVISION = 5
 """Semantic revision of the reconstructible durable-reference projection."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
 
@@ -344,6 +345,7 @@ class SqlcipherBackend:
                     payload = record.to_dict()
                     rowid = conn.execute('SELECT rowid FROM records WHERE id=?', (record.id,)).fetchone()[0]
                     write_record_query(conn, rowid, record.id, payload)
+                    write_record_citations(conn, payload)
                     queued_classification = conn.execute(
                         "SELECT 1 FROM projection_outbox WHERE record_id=? AND op='classify'",
                         (record_id,),
@@ -414,7 +416,9 @@ class SqlcipherBackend:
         if cls._reference_index_revision(conn) == DURABLE_REFERENCE_INDEX_REVISION:
             return False
         conn.execute('DELETE FROM durable_reference_index')
+        conn.execute('DELETE FROM canonical_citations')
         for row in conn.execute('SELECT id, payload FROM records ORDER BY id'):
+            references = set()
             try:
                 payload = json.loads(row['payload'])
                 references = (
@@ -422,8 +426,13 @@ class SqlcipherBackend:
                     if isinstance(payload, dict)
                     else set()
                 )
-            except (TypeError, ValueError, RecursionError):
-                references = set()
+                if isinstance(payload, dict):
+                    MemoryRecord.from_dict(payload)
+                    write_record_citations(conn, payload)
+            except (KeyError, TypeError, ValueError, RecursionError):
+                # Malformed citations cannot be navigated, but erasure must
+                # retain any structural references already extracted.
+                pass
             cls._replace_reference_index_core(
                 conn,
                 owner_kind='record',
@@ -431,6 +440,7 @@ class SqlcipherBackend:
                 references=references,
             )
         for row in conn.execute('SELECT event_id, payload FROM events ORDER BY rowid'):
+            references = set()
             try:
                 payload = json.loads(row['payload'])
                 references = (
@@ -438,8 +448,11 @@ class SqlcipherBackend:
                     if isinstance(payload, dict)
                     else set()
                 )
-            except (TypeError, ValueError, RecursionError):
-                references = set()
+                if isinstance(payload, dict):
+                    MemoryEvent.from_dict(payload)
+                    write_event_citations(conn, payload)
+            except (KeyError, TypeError, ValueError, RecursionError):
+                pass
             cls._replace_reference_index_core(
                 conn,
                 owner_kind='event',
@@ -625,7 +638,7 @@ class SqlcipherBackend:
         if after != before:
             raise MemoryQueryChanged('canonical memory changed during retrieval')
 
-    def attach_query_snapshot(self, connection: Any) -> None:
+    def attach_query_snapshot(self, connection: Any, *, link_scopes=None) -> None:
         """Expose this validated snapshot to an index reader's native SQL.
 
         The caller owns the read-only outer transaction and must detach
@@ -657,6 +670,10 @@ class SqlcipherBackend:
             raise MemoryStoreIntegrityError('the attached canonical query revision is invalid')
         if int(value) != self.query_revision():
             raise MemoryQueryChanged('canonical memory changed before query attachment')
+        if link_scopes is not None and self._links_revision_core(
+            connection, link_scopes, database='canonical_memory',
+        ) != self.links_revision(link_scopes):
+            raise MemoryQueryChanged('canonical links changed before query attachment')
 
     def backup_to(self, destination: Path | str) -> Path:
         """Create a consistent same-key encrypted snapshot."""
@@ -1149,6 +1166,7 @@ class SqlcipherBackend:
     @staticmethod
     def _write_event_projections_core(conn: Any, event: MemoryEvent, rowid: int, payload: dict) -> None:
         write_event_activity(conn, rowid, payload)
+        write_event_citations(conn, payload)
         if event.event_type in ACTIVITY_EVENT_TYPES:
             advanced = conn.execute(
                 'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
@@ -1165,6 +1183,10 @@ class SqlcipherBackend:
             owner_id=event.event_id,
             references=event_reference_rows(payload),
         )
+        if event.event_type in (
+            MemoryEventType.SUPERSEDED, MemoryEventType.HOLD_CREATED, MemoryEventType.HOLD_RELEASED,
+        ):
+            SqlcipherBackend._advance_links_revision_core(conn, (event.record_id,))
 
     def _insert_events_core(self, conn: Any, events: list[MemoryEvent]) -> None:
         for event in events:
@@ -1189,7 +1211,18 @@ class SqlcipherBackend:
             links_moved = self._links_state(old_payload) != self._links_state(payload)
         except (ValueError, TypeError, AttributeError):
             query_changed = links_moved = True
-        _write_record(conn, record, payload)
+        if query_changed or links_moved:
+            self._advance_links_revision_core(conn, (record.id,))
+        _write_record(conn, record, payload, project_citations=query_changed or links_moved)
+        if query_changed or links_moved:
+            # The old scope was advanced before replacement. A newly created
+            # record, or one arriving from another scope, advances its new one.
+            old_scope = (old_payload or {}).get('metadata') or {}
+            new_scope = payload.get('metadata') or {}
+            if old_payload is None or (
+                old_payload.get('origin'), old_scope.get('_daecore_source_id')
+            ) != (payload.get('origin'), new_scope.get('_daecore_source_id')):
+                self._advance_links_revision_core(conn, (record.id,))
         self._replace_reference_index_core(
             conn,
             owner_kind='record',
@@ -1297,6 +1330,49 @@ class SqlcipherBackend:
         if not str(value).isdecimal():
             raise MemoryStoreIntegrityError('the canonical query revision is invalid')
         return int(value)
+
+    @staticmethod
+    def _advance_links_revision_core(conn: Any, record_ids) -> None:
+        """Advance only scopes containing changed records, in their transaction.
+
+        The typed query projection retains scope for a quarantined payload;
+        no decoding of that damaged payload is needed to hide or release it.
+        """
+        from daecore.storage.documents import links_key
+
+        scopes = conn.execute(
+            "SELECT DISTINCT CASE WHEN origin = 'imported' THEN source_id END "
+            'FROM record_queries WHERE id IN (SELECT value FROM json_each(?)) '
+            "AND (origin <> 'imported' OR source_id IS NOT NULL)",
+            (json.dumps(list(record_ids)),),
+        ).fetchall()
+        for (scope,) in scopes:
+            advanced = conn.execute(
+                'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
+                'ON CONFLICT(key) DO UPDATE SET value=CAST(runtime_state.value AS INTEGER)+1 '
+                "WHERE value<>'' AND value NOT GLOB '*[^0-9]*' "
+                'AND CAST(value AS INTEGER)<9223372036854775807',
+                (links_key(scope), '1'),
+            )
+            if advanced.rowcount != 1:
+                raise MemoryStoreIntegrityError('the canonical links revision cannot advance')
+
+    @staticmethod
+    def _links_revision_core(conn: Any, scopes, *, database: str = 'main') -> int:
+        from daecore.storage.documents import LINKS_MEMORY, links_scope
+
+        keys = [LINKS_MEMORY, *(links_scope(scope) for scope in set(scopes))]
+        values = [str(row[0]) for row in conn.execute(
+            f'SELECT value FROM {database}.runtime_state WHERE key IN (SELECT value FROM json_each(?))',
+            (json.dumps(keys),),
+        )]
+        if any(not value.isascii() or not value.isdecimal() for value in values):
+            raise MemoryStoreIntegrityError('the canonical links revision is invalid')
+        return sum(map(int, values))
+
+    def links_revision(self, scopes) -> int:
+        """Canonical graph changes visible to these scopes, independent of indexing."""
+        return self._links_revision_core(self._connection(), scopes)
 
     def activity_revision(self) -> tuple[int, int]:
         """Eligibility and committed activity changes, without scanning event history.
@@ -1567,6 +1643,7 @@ class SqlcipherBackend:
                 return 0
             self._rebuild_reference_index_core(conn)
             self._scrub_survivor_references_core(conn, record_ids)
+            self._advance_links_revision_core(conn, ordered)
             placeholders = ','.join('?' for _ in ordered)
             conn.execute(
                 "DELETE FROM durable_reference_index WHERE owner_kind = 'event' "
@@ -1715,6 +1792,11 @@ class SqlcipherBackend:
                     owner_id=survivor_id,
                     references=record_reference_rows(rewritten),
                 )
+                conn.execute(
+                    "DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=? "
+                    'AND target_id IN (SELECT value FROM json_each(?))',
+                    (survivor_id, json.dumps(sorted(erased))),
+                )
                 continue
             record, failure = decode_record(survivor_id, row['payload'])
             if failure is not None or record is None:
@@ -1801,6 +1883,7 @@ class SqlcipherBackend:
 
             self._scrub_survivor_references_core(conn, erased)
             ordered_erased = sorted(erased)
+            self._advance_links_revision_core(conn, ordered_erased)
 
             for offset in range(0, len(ordered_erased), 400):
                 batch = ordered_erased[offset:offset + 400]
@@ -2482,6 +2565,32 @@ class SqlcipherBackend:
         """Events whose SUBJECT is ``record_id`` — fully index-served."""
         return self.subject_events_for_records([record_id])[record_id]
 
+    def incoming_citation_candidates(self, target_id: str, *, document, moved, after, limit, consent, history):
+        from daecore.memory.policy import canonical_selection_sql
+        from daecore.storage.citation_index import incoming_candidates
+
+        return incoming_candidates(
+            self._connection(), target_id, document=document, moved=moved, after=after, limit=limit,
+            selection=canonical_selection_sql(consent, current=not history),
+        )
+
+    def reason_citation_candidates(self, holder_id: str, *, after, limit, consent, history):
+        from daecore.memory.policy import canonical_selection_sql
+        from daecore.storage.citation_index import reason_candidates
+
+        return reason_candidates(self._connection(), holder_id, after=after, limit=limit,
+                                 selection=canonical_selection_sql(consent, current=not history))
+
+    def get_event(self, event_id: str) -> MemoryEvent | None:
+        """Read one indexed citation owner, never its subject's entire history."""
+        row = self._connection().execute('SELECT payload FROM events WHERE event_id=?', (event_id,)).fetchone()
+        if row is None:
+            return None
+        try:
+            return MemoryEvent.from_dict(json.loads(row['payload']))
+        except (KeyError, TypeError, ValueError, RecursionError) as exc:
+            raise MemoryStoreIntegrityError(f'citation event {event_id!r} is unreadable') from exc
+
     def annotation_history(self, record_id: str, *, limit: int) -> list[MemoryEvent]:
         """A bounded note-event read, excluding unrelated usage and lifecycle work.
 
@@ -2621,7 +2730,7 @@ class SqlcipherBackend:
     # allowed only when they name corpus evidence.
     _TRANSFER_EMPTY_TABLES = (
         'records', 'events', 'record_holds',
-        'projection_outbox', 'durable_reference_index',
+        'projection_outbox', 'durable_reference_index', 'canonical_citations',
         'conversations', 'memory_source_bindings',
         'stamp_ledger', 'mirror_reconcile_state',
     )
@@ -2743,6 +2852,7 @@ class SqlcipherBackend:
                     validate_record(item)
                     payload = item.to_dict()
                     _write_record(conn, item, payload)
+                    self._advance_links_revision_core(conn, (item.id,))
                     self._replace_reference_index_core(
                         conn,
                         owner_kind='record',
@@ -2845,9 +2955,11 @@ def _decode_transfer_member(kind: str, identity: Any, payload: Any, factory: Any
             'run `daecore doctor --verbose`'
         ) from exc
 
-def _write_record(conn, record, payload):
+def _write_record(conn, record, payload, *, project_citations=True):
     rowid = conn.execute(_RECORD_INSERT_SQL, _record_row(record, payload=payload)).fetchone()[0]
     write_record_query(conn, rowid, record.id, payload)
+    if project_citations:
+        write_record_citations(conn, payload)
 
 
 def _record_row(

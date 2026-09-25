@@ -310,6 +310,22 @@ def inspect_memory_connection(
     reference_index_faults = len(
         expected_reference_rows.symmetric_difference(actual_reference_rows)
     )
+    from daecore.storage.citation_index import (
+        CITATION_COLUMNS,
+        event_citation_rows,
+        record_citation_rows,
+    )
+
+    expected_citation_rows = {
+        row for record in records.values() for row in record_citation_rows(record.to_dict())
+    }
+    expected_citation_rows.update({
+        row for _rowid, event in parsed_events for row in event_citation_rows(event.to_dict())
+    })
+    actual_citation_rows = {
+        tuple(row) for row in connection.execute('SELECT ' + ', '.join(CITATION_COLUMNS) + ' FROM canonical_citations')
+    }
+    reference_index_faults += len(expected_citation_rows.symmetric_difference(actual_citation_rows))
     reference_faults = sum(
         (
             dangling_bindings,

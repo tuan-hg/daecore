@@ -19,6 +19,7 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import sql_contract_tokens
+from daecore.storage.citation_index import CITATION_INDEX_DDL
 from daecore.storage.invocation_schema import INVOCATION_INDEX_DDL, INVOCATION_TABLES
 from daecore.storage.query_projection import (
     EVENT_ACTIVITY_DDL,
@@ -661,6 +662,7 @@ def validate_encrypted_schema(conn: Any) -> None:
         ("records_fts", RECORDS_FTS_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("record_queries", RECORD_QUERIES_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("event_activity", EVENT_ACTIVITY_DDL.replace('IF NOT EXISTS ', '', 1)),
+        ("canonical_citations", CITATION_INDEX_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("memory_source_bindings", bindings_ddl(if_not_exists=False)),
         ("projection_outbox", projection_outbox_ddl(if_not_exists=False)),
         ("stamp_ledger", stamp_ledger_ddl(if_not_exists=False)),

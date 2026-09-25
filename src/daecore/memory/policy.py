@@ -37,6 +37,16 @@ def canonical_selection_sql(consent: dict, *, current: bool = False, database: s
     return predicate, parameters
 
 
+def record_is_consented(record: MemoryRecord, consent: dict) -> bool:
+    """Whether a reader under ``consent`` may see ``record``: owned memory
+    always, imported memory while its source stays consented. The Python
+    counterpart of :func:`canonical_selection_sql`'s consent clause; holds
+    are the store's to apply."""
+    from daecore.sync.consent import imported_record_is_eligible
+
+    return imported_record_is_eligible(record, consent)
+
+
 def may_earn_lifecycle_events(record: MemoryRecord) -> bool:
     """Whether ``record`` is an exact current owned revision.
 
