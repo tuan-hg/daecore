@@ -1186,8 +1186,9 @@ class SqlcipherBackend:
         try:
             old_payload = json.loads(previous[0]) if previous is not None else None
             query_changed = self._query_state(old_payload) != self._query_state(payload)
+            links_moved = self._links_state(old_payload) != self._links_state(payload)
         except (ValueError, TypeError, AttributeError):
-            query_changed = True
+            query_changed = links_moved = True
         _write_record(conn, record, payload)
         self._replace_reference_index_core(
             conn,
@@ -1209,6 +1210,10 @@ class SqlcipherBackend:
                     record.classifier_version, record.tau_version,
                 ),
             )
+        elif links_moved:
+            # Citations and notes leave the text, its vector and every ranking
+            # cache alone; only the record's links in the index follow them.
+            self._enqueue_projection_core(conn, record.id, 'links')
         # Decide after replacing any canceled classification stage. A retired
         # unstamped record no longer has a worker that can repair its stamp.
         self._invalidate_classifier_anchor_for_incomplete_records(conn, (record,))
@@ -1229,7 +1234,18 @@ class SqlcipherBackend:
                 'superseded_by', 'pending_winner_for', 'correction_revision_identity',
             )),
             (payload.get('metadata') or {}).get('_daecore_source_consent_key'),
+            (payload.get('metadata') or {}).get('_daecore_source_id'),
         )
+
+    @staticmethod
+    def _links_state(payload):
+        """Fields the index's links of a record follow: its citations and its
+        active notes, whose text and citations are links too."""
+        if payload is None:
+            return None
+        from daecore.memory.schema import ANNOTATIONS_KEY
+
+        return payload.get('citations'), (payload.get('metadata') or {}).get(ANNOTATIONS_KEY)
 
     @staticmethod
     def _invalidate_classifier_anchor_for_incomplete_records(
@@ -2139,8 +2155,23 @@ class SqlcipherBackend:
         content_revision: str | None = None,
         replace_classify: bool = False,
     ) -> None:
-        if op not in {'upsert', 'delete', 'classify'}:
+        if op not in {'upsert', 'delete', 'classify', 'links'}:
             raise ValueError(f'unsupported projection operation: {op!r}')
+        queued = None
+        if op == 'links' or (op == 'upsert' and not replace_classify):
+            row = conn.execute(
+                'SELECT op FROM projection_outbox WHERE record_id = ?', (record_id,),
+            ).fetchone()
+            queued = str(row['op']) if row is not None else None
+        if op == 'links':
+            if queued in ('classify', 'delete'):
+                # A stage ends in a publication that writes the links; a
+                # removal takes them away.
+                return
+            if queued == 'upsert':
+                # A worker may be publishing the record as it was; a fresh
+                # publication, which writes the links too, follows it.
+                op = 'upsert'
         # One obligation per record, by precedence. A pending classification
         # already ends in publication, so a plain upsert arriving behind it
         # changes nothing while the record still awaits its stamp; a write
@@ -2151,12 +2182,8 @@ class SqlcipherBackend:
         # acknowledgement token: a worker that already read the old
         # sequence may finish later, but deleting that old sequence can
         # never consume the replacement written concurrently.
-        if op == 'upsert' and not replace_classify:
-            queued = conn.execute(
-                'SELECT op FROM projection_outbox WHERE record_id = ?', (record_id,),
-            ).fetchone()
-            if queued is not None and str(queued['op']) == 'classify':
-                return
+        if op == 'upsert' and not replace_classify and queued == 'classify':
+            return
         conn.execute(
             'DELETE FROM projection_outbox WHERE record_id = ?',
             (record_id,),

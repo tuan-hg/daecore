@@ -99,6 +99,38 @@ def test_live_projection_adds_and_retires_records_in_the_serving_generation(serv
     assert store.get(record.id) is not None, 'retirement must retain canonical history'
 
 
+def test_live_note_refresh_reaches_the_serving_generation_without_body_publication(serving, monkeypatch):
+    from daecore.memory.correction import annotate_record
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from tests._helpers.memory_links import current_memory_links
+
+    base = serving.config().index_path
+    publish_index(base)
+    store = serving.memory_store()
+    record = make_record('Use the current operations guide.')
+    persist(store, record)
+    serving.notify_projection()
+    wait_for_projection(store)
+    full_publications = []
+    project = index_projection.project_record
+
+    def counted(*args, **kwargs):
+        full_publications.append(args[1].id)
+        return project(*args, **kwargs)
+
+    monkeypatch.setattr(index_projection, 'project_record', counted)
+    with operation_scope('daecore.internal.canonical.store.mutation', initiator=Initiator.INTERNAL):
+        annotate_record(store, record.id, content='See [the guide](docs/guide.md).')
+    serving.notify_projection()
+    wait_for_projection(store)
+    current = store.get(record.id)
+    (note,) = current.metadata['annotations']
+    with closing(storage.open_db_readonly(base, allow_wal=True)) as conn:
+        assert [link.target for link in current_memory_links(conn, current)[note['event_id']]] == ['docs/guide.md']
+    assert full_publications == []
+
+
 def test_projection_commits_before_releasing_the_generation_lease(serving, monkeypatch):
     base = serving.config().index_path
     publish_index(base)

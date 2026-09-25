@@ -245,7 +245,7 @@ CREATE TABLE {existence}{table} (
     record_id    TEXT NOT NULL UNIQUE CHECK (
         {sql_reference_check("record_id", _MEMORY_KINDS)}
     ),
-    op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete', 'classify')),
+    op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete', 'classify', 'links')),
     incarnation_id    TEXT,
     content_revision  TEXT,
     enqueued_at  TEXT NOT NULL,

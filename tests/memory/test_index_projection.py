@@ -89,3 +89,40 @@ def test_offline_convergence_names_the_quarantine_that_keeps_classification_pend
                                     embed_fn=lambda _texts: pytest.fail('held content must not be embedded'))
         (stage,) = store.backend.pending_projection()
         assert (stage.record_id, stage.op, stage.attempts) == (record.id, 'classify', 0)
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('store_present', [False, True])
+def test_convergence_accounts_for_links_left_without_a_memory_row(tmp_path, store_present):
+    from daecore.memory.index_projection import project_record
+    from tests._helpers.memory_links import stored_memory_links
+
+    config = config_for_index(tmp_path / 'index.db')
+    _index(config)
+    record = make_record('See [the guide](docs/guide.md).')
+    with closing(storage.open_db(config.index_path)) as conn:
+        project_record(conn, record, [0.125] * storage.infer_embed_dim(config.embedder_model))
+        # A damaged derived index has lost its memory row but still holds links.
+        storage.delete_memory_chunk(conn, record.id)
+        conn.commit()
+        assert stored_memory_links(conn, record.id)
+    store = MemoryStore(config, encryption_key=b'o' * 32) if store_present else None
+    try:
+        with offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
+            def converge():
+                return converge_projection(
+                    config, store, fence=SimpleNamespace(operation_context=context),
+                    embed_fn=lambda _texts: pytest.fail('orphan cleanup must not embed'),
+                )
+
+            if not store_present:
+                with pytest.raises(RuntimeError, match='canonical store is absent'):
+                    converge()
+            else:
+                assert converge()['completed_obligations'] == 1
+                with closing(storage.open_db_readonly(config.index_path)) as conn:
+                    assert stored_memory_links(conn, record.id) == {}
+                assert converge()['completed_obligations'] == 0
+    finally:
+        if store is not None:
+            store.close()

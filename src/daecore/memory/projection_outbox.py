@@ -359,6 +359,7 @@ class OutboxDrainer:
         withdrawal_journal: IndexQueryWithdrawalJournal | None = None,
         withdraw_results: Callable[[tuple[str, ...]], None] | None = None,
         classify: Callable | None = None,
+        project_links: Callable | None = None,
         poll_seconds: float = 0.3,
     ) -> None:
         if (withdrawal_journal is None) != (withdraw_results is None):
@@ -368,6 +369,10 @@ class OutboxDrainer:
         self.backend = backend
         self.project = project
         self.remove = remove
+        # A change to a record's citations or notes alone refreshes its links;
+        # without this callback the whole record is projected again, which
+        # writes them too.
+        self.project_links = project_links or project
         # The callback owns the fenced canonical commit on the worker's
         # independent connection, serialized with foreground writes.
         self.classify = classify
@@ -434,6 +439,8 @@ class OutboxDrainer:
                     record = self.backend.get_record(item.record_id)
                     if record is None:
                         self.remove(item.record_id)
+                    elif item.op == 'links':
+                        self.project_links(record)
                     else:
                         self.project(record)
                 if item.op != 'classify':

@@ -14,16 +14,20 @@ carries no memory rows (fresh install, no daemon, isolated test stores).
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import time
+from bisect import bisect_right
 from collections.abc import Callable
 from typing import Any
 
 from daecore import storage
-from daecore.memory.coordinate_runtime import mirrored_header_length
+from daecore.documents import WrittenLink, normalize_document_text
+from daecore.documents.links import written_links
+from daecore.memory.coordinate_runtime import SOURCE_ID_KEY, mirrored_header_length
 from daecore.memory.coordinates import Origin, primary_content_type
-from daecore.memory.schema import MemoryRecord, validate_content_types
+from daecore.memory.schema import ANNOTATIONS_KEY, MemoryRecord, validate_content_types
 from daecore.storage.schema import (
     PROJECTION_VERSION,
     memory_projection_identity,
@@ -95,6 +99,105 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
     }
 
 
+def _stored_links(text: str) -> tuple[WrittenLink, ...]:
+    """The written links of memory or note text, their spans in its stored bytes.
+
+    Links are found in the text with its line endings normalized, as a
+    document's are; the carriage returns and byte-order mark normalization
+    drops are added back to every offset.
+    """
+    found = written_links(normalize_document_text(text), markdown_text=True)
+    if not found or ('\r\n' not in text and not text.startswith('\ufeff')):
+        return found
+    raw = text.encode('utf-8')
+    dropped = [
+        offset for offset, byte in enumerate(raw)
+        if (byte == 0x0D and raw[offset + 1:offset + 2] == b'\n')
+    ]
+    if raw.startswith(b'\xef\xbb\xbf'):
+        dropped = [0, 1, 2, *dropped]
+    # Locate removals in normalized bytes, not the raw byte coordinates.
+    # Every earlier removal shifts the position of the next one; a BOM
+    # contributes three removals at normalized offset zero.
+    dropped = [position - before for before, position in enumerate(dropped)]
+
+    def stored(offset: int) -> int:
+        return offset + bisect_right(dropped, offset)
+
+    return tuple(
+        dataclasses.replace(link, start=stored(link.start), end=stored(link.end - 1) + 1)
+        for link in found
+    )
+
+
+def _link_texts(record: MemoryRecord) -> tuple[tuple[str, str, str], ...]:
+    """Owned body and every active local note: owner, revision and text.
+
+    An imported body's links belong to its mirrored document.
+    """
+    notes = (record.metadata or {}).get(ANNOTATIONS_KEY) or ()
+    return (
+        *((('body', str(record.correction_revision_identity), record.content),)
+          if record.origin is not Origin.IMPORTED else ()),
+        *((str(note['event_id']), str(note['revision']), str(note['content'])) for note in notes),
+    )
+
+
+def memory_link_owners(record: MemoryRecord) -> tuple[tuple[str, str, tuple[WrittenLink, ...]], ...]:
+    """Each link owner of the record with its revision and the links written in it."""
+    return tuple((owner, revision, _stored_links(text)) for owner, revision, text in _link_texts(record))
+
+
+def link_revisions(record: MemoryRecord) -> dict[str, str]:
+    """The revision each link owner of the record has now."""
+    return {owner: revision for owner, revision, _text in _link_texts(record)}
+
+
+def current_memory_link_owners(conn, record: MemoryRecord) -> dict[str, bool]:
+    """Current body and note order, with whether each revision is projected."""
+    from daecore.storage.documents import matching_memory_link_owners
+
+    revisions = link_revisions(record)
+    ready = matching_memory_link_owners(conn, record.id, revisions)
+    return {owner: owner in ready for owner in revisions}
+
+
+def current_memory_link_page(conn, record: MemoryRecord, *, after: tuple[int, int] | None, limit: int):
+    """Bounded links in body/note order; a None link marks a pending owner.
+
+    Resume after (owner position, link ordinal). Current empty owners do not
+    consume a link allowance. At most limit + 1 link rows are hydrated across
+    all owners, and a missing revision contributes one pending entry.
+    """
+    from daecore.storage.documents import read_memory_links
+
+    if limit < 1:
+        raise ValueError('a memory link page needs a positive limit')
+    found = []
+    for position, (owner, ready) in enumerate(current_memory_link_owners(conn, record).items()):
+        if after is not None and position < after[0]:
+            continue
+        ordinal = after[1] if after is not None and position == after[0] else -1
+        if not ready:
+            if after is None or position > after[0]:
+                found.append(((position, -1), owner, None))
+        else:
+            found.extend(((position, link.ordinal), owner, link) for link in read_memory_links(
+                conn, record.id, owner, after=ordinal, limit=limit + 1 - len(found),
+            ))
+        if len(found) > limit:
+            break
+    return tuple(found[:limit]), found[limit - 1][0] if len(found) > limit else None
+
+
+def citing_scope(record: MemoryRecord) -> str | None:
+    """The import source an imported memory belongs to, None for owned memory:
+    only readers who may see that source walk its links and citations."""
+    if record.origin is not Origin.IMPORTED:
+        return None
+    return (record.metadata or {}).get(SOURCE_ID_KEY)
+
+
 def project_record(
     conn,
     record: MemoryRecord,
@@ -102,7 +205,7 @@ def project_record(
     *,
     consent: dict | None = None,
 ) -> int:
-    """Upsert one record's index row. Caller owns the transaction/commit.
+    """Upsert one record's index row and its written links. Caller owns the transaction/commit.
 
     Returns 0 when the record is skipped.
     """
@@ -114,22 +217,60 @@ def project_record(
     if not imported_record_is_eligible(record, consent):
         remove_record(conn, record.id)
         return 0
+    now = int(time.time())
     written = storage.upsert_memory_chunk(
         conn,
         chunk=record_to_chunk(record),
         embedding=embedding,
-        now_epoch=int(time.time()),
+        now_epoch=now,
     )
     if record.origin is Origin.IMPORTED:
         from daecore.memory.mirrored_documents import project_mirrored_record
 
         project_mirrored_record(conn, record)
+    _project_links(conn, record)
     return written
 
 
+def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) -> bool:
+    """Refresh a projected record's written links after its
+    citations or notes changed while its text, and so its index row and
+    vector, did not. Advances the links revision its readers walk, since its
+    citations of memory have no row to compare. A record not projected yet
+    waits for its own publication, which writes both; one no longer eligible
+    waits for its removal. Caller owns the transaction.
+
+    Returns False when the record is skipped.
+    """
+    from daecore.storage.documents import links_changed, links_key
+    from daecore.sync.consent import imported_record_is_eligible
+
+    if not record.is_current or not imported_record_is_eligible(record, consent):
+        return False
+    projected = conn.execute(
+        'SELECT 1 FROM chunks WHERE id = ?', (storage.memory_chunk_id(record.id),),
+    ).fetchone()
+    if projected is None:
+        return False
+    _project_links(conn, record)
+    links_changed(conn, links_key(citing_scope(record)))
+    return True
+
+
+def _project_links(conn, record: MemoryRecord) -> None:
+    """Local written links beside the index row."""
+    from daecore.storage.documents import write_memory_links
+
+    write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record))
+
+
 def remove_record(conn, memory_id: str) -> bool:
-    """Remove a record's index row (forgotten/expired records)."""
+    """Remove a record's index row (forgotten/expired records), its written
+    links and a mirrored record's place in its file's document."""
+    from daecore.storage.documents import delete_memory_links
+
     removed = storage.delete_memory_chunk(conn, memory_id)
+    delete_memory_links(conn, memory_id)
     if memory_id.startswith('imp_'):
         from daecore.memory.mirrored_documents import forget_mirrored_record
 
@@ -137,10 +278,14 @@ def remove_record(conn, memory_id: str) -> bool:
     return removed
 
 
-def _projection_matches(record: MemoryRecord, row: dict | None, *, dimensions: int) -> bool:
+def _projection_matches(
+    record: MemoryRecord, row: dict | None, links: dict[str, str], *, dimensions: int,
+) -> bool:
     from daecore.storage.vector_encoding import encoded_vector_size
 
     if row is None or row['id'] != storage.memory_chunk_id(record.id):
+        return False
+    if links != link_revisions(record):
         return False
     vector = row.get('_embedding')
     if vector is None or len(vector) != encoded_vector_size(dimensions):
@@ -224,16 +369,20 @@ def converge_projection(
                     row['_embedding'] = vector
                 for row in rows:
                     row.pop('_embedding_ref')
+                from daecore.storage.documents import read_memory_link_revisions
+
+                links = read_memory_link_revisions(conn)
             finally:
                 conn.close()
         indexed = {row['memory_id']: row for row in rows}
         if len(indexed) != len(rows):
             raise RuntimeError('memory projection contains duplicate canonical identities')
-        return indexed
+        return indexed, links
 
-    indexed = read_rows()
+    indexed, links = read_rows()
+    projected_ids = indexed.keys() | links.keys()
     if store is None:
-        if indexed:
+        if projected_ids:
             raise RuntimeError('projected memories exist but their canonical store is absent')
         from daecore.paths import store_presence
 
@@ -250,9 +399,12 @@ def converge_projection(
                 completed += 1
         return {'memory_records': 0, 'completed_obligations': completed, 'vector_sha256': hashlib.sha256(b'').hexdigest()}
     for record_id, record in expected.items():
-        if not _projection_matches(record, indexed.get(record_id), dimensions=dimensions):
+        if not _projection_matches(
+            record, indexed.get(record_id), links.get(record_id, {}),
+            dimensions=dimensions,
+        ):
             store.backend.enqueue_projection(record_id)
-    for record_id in indexed.keys() - expected.keys():
+    for record_id in projected_ids - expected.keys():
         if store.backend.has_pending_classification(record_id) and store.backend.is_record_held(record_id):
             # A hold excludes the row from the readable population, but is
             # not erasure. Preserve its classification for repair; the drain
@@ -294,13 +446,22 @@ def converge_projection(
             finally:
                 conn.close()
 
+    def refresh_links(record):
+        with generation_lease(config.index_path):
+            conn = storage.open_db(config.index_path)
+            try:
+                project_links(conn, record, consent=consent)
+                conn.commit()
+            finally:
+                conn.close()
+
     from daecore.memory.deferred_classification import classify_obligation
 
     withdrawals = IndexQueryWithdrawalJournal(config.index_path)
     drainer = OutboxDrainer(
         store.backend, project=project, remove=remove,
         withdrawal_journal=withdrawals, withdraw_results=store.backend.commit_query_result_link_removal,
-        classify=lambda item: classify_obligation(store, item),
+        classify=lambda item: classify_obligation(store, item), project_links=refresh_links,
     )
     completed = 0
     while store.backend.pending_projection(limit=1) or withdrawals.pending(limit=1):
@@ -327,10 +488,17 @@ def converge_projection(
         record.id: record for record in store.list_records(include_inactive=True)
         if record.is_current and imported_record_is_eligible(record, consent)
     }
-    observed = read_rows()
-    if observed.keys() != expected.keys() or any(
-        not _projection_matches(record, observed.get(record_id), dimensions=dimensions)
-        for record_id, record in expected.items()
+    observed, observed_links = read_rows()
+    if (
+        observed.keys() != expected.keys()
+        or observed_links.keys() - expected.keys()
+        or any(
+            not _projection_matches(
+                record, observed.get(record_id), observed_links.get(record_id, {}),
+                dimensions=dimensions,
+            )
+            for record_id, record in expected.items()
+        )
     ):
         raise RuntimeError('memory projection readback differs from the canonical population')
     digest = hashlib.sha256()
@@ -340,8 +508,10 @@ def converge_projection(
 
 
 __all__ = [
+    'citing_scope',
     'converge_projection',
     'index_content_types',
+    'project_links',
     'project_record',
     'record_to_chunk',
     'remove_record',

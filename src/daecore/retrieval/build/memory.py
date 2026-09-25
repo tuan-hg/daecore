@@ -6,9 +6,17 @@ from dataclasses import dataclass
 
 from daecore import storage
 from daecore.memory.coordinates import Origin
-from daecore.memory.index_projection import record_to_chunk
+from daecore.memory.index_projection import (
+    citing_scope,
+    memory_link_owners,
+    record_to_chunk,
+)
 from daecore.memory.mirrored_documents import MirroredDocumentPass
-from daecore.storage.documents import clear_mirrored_documents
+from daecore.storage.documents import (
+    clear_memory_links,
+    clear_mirrored_documents,
+    write_memory_links,
+)
 from daecore.storage.search_atoms import chunk_vector_relation
 
 
@@ -76,11 +84,13 @@ def _delete_projected_memory_rows(conn, *, batch_size: int) -> None:
 
 
 def clear_projected_memory_rows(conn, *, batch_size: int = 256) -> None:
-    """Durably remove every projected memory row or raise a typed blocker."""
+    """Durably remove every projected memory row, with the mirrored documents
+    that hold them and the links memories write, or raise a typed blocker."""
     try:
         conn.execute("BEGIN")
         _delete_projected_memory_rows(conn, batch_size=batch_size)
         clear_mirrored_documents(conn)
+        clear_memory_links(conn)
         conn.commit()
     except BaseException as cleanup_error:
         conn.rollback()
@@ -121,6 +131,7 @@ def project_memory_records(
     try:
         _delete_projected_memory_rows(conn, batch_size=delete_batch_size)
         clear_mirrored_documents(conn)
+        clear_memory_links(conn)
         mirrored = MirroredDocumentPass()
 
         for batch in record_batches:
@@ -167,6 +178,7 @@ def project_memory_records(
                 )
                 if record.origin is Origin.IMPORTED:
                     mirrored.add(conn, record)
+                write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record), fresh=True)
                 projected += 1
             report()
         conn.commit()

@@ -45,6 +45,8 @@ DocumentOrigin = Literal['corpus', 'imported']
 
 _DOCUMENT_CHECK = sql_reference_check('id', EvidenceKind.DOCUMENT)
 _MEMBER_CHECK = sql_reference_check('memory_id', EvidenceKind.IMPORTED)
+_NOTE_CHECK = sql_reference_check('owner', EvidenceKind.EVENT)
+_CITING_CHECK = sql_reference_check('memory_id', (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
 
 
 def _digest_ddl(column: str, *, nullable: bool = False) -> str:
@@ -168,6 +170,38 @@ DOCUMENT_DDL = (
 ) WITHOUT ROWID""",
     """CREATE INDEX IF NOT EXISTS document_member_memory
     ON document_members(memory_id)""",
+    # Owned bodies and local notes on either memory kind. Their source scope
+    # governs revision visibility even when the last owner is removed.
+    f"""CREATE TABLE IF NOT EXISTS memory_link_owners (
+    memory_id TEXT NOT NULL CHECK ({_CITING_CHECK}),
+    owner TEXT NOT NULL CHECK (owner = 'body' OR ({_NOTE_CHECK})),
+    revision TEXT NOT NULL CHECK (length(revision) > 0),
+    citing_scope TEXT,
+    CHECK ((memory_id GLOB 'mem_*' AND citing_scope IS NULL)
+        OR (memory_id GLOB 'imp_*' AND length(citing_scope) > 0 AND citing_scope IS NOT NULL AND owner <> 'body')),
+    PRIMARY KEY (memory_id, owner)
+) WITHOUT ROWID""",
+    """CREATE TABLE IF NOT EXISTS memory_links (
+    memory_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    start_byte INTEGER NOT NULL CHECK (start_byte >= 0),
+    end_byte INTEGER NOT NULL,
+    form TEXT NOT NULL CHECK (form IN ('explicit', 'mention')),
+    kind TEXT NOT NULL CHECK (
+        kind IN ('markdown', 'html', 'wiki', 'code', 'prose', 'section')
+    ),
+    written TEXT NOT NULL CHECK (length(written) > 0),
+    target_kind TEXT NOT NULL CHECK (
+        target_kind IN ('self', 'path', 'rooted', 'absolute', 'name', 'address')
+    ),
+    target TEXT NOT NULL,
+    fragment TEXT,
+    section TEXT,
+    CHECK (start_byte < end_byte),
+    CHECK ((kind = 'section') = (section IS NOT NULL)),
+    PRIMARY KEY (memory_id, owner, ordinal)
+) WITHOUT ROWID""",
 )
 
 _CONTRACTS = {}
@@ -693,6 +727,14 @@ def document_integrity_faults(conn) -> list[str]:
             'SELECT 1 FROM document_links l WHERE NOT EXISTS (SELECT 1 FROM document_outline o '
             'WHERE o.document_id = l.document_id AND o.ordinal = l.entry) LIMIT 1'
         ),
+        'memory link without its owner': (
+            'SELECT 1 FROM memory_links m WHERE NOT EXISTS (SELECT 1 FROM memory_link_owners o '
+            'WHERE o.memory_id = m.memory_id AND o.owner = m.owner) LIMIT 1'
+        ),
+        'memory link owner without its memory': (
+            'SELECT 1 FROM memory_link_owners o WHERE NOT EXISTS (SELECT 1 FROM chunks c '
+            'WHERE c.memory_id = o.memory_id) LIMIT 1'
+        ),
         'outline beyond its text': (
             'SELECT 1 FROM document_outline o JOIN documents d ON d.id = o.document_id '
             'WHERE o.subtree_end_byte > d.text_length LIMIT 1'
@@ -721,6 +763,131 @@ def document_integrity_faults(conn) -> list[str]:
         ),
     }
     return [name for name, query in checks.items() if conn.execute(query).fetchone()]
+
+
+LINKS_MEMORY = 'links:memory'
+
+
+def links_scope(scope: str) -> str:
+    """The links revision of one workspace or import source."""
+    return 'links:scope:' + scope
+
+
+def links_key(citing_scope: str | None) -> str:
+    """The links revision a memory's own changes advance: owned memory's, or,
+    for imported memory, its import source's, which only a reader whose
+    consent admits that source walks."""
+    return LINKS_MEMORY if citing_scope is None else links_scope(citing_scope)
+
+
+def links_changed(conn, key: str) -> None:
+    """Advance one links revision, inside the transaction that changed its links."""
+    conn.execute(
+        'INSERT INTO search_scope_revisions(scope, revision) VALUES (?, 1) '
+        'ON CONFLICT(scope) DO UPDATE SET revision = revision + 1',
+        (key,),
+    )
+
+
+def links_revision(conn, scopes) -> int:
+    """The written-link watermark visible to owned memory and these sources."""
+    keys = [LINKS_MEMORY, *(links_scope(scope) for scope in sorted(set(scopes)))]
+    row = conn.execute(
+        'SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions '
+        'WHERE scope IN (SELECT value FROM json_each(?))',
+        (json.dumps(keys),),
+    ).fetchone()
+    return int(row[0])
+
+
+def write_memory_links(
+    conn, memory_id: str, owners: Sequence[tuple[str, str, Sequence[WrittenLink]]],
+    *, citing_scope: str | None = None, fresh: bool = False,
+) -> None:
+    """Make one memory's local link owners exactly ``owners``: each its owner
+    (``body`` or a note's event id), the revision its links were found in, and
+    those links. Links follow their revision, so owners already stored at the
+    same revisions are left as they are. Inside the caller's transaction.
+    ``fresh`` is for a full projection that already cleared the link tables
+    and advanced their revisions in this transaction; insert without rereading
+    those empty rows or advancing the revision for each record again."""
+    stored = set() if fresh else {(owner, revision, scope) for owner, revision, scope in conn.execute(
+        'SELECT owner, revision, citing_scope FROM memory_link_owners WHERE memory_id = ?', (memory_id,),
+    )}
+    if stored == {(owner, revision, citing_scope) for owner, revision, _links in owners}:
+        return
+    if not fresh:
+        delete_memory_links(conn, memory_id)
+        links_changed(conn, links_key(citing_scope))
+    conn.executemany(
+        'INSERT INTO memory_link_owners(memory_id, owner, revision, citing_scope) VALUES (?, ?, ?, ?)',
+        [(memory_id, owner, revision, citing_scope) for owner, revision, _links in owners],
+    )
+    conn.executemany(
+        'INSERT INTO memory_links(memory_id, owner, ordinal, start_byte, end_byte, form, kind, '
+        'written, target_kind, target, fragment, section) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+            (
+                memory_id, owner, link.ordinal, link.start, link.end, link.form, link.kind,
+                link.written, link.target_kind, link.target, link.fragment, link.section,
+            )
+            for owner, _revision, links in owners
+            for link in links
+        ],
+    )
+
+
+
+def delete_memory_links(conn, memory_id: str) -> None:
+    scopes = conn.execute(
+        'SELECT DISTINCT citing_scope FROM memory_link_owners WHERE memory_id = ?', (memory_id,),
+    ).fetchall()
+    conn.execute('DELETE FROM memory_links WHERE memory_id = ?', (memory_id,))
+    conn.execute('DELETE FROM memory_link_owners WHERE memory_id = ?', (memory_id,))
+    for (scope,) in scopes:
+        links_changed(conn, links_key(scope))
+
+
+def clear_memory_links(conn) -> None:
+    """Remove every memory's links, as a whole memory projection does first."""
+    scopes = conn.execute('SELECT DISTINCT citing_scope FROM memory_link_owners').fetchall()
+    conn.execute('DELETE FROM memory_links')
+    conn.execute('DELETE FROM memory_link_owners')
+    for (scope,) in scopes:
+        links_changed(conn, links_key(scope))
+
+
+def matching_memory_link_owners(conn, memory_id: str, revisions: Mapping[str, str]) -> set[str]:
+    """Which requested owners have been projected at their current revision."""
+    if not revisions:
+        return set()
+    return {str(row[0]) for row in conn.execute(
+        'SELECT o.owner FROM json_each(?) wanted JOIN memory_link_owners o '
+        'ON o.memory_id = ? AND o.owner = wanted.key AND o.revision = wanted.value',
+        (json.dumps(revisions), memory_id),
+    )}
+
+
+def read_memory_links(conn, memory_id: str, owner: str, *, after: int, limit: int) -> tuple[WrittenLink, ...]:
+    """One indexed owner's link page, after its revision was checked."""
+    if limit < 1:
+        raise ValueError('a memory link page needs a positive limit')
+    rows = conn.execute(
+        'SELECT ordinal, 0, start_byte, end_byte, form, kind, written, target_kind, target, fragment, section '
+        'FROM memory_links WHERE memory_id = ? AND owner = ? AND ordinal > ? ORDER BY ordinal LIMIT ?',
+        (memory_id, owner, after, limit),
+    ).fetchall()
+    return tuple(_link_from_row(row) for row in rows)
+
+
+def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
+    """Every projected memory's link owners and their revisions."""
+    revisions: dict[str, dict[str, str]] = {}
+    for memory_id, owner, revision in conn.execute(
+        'SELECT memory_id, owner, revision FROM memory_link_owners',
+    ):
+        revisions.setdefault(str(memory_id), {})[str(owner)] = str(revision)
+    return revisions
 
 
 _FOLD_ROOT_CASE = os.name == 'nt' or sys.platform == 'darwin'
@@ -1009,6 +1176,18 @@ def clear_mirrored_documents(conn) -> None:
 
 
 __all__ = [
+    'LINKS_MEMORY',
+    'links_scope',
+    'links_key',
+    'links_changed',
+    'links_revision',
+    'write_memory_links',
+    'delete_memory_links',
+    'clear_memory_links',
+    'matching_memory_link_owners',
+    'read_memory_links',
+    'read_memory_link_revisions',
+
     'document_input_digest',
     'set_document_member',
     'clear_document_members',

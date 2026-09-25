@@ -470,6 +470,7 @@ class ServingContext:
                         withdrawal_journal=IndexQueryWithdrawalJournal(cfg.index_path),
                         withdraw_results=worker_backend.commit_query_result_link_removal,
                         classify=lambda item: self._classify_pending_record(item, worker_backend),
+                        project_links=self._project_record_links_into_index,
                     )
                 except BaseException:
                     worker_backend.close()
@@ -576,6 +577,25 @@ class ServingContext:
                 except Exception:
                     pass
 
+
+    def _project_record_links_into_index(self, record) -> None:
+        """Outbox consumer: refresh one record's links after its citations or
+        notes changed. Its text and vector did not, so no model is loaded; a
+        short write connection under the publication lease, like an upsert's."""
+        from daecore.memory import index_projection
+        from daecore.memory.projection_outbox import ProjectionDeferred
+        from daecore.storage import index_generations as gens
+
+        cfg = self.config()
+        with gens.generation_lease(cfg.index_path):
+            if not gens.index_exists(cfg.index_path):
+                raise ProjectionDeferred('no serving index exists yet')
+            conn = storage.open_db(str(cfg.index_path))
+            try:
+                index_projection.project_links(conn, record)
+                conn.commit()
+            finally:
+                conn.close()
 
     def _remove_record_from_index(self, memory_id: str) -> None:
         """Drop a record's index row — the active reaper for SAC supersession (and the
