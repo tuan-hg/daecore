@@ -477,3 +477,38 @@ def test_each_status_fault_is_reported(index, fault):
             (document_id('ws-a', 'docs/copy.md'), hashlib.sha256(NOTES.encode()).digest()),
         )
     assert STATUS_FAULTS & set(document_integrity_faults(index)) == {fault}
+
+
+def test_the_lasting_stale_count_keeps_first_observations_for_selected_memories(index):
+    import json
+
+    from daecore.storage.citation_reading import lasting_stale_citations, write_citation_statuses
+    from tests._helpers.evidence_ids import imp_ref
+
+    _write(index, 'docs/deploy.md')
+    # A file never indexed here, with words of its own: no copy of it moved anywhere.
+    gone = _target('docs/gone.md', f'# Gone\n\n{QUOTE}\n')
+    holders = {}
+
+    def judge(record, now, scope=None, memory_id=None):
+        holders[memory_id or record.id] = scope
+        write_citation_statuses(index, memory_id or record.id, [('body', entry) for entry in record.citations],
+                                now=now, citing_scope=scope)
+
+    def count(since, sources=()):
+        visible = [memory_id for memory_id, scope in holders.items() if scope is None or scope in sources]
+        return lasting_stale_citations(index, since=since,
+                                      selection=('SELECT value AS id FROM json_each(?)', (json.dumps(visible),)))
+
+    judge(_citing('Deploys rebuild first.', (gone, QUOTE)), 1_000)
+    judge(_citing('Deploys rebuild the index.', (gone, QUOTE)), 5_000)
+    judge(_citing('Deploys rebuild.', (_target(), QUOTE)), 1_000)
+    judge(_citing('Imported: deploys rebuild.', (gone, QUOTE)), 1_000, 'source-a', imp_ref('source-a'))
+    assert count(2_000) == (1, 3)
+    assert count(2_000, ('source-a',)) == (2, 4)
+    assert count(9_000, ('source-a',)) == (3, 4)
+    # A citation that stays stale keeps its first observation when judged again.
+    stale = _citing('Deploys wait.', (gone, QUOTE))
+    judge(stale, 1_000)
+    judge(dataclasses.replace(stale, citations=[*stale.citations, _cite(stale, _target(), QUOTE)]), 8_000)
+    assert count(2_000) == (2, 5)

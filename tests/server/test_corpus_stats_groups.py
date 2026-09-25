@@ -46,7 +46,7 @@ def test_corpus_pairs_count_real_values_and_preserve_their_correlation(corpus, d
             expected[key] = expected.get(key, 0) + 1
     result = fetch_stats(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value), searcher=searcher,
                          memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a', 'b'),
-                         policy_snapshot=lambda: {'consent': {}, 'workspaces': ['a', 'b']}, group_by=dimensions)
+                         policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}, 'workspaces': ['a', 'b']}, group_by=dimensions)
     assert result['complete'] and result['totals']['corpus'] == len(facts)
     assert {tuple(bucket['key'][dimension] for dimension in dimensions): bucket['records']
             for bucket in result['groups']['buckets']} == expected
@@ -59,4 +59,4 @@ def test_browse_refuses_malformed_source_facets_instead_of_inventing_empty_label
     with pytest.raises(json.JSONDecodeError):
         browse_page(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value),
                     searcher=searcher, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a', 'b'),
-                    policy_snapshot=lambda: {'consent': {}, 'workspaces': ['a', 'b']})
+                    policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}, 'workspaces': ['a', 'b']})

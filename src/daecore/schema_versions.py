@@ -1,8 +1,12 @@
 """Persistent payload-schema versions shared across package boundaries."""
 
-# Index schema 26 stores indexed files, normalized document text, outlines,
-# anchors and written links, and the length of each passage's parser-added
-# header. Searchable metadata remains in encrypted generation descriptors.
+# Index schema 26 adds indexed documents: one row per projected file, the
+# normalized text of each text document as a shared payload, and its outline
+# entries, anchors and written links; each passage records the length of the
+# header its parser prepends. Beside them sit the links written in memories and
+# notes, the keys that find every link landing on a document, and the cached
+# status of each document citation a memory makes. Searchable metadata stays in
+# encrypted generation descriptors.
 # Text, compact vectors and keyword pages share immutable encrypted payloads
 # protected by retained generations and readers. Canonical chunks keep their IDs.
 # SHA-256 identities are stored as 32 bytes and read as hex through virtual

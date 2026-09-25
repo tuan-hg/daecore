@@ -58,7 +58,7 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
                 ids[name] = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
 
         args = dict(searcher=native_text_searcher, memory_backend=backend,
-                    selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: {'consent': {}})
+                    selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
 
         def filters(**extra):
             return compile_filters({'id_prefix': [lane], **extra}, resolve_workspace=lambda value: value)

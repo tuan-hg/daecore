@@ -1,6 +1,7 @@
 """Compact MCP health: current serving facts, not a second Doctor report."""
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 
 from mcp.server.mcpserver import Context
@@ -13,12 +14,51 @@ from daecore.server.notices import tool_notice
 from daecore.server.packets import HealthPacket, PendingToolResult, envelope
 from daecore.server.tool_runtime import mcp_tool_guard
 
+logger = logging.getLogger(__name__)
+# How long a citation stays stale or unresolved before the passive count shows it.
+STALE_CITATION_DAYS = 30
+
 
 def _number(value, convert):
     try:
         return None if value is None else convert(value)
     except (ValueError, TypeError):
         return None
+
+
+def _lasting_stale_citations(resolved_index_path) -> dict | None:
+    """The one passive count of citations stale or unresolved for 30 days,
+    as the index's status cache first observed them, with how many citations
+    it checked; None when that cache cannot be read."""
+    import time
+
+    from daecore import storage
+    from daecore.memory.native_import import consent_state
+    from daecore.memory.policy import indexed_memory_selection
+    from daecore.storage.citation_reading import lasting_stale_citations
+
+    try:
+        with get_context().inspection_store() as store:
+            if store is None:
+                return None
+            with store.backend.query_snapshot() as reader:
+                conn = storage.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
+                try:
+                    conn.execute('BEGIN')
+                    reader.attach_query_snapshot(conn)
+                    lasting, checked = lasting_stale_citations(
+                        conn, since=int(time.time()) - STALE_CITATION_DAYS * 86_400,
+                        selection=indexed_memory_selection(consent_state(), current=False),
+                    )
+                finally:
+                    try:
+                        conn.rollback()
+                    finally:
+                        conn.close()
+    except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
+        logger.warning('the stale citation count could not be read', exc_info=True)
+        return None
+    return {'stale_for_30_days': lasting, 'checked': checked}
 
 
 @mcp.tool(structured_output=False)
@@ -31,7 +71,8 @@ def health(ctx: Context | None = None) -> HealthPacket:
     not proof that no relevant evidence exists. Configured model routes do
     not claim a fresh inference test. Memory-search consistency is explicitly
     unverified here; use daecore doctor --deep for integrity checks and
-    daecore reports stats for source breakdowns.
+    daecore reports stats for source breakdowns. `citations` counts document
+    citations stale or unresolved for 30 days, of those the index has judged.
     """
 
     from daecore import storage
@@ -131,6 +172,10 @@ def health(ctx: Context | None = None) -> HealthPacket:
             notices.append({'code': 'calibration_unavailable', 'message': 'Adaptive selection is unavailable; recall uses its fallback.',
                             'action': 'Run daecore doctor.'})
 
+    if profile is not None and profile.exists and index_state != 'unavailable':
+        citations = _lasting_stale_citations(profile.resolved_index_path)
+        if citations is not None:
+            packet['citations'] = citations
     if profile is not None and profile.exists:
         from daecore.retrieval.capacity import assess_capacity
 

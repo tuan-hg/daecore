@@ -1,4 +1,4 @@
-"""The links filter of ``browse`` and ``fetch_stats``.
+"""The links filter of ``browse`` and the link counts of ``fetch_stats``.
 
 Both read what the index holds about links beside canonical memory, for one
 reader: the status cache of document citations and the links written in owned
@@ -14,13 +14,17 @@ current, stale or unresolved by the state of the memory it names.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping
+import time
+from collections.abc import Collection, Mapping, Sequence
+from contextlib import closing
 from typing import Any
 
 LINK_TYPES = ('cites', 'links_to', 'replaced_by', 'any')
 LINK_DIRECTIONS = ('out', 'in', 'both')
 CITATION_STATUSES = ('current', 'modified', 'stale', 'unresolved')
 _LINK_KEYS = frozenset({'type', 'direction', 'status', 'moved', 'absent'})
+_CHUNK = 500
+_DEADLINE_EVERY = 256
 # A citation that binds an owned memory's revision rather than a locator.
 _CITES_MEMORY = "json_type(c.value, '$.target_binding.incarnation_id') IS NOT NULL"
 
@@ -189,4 +193,145 @@ def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str
     return (f'NOT {matched}' if links.get('absent') else matched), params
 
 
-__all__ = ['CITATION_STATUSES', 'LINK_DIRECTIONS', 'LINK_TYPES', 'compile_links', 'links_sql']
+# -- fetch_stats ---------------------------------------------------------------
+
+
+class LinkCountDeadline(Exception):
+    """The link counts passed the aggregate's deadline."""
+
+
+def _chunks(values: Sequence[Any]):
+    for start in range(0, len(values), _CHUNK):
+        yield values[start:start + _CHUNK]
+
+
+_CITATIONS_SQL = (
+    "SELECT 'body', json_extract(c.value, '$.edge_id'), json_extract(c.value, '$.target_id'), "
+    f"{_CITES_MEMORY}, c.value FROM records rec, json_each(rec.payload, '$.citations') c "
+    'WHERE rec.id IN (SELECT value FROM json_each(?)) '
+    "UNION ALL SELECT 'note', json_extract(c.value, '$.edge_id'), json_extract(c.value, '$.target_id'), "
+    f"{_CITES_MEMORY}, c.value FROM records rec, json_each(rec.payload, '$.metadata.annotations') n, "
+    "json_each(n.value, '$.citations') c WHERE rec.id IN (SELECT value FROM json_each(?))"
+)
+
+
+def citation_counts(
+    store_conn, index_conn, memory_ids: Sequence[str], *, scopes: Collection[str], consent: dict, deadline: float,
+) -> dict[str, Any]:
+    """The citations the bodies and active notes of ``memory_ids`` make, by
+    status as this reader sees it, with how many probably moved and how many
+    each owner makes. ``pending`` counts document citations the index has not
+    judged yet. Raises :class:`LinkCountDeadline` past ``deadline``."""
+    from daecore.memory.policy import canonical_selection_sql
+
+    statuses = dict.fromkeys((*CITATION_STATUSES, 'pending'), 0)
+    owners = {'body': 0, 'note': 0}
+    documents: dict[str, dict] = {}
+    memories: list[str] = []
+    for chunk in _chunks(list(memory_ids)):
+        if time.monotonic() >= deadline:
+            raise LinkCountDeadline
+        encoded = json.dumps(chunk)
+        for owner, edge_id, target_id, cites_memory, entry in store_conn.execute(_CITATIONS_SQL, (encoded, encoded)):
+            owners[str(owner)] += 1
+            if cites_memory:
+                memories.append(str(target_id))
+            else:
+                documents[str(edge_id)] = json.loads(entry)
+    visible = frozenset(scopes)
+    moved = 0
+    judged: set[str] = set()
+    for chunk in _chunks(list(documents)):
+        if time.monotonic() >= deadline:
+            raise LinkCountDeadline
+        for edge_id, scope, status, cited, resolved, locator, quote in index_conn.execute(
+            'SELECT edge_id, scope, status, cited_document_id, resolved_document_id, locator, quote FROM citation_statuses '
+            'WHERE edge_id IN (SELECT value FROM json_each(?))', (json.dumps(chunk),),
+        ):
+            current = documents[str(edge_id)]
+            if json.loads(locator) != current['target_binding'] or quote != current['target_quote']:
+                continue
+            judged.add(str(edge_id))
+            if scope not in visible:
+                statuses['unresolved'] += 1
+                continue
+            statuses[str(status)] += 1
+            moved += int(resolved is not None and resolved != cited)
+    statuses['pending'] += len(documents) - len(judged)
+    eligible, params = canonical_selection_sql(consent, alias='t')
+    for chunk in _chunks(memories):
+        if time.monotonic() >= deadline:
+            raise LinkCountDeadline
+        found = dict(store_conn.execute(
+            'SELECT t.id, t.invalid_at IS NULL AND t.superseded_by IS NULL FROM record_queries t '
+            f'WHERE t.id IN (SELECT value FROM json_each(?)) AND {eligible}',
+            (json.dumps(sorted(set(chunk))), *params),
+        ).fetchall())
+        for target_id in chunk:
+            state = found.get(target_id)
+            statuses['unresolved' if state is None else 'current' if state else 'stale'] += 1
+    return {**statuses, 'moved': moved, 'by_owner': owners}
+
+
+def written_link_counts(
+    index_conn, *, memory_ids: Sequence[str], files: Sequence[tuple[str, str]], selected: Sequence[str],
+    imports: Sequence[str], roots: Mapping[str, str], deadline: float,
+) -> dict[str, int]:
+    """The written links of visible ``memory_ids`` and of ``files`` (workspace,
+    path) by what each resolves to for this reader: ``resolved``, or the
+    reason it does not. Forms that are not links, such as unqualified prose
+    paths, are not counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
+    from daecore.documents import LinkSource, resolve_link
+    from daecore.storage.documents import (
+        IndexLinkView,
+        document_id,
+        document_links_of,
+    )
+
+    view = IndexLinkView(index_conn, selected, roots=roots, imports=imports)
+    counts: dict[str, int] = {'resolved': 0, 'not available here': 0, 'ambiguous': 0, 'web address': 0}
+    sources = {document_id(workspace, path): LinkSource(workspace, path) for workspace, path in files}
+
+    def written():
+        for chunk in _chunks(list(memory_ids)):
+            from daecore.storage.documents import _link_from_row
+
+            with closing(index_conn.execute(
+                'SELECT l.ordinal, 0, l.start_byte, l.end_byte, l.form, l.kind, l.written, '
+                'l.target_kind, l.target, l.fragment, l.section FROM memory_links l '
+                'JOIN memory_link_owners o ON o.memory_id = l.memory_id AND o.owner = l.owner '
+                'JOIN canonical_memory.records rec ON rec.id = l.memory_id '
+                f'WHERE l.memory_id IN (SELECT value FROM json_each(?)) AND {_current_owner_sql()} '
+                'ORDER BY l.memory_id, l.owner, l.ordinal', (json.dumps(chunk),),
+            )) as rows:
+                for row in rows:
+                    yield LinkSource(), _link_from_row(row)
+        for chunk in _chunks(sorted(sources)):
+            with closing(document_links_of(index_conn, chunk)) as links:
+                for doc_id, link in links:
+                    yield sources[doc_id], link
+
+    if time.monotonic() >= deadline:
+        raise LinkCountDeadline
+    with closing(written()) as links:
+        for seen, (source, link) in enumerate(links, 1):
+            if seen % _DEADLINE_EVERY == 0 and time.monotonic() >= deadline:
+                raise LinkCountDeadline
+            resolution = resolve_link(link, source, view)
+            if resolution.counted:
+                counts['resolved' if resolution.resolved else str(resolution.reason)] += 1
+    if time.monotonic() >= deadline:
+        raise LinkCountDeadline
+    return counts
+
+
+__all__ = [
+    'CITATION_STATUSES',
+    'LINK_DIRECTIONS',
+    'LINK_TYPES',
+    'LinkCountDeadline',
+    'citation_counts',
+    'compile_links',
+    'links_sql',
+    'written_link_counts',
+]

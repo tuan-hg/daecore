@@ -101,16 +101,24 @@ def test_browse_lists_the_exact_current_population_with_attribution(population):
     assert packet['population'] == {'state': 'current', 'id_prefix': ['mem_', 'imp_', 'corp_'], 'workspaces': ['ws-test'], 'filters': {}}
 
 
-@pytest.mark.parametrize('tool_name', ['browse', 'fetch_stats'])
-def test_memory_only_metadata_reads_do_not_open_the_corpus_index(population, monkeypatch, tool_name):
+def test_memory_only_browse_does_not_open_the_corpus_index(population, monkeypatch):
     def unavailable_index(*args, **kwargs):
         raise AssertionError('an unrequested index must not be opened')
 
     monkeypatch.setattr(serving_context(), 'searcher', unavailable_index)
-    packet = _call(population.tools[tool_name], filters=MEMORY_ONLY, workspaces='all')
+    packet = _call(population.tools['browse'], filters=MEMORY_ONLY, workspaces='all')
     assert packet['ok'], packet
-    if tool_name == 'fetch_stats':
-        assert packet['complete'] and packet['totals']['corpus'] == 0
+
+
+def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(population, monkeypatch):
+    def unavailable_index(*args, **kwargs):
+        raise OSError('the index cannot be opened')
+
+    monkeypatch.setattr(serving_context(), 'searcher', unavailable_index)
+    packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
+    assert packet['ok'] and packet['complete'] and packet['totals']['corpus'] == 0
+    assert 'links' not in packet
+    assert [notice['code'] for notice in packet['notices']] == ['links_unavailable']
 
 
 @pytest.mark.parametrize(('filters', 'expected'), [
@@ -445,7 +453,9 @@ def test_stats_over_a_lane_that_cannot_be_opened_are_incomplete_not_zero(populat
     assert [notice['code'] for notice in packet['notices']] == ['corpus_index_unavailable'] and 'totals' not in packet
     assert 'index_revision' in packet['snapshot'] and 'index_generation' not in packet['snapshot']
     memory = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
-    assert memory['complete'] is True and memory['totals']['records'] == 4 and 'notices' not in memory
+    assert memory['complete'] is True and memory['totals']['records'] == 4 and 'links' not in memory
+    # Only the link counts need the index; the notice names what is missing.
+    assert [notice['code'] for notice in memory['notices']] == ['links_unavailable']
 
 
 def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(population):

@@ -1,4 +1,4 @@
-"""Link-filtered browse and fetch_stats populations, over a real store and a real serving index."""
+"""The browse links filter and the fetch_stats link counts, over a real store and a real serving index."""
 from __future__ import annotations
 
 import dataclasses
@@ -172,7 +172,7 @@ def test_link_filters_share_phrase_attribution_order_and_count_semantics(served)
     assert counted['totals']['records'] == 2
 
 
-@pytest.mark.parametrize('surface', ['browse', 'stats_filtered'])
+@pytest.mark.parametrize('surface', ['browse', 'stats_filtered', 'stats'])
 def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(served, monkeypatch, surface):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -182,6 +182,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     from daecore.operations.runtime import operation_scope
 
     memory = _remember(served, 'A note whose support changes during the read.')
+    baseline = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all')
     attach = SqlcipherBackend.attach_query_snapshot
     changed = False
 
@@ -205,8 +206,14 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
         filters['links'] = {'type': 'cites'}
     packet = _call(tool, filters=filters, workspaces='all')
     assert changed
-    expected_code = 'cursor_stale' if surface == 'browse' else 'snapshot_changed'
-    assert packet['ok'] is False and packet['code'] == expected_code and packet['retryable'] is True
+    if surface == 'stats':
+        assert packet['ok'] and packet['complete'] is True and 'links' not in packet
+        assert [notice['code'] for notice in packet['notices']] == ['links_unavailable']
+        for field in ('totals', 'citations', 'facets', 'attribution'):
+            assert packet[field] == baseline[field]
+    else:
+        expected_code = 'cursor_stale' if surface == 'browse' else 'snapshot_changed'
+        assert packet['ok'] is False and packet['code'] == expected_code and packet['retryable'] is True
     fresh = _call(tool, filters=filters, workspaces='all')
     assert fresh['ok'], fresh
     if surface == 'browse':
@@ -291,6 +298,7 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
                     content='The note no longer links anywhere.')
     assert _listed(served, {'type': 'cites', 'status': 'current'}) == set()
     assert _listed(served, {'type': 'links_to'}) == set()
+    assert _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all')['links']['written']['resolved'] == 0
 
 
 def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(served):
@@ -311,6 +319,8 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
     )
     assert served.store.get(cited).citations[0]['edge_id'] == before
     assert _listed(served, {'type': 'cites', 'status': 'modified'}) == set()
+    counts = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all')['links']['citations']
+    assert counts['modified'] == 0 and counts['pending'] == 1
 
 
 @pytest.mark.parametrize('links', [
@@ -330,8 +340,39 @@ def test_combinations_without_a_meaning_are_refused(served, links):
     assert packet['error'].startswith('links: ')
 
 
+def test_stats_count_citations_by_status_and_written_links_by_resolution(served, graph):
+    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    assert packet['ok'] and packet['complete'], packet
+    links = packet['links']
+    assert links['citations'] == {
+        'current': 5, 'modified': 0, 'stale': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
+        'by_owner': {'body': 6, 'note': 1},
+    }
+    assert links['written'] == {'resolved': 1, 'not available here': 0, 'ambiguous': 0, 'web address': 1}
+    narrowed = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces=['test'])['links']
+    assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 4
+    everything = _call(served.stats, workspaces=['test'])['links']
+    # The guide's link to the notes, which are gone, beside the memories' links.
+    assert everything['written'] == {'resolved': 1, 'not available here': 1, 'ambiguous': 0, 'web address': 1}
 
 
+def test_stats_include_local_annotation_links_on_consented_imported_memories(served):
+    from daecore.memory.native_import import consent_state
+    from daecore.sync.consent import grant_install_sources
+
+    source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                             path=Path(os.environ['DAECORE_HOME']) / 'native', segment_key='', files=())
+    grant_install_sources([source])
+    consent = consent_state()
+    record = make_record('An imported deployment observation.', origin=Origin.IMPORTED,
+                         metadata={'_daecore_source_id': consent[source.consent_key]['source_id']})
+    set_exact_record_state(served.store, [record])
+    annotate_record(served.store, record.id, content='Read [the guide](docs/guide.md).')
+    _project(served, record.id, consent=consent)
+    assert _listed(served, {'type': 'links_to'}) == {record.id}
+    packet = _call(served.stats, filters={'id_prefix': ['imp_']}, workspaces='all')
+    assert packet['ok'] and packet['complete']
+    assert packet['links']['written']['resolved'] == 1
 
 
 def test_hidden_evidence_changes_neither_the_filter_nor_the_counts(served, graph):
@@ -342,7 +383,8 @@ def test_hidden_evidence_changes_neither_the_filter_nor_the_counts(served, graph
                                 ('stale', {'type': 'cites', 'status': 'stale'}),
                                 ('none', {'absent': True}))
         }
-        return pages
+        stats = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+        return pages, stats['links'], stats['totals']
 
     before = seen()
     # An imported memory whose source this reader never consented to cites the
@@ -377,3 +419,83 @@ def test_hidden_evidence_changes_neither_the_filter_nor_the_counts(served, graph
         consent={'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}, history=False,
     )
     assert [candidate.holder_id for candidate in candidates] == [hidden.id]
+
+
+def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, graph, monkeypatch):
+    from daecore.server.search import browse_links
+
+    exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+
+    def late(*_args, **_kwargs):
+        raise browse_links.LinkCountDeadline
+
+    monkeypatch.setattr(browse_links, 'written_link_counts', late)
+    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    assert packet['ok'] and packet['complete'] is True and 'links' not in packet
+    assert [notice['code'] for notice in packet['notices']] == ['links_incomplete']
+    assert (packet['totals'], packet['citations']) == (exact['totals'], exact['citations'])
+    monkeypatch.undo()
+    with closing(storage.open_db(served.base)) as conn, pytest.raises(browse_links.LinkCountDeadline):
+        browse_links.written_link_counts(conn, memory_ids=[graph.linking], files=[], selected=[WS], imports=(),
+                                         roots={}, deadline=0)
+
+
+def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(served, monkeypatch):
+    from daecore.server.search import browse_links
+
+    loaded = 0
+
+    with closing(storage.open_db(served.base)) as conn:
+        _write(conn, WS, 'docs/many.md', '\n'.join(f'[{n}](guide.md)' for n in range(1_000)))
+        conn.commit()
+        make_row = conn.row_factory
+
+        def counted(cursor, row):
+            nonlocal loaded
+            if [column[0] for column in cursor.description[:2]] == ['document_id', 'ordinal']:
+                loaded += 1
+            return make_row(cursor, row) if make_row is not None else row
+
+        conn.row_factory = counted
+        monkeypatch.setattr(browse_links, 'time', SimpleNamespace(monotonic=lambda: 0 if loaded == 0 else 2))
+        with pytest.raises(browse_links.LinkCountDeadline):
+            browse_links.written_link_counts(conn, memory_ids=[], files=[(WS, 'docs/many.md')],
+                                             selected=[WS], imports=(), roots={}, deadline=1)
+    assert 0 < loaded <= 256, loaded
+
+
+def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
+    from contextlib import contextmanager
+
+    from daecore.storage.read_pool import ReadPoolUnavailable
+
+    exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+
+    @contextmanager
+    def busy(**_kwargs):
+        raise ReadPoolUnavailable('every reader is leased')
+        yield
+
+    monkeypatch.setattr(serving_context().searcher(allow_build=False), 'read_snapshot', busy)
+    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    assert packet['ok'] and packet['complete'] is True and 'links' not in packet
+    assert [notice['code'] for notice in packet['notices']] == ['links_unavailable']
+    assert packet['totals'] == exact['totals']
+
+
+def test_optional_link_counts_do_not_hide_a_population_change(served, graph, monkeypatch):
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+    attach = SqlcipherBackend.attach_query_snapshot
+    attempted = []
+
+    def changed(reader, conn, **kwargs):
+        served.store.remember('A newly eligible memory changes the population being counted.')
+        attempted.append(True)
+        return attach(reader, conn, **kwargs)
+
+    monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', changed)
+    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    assert attempted == [True]
+    assert not packet['ok'] and packet['code'] == 'snapshot_changed'
+    assert 'totals' not in packet

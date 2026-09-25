@@ -29,8 +29,8 @@ import json
 import os
 import posixpath
 import sys
-from collections.abc import Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from itertools import groupby, islice
 from typing import Literal
@@ -1077,6 +1077,18 @@ def has_memory_links(conn, owners: Sequence[tuple[str, str, str]]) -> bool:
     ).fetchone() is not None
 
 
+def document_links_of(conn, doc_ids: Sequence[str]) -> Iterator[tuple[str, WrittenLink]]:
+    """The links written in each of ``doc_ids``, each with its document, in
+    document and text order."""
+    with closing(conn.execute(
+        f'SELECT document_id, {_LINK_COLUMNS} FROM document_links '
+        'WHERE document_id IN (SELECT value FROM json_each(?)) ORDER BY document_id, ordinal',
+        (json.dumps(list(doc_ids)),),
+    )) as rows:
+        for row in rows:
+            yield str(row[0]), _link_from_row(tuple(row)[1:])
+
+
 def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
     """Every projected memory's link owners and their revisions."""
     revisions: dict[str, dict[str, str]] = {}
@@ -1470,6 +1482,7 @@ __all__ = [
     'document_id',
     'document_input_digest',
     'document_integrity_faults',
+    'document_links_of',
     'document_membership',
     'document_payload_membership',
     'document_schema_faults',

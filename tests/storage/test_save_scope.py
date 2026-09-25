@@ -26,10 +26,10 @@ FILES = 50
 # Each table with the column naming the document or memory a row belongs to.
 DOCUMENT_ROWS = {
     'documents': 'id', 'document_outline': 'document_id', 'document_anchors': 'document_id',
-    'document_links': 'document_id',
+    'document_links': 'document_id', 'link_keys': 'source_id',
 }
 MEMORY_ROWS = {
-    'memory_link_owners': 'memory_id', 'memory_links': 'memory_id',
+    'memory_link_owners': 'memory_id', 'memory_links': 'memory_id', 'link_keys': 'source_id',
     'citation_statuses': 'memory_id',
 }
 
@@ -91,17 +91,35 @@ def _changed(before, after, tables, conn):
     return changed
 
 
+def _watch_writes(conn, tables):
+    """Record row writes, including rewrites that leave identical final data."""
+    conn.execute('CREATE TEMP TABLE observed_writes (owner TEXT)')
+    for table, column in tables.items():
+        for action in ('INSERT', 'UPDATE', 'DELETE'):
+            row = 'old' if action == 'DELETE' else 'new'
+            conn.execute(
+                f'CREATE TEMP TRIGGER observe_{table}_{action} AFTER {action} ON {table} '
+                f'BEGIN INSERT INTO observed_writes VALUES ({row}.{column}); END',
+            )
+
+
+def _written_owners(conn):
+    return {row[0] for row in conn.execute('SELECT DISTINCT owner FROM observed_writes')}
+
+
 def test_a_file_save_rewrites_its_own_rows_and_judges_again_only_the_citations_it_decides(index):
     conn, records = index
     tables = {**DOCUMENT_ROWS, 'citation_statuses': 'cited_document_id'}
     before = _rows(conn, tables)
     edited = document_id('ws-a', 'docs/f7.md')
+    _watch_writes(conn, tables)
     _write(conn, 'docs/f7.md', _text(7, ' A new sentence.'))
+    assert _written_owners(conn) == {edited}
     changed = _changed(before, _rows(conn, tables), tables, conn)
     # Its link moved within it and kept its target, so the keys stay as they were.
     assert changed == {
         'documents': {edited}, 'document_outline': {edited}, 'document_anchors': set(),
-        'document_links': {edited}, 'citation_statuses': {edited},
+        'document_links': {edited}, 'link_keys': set(), 'citation_statuses': {edited},
     }
     status = conn.execute(
         'SELECT memory_id, status FROM citation_statuses WHERE cited_document_id = ?', (edited,),
@@ -112,11 +130,13 @@ def test_a_file_save_rewrites_its_own_rows_and_judges_again_only_the_citations_i
 def test_a_memory_save_touches_only_its_own_rows(index):
     conn, records = index
     before = _rows(conn, MEMORY_ROWS)
+    _watch_writes(conn, MEMORY_ROWS)
     # A new note with a link, and the body's citation dropped.
     saved = dataclasses.replace(
         records[3], citations=[], metadata={'annotations': [make_annotation('And [more](docs/f4.md).')]},
     )
     index_projection.project_record(conn, saved, [0.25] * DIMENSIONS)
     conn.commit()
+    assert _written_owners(conn) == {records[3].id}
     changed = _changed(before, _rows(conn, MEMORY_ROWS), MEMORY_ROWS, conn)
     assert changed == {table: {records[3].id} for table in MEMORY_ROWS}

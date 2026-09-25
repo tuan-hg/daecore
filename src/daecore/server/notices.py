@@ -17,6 +17,14 @@ _MESSAGES = {
         'Saved; it names indexed files but cites none. Cite what it relies on (citations, or update_citations) '
         'so a later change to those files reaches it.'
     ),
+    'links_incomplete': (
+        'Citation statuses and written links were not counted in the time the other counts left; '
+        'every other count is exact.'
+    ),
+    'links_unavailable': (
+        'The source index could not be read, so citation statuses and written links were not counted; '
+        'every other count is exact.'
+    ),
     'link_support_unavailable': (
         'Cited support could not be read, so no returned memory carries a support flag; this says nothing '
         'about whether its support changed.'

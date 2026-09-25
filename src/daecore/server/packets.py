@@ -370,6 +370,7 @@ class StatsPacket(ToolPacket):
     classification: NotRequired[dict[str, Any]]
     citations: NotRequired[dict[str, Any]]
     facets: NotRequired[dict[str, Any]]
+    links: NotRequired[dict[str, Any]]
     groups: NotRequired[dict[str, Any]]
     notices: NotRequired[list[Notice]]
 
@@ -419,7 +420,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
     packet: StatsPacket = envelope('fetch_stats', outcome=outcome, ok=code is None, code=code, error=error,
                                    retryable=retryable, duration_ms=duration_ms)
     for key in ('population', 'unit', 'snapshot', 'complete', 'reason', 'totals', 'attribution',
-                'classification', 'citations', 'facets', 'groups'):
+                'classification', 'citations', 'facets', 'links', 'groups'):
         if key in result:
             packet[key] = result[key]
     if result.get('degradations'):
@@ -634,6 +635,13 @@ class FaultWindowSnapshot(TypedDict):
     complete: bool
 
 
+class CitationHealth(TypedDict):
+    # Citations stale or unresolved for 30 days since the index's status cache
+    # first saw them so (a rebuilt index starts over), of ``checked`` cached.
+    stale_for_30_days: int
+    checked: int
+
+
 class HealthPacket(ToolPacket):
     readiness: Readiness
     content: ContentCounts
@@ -645,6 +653,7 @@ class HealthPacket(ToolPacket):
     faults: FaultWindowSnapshot
     index: NotRequired[IndexHealth]
     capacity: NotRequired[Capacity]
+    citations: NotRequired[CitationHealth]
     notices: NotRequired[list[Notice]]
 
 

@@ -292,6 +292,24 @@ def write_citation_statuses(
     )
 
 
+def lasting_stale_citations(conn, *, since: int, selection: tuple[str, tuple]) -> tuple[int, int]:
+    """How many cached citations were first seen stale at ``since`` or
+    earlier and are stale still, and how many citations the cache holds, over
+    the canonical population selected by the caller. Held or otherwise hidden
+    records must not reappear through an older index row.
+
+    Stale covers every citation that does not resolve here: its quoted words,
+    section or file are gone, or its scope is not indexed on this machine.
+    """
+    selected, parameters = selection
+    row = conn.execute(
+        'SELECT COALESCE(SUM(s.stale_since <= ?), 0), COUNT(*) FROM citation_statuses s '
+        f'WHERE EXISTS (SELECT 1 FROM ({selected}) visible WHERE visible.id=s.memory_id)',
+        (since, *parameters),
+    ).fetchone()
+    return int(row[0]), int(row[1])
+
+
 def refresh_citation_statuses(
     conn, doc_id: str, scope: str, words: Iterable[bytes | None], *, now: int | None = None,
 ) -> None:
@@ -354,6 +372,7 @@ __all__ = [
     'citation_status_keys',
     'clear_citation_statuses',
     'delete_citation_statuses',
+    'lasting_stale_citations',
     'read_citation_status_keys',
     'refresh_citation_statuses',
     'write_citation_statuses',

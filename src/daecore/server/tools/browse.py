@@ -235,8 +235,9 @@ def fetch_stats(
     Returns: totals by record type, creator attribution coverage,
     classification and citation coverage, each naming the population it
     counts over, because classification covers every owned revision the
-    population holds while citations cover current bodies only; both
-    facet cuts, the
+    population holds while citations cover current bodies only; `links`:
+    citations by status and written links by what they resolve to, both
+    for this reader; both facet cuts, the
     snapshot the counts came from, and the requested buckets. An aggregate
     that could not finish carries only the population, the snapshot, and
     the reason it stopped.
@@ -254,7 +255,7 @@ def fetch_stats(
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
         compiled = compile_filters(filters, resolve_workspace=resolve_workspace)
         dimensions = compile_group_by(group_by)
-        store, searcher = _lanes(compiled, links=compiled.links is not None)
+        store, searcher = _lanes(compiled, links=True)
         result = _fetch_stats(
             compiled, searcher=searcher, memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, group_by=dimensions,

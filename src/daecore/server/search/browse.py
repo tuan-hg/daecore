@@ -1009,6 +1009,80 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
             'groups': _corpus_group_counts(conn, where, params, dimensions) if dimensions else []}
 
 
+def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[str, Any]], *,
+                 deadline: float) -> dict[str, Any]:
+    """Citations by status and written links by what they resolve to, over
+    the population, reading the index through ``conn``; raises
+    LinkCountDeadline past ``deadline``."""
+    from daecore.memory.policy import consented_source_ids
+    from daecore.server.search.browse_links import citation_counts, written_link_counts
+
+    current = [fact['id'] for fact in facts if fact['current']]
+    consent = snapshot.policy['consent']
+    files: list[tuple[str, str]] = []
+    if snapshot.searcher is not None and filters.wants_corpus and selection.workspace_ids:
+        clauses, params = _corpus_predicate(filters, selection)
+        files = [(str(row[0]), str(row[1])) for row in conn.execute(
+            'SELECT DISTINCT ch.workspace_id, ch.source_path FROM search_occurrences c '
+            f'JOIN chunks ch ON ch.id = c.id WHERE {" AND ".join(clauses)}',
+            tuple(params),
+        )]
+    registry = snapshot.policy['registry']
+    return {
+        'citations': citation_counts(
+            snapshot.reader._connection() if snapshot.reader is not None else None, conn,
+            current if snapshot.reader is not None else [], scopes=snapshot.link_scopes(selection),
+            consent=consent, deadline=deadline,
+        ),
+        'written': written_link_counts(
+            conn, memory_ids=current,
+            files=files, selected=selection.workspace_ids, imports=consented_source_ids(consent),
+            roots={entry['workspace_id']: entry['root_path'] for entry in registry['workspaces']
+                   if entry.get('root_path')},
+            deadline=deadline,
+        ),
+        'unit': ('citations the current memories of the population make in their bodies and notes, by status '
+                 'as the index last judged them for this reader (pending: not judged yet; moved: judged where '
+                 'the cited file probably moved); written links in owned bodies, active local notes and the files holding '
+                 'its source passages, by what each resolves to here'),
+    }
+
+
+def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[dict[str, Any]], *,
+                 deadline: float) -> tuple[dict[str, Any] | None, str | None]:
+    """The links block and None, or None and the notice naming why it is
+    missing: the index could not be read, or counting ran out of time. They
+    are an addition: every other count stands either way."""
+    import logging
+
+    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.server.search.browse_links import LinkCountDeadline
+    from daecore.storage.encrypted import DB_ERRORS
+    from daecore.storage.read_pool import ReadPoolUnavailable
+
+    if searcher is None:
+        return None, 'links_unavailable'
+    try:
+        # Nested inside a corpus read, this is that read's own snapshot.
+        with searcher.read_snapshot(workspace_ids=selection.workspace_ids or None, include_memory=False,
+                                    include_vectors=False):
+            conn = searcher.conn
+            store = snapshot.reader._connection() if snapshot.reader is not None else None
+            if snapshot.reader is not None and not any(
+                row[1] == 'canonical_memory' for row in conn.execute('PRAGMA database_list')
+            ):
+                snapshot.reader.attach_query_snapshot(conn, include_metadata=True)
+            with _sql_budget((store, conn), deadline):
+                report = _link_report(snapshot, conn, filters, selection, facts, deadline=deadline)
+    except (LinkCountDeadline, _StatsBudgetExceeded):
+        return None, 'links_incomplete'
+    except (MemoryQueryChanged, ReadPoolUnavailable, RetrievalStateChanged, OSError, *DB_ERRORS):
+        logging.getLogger(__name__).warning('link counts could not be read', exc_info=True)
+        return None, 'links_unavailable'
+    return report, None
+
+
 def _facet_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) -> dict[str, Any]:
     """Both facet cuts of the whole population, side by side.
 
@@ -1164,8 +1238,9 @@ class _StatsBudgetExceeded(Exception):
 
 
 @contextmanager
-def _stats_sql_budget(snapshot, deadline: float):
-    """Bound SQL work on this call's leased readers; never retain a handler."""
+def _sql_budget(leased, deadline: float):
+    """Bound SQL work on the ``leased`` connections (None skipped) until
+    ``deadline``; never retain a handler."""
     from daecore.storage.encrypted import DB_OPERATIONAL_ERRORS
 
     expired = False
@@ -1177,8 +1252,7 @@ def _stats_sql_budget(snapshot, deadline: float):
         return expired
 
     try:
-        for conn in (snapshot.reader._connection() if snapshot.reader else None,
-                     snapshot.searcher.conn if snapshot.searcher else None):
+        for conn in leased:
             if conn is not None:
                 conn.set_progress_handler(stop, STATS_PROGRESS_OPS)
                 connections.append(conn)
@@ -1222,8 +1296,10 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
                 )
             contributions: dict[str, list[dict[str, Any]]] = {}
             corpus = None
+            deadline = started + STATS_TIME_BUDGET_SECONDS
             try:
-                with _stats_sql_budget(snapshot, started + STATS_TIME_BUDGET_SECONDS):
+                with _sql_budget((snapshot.reader._connection() if snapshot.reader else None,
+                                  snapshot.searcher.conn if snapshot.searcher else None), deadline):
                     if complete and snapshot.reader is not None and filters.wants_memory:
                         facts, complete, reason = _record_facts(
                             snapshot.reader, filters, consent=snapshot.policy['consent'], now_text=_now_text(),
@@ -1240,6 +1316,14 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
                         corpus = _corpus_facts(snapshot.searcher, selection, filters, group_by)
             except _StatsBudgetExceeded:
                 complete, reason = False, 'the aggregate exceeded its time budget'
+            spent = time.monotonic() - started
+            # Link counts read the index whatever lanes the population reads,
+            # in the time the counts above left.
+            links = None
+            if complete:
+                links, missing = _link_counts(searcher, snapshot, filters, selection, facts, deadline=deadline)
+                if missing is not None:
+                    snapshot.degradations.append(missing)
             snapshot.recheck()
         result: dict[str, Any] = {
             'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
@@ -1254,6 +1338,7 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
             # that stopped early reports why, and nothing it did not finish.
             result['reason'] = reason
             return result
+        aggregated = time.monotonic()
         owned = [fact for fact in facts if fact['type'] == 'owned']
         imported = [fact for fact in facts if fact['type'] == 'imported']
         creators = {fact['id']: next((item for item in contributions.get(fact['id'], []) if item['creator']), None)
@@ -1282,9 +1367,12 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
                           'unit': 'owned current records with at least one citation'},
             'facets': _facet_report(facts, corpus),
         }
+        if links is not None:
+            measures['links'] = links
         if group_by:
             measures['groups'] = _group(facts, contributions, group_by, corpus)
-        if time.monotonic() >= started + STATS_TIME_BUDGET_SECONDS:
+        # The counts above answer to the budget; the link counts spent only what it left.
+        if spent + (time.monotonic() - aggregated) >= STATS_TIME_BUDGET_SECONDS:
             result.update(complete=False, reason='the aggregate exceeded its time budget')
         else:
             result.update(measures)

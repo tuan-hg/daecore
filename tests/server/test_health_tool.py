@@ -174,3 +174,98 @@ def test_health_and_index_resource_pin_the_resolved_generation(configured, monke
     assert resource['capacity']['strategy'] == 'sign-code-coarse-rescore'
     assert resource['reranker_model'] == configured.reranker_model
     assert resource['fusion'] == {'mode': 'rrf', 'rrf_k': 60}
+
+
+def test_health_counts_citations_stale_for_thirty_days_with_the_citations_checked(indexed, monkeypatch):
+    import time
+
+    assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 0}
+    observed = []
+
+    def count(conn, *, since, selection):
+        observed.append(since)
+        return 2, 7
+
+    monkeypatch.setattr('daecore.storage.citation_reading.lasting_stale_citations', count)
+    packet, _ = surfaces()
+    assert packet['citations'] == {'stale_for_30_days': 2, 'checked': 7}
+    (since,) = observed
+    # Pin the product's thirty-day threshold independently of its constant.
+    assert abs(since - (time.time() - 30 * 86_400)) < 60
+
+
+def test_an_unreadable_citation_count_leaves_the_rest_of_health(indexed, monkeypatch):
+    def unreadable(*_args, **_kwargs):
+        raise RuntimeError('no status cache')
+
+    monkeypatch.setattr('daecore.storage.citation_reading.lasting_stale_citations', unreadable)
+    packet, _ = surfaces()
+    assert 'citations' not in packet and packet['readiness']['index'] == 'ready'
+
+
+def test_health_filters_held_citations_before_projection_and_restores_them_on_release(indexed):
+    import hashlib
+    import time
+
+    from daecore.documents import outline_document
+    from daecore.memory import index_projection
+    from daecore.memory.citations import CitationInput
+    from daecore.memory.record_holds import (
+        PayloadFailure,
+        create_hold,
+        payload_sha256,
+        release_hold,
+        runtime_identity,
+    )
+    from daecore.storage.documents import (
+        IndexedDocument,
+        delete_document,
+        document_id,
+        write_document,
+    )
+    from tests._helpers.document_targets import document_target
+
+    text = '# Guide\n\nVerify the deployment.\n'
+    target = document_id('ws-test', 'guide.md')
+    with closing(MemoryStore(indexed)) as store:
+        record = store.remember(
+            'A deployment rule.', citations=(CitationInput(target),),
+            corpus_resolver=lambda reference: document_target(reference, text, scope='ws-test', path='guide.md'),
+        ).record
+        with closing(storage.open_db(indexed.index_path)) as conn:
+            write_document(conn, IndexedDocument(
+                workspace_id='ws-test', source_path='guide.md', corpus_state='live',
+                input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
+            ))
+            index_projection.project_record(conn, record, [0.25] * 3)
+            delete_document(conn, 'ws-test', 'guide.md')
+            conn.execute('UPDATE citation_statuses SET stale_since=?', (int(time.time()) - 31 * 86_400,))
+            conn.commit()
+        expected = {'stale_for_30_days': 1, 'checked': 1}
+        assert surfaces()[0]['citations'] == expected
+        canonical = store.backend._connection()
+        payload = canonical.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0]
+        identity = runtime_identity()
+        assert create_hold(canonical, record_id=record.id, raw_payload=payload,
+                           failure=PayloadFailure('payload_schema_invalid', record.schema_version),
+                           current_runtime_identity=identity)
+        canonical.commit()
+        assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 0}
+        release_hold(canonical, record_id=record.id, raw_hash=payload_sha256(payload), current_runtime_identity=identity)
+        canonical.commit()
+        assert surfaces()[0]['citations'] == expected
+
+
+def test_a_passive_citation_count_does_not_recreate_a_missing_index(indexed, monkeypatch):
+    read_profile = storage.read_index_profile
+
+    def disappears(path):
+        profile = read_profile(path)
+        assert profile.resolved_index_path.resolve() == indexed.index_path.resolve()
+        profile.resolved_index_path.unlink()
+        return profile
+
+    monkeypatch.setattr(storage, 'read_index_profile', disappears)
+    packet, _ = surfaces()
+    assert 'citations' not in packet
+    assert not indexed.index_path.exists()
