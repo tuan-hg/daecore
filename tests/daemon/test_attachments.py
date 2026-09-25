@@ -31,10 +31,30 @@ class _Clock:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_registry():
+def _isolated_registry(monkeypatch, _daecore_env_isolation):
     reset_registry_for_tests()
-    yield
-    reset_registry_for_tests()
+    constructor = AttachmentRegistry
+    owned = []
+
+    def tracked_registry(*args, **kwargs):
+        registry = constructor(*args, **kwargs)
+        owned.append(registry)
+        return registry
+
+    monkeypatch.setitem(globals(), 'AttachmentRegistry', tracked_registry)
+    try:
+        yield
+    finally:
+        reset_registry_for_tests()
+        # Local registries are independent of the installed singleton. Their
+        # evaluator must finish before the per-test home and logs are restored.
+        for registry in owned:
+            registry._stop_for_tests()
+        for registry in owned:
+            worker = registry._evaluator
+            if worker is not None and worker is not threading.current_thread():
+                worker.join(timeout=5)
+                assert not worker.is_alive(), 'attachment evaluator outlived its test'
 
 
 def _registry(**kwargs) -> tuple[AttachmentRegistry, _Clock]:
