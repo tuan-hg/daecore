@@ -345,8 +345,10 @@ def test_a_failed_full_projection_removes_restored_mirrored_documents(tmp_path, 
 
 def _citation_status(path):
     with closing(storage.open_db(path)) as conn:
-        (row,) = conn.execute('SELECT status, resolved_document_id FROM citation_statuses').fetchall()
-        return row[0], row[1]
+        normal, history = conn.execute('SELECT history, status, resolved_document_id FROM citation_statuses ORDER BY history').fetchall()
+        assert (normal[0], history[0]) == (0, 1)
+        assert tuple(normal)[1:] == tuple(history)[1:]
+        return normal[1], normal[2]
 
 
 def test_a_citation_of_mirrored_memory_is_judged_when_its_file_arrives_and_after_edits_around_it(

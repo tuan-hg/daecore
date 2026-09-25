@@ -36,6 +36,7 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
     from daecore.memory.native_import import consent_state
     from daecore.memory.policy import indexed_memory_selection
     from daecore.storage.citation_reading import lasting_stale_citations
+    from daecore.workspace.registry import load_registry_cached
 
     try:
         with get_context().inspection_store() as store:
@@ -49,6 +50,7 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
                     lasting, checked = lasting_stale_citations(
                         conn, since=int(time.time()) - STALE_CITATION_DAYS * 86_400,
                         selection=indexed_memory_selection(consent_state(), current=False),
+                        roots={entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path},
                     )
                 finally:
                     try:

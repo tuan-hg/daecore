@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.coordinate_runtime import SOURCE_ID_PREFIX, is_native_source_id
+from daecore.source_identity import SOURCE_ID_PREFIX, is_native_source_id
 from daecore.sync.identity import consent_identity_fields, mint_native_source_ref
 from daecore.workspace.identity import (
     mint_workspace_source_ref,

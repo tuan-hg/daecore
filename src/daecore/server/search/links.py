@@ -364,7 +364,7 @@ def recall_support(
         # Several selected memories may cite the same memory. Decode each
         # canonical identity once, within the same read snapshot.
         record_for = cache(snapshot.get)
-        view = IndexCitationView(conn, access.scopes)
+        view = IndexCitationView(conn, access.scopes, roots=access.roots)
         selected = []
         records = []
         for memory_id in memories:

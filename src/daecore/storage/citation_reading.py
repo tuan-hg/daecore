@@ -3,7 +3,7 @@
 A citation's locator names a document by its scope -- a workspace, or the import
 source of a mirrored note file -- and its path. Reading it finds that document;
 a file missing from its path is looked for at another path of the same scope
-holding exactly the words of the file that was cited, and read there as
+holding exactly the normalized text of the file that was cited, and read there as
 probably moved when exactly one does. Two such files, or a file moved and
 edited in one change, leave the citation stale, and a file that returns to its
 path recovers its citations. The locator is then judged against the document
@@ -18,8 +18,9 @@ names it or was judged in it, and every citation of its scope whose cited file
 had its words before or after the change, so a move is followed both ways. A
 row keeps the time its citation was first seen stale until it recovers; a
 rebuilt cache starts observing again. A reader serves a row only while it
-describes the stored citation and the document it was judged in is unchanged,
-and otherwise judges now.
+describes the stored citation, its document is unchanged, and the reader's
+document eligibility matches. Normal and history reads have separate rows.
+An uncached read judges now; cache-only readers wait for projection to catch up.
 """
 
 from __future__ import annotations
@@ -31,8 +32,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.documents import CitationStatus, DocumentLocator, locator_from_binding, read_locator
+from daecore.source_identity import is_native_source_id
+from daecore.storage.document_visibility import DocumentVisibility
 from daecore.storage.documents import (
     LINKS_MEMORY,
+    IndexLinkView,
     StoredDocument,
     document_id,
     links_changed,
@@ -65,25 +69,16 @@ class CitationReading:
 
 NOT_AVAILABLE = CitationReading(None)
 
-# The whole-file fingerprint of every text document is its outline root's
-# subtree fingerprint; a records file is fingerprinted by its bytes. The
-# branches are disjoint: records files have no outline. UNION ALL lets the
-# LIMIT stop at two matches instead of collecting every identical file.
-_MOVED_SQL = (
-    'SELECT d.id FROM document_outline o JOIN documents d ON d.id = o.document_id '
-    'WHERE o.ordinal = 0 AND o.subtree_fingerprint = ? AND d.workspace_id = ? '
-    'UNION ALL SELECT id FROM documents '
-    "WHERE workspace_id = ? AND format = 'records' AND input_sha256_bytes = ? "
-    'LIMIT 2'
-)
 _CACHED_SQL = (
     'SELECT s.edge_id, s.locator, s.quote, s.status, s.cited_document_id, s.resolved_document_id, '
     's.target_revision, s.heading, s.span_start, s.span_end, s.heading_entry, r.source_path, r.corpus_state, '
-    'r.input_sha256_bytes, EXISTS (SELECT 1 FROM documents c WHERE c.id = s.cited_document_id) '
+    'r.input_sha256_bytes, s.visibility, r.origin, r.source_path_key, '
+    'c.origin, c.corpus_state, c.source_path, c.source_path_key '
     'FROM citation_statuses s LEFT JOIN documents r ON r.id = s.resolved_document_id '
+    'LEFT JOIN documents c ON c.id = s.cited_document_id '
 )
 _JUDGED_COLUMNS = (
-    'edge_id, locator, quote, status, resolved_document_id, target_revision, heading, '
+    'edge_id, history, visibility, locator, quote, status, resolved_document_id, target_revision, heading, '
     'span_start, span_end, heading_entry, stale_since'
 )
 
@@ -91,6 +86,12 @@ _JUDGED_COLUMNS = (
 def _binding_text(binding: Mapping[str, Any]) -> str:
     """A locator binding as the cache stores and compares it."""
     return json.dumps(binding, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def citation_visibility_keys(scopes: Iterable[str], roots: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Compile normal-read policy keys without reading document content or rows."""
+    view = IndexCitationView(None, None, roots=roots)
+    return {scope: view.visibility(scope).key for scope in scopes}
 
 
 class IndexCitationView:
@@ -102,11 +103,28 @@ class IndexCitationView:
     its lifetime.
     """
 
-    def __init__(self, conn, visible_scopes: Collection[str] | None) -> None:
+    def __init__(self, conn, visible_scopes: Collection[str] | None, *, history: bool = False,
+                 roots: Mapping[str, str] | None = None, documents: IndexLinkView | None = None) -> None:
         self._conn = conn
         self._visible = frozenset(visible_scopes) if visible_scopes is not None else None
         self._stored: dict[str, StoredDocument | None] = {}
         self._statuses: dict[str, tuple | None] = {}
+        self._history, self._roots, self._documents = history, roots or {}, documents
+        self._policies: dict[tuple[str, bool], DocumentVisibility] = {}
+        self._admitted: dict[tuple[str, str], bool] = {}
+
+    def visibility(self, scope: str, *, history: bool | None = None) -> DocumentVisibility:
+        """The same per-document admission used by written-link navigation."""
+        history = self._history if history is None else history
+        key = scope, history
+        if key not in self._policies:
+            view = self._documents
+            if view is None or history != self._history:
+                imported = is_native_source_id(scope)
+                view = IndexLinkView(self._conn, () if imported else (scope,),
+                                     imports=(scope,) if imported else (), roots=self._roots, history=history)
+            self._policies[key] = view.visibility(scope)
+        return self._policies[key]
 
     def read(
         self, binding: Mapping[str, Any], *, quote: str | None, edge_id: str | None = None,
@@ -144,7 +162,8 @@ class IndexCitationView:
         if not edges:
             return
         rows = self._conn.execute(
-            _CACHED_SQL + 'WHERE s.edge_id IN (SELECT value FROM json_each(?))', (json.dumps(sorted(edges)),),
+            _CACHED_SQL + 'WHERE s.history = ? AND s.edge_id IN (SELECT value FROM json_each(?))',
+            (int(self._history), json.dumps(sorted(edges))),
         ).fetchall()
         self._statuses.update(dict.fromkeys(edges))
         self._statuses.update((str(row[0]), tuple(row)[1:]) for row in rows)
@@ -154,12 +173,13 @@ class IndexCitationView:
         locator = locator_from_binding(binding, quote=quote, span=None)
         return locator if self._visible is None or locator.scope in self._visible else None
 
-    def _judge(self, locator: DocumentLocator) -> tuple[CitationReading, bytes | None]:
+    def _judge(self, locator: DocumentLocator, visibility: DocumentVisibility | None = None) -> tuple[CitationReading, bytes | None]:
         """The locator judged now, and the revision of the document it was judged in."""
-        stored = self._document(document_id(locator.scope, locator.path))
+        visibility = visibility or self.visibility(locator.scope)
+        stored = self._document(document_id(locator.scope, locator.path), visibility)
         moved = stored is None
         if stored is None:
-            stored = self._moved(locator.scope, locator.file_fingerprint)
+            stored = self._moved(locator.scope, locator.file_fingerprint, visibility)
             if stored is None:
                 return CitationReading('stale', path=locator.path), None
         revision = bytes.fromhex(stored.input_sha256)
@@ -177,16 +197,23 @@ class IndexCitationView:
 
     def _cached(self, edge_id: str, locator: DocumentLocator, binding: str) -> CitationReading | None:
         if edge_id not in self._statuses:
-            row = self._conn.execute(_CACHED_SQL + 'WHERE s.edge_id = ?', (edge_id,)).fetchone()
+            row = self._conn.execute(_CACHED_SQL + 'WHERE s.edge_id = ? AND s.history = ?',
+                                     (edge_id, int(self._history))).fetchone()
             self._statuses[edge_id] = tuple(row)[1:] if row is not None else None
         row = self._statuses[edge_id]
         if row is None or row[0] != binding or row[1] != locator.quote:
             return None
-        status, cited, resolved, revision, heading, start, end, entry, path, state, now, present = tuple(row)[2:]
+        (status, cited, resolved, revision, heading, start, end, entry, path, state, now, policy,
+         origin, folded_path, cited_origin, cited_state, cited_path, cited_folded_path) = tuple(row)[2:]
+        visibility = self.visibility(locator.scope)
+        if policy != visibility.key:
+            return None
+        present = visibility.admits(cited_origin, cited_state, cited_path, cited_folded_path)
         if resolved is None:
             # Judged missing: it still is unless its own file came back.
             return None if present else CitationReading(status, path=locator.path)
-        if now is None or bytes(now) != bytes(revision) or (resolved != cited and present):
+        if (now is None or bytes(now) != bytes(revision) or (resolved != cited and present)
+                or not visibility.admits(origin, state, path, folded_path)):
             return None
         return CitationReading(
             status,
@@ -199,17 +226,34 @@ class IndexCitationView:
             entry=entry,
         )
 
-    def _document(self, doc_id: str) -> StoredDocument | None:
+    def _document(self, doc_id: str, visibility: DocumentVisibility) -> StoredDocument | None:
+        key = doc_id, visibility.key
+        if key not in self._admitted:
+            eligible, params = visibility.sql()
+            self._admitted[key] = self._conn.execute(
+                f'SELECT 1 FROM documents WHERE id = ? AND {eligible}', (doc_id, *params),
+            ).fetchone() is not None
+        if not self._admitted[key]:
+            return None
         if doc_id not in self._stored:
             self._stored[doc_id] = read_document_by_id(
                 self._conn, doc_id, include_text=True, include_navigation=False,
             )
         return self._stored[doc_id]
 
-    def _moved(self, scope: str, file_fingerprint: bytes) -> StoredDocument | None:
-        """The one document of the scope holding exactly the cited file's words."""
-        rows = self._conn.execute(_MOVED_SQL, (file_fingerprint, scope, scope, file_fingerprint)).fetchall()
-        return self._document(str(rows[0][0])) if len(rows) == 1 else None
+    def _moved(self, scope: str, file_fingerprint: bytes, visibility: DocumentVisibility) -> StoredDocument | None:
+        """The one eligible file holding the cited normalized text (or record-file bytes)."""
+        eligible, params = visibility.sql(alias='d')
+        # Records files have no text payload, so these branches are disjoint.
+        # UNION ALL stops at two admitted matches without collecting all copies.
+        query = (
+            'SELECT d.id FROM documents d '
+            f'WHERE d.text_sha256_bytes = ? AND d.workspace_id = ? AND {eligible} '
+            'UNION ALL SELECT d.id FROM documents d '
+            f"WHERE d.workspace_id = ? AND d.format = 'records' AND d.input_sha256_bytes = ? AND {eligible} LIMIT 2"
+        )
+        rows = self._conn.execute(query, (file_fingerprint, scope, *params, scope, file_fingerprint, *params)).fetchall()
+        return self._document(str(rows[0][0]), visibility) if len(rows) == 1 else None
 
 
 def _judged(reading: CitationReading, revision: bytes | None) -> tuple:
@@ -226,27 +270,32 @@ def _stale_since(status: str, before: int | None, now: int) -> int | None:
     return before if before is not None else now
 
 
-def citation_status_keys(citations: Iterable[tuple[str, Mapping[str, Any]]]) -> dict[str, tuple[str, str, str | None]]:
-    """What the cache holds for these citations: each edge's owner, locator and quote."""
+def citation_status_keys(citations: Iterable[tuple[str, Mapping[str, Any]]], *, roots=None) -> dict:
+    """Each edge's owner, assertion and current document eligibility, for both views."""
+    view = IndexCitationView(None, None, roots=roots)
     return {
-        str(entry['edge_id']): (owner, _binding_text(entry['target_binding']), entry['target_quote'])
+        (str(entry['edge_id']), history): (
+            owner, _binding_text(entry['target_binding']), entry['target_quote'],
+            view.visibility(entry['target_binding']['scope'], history=bool(history)).key,
+        )
         for owner, entry in citations
+        for history in (0, 1)
     }
 
 
-def read_citation_status_keys(conn) -> dict[str, dict[str, tuple[str, str, str | None]]]:
+def read_citation_status_keys(conn) -> dict[str, dict]:
     """Every projected memory's cached citations, keyed as ``citation_status_keys`` keys them."""
-    cached: dict[str, dict[str, tuple[str, str, str | None]]] = {}
-    for memory_id, edge_id, owner, locator, quote in conn.execute(
-        'SELECT memory_id, edge_id, owner, locator, quote FROM citation_statuses',
+    cached: dict[str, dict] = {}
+    for memory_id, edge_id, history, owner, locator, quote, visibility in conn.execute(
+        'SELECT memory_id, edge_id, history, owner, locator, quote, visibility FROM citation_statuses',
     ):
-        cached.setdefault(str(memory_id), {})[str(edge_id)] = (str(owner), str(locator), quote)
+        cached.setdefault(str(memory_id), {})[(str(edge_id), int(history))] = (str(owner), str(locator), quote, str(visibility))
     return cached
 
 
 def write_citation_statuses(
     conn, memory_id: str, citations: Sequence[tuple[str, Mapping[str, Any]]], *, now: int,
-    citing_scope: str | None, fresh: bool = False,
+    citing_scope: str | None, fresh: bool = False, roots: Mapping[str, str] | None = None,
 ) -> None:
     """Make one projected memory's cached statuses exactly those of ``citations``.
 
@@ -260,39 +309,43 @@ def write_citation_statuses(
     cleared statuses and advanced their revisions in this transaction; no
     prior rows remain to read or remove, and observations start here.
     """
+    view = IndexCitationView(conn, None, roots=roots)
     before = {} if fresh else {
-        str(row[0]): (row[1], (str(row[2]), str(row[3]), row[4])) for row in conn.execute(
-            'SELECT edge_id, stale_since, owner, locator, quote FROM citation_statuses WHERE memory_id = ?',
+        (str(row[0]), int(row[1])): (row[2], (str(row[3]), str(row[4]), row[5], row[6])) for row in conn.execute(
+            'SELECT edge_id, history, stale_since, owner, locator, quote, visibility FROM citation_statuses WHERE memory_id = ?',
             (memory_id,),
         )
     }
-    if {edge: key for edge, (_since, key) in before.items()} == citation_status_keys(citations):
+    if {edge: key for edge, (_since, key) in before.items()} == citation_status_keys(citations, roots=roots):
         return
     if not fresh:
         delete_citation_statuses(conn, memory_id)
         links_changed(conn, links_key(citing_scope))
-    view = IndexCitationView(conn, None)
     rows = []
     for owner, entry in citations:
         locator = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=None)
-        reading, revision = view._judge(locator)
-        rows.append((
-            entry['edge_id'], memory_id, citing_scope, owner, locator.scope,
-            document_id(locator.scope, locator.path), locator.file_fingerprint,
-            _binding_text(entry['target_binding']), locator.quote,
-            *_judged(reading, revision),
-            _stale_since(reading.status, before.get(entry['edge_id'], (None, None))[0], now),
-        ))
+        for history in (0, 1):
+            visibility = view.visibility(locator.scope, history=bool(history))
+            reading, revision = view._judge(locator, visibility)
+            prior_since, prior_key = before.get((entry['edge_id'], history), (None, (None,) * 4))
+            rows.append((
+                entry['edge_id'], history, visibility.key, memory_id, citing_scope, owner, locator.scope,
+                document_id(locator.scope, locator.path), locator.file_fingerprint,
+                _binding_text(entry['target_binding']), locator.quote,
+                *_judged(reading, revision),
+                _stale_since(reading.status, prior_since if prior_key[3] == visibility.key else None, now),
+            ))
     conn.executemany(
-        'INSERT INTO citation_statuses(edge_id, memory_id, citing_scope, owner, scope, cited_document_id, '
+        'INSERT INTO citation_statuses(edge_id, history, visibility, memory_id, citing_scope, owner, scope, cited_document_id, '
         'file_fingerprint, locator, quote, status, resolved_document_id, target_revision, heading, '
         'span_start, span_end, heading_entry, stale_since) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         rows,
     )
 
 
-def lasting_stale_citations(conn, *, since: int, selection: tuple[str, tuple]) -> tuple[int, int]:
+def lasting_stale_citations(conn, *, since: int, selection: tuple[str, tuple],
+                           roots: Mapping[str, str] | None = None) -> tuple[int, int]:
     """How many cached citations were first seen stale at ``since`` or
     earlier and are stale still, and how many citations the cache holds, over
     the canonical population selected by the caller. Held or otherwise hidden
@@ -302,10 +355,13 @@ def lasting_stale_citations(conn, *, since: int, selection: tuple[str, tuple]) -
     section or file are gone, or its scope is not indexed on this machine.
     """
     selected, parameters = selection
+    scopes = [row[0] for row in conn.execute('SELECT DISTINCT scope FROM citation_statuses WHERE history = 0')]
+    policies = json.dumps(citation_visibility_keys(scopes, roots))
     row = conn.execute(
         'SELECT COALESCE(SUM(s.stale_since <= ?), 0), COUNT(*) FROM citation_statuses s '
-        f'WHERE EXISTS (SELECT 1 FROM ({selected}) visible WHERE visible.id=s.memory_id)',
-        (since, *parameters),
+        'WHERE s.history = 0 AND s.visibility = (SELECT value FROM json_each(?) WHERE key=s.scope) '
+        f'AND EXISTS (SELECT 1 FROM ({selected}) visible WHERE visible.id=s.memory_id)',
+        (since, policies, *parameters),
     ).fetchone()
     return int(row[0]), int(row[1])
 
@@ -333,14 +389,15 @@ def refresh_citation_statuses(
         return
     stamp = int(time.time()) if now is None else now
     view = IndexCitationView(conn, None)
-    for edge_id, locator, quote, *stored, stale_since in rows:
-        reading, revision = view._judge(locator_from_binding(json.loads(locator), quote=quote, span=None))
+    for edge_id, history, visibility, locator, quote, *stored, stale_since in rows:
+        reading, revision = view._judge(locator_from_binding(json.loads(locator), quote=quote, span=None),
+                                        DocumentVisibility.from_key(visibility))
         judged = (*_judged(reading, revision), _stale_since(reading.status, stale_since, stamp))
         if judged != (*stored[:2], bytes(stored[2]) if stored[2] is not None else None, *stored[3:], stale_since):
             conn.execute(
                 'UPDATE citation_statuses SET status = ?, resolved_document_id = ?, target_revision = ?, '
-                'heading = ?, span_start = ?, span_end = ?, heading_entry = ?, stale_since = ? WHERE edge_id = ?',
-                (*judged, edge_id),
+                'heading = ?, span_start = ?, span_end = ?, heading_entry = ?, stale_since = ? WHERE edge_id = ? AND history = ?',
+                (*judged, edge_id, history),
             )
 
 
@@ -370,6 +427,7 @@ __all__ = [
     'CitationReading',
     'IndexCitationView',
     'citation_status_keys',
+    'citation_visibility_keys',
     'clear_citation_statuses',
     'delete_citation_statuses',
     'lasting_stale_citations',

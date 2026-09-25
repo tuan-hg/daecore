@@ -741,7 +741,7 @@ def version_identity_literals() -> dict[str, tuple[str, ...]]:
 ROOT_LEAVES = frozenset({
     '_atomic_file', '_branding', '_exclusive_lock', '_version', 'cpu_capacity', 'document_formats',
     'documents', 'envconf', 'evidence_identity', 'filesystem_walk', 'health_readiness',
-    'json_records', 'model_ids', 'paths', 'relay', 'schema_versions',
+    'json_records', 'model_ids', 'paths', 'relay', 'schema_versions', 'source_identity',
     'sqlite_identity', 'subprocesses', 'term', 'time_utils',
 })
 

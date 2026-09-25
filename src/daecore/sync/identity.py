@@ -9,8 +9,8 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
-from daecore.memory.coordinate_runtime import SOURCE_ID_PREFIX, is_native_source_id
 from daecore.memory.native_import.providers import validate_provider_identity
+from daecore.source_identity import SOURCE_ID_PREFIX, is_native_source_id
 
 
 class SourceIdentityError(ValueError):

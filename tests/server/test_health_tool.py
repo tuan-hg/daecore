@@ -182,7 +182,8 @@ def test_health_counts_citations_stale_for_thirty_days_with_the_citations_checke
     assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 0}
     observed = []
 
-    def count(conn, *, since, selection):
+    def count(conn, *, since, selection, roots):
+        assert roots['ws-test'] == (indexed.repo_root / 'workspace').as_posix()
         observed.append(since)
         return 2, 7
 

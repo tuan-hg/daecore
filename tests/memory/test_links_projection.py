@@ -80,7 +80,7 @@ def _index_state(index, record_id):
     with closing(storage.open_db(index)) as conn:
         row = tuple(conn.execute('SELECT rowid, written_at FROM chunks WHERE memory_id = ?', (record_id,)).fetchone())
         statuses = [tuple(found) for found in conn.execute(
-            'SELECT memory_id, status FROM citation_statuses ORDER BY memory_id',
+            'SELECT memory_id, status FROM citation_statuses WHERE history = 0 ORDER BY memory_id',
         )]
         return row, statuses, links_revision(conn, (WS,))
 

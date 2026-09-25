@@ -279,10 +279,13 @@ def _project_links(conn, record: MemoryRecord, *, now: int) -> None:
     """Local written links and cited document statuses beside the index row."""
     from daecore.storage.citation_reading import write_citation_statuses
     from daecore.storage.documents import write_memory_links
+    from daecore.workspace.registry import load_registry_cached
 
     write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record))
+    citations = document_citations(record)
+    roots = {entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path} if citations else {}
     write_citation_statuses(
-        conn, record.id, document_citations(record), now=now, citing_scope=citing_scope(record),
+        conn, record.id, citations, now=now, citing_scope=citing_scope(record), roots=roots,
     )
 
 
@@ -304,14 +307,14 @@ def remove_record(conn, memory_id: str) -> bool:
 
 
 def _projection_matches(
-    record: MemoryRecord, row: dict | None, links: dict[str, str], statuses: dict, *, dimensions: int,
+    record: MemoryRecord, row: dict | None, links: dict[str, str], statuses: dict, *, dimensions: int, citation_roots: dict,
 ) -> bool:
     from daecore.storage.citation_reading import citation_status_keys
     from daecore.storage.vector_encoding import encoded_vector_size
 
     if row is None or row['id'] != storage.memory_chunk_id(record.id):
         return False
-    if links != link_revisions(record) or statuses != citation_status_keys(document_citations(record)):
+    if links != link_revisions(record) or statuses != citation_status_keys(document_citations(record), roots=citation_roots):
         return False
     vector = row.get('_embedding')
     if vector is None or len(vector) != encoded_vector_size(dimensions):
@@ -426,10 +429,13 @@ def converge_projection(
                     raise RuntimeError('corpus query withdrawal did not converge')
                 completed += 1
         return {'memory_records': 0, 'completed_obligations': completed, 'vector_sha256': hashlib.sha256(b'').hexdigest()}
+    from daecore.workspace.registry import load_registry_cached
+
+    citation_roots = {entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path}
     for record_id, record in expected.items():
         if not _projection_matches(
             record, indexed.get(record_id), links.get(record_id, {}), statuses.get(record_id, {}),
-            dimensions=dimensions,
+            dimensions=dimensions, citation_roots=citation_roots,
         ):
             store.backend.enqueue_projection(record_id)
     for record_id in projected_ids - expected.keys():
@@ -523,7 +529,7 @@ def converge_projection(
         or any(
             not _projection_matches(
                 record, observed.get(record_id), observed_links.get(record_id, {}),
-                observed_statuses.get(record_id, {}), dimensions=dimensions,
+                observed_statuses.get(record_id, {}), dimensions=dimensions, citation_roots=citation_roots,
             )
             for record_id, record in expected.items()
         )

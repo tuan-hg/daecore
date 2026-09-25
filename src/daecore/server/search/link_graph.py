@@ -143,7 +143,7 @@ class IndexGraph:
             conn, request.workspaces, history=request.history, roots=roots, imports=imports,
             memory_selection=memory_selection,
         )
-        self._citations = IndexCitationView(conn, self._scopes)
+        self._citations = IndexCitationView(conn, self._scopes, history=request.history, roots=roots, documents=self._view)
         self._records: dict[str, MemoryRecord | None] = {}
         self._documents: dict[str, _Document | None] = {}
         self._stored: dict[str, StoredDocument | None] = {}
@@ -571,6 +571,7 @@ class IndexGraph:
         found, after, examined = incoming_citations(
             self._store, self._conn, target, visible_scopes=self._scopes, consent=self._consent,
             history=self._request.history, after=resume, limit=examine, examine=examine,
+            documents=self._view,
         )
         steps = []
         for citation in found:
@@ -633,6 +634,7 @@ class IndexGraph:
                 self._store, self._conn, reading.document_id, visible_scopes=self._scopes, consent=self._consent,
                 history=self._request.history, after=state.after,
                 limit=examine - spent, examine=examine - spent,
+                documents=self._view,
             )
             spent += examined
             for citation in found:

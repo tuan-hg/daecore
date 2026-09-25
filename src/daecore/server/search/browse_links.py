@@ -85,13 +85,17 @@ def _any_citation(payload: str, condition: str) -> str:
     )
 
 
-def _cached_status_sql(links: Mapping[str, Any], scopes: Collection[str]) -> tuple[str, list[Any]]:
+def _cached_status_sql(links: Mapping[str, Any], scopes: Collection[str], roots: Mapping[str, str]) -> tuple[str, list[Any]]:
     """Status cache rows holding the status or move a links filter asks for, for this reader."""
-    visible = 'scope IN (SELECT value FROM json_each(?))'
-    params: list[Any] = [json.dumps(sorted(scopes))]
+    from daecore.storage.citation_reading import citation_visibility_keys
+
+    visible = 's.scope IN (SELECT key FROM json_each(?))'
+    policies = json.dumps(citation_visibility_keys(scopes, roots))
+    params: list[Any] = [policies]
     if links.get('status') == 'unresolved':
-        return f'NOT {visible}', params
-    clauses = [visible]
+        return f's.history = 0 AND NOT {visible}', params
+    clauses = ['s.history = 0', visible, 's.visibility = (SELECT value FROM json_each(?) WHERE key=s.scope)']
+    params.append(policies)
     if 'status' in links:
         clauses.append('status = ?')
         params.append(links['status'])
@@ -135,7 +139,7 @@ def _cited_memory_sql(status: str | None, consent: dict) -> tuple[str, list[Any]
     return f'{_CITES_MEMORY} AND {condition}', list(params)
 
 
-def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str]) -> tuple[str, list[Any]]:
+def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str], roots: Mapping[str, str]) -> tuple[str, list[Any]]:
     """Probe links for each canonical ``rec`` inside the ordered page query.
 
     The canonical snapshot is attached to the index connection. No complete
@@ -151,7 +155,7 @@ def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str
     params: list[Any] = []
     if kind in ('cites', 'any') and out:
         if 'status' in links or links.get('moved'):
-            where, cached_params = _cached_status_sql(links, scopes)
+            where, cached_params = _cached_status_sql(links, scopes, roots)
             matches = _any_citation('rec.payload',
                 "json_extract(c.value, '$.edge_id') = s.edge_id AND "
                 "json_extract(c.value, '$.target_quote') IS s.quote AND " + _same_binding_sql())
@@ -217,12 +221,14 @@ _CITATIONS_SQL = (
 
 def citation_counts(
     store_conn, index_conn, memory_ids: Sequence[str], *, scopes: Collection[str], consent: dict, deadline: float,
+    roots: Mapping[str, str],
 ) -> dict[str, Any]:
     """The citations the bodies and active notes of ``memory_ids`` make, by
     status as this reader sees it, with how many probably moved and how many
     each owner makes. ``pending`` counts document citations the index has not
     judged yet. Raises :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.memory.policy import canonical_selection_sql
+    from daecore.storage.citation_reading import IndexCitationView
 
     statuses = dict.fromkeys((*CITATION_STATUSES, 'pending'), 0)
     owners = {'body': 0, 'note': 0}
@@ -238,25 +244,21 @@ def citation_counts(
                 memories.append(str(target_id))
             else:
                 documents[str(edge_id)] = json.loads(entry)
-    visible = frozenset(scopes)
+    view = IndexCitationView(index_conn, scopes, roots=roots)
     moved = 0
     judged: set[str] = set()
     for chunk in _chunks(list(documents)):
         if time.monotonic() >= deadline:
             raise LinkCountDeadline
-        for edge_id, scope, status, cited, resolved, locator, quote in index_conn.execute(
-            'SELECT edge_id, scope, status, cited_document_id, resolved_document_id, locator, quote FROM citation_statuses '
-            'WHERE edge_id IN (SELECT value FROM json_each(?))', (json.dumps(chunk),),
-        ):
-            current = documents[str(edge_id)]
-            if json.loads(locator) != current['target_binding'] or quote != current['target_quote']:
+        view.prefetch(documents[edge] for edge in chunk)
+        for edge_id in chunk:
+            current = documents[edge_id]
+            reading = view.cached(current['target_binding'], quote=current['target_quote'], edge_id=edge_id)
+            if reading is None:
                 continue
-            judged.add(str(edge_id))
-            if scope not in visible:
-                statuses['unresolved'] += 1
-                continue
-            statuses[str(status)] += 1
-            moved += int(resolved is not None and resolved != cited)
+            judged.add(edge_id)
+            statuses[reading.status or 'unresolved'] += 1
+            moved += int(reading.moved)
     statuses['pending'] += len(documents) - len(judged)
     eligible, params = canonical_selection_sql(consent, alias='t')
     for chunk in _chunks(memories):

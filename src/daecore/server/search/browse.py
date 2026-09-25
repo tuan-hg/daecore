@@ -396,7 +396,7 @@ def _corpus_facet_sql(facet: str) -> tuple[str, list[Any]]:
 
 
 def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
-                      database: str = 'main', link_scopes=()) -> tuple[str, list[Any]]:
+                      database: str = 'main', link_scopes=(), link_roots=None) -> tuple[str, list[Any]]:
     from daecore.memory.policy import canonical_selection_sql
 
     eligibility, eligible_params = canonical_selection_sql(consent, database=database)
@@ -484,7 +484,7 @@ def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
     if filters.links is not None:
         from daecore.server.search.browse_links import links_sql
 
-        linked, linked_params = links_sql(filters.links, consent=consent, scopes=link_scopes)
+        linked, linked_params = links_sql(filters.links, consent=consent, scopes=link_scopes, roots=link_roots or {})
         clauses.append(linked)
         params.extend(linked_params)
     return ' AND '.join(clauses), params
@@ -510,10 +510,10 @@ def _memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, orde
                  link_read=None):
     if filters.links is not None and link_read is None:
         raise ValueError('a links filter requires the paired index and canonical snapshot')
-    conn, scopes = link_read if link_read is not None else (reader._connection(), ())
+    conn, scopes, roots = link_read if link_read is not None else (reader._connection(), (), {})
     database = 'canonical_memory' if link_read is not None else 'main'
     predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text,
-                                          database=database, link_scopes=scopes)
+                                          database=database, link_scopes=scopes, link_roots=roots)
     direction = 'DESC' if order == 'recorded_desc' else 'ASC'
     if after is not None:
         comparison = '<' if direction == 'DESC' else '>'
@@ -778,7 +778,11 @@ class _Snapshot:
                 'retry when it is ready',
             )
         self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True)
-        return self.searcher.conn, self.link_scopes(selection)
+        return self.searcher.conn, self.link_scopes(selection), self.link_roots()
+
+    def link_roots(self) -> dict[str, str]:
+        return {entry['workspace_id']: entry['root_path'] for entry in self.policy['registry']['workspaces']
+                if entry.get('root_path')}
 
     def recheck(self) -> None:
         if self._policy_snapshot() != self.policy or (
@@ -1027,18 +1031,17 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
             f'JOIN chunks ch ON ch.id = c.id WHERE {" AND ".join(clauses)}',
             tuple(params),
         )]
-    registry = snapshot.policy['registry']
     return {
         'citations': citation_counts(
             snapshot.reader._connection() if snapshot.reader is not None else None, conn,
             current if snapshot.reader is not None else [], scopes=snapshot.link_scopes(selection),
             consent=consent, deadline=deadline,
+            roots=snapshot.link_roots(),
         ),
         'written': written_link_counts(
             conn, memory_ids=current,
             files=files, selected=selection.workspace_ids, imports=consented_source_ids(consent),
-            roots={entry['workspace_id']: entry['root_path'] for entry in registry['workspaces']
-                   if entry.get('root_path')},
+            roots=snapshot.link_roots(),
             deadline=deadline,
         ),
         'unit': ('citations the current memories of the population make in their bodies and notes, by status '

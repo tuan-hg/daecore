@@ -64,7 +64,7 @@ def served(monkeypatch):
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
     functions = {entry.name: entry.fn for entry in server.mcp._tool_manager.list_tools()}
     with gens.generation_lease(base):
-        yield functions['recall'], base, serving_context().memory_store(prepare=False)
+        yield functions, base, serving_context().memory_store(prepare=False)
 
 
 def _remember(store, base, content, *citations):
@@ -98,7 +98,8 @@ def _without_links(result) -> tuple[dict, list[str]]:
 
 
 def test_changed_and_gone_support_is_flagged_while_ranking_stays_as_it_was(served):
-    recall, base, store = served
+    tools, base, store = served
+    recall = tools['recall']
     quoted = _remember(store, base, 'The installer runs twice.',
                        CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
     whole = _remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID))
@@ -125,7 +126,8 @@ def test_changed_and_gone_support_is_flagged_while_ranking_stays_as_it_was(serve
 
 
 def test_links_add_only_the_hint_and_the_flags(served, monkeypatch):
-    recall, base, store = served
+    tools, base, store = served
+    recall = tools['recall']
     _remember(store, base, 'The installer runs twice.', CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
     _remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID))
     _remember(store, base, 'The installer has no flags of its own.')
@@ -139,7 +141,8 @@ def test_links_add_only_the_hint_and_the_flags(served, monkeypatch):
 
 
 def test_an_unreadable_support_is_said_and_changes_nothing_else(served, monkeypatch):
-    recall, base, store = served
+    tools, base, store = served
+    recall = tools['recall']
     _remember(store, base, 'The installer runs twice.', CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
     monkeypatch.setattr('daecore.server.search.links.recall_support', lambda *_args, **_kwargs: ({}, False))
     plain = recall('installer', workspaces='all')
@@ -157,7 +160,8 @@ def test_an_unreadable_support_is_said_and_changes_nothing_else(served, monkeypa
 
 
 def test_every_returned_memory_flagged_still_fits_the_response(served):
-    recall, base, store = served
+    tools, base, store = served
+    recall = tools['recall']
     for number in range(20):
         _remember(store, base, f'Installer note {number} relies on the guide.',
                   CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
@@ -170,7 +174,8 @@ def test_every_returned_memory_flagged_still_fits_the_response(served):
 def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
     from daecore.server.search import links
 
-    recall, base, store = served
+    tools, base, store = served
+    recall = tools['recall']
     quotes = [f'[source {number}]' for number in range(32)]
     memory = _remember(store, base, 'Installer ' + ' '.join(quotes), *(
         CitationInput(GUIDE_ID, source_quote=quote, target_quote='Run the installer twice.') for quote in quotes
@@ -199,7 +204,8 @@ def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, mon
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from tests._helpers.chunks import make_chunk, project_chunks
 
-    recall, base, _store = served
+    tools, base, _store = served
+    recall = tools['recall']
     text = GUIDE + '\nSee [the notes](notes.md).\n'
     _write(base, text)
     with closing(storage.open_db(base)) as conn:
@@ -225,7 +231,8 @@ def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, mon
 def test_recall_checks_for_written_links_without_loading_link_text(served, monkeypatch):
     from daecore.server.search import links
 
-    recall, base, store = served
+    tools, base, store = served
+    recall = tools['recall']
     for number in range(2):
         _remember(store, base, f'Installer {number}: ' + ' '.join(f'[{n}](docs/guide.md)' for n in range(64)))
     statements = []
@@ -250,7 +257,8 @@ def test_recall_checks_for_written_links_without_loading_link_text(served, monke
 def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
     from daecore.memory.correction import annotate_record, edit_annotation
 
-    recall, base, store = served
+    tools, base, store = served
+    recall = tools['recall']
     memory = _remember(store, base, 'An installer observation.')
     annotate_record(store, memory, content='Read [the guide](docs/guide.md).')
     with closing(storage.open_db(base)) as conn:
@@ -267,7 +275,8 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
     from daecore.memory.citations import citations_revision_for
     from daecore.storage.documents import delete_document
 
-    recall, base, store = served
+    tools, base, store = served
+    recall = tools['recall']
     memory = _remember(store, base, 'The installer runs twice.',
                        CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
     moved_id = document_id(WS, 'docs/archive/guide.md')
@@ -294,3 +303,63 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
         conn.commit()
     (item,) = _recall(recall)['items']
     assert 'support' not in item
+
+
+def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(served):
+    from daecore.storage.documents import delete_document
+
+    tools, base, store = served
+    recall = tools['recall']
+    memory = _remember(store, base, 'The installer runs twice.',
+                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
+
+    def call(name, **arguments):
+        packet = json.loads(tools[name](workspaces='all', **arguments).content[0].text)
+        assert packet['ok'], packet
+        return packet
+
+    def write(path, state, text=GUIDE):
+        with closing(storage.open_db(base)) as conn:
+            write_document(conn, IndexedDocument(
+                workspace_id=WS, source_path=path, corpus_state=state,
+                input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
+            ))
+            conn.commit()
+
+    def visible():
+        walk = call('explore_links', roots=[memory])
+        return {
+            'recall': [(item['id'], item.get('support')) for item in _recall(recall)['items']],
+            'browse': [item['id'] for item in call('browse', filters={'links': {'type': 'cites', 'moved': True}})['items']],
+            'counts': call('fetch_stats', filters={'id_prefix': ['mem_']})['links']['citations'],
+            'inspect': call('inspect', id=memory, links=True)['inspection']['links']['items'],
+            'walk': {key: walk[key] for key in ('items', 'skipped', 'status')},
+        }
+
+    with closing(storage.open_db(base)) as conn:
+        delete_document(conn, WS, 'docs/guide.md')
+        conn.commit()
+    write('docs/moved.md', 'live')
+    before = visible()
+    assert before['recall'] == [(memory, 'moved')] and before['browse'] == [memory]
+    assert before['counts']['current'] == before['counts']['moved'] == 1
+    assert len(before['walk']['items']) == 2
+    for path in ('archive/copy.md', 'docs/guide.md'):
+        write(path, 'sealed')
+        assert visible() == before
+    # The hidden original path must not suppress the visible moved match,
+    # even when its contents no longer contain the quoted support.
+    write('docs/guide.md', 'sealed', GUIDE.replace('Run the installer twice.', 'Run it once.'))
+    assert visible() == before
+    history = call('explore_links', roots=[memory], history=True)
+    assert len(history['items']) == 1 and history['skipped']['stale'] == 1
+    with closing(storage.open_db(base)) as conn:
+        delete_document(conn, WS, 'docs/guide.md')
+        conn.commit()
+    history = call('explore_links', roots=[memory], history=True)
+    assert len(history['items']) == 1 and history['skipped']['stale'] == 1
+    with closing(storage.open_db(base)) as conn:
+        delete_document(conn, WS, 'archive/copy.md')
+        conn.commit()
+    assert visible() == before
+    assert len(call('explore_links', roots=[memory], history=True)['items']) == 2

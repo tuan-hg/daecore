@@ -199,7 +199,7 @@ both directions, so those cycles are counted too.
 ```
 root leaves   relay · paths · envconf · cpu_capacity · document_formats · filesystem_walk
               · documents · json_records · evidence_identity · health_readiness · model_ids
-              · sqlite_identity · time_utils · term · _version · _branding
+              · source_identity · sqlite_identity · time_utils · term · _version · _branding
               · schema_versions · subprocesses · _atomic_file · _exclusive_lock
               (avoid feature-package imports at module load.
               `relay` is the stdlib-only owner of the relay/daemon wire
@@ -208,7 +208,8 @@ root leaves   relay · paths · envconf · cpu_capacity · document_formats · f
               owns what an indexed document's normalized text, outline,
               GitHub anchors, fingerprints and written links are, and where
               a written link lands, so indexing and reads apply one
-              definition)
+              definition. `source_identity` owns the local import-source ID
+              grammar shared by discovery, consent, memory and document reads)
 
 file lifetime work                    (shared disposable files and publication)
               backup · daemon · inference · setup · storage ─→ work
@@ -524,6 +525,7 @@ Each index generation contains these coordinated tables:
 | `document_outline` | every heading of a text document and the file itself: level, title, heading path, duplicate number, GitHub anchor, UTF-8 byte ranges, tolerant word fingerprints for locating headings, exact body/subtree fingerprints for judging support, and indexed title/section-number lookup keys |
 | `document_anchors` | explicit HTML and attribute anchors, and headings nested in quotes or lists, with the section that holds each |
 | `document_links` | every written link of a text document in text order: its exact written text and byte span, the section holding it, whether it is explicit or a mention, and its unresolved target, resolved against visible documents only when read |
+| `citation_statuses` | rebuildable citation judgments for normal and history-enabled reads, each bound to the source revision and the document-visibility rules that produced it |
 | `search_atoms` | one stable identity per exact passage text |
 | `chunk_search_atoms` | occurrence membership, eligibility and indexed source dates |
 | `lexical_*` | Keyword page references and live term statistics, committed with source changes |

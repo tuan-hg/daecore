@@ -121,6 +121,9 @@ def project_memory_records(
     therefore leaves no partial memory surface in a publishable candidate.
     """
     projected = 0
+    from daecore.workspace.registry import load_registry_cached
+
+    citation_roots = {entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path}
     reused = 0
     embedded = 0
 
@@ -189,6 +192,7 @@ def project_memory_records(
                 # again when that file's document is written.
                 write_citation_statuses(
                     conn, record.id, document_citations(record), now=now_epoch, citing_scope=citing_scope(record), fresh=True,
+                    roots=citation_roots,
                 )
                 projected += 1
             report()

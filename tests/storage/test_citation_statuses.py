@@ -122,14 +122,21 @@ def _project(conn, record):
     conn.commit()
 
 
-def _rows(conn):
-    return {str(row['edge_id']): dict(row) for row in conn.execute('SELECT * FROM citation_statuses')}
+def _rows(conn, *, history=False):
+    return {str(row['edge_id']): dict(row) for row in conn.execute(
+        'SELECT * FROM citation_statuses WHERE history = ?', (int(history),),
+    )}
 
 
 def _agrees(conn):
+    for history in (False, True):
+        _agrees_in_view(conn, history=history)
+
+
+def _agrees_in_view(conn, *, history):
     """Every cached row is what reading its citation now finds."""
-    view = IndexCitationView(conn, None)
-    for edge, row in _rows(conn).items():
+    view = IndexCitationView(conn, None, history=history)
+    for edge, row in _rows(conn, history=history).items():
         now = view.read(json.loads(row['locator']), quote=row['quote'])
         heading = tuple(json.loads(row['heading'])) if row['heading'] is not None else None
         span = (row['span_start'], row['span_end']) if row['span_start'] is not None else None
@@ -145,6 +152,53 @@ def _read(conn, entry, visible=None):
     return IndexCitationView(conn, visible).read(
         entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'],
     )
+
+
+def test_cached_moves_are_independent_of_hidden_copies_and_match_the_history_view(index, monkeypatch):
+    record = _citing('Follow the release instructions.', (_target(), QUOTE))
+    _write(index, 'docs/live.md')
+    _project(index, record)
+    write_document(index, IndexedDocument(
+        workspace_id='ws-a', source_path='archive/copy.md', corpus_state='sealed',
+        input_sha256=hashlib.sha256(NOTES.encode()).hexdigest(), outline=outline_document(NOTES, markdown=True),
+    ))
+    index.commit()
+    entry = record.citations[0]
+    assert index.execute('SELECT count(*) FROM citation_statuses WHERE edge_id=?', (entry['edge_id'],)).fetchone()[0] == 2
+    _agrees(index)
+
+    def unexpected_parse(*_args):
+        raise AssertionError('a policy-matched cache read reparsed the document')
+
+    monkeypatch.setattr('daecore.storage.citation_reading.read_locator', unexpected_parse)
+    for history, expected in ((False, 'current'), (True, 'stale')):
+        view = IndexCitationView(index, ('ws-a',), history=history)
+        view.prefetch([entry])
+        reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+        assert reading is not None
+        assert reading.status == expected
+        assert reading.moved is (not history)
+
+
+@pytest.mark.parametrize('ambiguous_before', [False, True])
+def test_a_changed_workspace_boundary_invalidates_cached_judgments_until_reprojection(index, ambiguous_before):
+    from daecore.storage.citation_reading import write_citation_statuses
+
+    record = _citing('Follow the deployment instructions.', (_target(), QUOTE))
+    _write(index, 'private/moved.md')
+    if ambiguous_before:
+        _write(index, 'public/moved.md')
+    _project(index, record)
+    entry = record.citations[0]
+    assert _read(index, entry).status == ('stale' if ambiguous_before else 'current')
+    expected = 'current' if ambiguous_before else 'stale'
+    roots = {'ws-a': 'C:/work', 'ws-private': 'C:/work/private'}
+    view = IndexCitationView(index, ('ws-a',), roots=roots)
+    assert view.cached(entry['target_binding'], quote=QUOTE, edge_id=entry['edge_id']) is None
+    assert view.read(entry['target_binding'], quote=QUOTE).status == expected
+    write_citation_statuses(index, record.id, [('body', entry)], now=123, citing_scope=None, roots=roots)
+    view = IndexCitationView(index, ('ws-a',), roots=roots)
+    assert view.cached(entry['target_binding'], quote=QUOTE, edge_id=entry['edge_id']).status == expected
 
 
 def test_body_and_active_note_citations_of_documents_are_cached_and_nothing_else(index):

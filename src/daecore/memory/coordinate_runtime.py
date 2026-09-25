@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-import re
-
 from daecore.memory.coordinates import Origin, normalize_origin_subtype
-
-SOURCE_ID_PREFIX = 'src_'
-_SOURCE_ID = re.compile(r'src_[0-9a-f]{32}\Z')
 
 IMPORTED_SOURCE_UID_KEY = '_daecore_source_uid'
 """Metadata key carrying the source preimage of an ``imp_`` identity."""
@@ -41,11 +36,6 @@ SOURCE_PATH_KEY = '_daecore_source_path'
 CONTENT_HASH_KEY = '_daecore_content_hash'
 """Metadata key carrying ``sha256:`` and the digest of the whole file's bytes
 at the sync that stored the record."""
-
-
-def is_native_source_id(value: object) -> bool:
-    """Whether a persisted value has the shape of a local source identity."""
-    return isinstance(value, str) and _SOURCE_ID.fullmatch(value) is not None
 
 
 def mirrored_file(metadata: dict | None) -> tuple[str, str] | None:
@@ -111,12 +101,10 @@ __all__ = [
     "HEADER_LENGTH_KEY",
     "IMPORTED_SOURCE_UID_KEY",
     "SOURCE_ID_KEY",
-    "SOURCE_ID_PREFIX",
     "SOURCE_PATH_KEY",
     "SOURCE_RELATIVE_PATH_KEY",
     "authored_origin",
     "correction_rights",
-    "is_native_source_id",
     "mirrored_file",
     "mirrored_header_length",
 ]

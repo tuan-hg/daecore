@@ -404,7 +404,7 @@ def _row_from_payload(row: object) -> DiscoveredNativeSource:
     kind = str(row['kind'])
     consent_key = str(row['consent_key'])
     provider = validate_provider_identity(kind, consent_key)
-    from daecore.memory.coordinate_runtime import is_native_source_id
+    from daecore.source_identity import is_native_source_id
 
     if not is_native_source_id(row['source_id']):
         raise TypeError('source_id is not a valid locally minted identity')

@@ -132,7 +132,7 @@ def _validate_consent_entries(
 
 def _validate_consent_entry(entry: object, *, subject: str) -> str:
     import daecore.memory.native_import as _pkg
-    from daecore.memory.coordinate_runtime import is_native_source_id
+    from daecore.source_identity import is_native_source_id
 
     if not isinstance(entry, dict):
         raise NativeConsentError(f'native-memory consent {subject} must be an object')

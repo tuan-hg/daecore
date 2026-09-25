@@ -50,6 +50,7 @@ from daecore.documents import (
 )
 from daecore.evidence_identity import EvidenceKind, derive, sql_reference_check
 from daecore.sqlite_identity import sql_contract_tokens
+from daecore.storage.document_visibility import DocumentVisibility
 from daecore.storage.schema import normalize_path
 
 StoredFormat = Literal['markdown', 'text', 'records']
@@ -146,12 +147,12 @@ DOCUMENT_DDL = (
     ON document_outline(document_id, section_number, ordinal)""",
     """CREATE INDEX IF NOT EXISTS document_outline_children
     ON document_outline(document_id, parent_ordinal, ordinal)""",
-    # Where a cited file may have moved: another file holding exactly its words,
-    # or for a records file, its bytes.
-    """CREATE INDEX IF NOT EXISTS document_file_words
-    ON document_outline(subtree_fingerprint) WHERE ordinal = 0""",
+    # Exact normalized text identifies text-file moves. Origin and archive
+    # state filter matching files before the two-candidate limit.
+    """CREATE INDEX IF NOT EXISTS document_file_text
+    ON documents(workspace_id, text_sha256_bytes, origin, corpus_state)""",
     """CREATE INDEX IF NOT EXISTS document_record_bytes
-    ON documents(workspace_id, input_sha256_bytes) WHERE format = 'records'""",
+    ON documents(workspace_id, input_sha256_bytes, origin, corpus_state) WHERE format = 'records'""",
     """CREATE TABLE IF NOT EXISTS document_anchors (
     document_id TEXT NOT NULL,
     name TEXT NOT NULL CHECK (length(name) > 0),
@@ -240,7 +241,10 @@ DOCUMENT_DDL = (
     # the document it was judged in and that document's revision, and when it
     # was first seen stale.
     f"""CREATE TABLE IF NOT EXISTS citation_statuses (
-    edge_id TEXT PRIMARY KEY CHECK ({_EDGE_CHECK}),
+    edge_id TEXT NOT NULL CHECK ({_EDGE_CHECK}),
+    history INTEGER NOT NULL CHECK (history IN (0, 1)),
+    visibility TEXT NOT NULL CHECK (json_valid(visibility) AND json_type(visibility) = 'array'
+                                   AND json_array_length(visibility) = 4),
     memory_id TEXT NOT NULL CHECK ({_CITING_CHECK}),
     citing_scope TEXT CHECK (citing_scope IS NULL OR length(citing_scope) > 0),
     owner TEXT NOT NULL CHECK (owner = 'body' OR ({_NOTE_CHECK})),
@@ -262,7 +266,9 @@ DOCUMENT_DDL = (
     CHECK (heading_entry IS NULL OR resolved_document_id IS NOT NULL),
     CHECK ((span_start IS NULL) = (span_end IS NULL)),
     CHECK (span_start IS NULL OR span_start < span_end),
-    CHECK ((status = 'stale') = (stale_since IS NOT NULL))
+    CHECK ((status = 'stale') = (stale_since IS NOT NULL)),
+    CHECK (history IS json_extract(visibility, '$[1]')),
+    PRIMARY KEY (edge_id, history)
 )""",
     """CREATE INDEX IF NOT EXISTS citation_status_memory
     ON citation_statuses(memory_id)""",
@@ -904,7 +910,8 @@ def document_integrity_faults(conn) -> list[str]:
         # A citation is looked for elsewhere only while its own file is missing.
         'present cited document judged elsewhere': (
             'SELECT 1 FROM citation_statuses s JOIN documents d ON d.id = s.cited_document_id '
-            'WHERE s.resolved_document_id IS NOT s.cited_document_id LIMIT 1'
+            'WHERE s.resolved_document_id IS NOT s.cited_document_id AND '
+            + DocumentVisibility.row_sql('s.visibility', alias='d') + ' LIMIT 1'
         ),
         'outline beyond its text': (
             'SELECT 1 FROM document_outline o JOIN documents d ON d.id = o.document_id '
@@ -1154,7 +1161,7 @@ class IndexLinkView:
         self._documents: dict[tuple[str, str], VisibleDocument | None] = {}
         self._case_documents: dict[tuple[str, str], tuple[VisibleDocument, ...]] = {}
         self._named_documents: dict[tuple[str, str, str, tuple[str, ...], bool], tuple[VisibleDocument, ...]] = {}
-        self._admissions: dict[str, tuple[str, tuple[str, ...]]] = {}
+        self._admissions: dict[str, DocumentVisibility] = {}
         self._entries: dict[tuple[str, int], tuple[OutlineEntry, str] | None] = {}
         self._heading_matches: dict[tuple[str, str, str], tuple[tuple[OutlineEntry, str], ...]] = {}
         self._anchor_matches: dict[tuple[str, str], tuple[OutlineEntry, str] | None] = {}
@@ -1220,20 +1227,17 @@ class IndexLinkView:
 
     def _admission(self, workspace_id: str) -> tuple[str, tuple[str, ...]]:
         """Archive and nested workspace ownership, before a candidate limit."""
+        return self.visibility(workspace_id).sql()
+
+    def visibility(self, workspace_id: str) -> DocumentVisibility:
+        """The shared, serializable eligibility of documents in this scope."""
         if workspace_id not in self._admissions:
-            clauses, params = ['origin = ?'], [self._origin(workspace_id)]
-            if not self._history:
-                clauses.append("corpus_state <> 'sealed'")
             root = self._compared_roots.get(workspace_id)
-            if root is not None:
-                nested = [other[len(root) + 1:] for other in self._compared_roots.values() if other.startswith(root + '/')]
-                if nested:
-                    column = 'source_path_key' if self._fold_case else 'source_path'
-                    clauses.append('NOT EXISTS (SELECT 1 FROM json_each(?) shadow '
-                                   f"WHERE {column} = shadow.value OR ({column} > shadow.value || '/' "
-                                   f"AND {column} < shadow.value || '0'))")
-                    params.append(json.dumps(nested))
-            self._admissions[workspace_id] = ' AND '.join(clauses), tuple(params)
+            nested = tuple(sorted({other[len(root) + 1:] for other in self._compared_roots.values()
+                                   if root is not None and other.startswith(root + '/')}))
+            self._admissions[workspace_id] = DocumentVisibility(
+                self._origin(workspace_id), self._history, self._fold_case, nested,
+            )
         return self._admissions[workspace_id]
 
     def find_documents(

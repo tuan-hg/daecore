@@ -34,9 +34,9 @@ def _write(conn, path, text=NOTES, *, scope='ws-a', state='live'):
     ))
 
 
-def _write_records(conn, path, data=RECORDS):
+def _write_records(conn, path, data=RECORDS, *, state='live'):
     write_document(conn, IndexedDocument(
-        workspace_id='ws-a', source_path=path, corpus_state='live',
+        workspace_id='ws-a', source_path=path, corpus_state=state,
         input_sha256=hashlib.sha256(data).hexdigest(), outline=None,
     ))
 
@@ -47,9 +47,9 @@ def _cited(path='docs/deploy.md', text=NOTES, **kwargs):
     return locator.to_binding(), locator.quote
 
 
-def _read(conn, cited, *, visible=('ws-a',)):
+def _read(conn, cited, *, visible=('ws-a',), history=False):
     binding, quote = cited
-    return IndexCitationView(conn, visible).read(binding, quote=quote)
+    return IndexCitationView(conn, visible, history=history).read(binding, quote=quote)
 
 
 def test_a_cited_file_at_its_path_is_read_there(conn) -> None:
@@ -115,9 +115,10 @@ def test_a_records_file_moved_unchanged_is_found_by_its_bytes(conn) -> None:
     assert (reading.status, reading.path, reading.moved) == ('current', 'data/moved.jsonl', True)
 
 
-def test_an_archived_file_is_read_and_marked_archived(conn) -> None:
+def test_an_archived_file_is_read_and_marked_only_with_history(conn) -> None:
     _write(conn, 'docs/deploy.md', state='sealed')
-    reading = _read(conn, _cited())
+    assert (_read(conn, _cited()).status, _read(conn, _cited()).archived) == ('stale', False)
+    reading = _read(conn, _cited(), history=True)
     assert (reading.status, reading.archived) == ('current', True)
 
 
@@ -167,3 +168,61 @@ def test_a_probable_move_stops_after_two_matching_files(conn, records):
     # More identical copies must not make an already ambiguous lookup scan
     # the whole matching population. Leave room for B-tree depth differences.
     assert work[1] <= work[0] * 2, work
+
+
+@pytest.mark.parametrize('records', [False, True], ids=['text', 'records'])
+def test_hidden_move_candidates_do_not_change_results_or_make_lookup_scan_them(conn, records):
+    if records:
+        locator = locate_records_file(scope='ws-a', path='gone.jsonl', input_digest=hashlib.sha256(RECORDS).digest(), quote=None)
+        cited = locator.to_binding(), None
+        write = _write_records
+    else:
+        cited, write = _cited(), _write
+    write(conn, 'live.jsonl' if records else 'live.md')
+    work = []
+    for count in (1, 200):
+        for number in range(count):
+            write(conn, f'archive/copy{number}.jsonl' if records else f'archive/copy{number}.md', state='sealed')
+        steps = 0
+
+        def progress():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        conn.set_progress_handler(progress, 1)
+        try:
+            normal = _read(conn, cited)
+        finally:
+            conn.set_progress_handler(None, 0)
+        work.append(steps)
+        assert normal.status == 'current' and normal.moved and not normal.archived
+        assert _read(conn, cited, history=True).status == 'stale'
+    assert work[1] <= work[0] * 2, work
+
+
+@pytest.mark.parametrize('history', [False, True])
+@pytest.mark.parametrize('folded', [False, True])
+def test_document_eligibility_agrees_in_queries_cache_reads_and_integrity_checks(conn, history, folded):
+    from daecore.storage.document_visibility import DocumentVisibility
+
+    policy = DocumentVisibility('corpus', history, folded, ('private',))
+    assert DocumentVisibility.from_key(policy.key) == policy
+    for origin, state, path, expected in (
+        ('corpus', 'live', 'guide.md', True),
+        ('corpus', 'sealed', 'guide.md', history),
+        ('imported', 'live', 'guide.md', False),
+        ('corpus', 'live', 'private', False),
+        ('corpus', 'live', 'private/guide.md', False),
+        ('corpus', 'live', 'Private/guide.md', not folded),
+        ('corpus', 'live', 'private0/guide.md', True),
+        ('corpus', 'live', 'private.md', True),
+    ):
+        columns = origin, state, path, path.casefold()
+        query, parameters = policy.sql(alias='d')
+        admitted, checked = conn.execute(
+            'WITH d(origin, corpus_state, source_path, source_path_key, visibility) AS (VALUES (?, ?, ?, ?, ?)) '
+            f'SELECT ({query}), ({policy.row_sql("d.visibility", alias="d")}) FROM d',
+            (*columns, policy.key, *parameters),
+        ).fetchone()
+        assert (bool(admitted), bool(checked), policy.admits(*columns)) == (expected,) * 3

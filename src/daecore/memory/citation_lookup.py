@@ -17,6 +17,7 @@ from daecore.memory.citations import record_citations
 from daecore.memory.correction import standing_correction_id
 from daecore.memory.policy import record_is_consented
 from daecore.storage.citation_reading import CitationReading, IndexCitationView
+from daecore.storage.documents import IndexLinkView
 
 Resume = tuple[str, str]
 """Resume after one citation, ordered by its holder and edge identity."""
@@ -96,6 +97,7 @@ def incoming_citations(
     after: Resume | None = None,
     limit: int,
     examine: int | None = None,
+    documents: IndexLinkView | None = None,
 ) -> tuple[tuple[IncomingCitation, ...], Resume | None, int]:
     """A page, its next position, and the number of citations examined.
 
@@ -107,6 +109,7 @@ def incoming_citations(
     if limit < 1 or examine < 1:
         raise ValueError('an incoming page holds and examines at least one citation')
     document = parse_lookup(target).kind is EvidenceKind.DOCUMENT
+    view = IndexCitationView(conn, visible_scopes, history=history, documents=documents)
     moved = None
     if document:
         row = conn.execute(
@@ -116,13 +119,16 @@ def incoming_citations(
             (target, json.dumps(sorted(visible_scopes))),
         ).fetchone()
         if row is not None:
+            policy = view.visibility(str(row[0]))
+            eligible, parameters = policy.sql()
+            if conn.execute(f'SELECT 1 FROM documents WHERE id = ? AND {eligible}', (target, *parameters)).fetchone() is None:
+                return (), None, 0
             moved = str(row[0]), bytes(row[1])
         else:
             return (), None, 0
     candidates = store.backend.incoming_citation_candidates(
         target, document=document, moved=moved, after=after, limit=examine + 1, consent=dict(consent), history=history,
     )
-    view = IndexCitationView(conn, visible_scopes)
     found = []
     count = 0
     for candidate, cited in _entries(store, candidates[:examine], dict(consent), history):

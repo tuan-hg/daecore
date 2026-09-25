@@ -125,7 +125,7 @@ def test_convergence_accounts_for_derived_rows_left_without_a_memory(tmp_path, s
             from daecore.storage.documents import delete_memory_links
 
             delete_memory_links(conn, record.id)
-            assert conn.execute('SELECT COUNT(*) FROM citation_statuses').fetchone()[0] == 1
+            assert conn.execute('SELECT COUNT(*) FROM citation_statuses').fetchone()[0] == 2
         else:
             assert stored_memory_links(conn, record.id)
         conn.commit()
@@ -153,7 +153,8 @@ def test_convergence_accounts_for_derived_rows_left_without_a_memory(tmp_path, s
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_projection_convergence_restores_missing_citation_statuses(tmp_path):
+@pytest.mark.parametrize('fault', ['missing', 'missing_history', 'changed_visibility'])
+def test_projection_convergence_restores_citation_views(tmp_path, fault):
     config = config_for_index(tmp_path / 'index.db')
     _index(config)
     text = '# Deploys\n\nRebuild the index before every deploy.\n'
@@ -186,10 +187,17 @@ def test_projection_convergence_restores_missing_citation_statuses(tmp_path):
             assert converge() == 1
             assert converge() == 0
             with closing(storage.open_db(config.index_path)) as conn:
-                conn.execute('DELETE FROM citation_statuses')
+                if fault == 'missing':
+                    conn.execute('DELETE FROM citation_statuses')
+                elif fault == 'missing_history':
+                    conn.execute('DELETE FROM citation_statuses WHERE history = 1')
+                else:
+                    conn.execute("UPDATE citation_statuses SET visibility = json_set(visibility, '$[3]', json('[\"docs\"]'))")
                 conn.commit()
             assert converge() == 1
+            assert converge() == 0
     with closing(storage.open_db_readonly(config.index_path)) as conn:
-        assert [tuple(row) for row in conn.execute('SELECT edge_id, status FROM citation_statuses')] == [
-            (record.citations[0]['edge_id'], 'current'),
+        assert [tuple(row) for row in conn.execute('SELECT edge_id, history, status FROM citation_statuses ORDER BY history')] == [
+            (record.citations[0]['edge_id'], 0, 'current'),
+            (record.citations[0]['edge_id'], 1, 'current'),
         ]
