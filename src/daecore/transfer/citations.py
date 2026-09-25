@@ -16,6 +16,7 @@ from typing import Any
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents import locator_from_binding, outline_document, read_locator
+from daecore.documents.text import normalize_document_text
 from daecore.memory.citations import CitationError, CitationTarget, quote_span
 from daecore.memory.mirrored_documents import MAX_CACHED_FILES, MirroredFile
 from daecore.transfer.contracts import TransferRefusal
@@ -150,9 +151,21 @@ class CitationConversion:
             return None
         if (locator.scope, locator.path) != (mirrored.scope, mirrored.path):
             return None
-        if read_locator(locator, mirrored.outline, bytes.fromhex(mirrored.digest)).status != 'current':
+        reading = read_locator(locator, mirrored.outline, bytes.fromhex(mirrored.digest))
+        if reading.status != 'current':
             return None
         if locator.quote is None:
+            # A passage can name a larger section or subtree. The copied
+            # record must contain that complete scope, not just its first part.
+            outline = mirrored.outline
+            region = outline.entries[reading.entry or 0]
+            start = 0 if locator.cited == 'file' else region.heading_end
+            end = region.own_end if locator.cited == 'section' else region.subtree_end
+            # Native copies trim framing newlines and add display headers.
+            # Keep interior spacing and indentation exact, as in status reads.
+            scope = outline.text.encode('utf-8')[start:end].decode('utf-8').strip('\n')
+            if not scope or scope not in normalize_document_text(copy.content):
+                return None
             return copy, None
         try:
             return copy, quote_span(copy.content, locator.quote, role='target_quote')
