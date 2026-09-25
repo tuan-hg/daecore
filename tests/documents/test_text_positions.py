@@ -11,8 +11,8 @@ def test_normalization_drops_only_a_byte_order_mark_and_carriage_returns() -> No
     assert normalize_document_text('a\ufeffb  \t\n') == 'a\ufeffb  \t\n'
 
 
-def test_fingerprints_follow_words_not_layout() -> None:
-    assert fingerprint('one two\nthree') == fingerprint('  one   two three\n\n')
+def test_support_fingerprints_preserve_spacing_as_well_as_words() -> None:
+    assert fingerprint('one two\nthree') != fingerprint('  one   two three\n\n')
     assert fingerprint('one two three') != fingerprint('one two four')
 
 

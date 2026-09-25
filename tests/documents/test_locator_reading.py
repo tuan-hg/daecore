@@ -100,14 +100,14 @@ def test_a_section_moved_within_the_file_is_found_where_it_went() -> None:
     assert moved.encode()[quoted.span[0]:quoted.span[1]] == b'Run the installer once.'
 
 
-def test_rewrapped_quoted_words_are_still_found() -> None:
+def test_rewrapped_quoted_words_are_found_but_marked_modified() -> None:
     text = '# Notes\n\nThe index must be rebuilt\nbefore every deploy.\n'
     quoted = locate_citation(
         outline_document(text, markdown=True), scope='ws-a', path='docs/notes.md',
         quote='rebuilt\nbefore every deploy.',
     )
     reading = _read(quoted, '# Notes\n\nThe index must be rebuilt before every deploy.\n')
-    assert (reading.status, reading.heading) == ('current', ('Notes',))
+    assert (reading.status, reading.heading) == ('modified', ('Notes',))
 
 
 def test_a_copy_of_the_quoted_words_elsewhere_is_told_apart_by_their_section() -> None:
@@ -132,10 +132,10 @@ def test_a_cited_heading_that_is_gone_is_stale() -> None:
     assert _read(_cite(entry=4), removed).status == 'stale'
 
 
-def test_a_whole_file_citation_is_modified_by_any_edit_but_not_by_whitespace() -> None:
+def test_a_whole_file_citation_is_modified_by_words_or_spacing() -> None:
     whole = _cite()
     assert _read(whole, GUIDE.replace('later', 'soon')).status == 'modified'
-    assert _read(whole, GUIDE.replace('\n\n## Upgrade', '\n\n\n## Upgrade')).status == 'current'
+    assert _read(whole, GUIDE.replace('\n\n## Upgrade', '\n\n\n## Upgrade')).status == 'modified'
 
 
 def test_a_records_file_is_judged_by_its_bytes() -> None:
@@ -206,4 +206,25 @@ def test_a_heading_joined_into_the_text_above_modifies_the_section_it_joined() -
         cited = locate_citation(outline, scope='ws-a', path='docs/a.md', **kwargs)
         assert _read(cited, joined).status == 'modified', kwargs
     whole = locate_citation(outline, scope='ws-a', path='docs/a.md')
-    assert _read(whole, joined).status == 'current'
+    assert _read(whole, joined).status == 'modified'
+
+
+@pytest.mark.parametrize('quote', [None, 'if authorized:\n    act()\n    commit()'])
+def test_code_indentation_changes_support_even_when_its_words_still_match(quote):
+    before = '# Policy\n\n```python\nif authorized:\n    act()\n    commit()\n```\n'
+    citation = locate_citation(outline_document(before, markdown=True), scope='ws-a', path='policy.md', entry=1, quote=quote)
+    after = before.replace('    commit()', 'commit()')
+    reading = _read(citation, after)
+    assert (reading.status, reading.heading) == ('modified', ('Policy',))
+    if quote is not None:
+        assert after.encode()[reading.span[0]:reading.span[1]].decode() == 'if authorized:\n    act()\ncommit()'
+
+
+def test_normalized_line_endings_and_initial_bom_do_not_change_support():
+    from daecore.documents import normalize_document_text
+
+    original = '# Policy\n\n    meaningful indentation\n'
+    cited = locate_citation(outline_document(original, markdown=True), scope='ws-a', path='policy.md')
+    normalized = normalize_document_text('\ufeff' + original.replace('\n', '\r\n'))
+    assert _read(cited, normalized).status == 'current'
+    assert _read(cited, original.replace('    meaningful', 'meaningful')).status == 'modified'

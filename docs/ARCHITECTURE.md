@@ -521,7 +521,7 @@ Each index generation contains these coordinated tables:
 |---|---|
 | `chunks` | exact content references and provenance (source, source_path, section_path, date, type, title), and the length of the title and heading frame the parser prepended |
 | `documents` | one row per projected file: its `doc_` id, format, corpus state, parser-input hash, indexed path/name lookup keys and, for a text document, its normalized text in the shared catalog and the name its front matter declares |
-| `document_outline` | every heading of a text document and the file itself: level, title, heading path, duplicate number, GitHub anchor, UTF-8 byte ranges, word fingerprints, and indexed title/section-number lookup keys |
+| `document_outline` | every heading of a text document and the file itself: level, title, heading path, duplicate number, GitHub anchor, UTF-8 byte ranges, tolerant word fingerprints for locating headings, exact body/subtree fingerprints for judging support, and indexed title/section-number lookup keys |
 | `document_anchors` | explicit HTML and attribute anchors, and headings nested in quotes or lists, with the section that holds each |
 | `document_links` | every written link of a text document in text order: its exact written text and byte span, the section holding it, whether it is explicit or a mention, and its unresolved target, resolved against visible documents only when read |
 | `search_atoms` | one stable identity per exact passage text |

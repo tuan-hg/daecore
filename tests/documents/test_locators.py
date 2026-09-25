@@ -39,7 +39,7 @@ def test_a_unique_quote_is_placed_in_the_section_holding_it(outline) -> None:
     assert encoded[locator.span[0]:locator.span[1]] == b'Verify the checksum.'
     checks = next(entry for entry in outline.headings if entry.title == 'Checks')
     # The section's words without its heading line: a rename moves them, never changes them.
-    assert locator.scope_fingerprint == checks.body_fingerprint != checks.own_fingerprint
+    assert locator.scope_fingerprint == checks.body_text_fingerprint != checks.own_fingerprint
     # Context stays inside the section's own text.
     assert locator.prefix.endswith('### Checks\n\n')
     assert locator.suffix == ' Repeated words.\n\n'
@@ -110,7 +110,7 @@ def test_quoteless_citations_cover_a_heading_subtree_a_passage_section_or_the_fi
 
     preamble = _locate(outline, near='Opening words before any heading.')
     assert (preamble.cited, preamble.heading) == ('section', None)
-    assert preamble.scope_fingerprint == outline.entries[0].body_fingerprint
+    assert preamble.scope_fingerprint == outline.entries[0].body_text_fingerprint
 
     for whole in (_locate(outline), _locate(outline, entry=0)):
         assert (whole.cited, whole.heading, whole.quote) == ('file', None, None)
@@ -144,6 +144,8 @@ def test_a_locator_round_trips_through_its_stored_binding(outline) -> None:
 
 
 @pytest.mark.parametrize('mutate', [
+    lambda binding: binding.pop('fingerprint_kind'),
+    lambda binding: binding.update(fingerprint_kind='words'),
     lambda binding: binding.pop('scope'),
     lambda binding: binding.update(extra=1),
     lambda binding: binding.update(cited='chapter'),

@@ -6,9 +6,9 @@ range computed when a file is indexed still names the same words when it is
 read. The text is exactly what the parser read -- UTF-8 with replacement
 characters and universal newlines -- less a leading byte-order mark.
 
-Fingerprints compare words, not layout: whitespace runs count as one space and
-the ends are trimmed, so reflowing or re-indenting a paragraph changes no
-fingerprint while any change to its words does.
+Fingerprints compare the normalized text exactly. Spacing and indentation can
+change executable examples and configuration, so they change support too.
+Whitespace-tolerant matching is only for locating text, never judging it unchanged.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import hashlib
 import re
 from bisect import bisect_right
 
-RESOLVER_CONTRACT_VERSION = 2
+RESOLVER_CONTRACT_VERSION = 3
 """Version of the document rules: text normalization, byte positions, outline,
 slug and anchor rules, fingerprints, written-link extraction and link
 resolution. A change rebuilds derived document data; stored citations are never
@@ -40,10 +40,13 @@ def document_words(text: str) -> str:
 
 
 def fingerprint(text: str) -> bytes:
-    """The 32-byte digest of a span's words."""
-    return hashlib.sha256(
-        b'document-words\n' + document_words(text).encode('utf-8'),
-    ).digest()
+    """The 32-byte digest of an already-normalized text span, including spacing."""
+    return hashlib.sha256(text.encode('utf-8')).digest()
+
+
+def word_fingerprint(text: str) -> bytes:
+    """A tolerant heading-location hint; never evidence that support is unchanged."""
+    return hashlib.sha256(b'document-words\n' + document_words(text).encode('utf-8')).digest()
 
 
 class TextPositions:

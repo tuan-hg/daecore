@@ -82,6 +82,7 @@ class DocumentLocator:
                 'heading_count': self.heading.heading_count,
             }
         return {
+            'fingerprint_kind': 'exact',
             'scope': self.scope,
             'path': self.path,
             'heading': heading,
@@ -111,7 +112,7 @@ class DocumentLocator:
 
 
 LOCATOR_FIELDS = frozenset({
-    'scope', 'path', 'heading', 'prefix', 'suffix', 'cited', 'file_fingerprint', 'scope_fingerprint',
+    'fingerprint_kind', 'scope', 'path', 'heading', 'prefix', 'suffix', 'cited', 'file_fingerprint', 'scope_fingerprint',
 })
 _HEADING_FIELDS = frozenset({
     'path', 'duplicate', 'slug', 'own_fingerprint', 'body_fingerprint', 'ordinal', 'heading_count',
@@ -148,6 +149,8 @@ def locator_from_binding(
     """
     if not isinstance(binding, dict) or set(binding) != LOCATOR_FIELDS:
         raise ValueError('document locator must contain exactly ' + ', '.join(sorted(LOCATOR_FIELDS)))
+    if binding['fingerprint_kind'] != 'exact':
+        raise ValueError('document locator fingerprints must describe exact normalized text or record bytes')
     cited = binding['cited']
     if cited not in ('section', 'subtree', 'file'):
         raise ValueError('locator cited scope must be section, subtree or file')
@@ -267,7 +270,7 @@ def _covering(outline: DocumentOutline, start: int, end: int) -> tuple[OutlineEn
 
 
 def _scope_fingerprint(entry: OutlineEntry, cited: CitedScope) -> bytes:
-    return entry.body_fingerprint if cited == 'section' else entry.subtree_fingerprint
+    return entry.body_text_fingerprint if cited == 'section' else entry.subtree_fingerprint
 
 
 def _char_range(positions: TextPositions, entry: OutlineEntry, *, subtree: bool) -> tuple[int, int]:
@@ -486,8 +489,8 @@ def read_locator(
     which is judged by the bytes it was parsed from. An edit outside the
     cited scope, the parent section's own text included, leaves the citation
     current; a renamed heading whose words remain is found by those words.
-    Only a whole-file citation is judged by the file's words; every other
-    citation by its section's, so an edit that keeps every word but moves a
+    Only a whole-file citation is judged by the file's complete normalized text;
+    every other citation by its section's, with spacing intact. An edit that moves a
     heading still changes the sections it touched. Quoted words that now occur
     more than once, where neither their section nor their context tells which
     copy was cited, stay current only while the cited section is unchanged;
@@ -524,7 +527,7 @@ def read_locator(
         if match.entry is None:
             return LocatorReading('modified') if match.ambiguous else _GONE
         entry = match.entry
-    scope = entry.subtree_fingerprint if locator.cited == 'subtree' else entry.body_fingerprint
+    scope = _scope_fingerprint(entry, locator.cited)
     return LocatorReading(
         'current' if scope == locator.scope_fingerprint else 'modified', entry.path or None, entry=entry.ordinal,
     )

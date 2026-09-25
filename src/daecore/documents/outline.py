@@ -16,8 +16,9 @@ Each entry records its level, rendered title, heading path, duplicate number
 among entries with the same path, GitHub anchor, and four UTF-8 byte offsets
 into the normalized text: where its heading starts and ends, where its own text
 ends (the next heading of any level) and where its subtree ends (the next
-heading at its level or above). Fingerprints cover the heading with its own
-text, its own text without the heading, and its subtree without the heading.
+heading at its level or above). Tolerant word fingerprints, with and without
+the heading, help locate sections after edits. Separate exact-text fingerprints
+of the body and subtree decide whether cited support changed.
 Entry 0 is the whole file; its own text is whatever precedes the first heading.
 A plain-text document has only that entry.
 """
@@ -34,7 +35,7 @@ from daecore.documents._markdown import declared_name, mask_front_matter
 from daecore.documents._markdown import markdown as _parser
 from daecore.documents.links import WrittenLink, links_from_tokens, written_links
 from daecore.documents.slugs import SlugCounter
-from daecore.documents.text import TextPositions, document_words, fingerprint
+from daecore.documents.text import TextPositions, document_words, fingerprint, word_fingerprint
 
 DocumentFormat = Literal['markdown', 'text']
 AnchorKind = Literal['heading', 'html', 'attribute']
@@ -42,7 +43,7 @@ AnchorKind = Literal['heading', 'html', 'attribute']
 # A trailing ``{#name}`` names an anchor in Pandoc and kramdown; GitHub renders it
 # as text, so the GitHub anchor is still taken from the full heading.
 _HEADING_ATTRIBUTE = re.compile(r'(.*?)[ \t]*\{#([^\s{}]+)\}')
-_EMPTY_WORDS = fingerprint('')
+_EMPTY_WORDS = word_fingerprint('')
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +63,7 @@ class OutlineEntry:
     subtree_end: int
     own_fingerprint: bytes
     body_fingerprint: bytes
+    body_text_fingerprint: bytes
     subtree_fingerprint: bytes
 
 
@@ -147,8 +149,9 @@ def _entry(
         heading_end=positions.char_to_byte(heading_end),
         own_end=positions.char_to_byte(own_end),
         subtree_end=positions.char_to_byte(subtree_end),
-        own_fingerprint=fingerprint(text[start:own_end]),
-        body_fingerprint=fingerprint(text[heading_end:own_end]),
+        own_fingerprint=word_fingerprint(text[start:own_end]),
+        body_fingerprint=word_fingerprint(text[heading_end:own_end]),
+        body_text_fingerprint=fingerprint(text[heading_end:own_end]),
         subtree_fingerprint=fingerprint(text[heading_end:subtree_end]),
     )
 

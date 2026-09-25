@@ -124,6 +124,7 @@ DOCUMENT_DDL = (
     subtree_end_byte INTEGER NOT NULL,
     {_digest_ddl('own_fingerprint')},
     {_digest_ddl('body_fingerprint')},
+    {_digest_ddl('body_text_fingerprint')},
     {_digest_ddl('subtree_fingerprint')},
     CHECK (start_byte <= heading_end_byte AND heading_end_byte <= own_end_byte
            AND own_end_byte <= subtree_end_byte),
@@ -579,8 +580,8 @@ def _write_outline(conn, doc_id: str, document: IndexedDocument) -> None:
     conn.executemany(
         'INSERT INTO document_outline(id, document_id, ordinal, level, parent_ordinal, title, '
         'title_key, section_number, path, duplicate, slug, start_byte, heading_end_byte, own_end_byte, subtree_end_byte, '
-        'own_fingerprint, body_fingerprint, subtree_fingerprint) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'own_fingerprint, body_fingerprint, body_text_fingerprint, subtree_fingerprint) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
             (
                 heading_id(document.workspace_id, document.source_path, entry.path, entry.duplicate),
@@ -600,6 +601,7 @@ def _write_outline(conn, doc_id: str, document: IndexedDocument) -> None:
                 entry.subtree_end,
                 entry.own_fingerprint,
                 entry.body_fingerprint,
+                entry.body_text_fingerprint,
                 entry.subtree_fingerprint,
             )
             for entry in document.outline.entries
@@ -665,6 +667,7 @@ def _entry_from_row(row) -> OutlineEntry:
         subtree_end=int(row['subtree_end_byte']),
         own_fingerprint=bytes(row['own_fingerprint']),
         body_fingerprint=bytes(row['body_fingerprint']),
+        body_text_fingerprint=bytes(row['body_text_fingerprint']),
         subtree_fingerprint=bytes(row['subtree_fingerprint']),
     )
 
@@ -811,7 +814,7 @@ def document_payload_membership(conn):
             for entry in conn.execute(
                 'SELECT id, ordinal, level, parent_ordinal, title, title_key, section_number, path, duplicate, slug, '
                 'start_byte, heading_end_byte, own_end_byte, subtree_end_byte, own_fingerprint, '
-                'body_fingerprint, subtree_fingerprint FROM document_outline '
+                'body_fingerprint, body_text_fingerprint, subtree_fingerprint FROM document_outline '
                 'WHERE document_id = ? ORDER BY ordinal',
                 (doc_id,),
             )
