@@ -122,6 +122,87 @@ def test_erasure_does_not_scan_unrelated_record_payloads(tmp_path):
     )
 
 
+@pytest.mark.parametrize('owner', ['body', 'annotations', 'annotations_stale'])
+def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path, owner):
+    from contextlib import closing
+
+    from daecore.memory.record_holds import PayloadFailure, create_hold, payload_sha256
+
+    config = _config(tmp_path)
+    with closing(MemoryStore(config)) as store:
+        target = _remember(store, 'target with a damaged citation')
+        survivor = _remember(store, f'Exact body quoting {target.id}.')
+        citation = {**_citation_of(target), 'target_id': [target.id]}
+        payload = {**survivor.to_dict(), 'origin': 'invalid-origin'}
+        if owner == 'body':
+            payload['citations'] = [citation]
+        else:
+            payload['metadata'] = {owner: [make_annotation('Keep this note.', citations=[citation])]}
+        raw = json.dumps(payload)
+        conn = store.backend._connection()
+        with store._locked():
+            conn.execute('UPDATE records SET payload=? WHERE id=?', (raw, survivor.id))
+            create_hold(conn, record_id=survivor.id, raw_payload=raw,
+                        failure=PayloadFailure('payload_schema_invalid', survivor.schema_version),
+                        current_runtime_identity='erasure-test')
+            conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
+            store.backend._rebuild_reference_index_core(conn)
+            conn.commit()
+        assert conn.execute(
+            'SELECT owner FROM durable_reference_index WHERE owner_id=? AND target_id=?',
+            (survivor.id, target.id),
+        ).fetchone()[0] == ('body' if owner == 'body' else 'note')
+        _schedule(config, target)
+
+        execute_due_forgets(config, now=_DUE, store=store)
+
+        remaining = conn.execute('SELECT payload FROM records WHERE id=?', (survivor.id,)).fetchone()[0]
+        held = json.loads(remaining)
+        assert held['content'] == survivor.content and held['origin'] == 'invalid-origin'
+        if owner == 'body':
+            assert held['citations'] == []
+        else:
+            assert held['metadata'][owner][0]['citations'] == []
+            assert held['metadata'][owner][0]['content'] == 'Keep this note.'
+        assert conn.execute('SELECT payload_sha256 FROM record_holds WHERE record_id=?',
+                            (survivor.id,)).fetchone()[0] == payload_sha256(remaining)
+        assert store.get(target.id) is None
+        assert conn.execute('SELECT COUNT(*) FROM durable_reference_index WHERE target_id=?',
+                            (target.id,)).fetchone()[0] == 0
+
+
+def test_erasure_refuses_when_an_indexed_citation_event_cannot_be_decoded(tmp_path):
+    from contextlib import closing
+
+    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.citations import CitationInput
+
+    config = _config(tmp_path)
+    with closing(MemoryStore(config)) as store:
+        target = _remember(store, 'Evidence retained by a damaged event.')
+        survivor = _remember(store, 'A citing body.', citations=(CitationInput(target.id),))
+        event = next(event for event in store.subject_events_for_record(survivor.id)
+                     if event.event_type is MemoryEventType.CITATIONS_CHANGED)
+        payload = event.to_dict()
+        payload['metadata']['added'][0]['target_id'] = [target.id]
+        conn = store.backend._connection()
+        with store._locked():
+            conn.execute('UPDATE events SET payload=? WHERE event_id=?', (json.dumps(payload), event.event_id))
+            conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
+            store.backend._rebuild_reference_index_core(conn)
+            conn.commit()
+        assert conn.execute('SELECT owner FROM durable_reference_index WHERE owner_id=? AND target_id=?',
+                            (event.event_id, target.id)).fetchone()[0] == 'body'
+
+        with pytest.raises(MemoryStoreIntegrityError, match='event.*cannot be decoded'):
+            store.backend.commit_erasure({target.id: target.incarnation_id})
+
+        assert store.get(target.id) is not None
+        assert store.get(survivor.id).citations == survivor.citations
+        assert json.loads(conn.execute('SELECT payload FROM events WHERE event_id=?',
+                                       (event.event_id,)).fetchone()[0]) == payload
+
+
 @pytest.mark.parametrize('held', [False, True, 'missing_created', 'missing_pending', 'malformed_pending'],
                          ids=['readable', 'held', 'held-missing-date', 'held-missing-pending', 'held-bad-pending'])
 def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_path, held):

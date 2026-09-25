@@ -410,9 +410,11 @@ def durable_reference_index_ddl(
 
     Record and event payloads can name another owned memory in metadata,
     lineage, or merge state, and can cite owned or mirrored memory.
-    Permanent erasure and native-source disconnect use this index to find
-    only affected survivors instead of decoding the whole store while
-    holding the writer transaction.
+    Permanent erasure and native-source disconnect use this index to
+    find only affected survivors instead of decoding the whole store while
+    holding the writer transaction. ``owner`` says which part of the
+    row's record or event makes the reference: its body's citations, a
+    note's, a correction reason's, or any other structural pointer.
     """
 
     table = _table_name(table)
@@ -421,10 +423,13 @@ def durable_reference_index_ddl(
 CREATE TABLE {existence}{table} (
     owner_kind TEXT NOT NULL CHECK (owner_kind IN ('record', 'event')),
     owner_id   TEXT NOT NULL,
+    owner      TEXT NOT NULL CHECK (
+        owner IN ('body', 'note', 'correction', 'structure')
+    ),
     target_id  TEXT NOT NULL CHECK (
         {sql_reference_check("target_id", _MEMORY_KINDS)}
     ),
-    PRIMARY KEY (owner_kind, owner_id, target_id),
+    PRIMARY KEY (owner_kind, owner_id, owner, target_id),
     CHECK (
         (owner_kind = 'record' AND (
             {sql_reference_check("owner_id", _MEMORY_KINDS)}

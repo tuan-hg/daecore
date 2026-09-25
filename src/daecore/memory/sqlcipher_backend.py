@@ -59,8 +59,8 @@ from daecore.memory.invocations import (
 )
 from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 from daecore.memory.reference_cleanup import (
-    durable_event_references,
-    durable_record_references,
+    event_reference_rows,
+    record_reference_rows,
     scrub_event_fields,
     scrub_record_fields,
     scrub_record_references,
@@ -117,7 +117,7 @@ _RECORD_REVISION_KEY = 'record_revision'
 _QUERY_REVISION_KEY = 'query_revision'
 _ACTIVITY_REVISION_KEY = 'activity_event_revision'
 _ERASURE_FLOOR_KEY = ERASURE_GENERATION_FLOOR_META_KEY
-DURABLE_REFERENCE_INDEX_REVISION = 3
+DURABLE_REFERENCE_INDEX_REVISION = 4
 """Semantic revision of the reconstructible durable-reference projection."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
 
@@ -418,7 +418,7 @@ class SqlcipherBackend:
             try:
                 payload = json.loads(row['payload'])
                 references = (
-                    durable_record_references(payload)
+                    record_reference_rows(payload)
                     if isinstance(payload, dict)
                     else set()
                 )
@@ -434,7 +434,7 @@ class SqlcipherBackend:
             try:
                 payload = json.loads(row['payload'])
                 references = (
-                    durable_event_references(payload)
+                    event_reference_rows(payload)
                     if isinstance(payload, dict)
                     else set()
                 )
@@ -1110,16 +1110,12 @@ class SqlcipherBackend:
         ]
 
     @staticmethod
-    def _record_references(record: MemoryRecord) -> set[str]:
-        return durable_record_references(record.to_dict())
+    def _record_reference_rows(record: MemoryRecord) -> set[tuple[str, str]]:
+        return record_reference_rows(record.to_dict())
 
     @staticmethod
-    def _event_references(event: MemoryEvent) -> set[str]:
-        return SqlcipherBackend._event_references_from_payload(event.to_dict())
-
-    @staticmethod
-    def _event_references_from_payload(payload: dict[str, Any]) -> set[str]:
-        return durable_event_references(payload)
+    def _event_reference_rows(event: MemoryEvent) -> set[tuple[str, str]]:
+        return event_reference_rows(event.to_dict())
 
     @staticmethod
     def _replace_reference_index_core(
@@ -1127,7 +1123,7 @@ class SqlcipherBackend:
         *,
         owner_kind: str,
         owner_id: str,
-        references: set[str],
+        references: set[tuple[str, str]],
     ) -> None:
         conn.execute(
             'DELETE FROM durable_reference_index '
@@ -1137,10 +1133,10 @@ class SqlcipherBackend:
         if references:
             conn.executemany(
                 'INSERT INTO durable_reference_index('
-                'owner_kind, owner_id, target_id) VALUES (?, ?, ?)',
+                'owner_kind, owner_id, owner, target_id) VALUES (?, ?, ?, ?)',
                 [
-                    (owner_kind, owner_id, target_id)
-                    for target_id in sorted(references)
+                    (owner_kind, owner_id, owner, target_id)
+                    for owner, target_id in sorted(references)
                 ],
             )
 
@@ -1167,7 +1163,7 @@ class SqlcipherBackend:
             conn,
             owner_kind='event',
             owner_id=event.event_id,
-            references=SqlcipherBackend._event_references_from_payload(payload),
+            references=event_reference_rows(payload),
         )
 
     def _insert_events_core(self, conn: Any, events: list[MemoryEvent]) -> None:
@@ -1197,7 +1193,7 @@ class SqlcipherBackend:
             conn,
             owner_kind='record',
             owner_id=record.id,
-            references=durable_record_references(payload),
+            references=record_reference_rows(payload),
         )
         self._advance_record_revision_core(conn, query_changed=query_changed)
         # Callers may request a restamp, but cannot suppress an obligation for
@@ -1701,7 +1697,7 @@ class SqlcipherBackend:
                     conn,
                     owner_kind='record',
                     owner_id=survivor_id,
-                    references=durable_record_references(rewritten),
+                    references=record_reference_rows(rewritten),
                 )
                 continue
             record, failure = decode_record(survivor_id, row['payload'])
@@ -2724,7 +2720,7 @@ class SqlcipherBackend:
                         conn,
                         owner_kind='record',
                         owner_id=item.id,
-                        references=durable_record_references(payload),
+                        references=record_reference_rows(payload),
                     )
                     self._enqueue_projection_core(
                         conn, item.id, 'upsert' if item.is_current else 'delete',

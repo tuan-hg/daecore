@@ -59,7 +59,7 @@ def _rebuild_projection_outbox(
 
 
 def _replace_records_for_fixture(backend, conn, records: dict[str, MemoryRecord]) -> None:
-    from daecore.memory.reference_cleanup import owned_record_references
+    from daecore.memory.reference_cleanup import record_reference_rows
     from daecore.memory.sqlcipher_backend import _write_record
     from daecore.memory.validation import validate_record
 
@@ -76,15 +76,16 @@ def _replace_records_for_fixture(backend, conn, records: dict[str, MemoryRecord]
     )
     for record, payload in payloads:
         _write_record(conn, record, payload)
+    # The same rows the store's own writer records for these payloads.
     references = [
-        ('record', record.id, target_id)
+        ('record', record.id, owner, target_id)
         for record, payload in payloads
-        for target_id in sorted(owned_record_references(payload))
+        for owner, target_id in sorted(record_reference_rows(payload))
     ]
     if references:
         conn.executemany(
             'INSERT INTO durable_reference_index('
-            'owner_kind, owner_id, target_id) VALUES (?, ?, ?)',
+            'owner_kind, owner_id, owner, target_id) VALUES (?, ?, ?, ?)',
             references,
         )
     backend._invalidate_classifier_anchor_for_incomplete_records(conn, ordered)

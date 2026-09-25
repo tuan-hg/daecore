@@ -90,7 +90,7 @@ def _protected_record_metadata(metadata: Any) -> Any:
 
 
 def _protected_citation_entries(entries: Any) -> Any:
-    """Protect the exact quotes a citation entry carries."""
+    """Protect exact quotes and saved target bindings as evidence, never references."""
 
     if not isinstance(entries, list):
         return entries
@@ -101,6 +101,8 @@ def _protected_citation_entries(entries: Any) -> Any:
             for key in CITATION_QUOTE_FIELDS:
                 if isinstance(item.get(key), str):
                     item[key] = _ExactBody(item[key])
+            if 'target_binding' in item:
+                item['target_binding'] = _ExactBody(item['target_binding'])
             copied.append(item)
         else:
             copied.append(entry)
@@ -211,6 +213,27 @@ def scrub_owned_references(value: Any, erased: set[str]) -> tuple[Any, bool]:
     return value, False
 
 
+def _citation_targets(value: Any) -> set[str]:
+    """Find memory identities in a target field, even a damaged container.
+
+    Quarantined citation targets can be lists or objects. Cleanup still has
+    to find their dependencies without interpreting quoted text as a target.
+    """
+    found: set[str] = set()
+    pending = [value]
+    while pending:
+        target = pending.pop()
+        if isinstance(target, str):
+            found.update(OWNED_REFERENCE_TOKEN.findall(target))
+            if IMPORTED_REFERENCE_TOKEN.fullmatch(target):
+                found.add(target)
+        elif isinstance(target, dict):
+            pending.extend(target.values())
+        elif isinstance(target, list | tuple):
+            pending.extend(target)
+    return found
+
+
 def scrub_citation_entries(entries: Any, erased: set[str]) -> tuple[Any, bool]:
     """Drop every citation whose target is erased; keep the others verbatim."""
 
@@ -218,7 +241,7 @@ def scrub_citation_entries(entries: Any, erased: set[str]) -> tuple[Any, bool]:
         return entries, False
     kept = [
         entry for entry in entries
-        if not (isinstance(entry, dict) and entry.get('target_id') in erased)
+        if not (isinstance(entry, dict) and _citation_targets(entry.get('target_id')) & erased)
     ]
     return kept, len(kept) != len(entries)
 
@@ -381,40 +404,91 @@ def owned_event_references(payload: dict[str, Any]) -> set[str]:
     return owned_references(_structural_event_payload(payload))
 
 
-def _cited_imported_references(value: Any) -> set[str]:
-    """The mirrored memory citation entries bind, wherever they sit."""
-
-    found: set[str] = set()
-    if isinstance(value, dict):
-        target = value.get('target_id')
-        if isinstance(target, str) and IMPORTED_REFERENCE_TOKEN.fullmatch(target):
-            found.add(target)
-        for child in value.values():
-            found.update(_cited_imported_references(child))
-    elif isinstance(value, list | tuple | set):
-        for child in value:
-            found.update(_cited_imported_references(child))
-    return found
+_EVENT_CITATIONS = {
+    'citations_changed': ('added', 'body'),
+    'annotated': ('citations', 'note'),
+    'annotation_edited': ('citations', 'note'),
+    'superseded': ('reason_citations', 'correction'),
+}
+"""The metadata field holding each event kind's citations, and their owner."""
 
 
-def durable_record_references(payload: dict[str, Any]) -> set[str]:
-    """Every memory a record's structure names, for the reverse index.
+def _citation_rows(entries: Any, owner: str) -> set[tuple[str, str]]:
+    """Memory references made by citations, including damaged held entries.
 
-    Owned references anywhere structural, plus the mirrored memory the
-    record's citations and note citations bind: a disconnect must find
-    the owned memory citing a source exactly as erasure finds the memory
+    Keep structural owned references even when a target field is malformed;
+    quarantine must not make an erasure dependency disappear. Exact quotes
+    and saved target bindings remain protected as evidence.
+    """
+
+    rows = {(owner, target) for target in owned_references(_protected_citation_entries(entries))}
+    if not isinstance(entries, list):
+        return rows
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        rows.update((owner, target) for target in _citation_targets(entry.get('target_id')))
+    return rows
+
+
+def record_reference_rows(payload: dict[str, Any]) -> set[tuple[str, str]]:
+    """Every reference a record's structure makes, with the owner making it.
+
+    Its body's and notes' citations are theirs; every other owned reference
+    anywhere structural is the record's structure. A disconnect finds the
+    owned memory citing a source exactly as erasure finds the memory
     referencing an erased one.
     """
 
+    rows = _citation_rows(payload.get('citations'), 'body')
     structural = _structural_payload(payload)
-    return owned_references(structural) | _cited_imported_references(structural)
+    structural.pop('citations', None)
+    metadata = payload.get('metadata')
+    if isinstance(metadata, dict):
+        protected = dict(structural.get('metadata') or {})
+        for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
+            notes = metadata.get(key)
+            if not isinstance(notes, list):
+                continue
+            for note in notes:
+                if isinstance(note, dict):
+                    rows |= _citation_rows(note.get('citations'), 'note')
+            protected[key] = [
+                {field: value for field, value in note.items() if field != 'citations'}
+                if isinstance(note, dict) else note
+                for note in protected.get(key) or []
+            ]
+        structural['metadata'] = protected
+    return rows | {('structure', target) for target in owned_references(structural)}
+
+
+def event_reference_rows(payload: dict[str, Any]) -> set[tuple[str, str]]:
+    """Every reference an event's structure makes, with the owner making it."""
+
+    kind = str(getattr(payload.get('event_type'), 'value', payload.get('event_type')))
+    structural = _structural_event_payload(payload)
+    rows: set[tuple[str, str]] = set()
+    carried = _EVENT_CITATIONS.get(kind)
+    metadata = payload.get('metadata')
+    if carried is not None and isinstance(metadata, dict):
+        key, owner = carried
+        rows |= _citation_rows(metadata.get(key), owner)
+        protected = structural.get('metadata')
+        if isinstance(protected, dict):
+            structural['metadata'] = {field: value for field, value in protected.items() if field != key}
+    return rows | {('structure', target) for target in owned_references(structural)}
+
+
+def durable_record_references(payload: dict[str, Any]) -> set[str]:
+    """Every memory a record's structure names."""
+
+    return {target for _owner, target in record_reference_rows(payload)}
 
 
 def durable_event_references(payload: dict[str, Any]) -> set[str]:
-    """Every memory an event's structure names, for the reverse index."""
+    """Every memory an event's structure names."""
 
-    structural = _structural_event_payload(payload)
-    return owned_references(structural) | _cited_imported_references(structural)
+    return {target for _owner, target in event_reference_rows(payload)}
 
 
 def scrub_record_references(
@@ -465,6 +539,8 @@ __all__ = [
     'RECORD_BODY_FIELDS',
     'durable_event_references',
     'durable_record_references',
+    'event_reference_rows',
+    'record_reference_rows',
     'owned_record_references',
     'owned_event_references',
     'owned_references',

@@ -291,19 +291,19 @@ def inspect_memory_connection(
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
 
     expected_reference_rows = {
-        ('record', record.id, target_id)
+        ('record', record.id, owner, target_id)
         for record in records.values()
-        for target_id in SqlcipherBackend._record_references(record)
+        for owner, target_id in SqlcipherBackend._record_reference_rows(record)
     }
     expected_reference_rows.update({
-        ('event', event.event_id, target_id)
+        ('event', event.event_id, owner, target_id)
         for _rowid, event in parsed_events
-        for target_id in SqlcipherBackend._event_references(event)
+        for owner, target_id in SqlcipherBackend._event_reference_rows(event)
     })
     actual_reference_rows = {
-        (str(row['owner_kind']), str(row['owner_id']), str(row['target_id']))
+        (str(row['owner_kind']), str(row['owner_id']), str(row['owner']), str(row['target_id']))
         for row in connection.execute(
-            'SELECT owner_kind, owner_id, target_id '
+            'SELECT owner_kind, owner_id, owner, target_id '
             'FROM durable_reference_index'
         )
     }

@@ -59,6 +59,91 @@ def test_a_quoted_identity_in_any_body_is_not_a_durable_reference() -> None:
     assert owned_record_references(_payload()) == {LINKED, ANNOTATION_LINK}
 
 
+@pytest.mark.parametrize('prefix', ['mem_', 'imp_'])
+@pytest.mark.parametrize('container', [list, lambda values: {'damaged': values}], ids=['list', 'object'])
+def test_malformed_targets_remain_cleanup_dependencies(prefix, container):
+    from daecore.memory.reference_cleanup import durable_record_references
+
+    target = prefix + 'a' * 64
+    unaffected = {'target_id': LINKED, 'target_quote': target, 'target_binding': {'saved_text': target}}
+    payload = {'citations': [{'target_id': container([target])}, unaffected]}
+    assert durable_record_references(payload) == {target, LINKED}
+
+    scrubbed, changed = scrub_record_references(payload, {target})
+
+    assert changed and scrubbed['citations'] == [unaffected]
+
+
+def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_path, canonical_store_authority):
+    from contextlib import closing
+
+    from daecore.memory.citations import CitationInput, citations_revision_for
+    from daecore.memory.correction import annotate_record, edit_annotation, supersede_record
+    from daecore.memory.store import MemoryStore
+
+    with closing(MemoryStore(tmp_path, encryption_key=b'o' * 32)) as store:
+        target = store.remember('Reference evidence.').record
+        source = store.remember('Reference owner.', linked_memory_ids=[target.id],
+                                citations=(CitationInput(target.id),)).record
+        annotate_record(store, source.id, content='A separate note.', citations=(CitationInput(target.id),))
+        note = store.get(source.id).metadata['annotations'][0]
+        edit_annotation(store, source.id, annotation_event_id=note['event_id'],
+                        annotation_revision=note['revision'], content='An edited separate note.')
+        retired = store.remember('Earlier claim.').record
+        supersede_record(store, retired.id, reason='Evidence corrects this.',
+                         reason_citations=(CitationInput(target.id),))
+        conn = store.backend._connection()
+        sql = 'SELECT owner_kind, owner_id, owner, target_id FROM durable_reference_index'
+        written = {tuple(row) for row in conn.execute(sql)}
+        assert {row[2] for row in written if row[1] == source.id and row[3] == target.id} == {
+            'body', 'note', 'structure',
+        }
+        events = {event.event_id: event.event_type.value
+                  for record_id in (source.id, retired.id) for event in store.subject_events_for_record(record_id)}
+        assert {(events[row[1]], row[2]) for row in written if row[0] == 'event' and row[3] == target.id} == {
+            ('citations_changed', 'body'), ('annotated', 'note'),
+            ('annotation_edited', 'note'), ('superseded', 'correction'),
+        }
+        with store._locked():
+            conn.execute('DELETE FROM durable_reference_index')
+            conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
+            store.backend._rebuild_reference_index_core(conn)
+            conn.commit()
+        assert {tuple(row) for row in conn.execute(sql)} == written
+
+        source = store.get(source.id)
+        store.update_citations(source.id, citations_revision=citations_revision_for(source),
+                               remove=(source.citations[0]['edge_id'],))
+        assert {row[2] for row in conn.execute(sql) if row[1] == source.id and row[3] == target.id} == {
+            'note', 'structure',
+        }
+
+
+def _document_citation() -> dict:
+    """A citation whose locator keeps words copied from the cited document."""
+    return {
+        'edge_id': 'edge_' + 'd' * 64, 'target_id': 'corp_' + 'e' * 64,
+        'target_binding': {
+            'scope': 'ws-a', 'path': 'docs/ids.md',
+            'heading': {'path': [f'Heading naming {QUOTED}'], 'duplicate': 0,
+                        'own_fingerprint': '1' * 64, 'body_fingerprint': '2' * 64,
+                        'ordinal': 1, 'heading_count': 1},
+            'prefix': f'before {QUOTED} ', 'suffix': ' after', 'cited': 'section',
+            'file_fingerprint': '3' * 64, 'scope_fingerprint': '4' * 64,
+        },
+        'source_quote': None, 'source_span': None,
+        'target_quote': 'the cited words', 'target_span': [40, 55], 'at': '2026-09-01T00:00:00Z',
+    }
+
+
+def test_words_a_citation_copied_from_its_document_are_not_references() -> None:
+    payload = _payload() | {'citations': [_document_citation()]}
+
+    assert QUOTED not in owned_record_references(payload)
+    scrubbed, _changed = scrub_record_references(payload, {QUOTED})
+    assert scrubbed['citations'] == payload['citations']
+
+
 def test_erasure_scrubbing_preserves_every_body_verbatim() -> None:
     payload = _payload()
     scrubbed, changed = scrub_record_references(
@@ -195,10 +280,10 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
     # Simulate an unstamped projection that indexed note text as a link.
     conn.executemany(
         'INSERT OR IGNORE INTO durable_reference_index('
-        'owner_kind, owner_id, target_id) VALUES (?, ?, ?)',
+        'owner_kind, owner_id, owner, target_id) VALUES (?, ?, ?, ?)',
         (
-            ('record', record.id, QUOTED),
-            ('event', event.event_id, QUOTED),
+            ('record', record.id, 'structure', QUOTED),
+            ('event', event.event_id, 'structure', QUOTED),
         ),
     )
     conn.execute(

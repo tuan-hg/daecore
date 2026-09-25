@@ -457,8 +457,8 @@ class MemberValidator:
 
     def _observe_event(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
+        from daecore.memory.reference_cleanup import durable_event_references
         from daecore.memory.schema import MemoryEvent
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
 
         try:
             event = MemoryEvent.from_dict(data)
@@ -489,7 +489,7 @@ class MemberValidator:
                 repair=REPAIR_DOCTOR,
             )
         self._observe_request_conversion_event(event)
-        refs = SqlcipherBackend._event_references_from_payload(data)
+        refs = durable_event_references(data)
         for target in refs:
             self._pending_event_refs.append((event.event_id, 'record', target))
             self._add_facts()

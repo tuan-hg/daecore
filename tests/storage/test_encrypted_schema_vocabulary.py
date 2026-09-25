@@ -107,6 +107,30 @@ def test_reverse_reference_index_checks_owner_identity(
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(
             'INSERT INTO durable_reference_index('
-            'owner_kind, owner_id, target_id) VALUES (?, ?, ?)',
-            (owner_kind, owner_id, mem_ref('target')),
+            'owner_kind, owner_id, owner, target_id) VALUES (?, ?, ?, ?)',
+            (owner_kind, owner_id, 'body', mem_ref('target')),
         )
+
+
+@pytest.mark.parametrize(('owner', 'target', 'accepted'), [
+    ('body', 'mem_' + 'a' * 64, True),
+    ('body', 'doc_' + 'a' * 64, False),
+    ('note', 'imp_' + 'b' * 64, True),
+    ('structure', 'corp_' + 'c' * 64, False),
+    ('reader', 'mem_' + 'd' * 64, False),
+])
+def test_reverse_reference_index_admits_its_owners_and_memory_targets(
+    owner: str, target: str, accepted: bool,
+) -> None:
+    # Cleanup follows memory identities; document handles do not name memories.
+    conn = _connection()
+    init_encrypted_schema(conn)
+    insert = (
+        'INSERT INTO durable_reference_index(owner_kind, owner_id, owner, target_id) '
+        'VALUES (?, ?, ?, ?)'
+    )
+    if accepted:
+        conn.execute(insert, ('record', mem_ref('owner'), owner, target))
+        return
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(insert, ('record', mem_ref('owner'), owner, target))
