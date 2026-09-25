@@ -282,6 +282,7 @@ async def main():
                 assert set(names) == {{
                     "annotate_memory",
                     "browse",
+                    "explore_links",
                     "fetch_stats",
                     "health",
                     "inspect",
@@ -301,8 +302,15 @@ async def main():
                 capability_payload = json.loads(capability_result.contents[0].text)
                 assert capability_payload["catalog_digest"][:16] in initialized.instructions
                 assert capability_payload["intent_resolved"] is True
+                invalid_walk = await session.call_tool("explore_links", {{"roots": []}})
+                assert invalid_walk.is_error, invalid_walk
+                assert len(invalid_walk.content) == 1 and invalid_walk.structured_content is None
+                refused_walk = json.loads(invalid_walk.content[0].text)
+                assert (refused_walk['tool'], refused_walk['code'], refused_walk['ok']) == (
+                    'explore_links', 'invalid_request', False,
+                ), refused_walk
                 health = await session.call_tool("health", {{}})
-                assert not getattr(health, "isError", False), health
+                assert not health.is_error, health
                 assert json.loads(health.content[0].text)["tool"] == "health", json.loads(health.content[0].text)
                 assert json.loads(health.content[0].text)["ok"] is True, json.loads(health.content[0].text)
                 # Exercise a real read tool without making this transport smoke
@@ -310,7 +318,7 @@ async def main():
                 # covered by its own integration tests; recent_context has no
                 # query embedding and still crosses the full MCP tool boundary.
                 history = await session.call_tool("recent_context", {{}})
-                assert not getattr(history, "isError", False), history
+                assert not history.is_error, history
                 assert json.loads(history.content[0].text)["tool"] == "recent_context", json.loads(history.content[0].text)
                 assert json.loads(history.content[0].text)["ok"] is True, json.loads(history.content[0].text)
                 assert len(history.content) == 1 and history.structured_content is None
@@ -321,7 +329,7 @@ async def main():
                     "remember",
                     {{"content": "Real registered MCP remember path preserves durable rights.", "model": "claude-test"}},
                 )
-                assert not getattr(remembered, "isError", False), remembered
+                assert not remembered.is_error, remembered
                 remembered_text = "\\n".join(
                     getattr(block, "text", "") for block in remembered.content
                 )

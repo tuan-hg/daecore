@@ -430,6 +430,94 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
 
 
 # --------------------------------------------------------------------------- #
+# explore_links
+# --------------------------------------------------------------------------- #
+
+
+class ExploreOutlineEntry(TypedDict):
+    id: str
+    title: str
+
+
+class ExploreOutline(TypedDict):
+    entries: list[ExploreOutlineEntry]
+    total: int
+
+
+# ``from`` is a keyword, so the link names its fields in the functional form.
+ExploreLink = TypedDict('ExploreLink', {
+    'kind': str,
+    'from': str,
+    'to': str,
+    'owner': NotRequired[str],
+    'status': NotRequired[str],
+    'moved_to': NotRequired[str],
+    'archived': NotRequired[bool],
+    'form': NotRequired[str],
+    'written': NotRequired[str],
+    'match': NotRequired[str],
+    'path_case_fallback': NotRequired[bool],
+    'shared': NotRequired[str],
+    'correction': NotRequired[str],
+})
+
+
+class ExploreItem(TypedDict):
+    id: str
+    kind: str
+    depth: int
+    via: list[str]
+    excerpt: NotRequired[str]
+    links: NotRequired[list[ExploreLink]]
+    excerpt_truncated: NotRequired[bool]
+    file: NotRequired[str]
+    heading: NotRequired[list[str]]
+    outline: NotRequired[ExploreOutline]
+    retired: NotRequired[bool]
+    archived: NotRequired[bool]
+    passage: NotRequired[str]
+
+
+class ExplorePacket(ToolPacket):
+    roots: NotRequired[list[str]]
+    items: NotRequired[list[ExploreItem]]
+    skipped: NotRequired[dict[str, int]]
+    status: NotRequired[str]
+    cursor: NotRequired[str | None]
+    links_changed: NotRequired[bool]
+    action: NotRequired[str]
+    notices: NotRequired[list[Notice]]
+
+
+# A page's items fit their own 24,000-character bound; the rest is the envelope.
+EXPLORE_PACKET_BUDGET_CHARS = 28_000
+
+
+def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
+                   retryable: bool = False, action: str | None = None, notices=()) -> ExplorePacket:
+    """One walk page, or the refusal that replaced it."""
+    if page is None:
+        packet: ExplorePacket = envelope('explore_links', outcome='error', ok=False, code=code, error=error,
+                                         retryable=retryable, duration_ms=duration_ms)
+        if action is not None:
+            packet['action'] = action
+        return packet
+    packet = {
+        **envelope('explore_links', outcome='served', duration_ms=duration_ms),
+        'roots': list(page['roots']), 'items': list(page['items']), 'skipped': dict(page['skipped']),
+        'status': page['status'], 'cursor': page['cursor'], 'links_changed': page['links_changed'],
+    }
+    if notices:
+        packet['notices'] = [dict(notice) for notice in notices]
+    if not _metadata_packet_fits(packet, EXPLORE_PACKET_BUDGET_CHARS):
+        return {
+            **envelope('explore_links', outcome='refused', ok=False, code='response_limit',
+                       error='The walk page exceeds its response budget.', duration_ms=duration_ms),
+        }
+    return packet
+
+
+# --------------------------------------------------------------------------- #
 # health
 # --------------------------------------------------------------------------- #
 
@@ -678,23 +766,29 @@ class InspectionPayload(TypedDict, total=False):
     source_note: str
     expanded_bodies: dict[str, str]
     context: dict[str, Any]
+    links: dict[str, Any]
 
 
 class InspectionPacket(ToolPacket):
     requested_id: NotRequired[str]
     action: NotRequired[str]
     inspection: NotRequired[InspectionPayload]
+    notices: NotRequired[list[Notice]]
 
 
 def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
                       code: str | None = None, error: str | None = None, action: str | None = None,
-                      inspection: dict | None = None, requested_id: str | None = None):
+                      inspection: dict | None = None, requested_id: str | None = None, notices=(),
+                      retryable: bool = False):
     """One inspection package.
 
     A served record object carries its own ``id``; the envelope does not
     repeat it. Only a failure echoes what was asked, as ``requested_id``.
     """
-    packet = envelope('inspect', outcome=outcome, ok=ok, code=code, error=error, duration_ms=duration_ms)
+    packet = envelope('inspect', outcome=outcome, ok=ok, code=code, error=error,
+                      retryable=retryable, duration_ms=duration_ms)
+    if notices:
+        packet['notices'] = list(notices)
     if action is not None:
         packet['action'] = action
     if ok:
@@ -813,8 +907,9 @@ def activity_packet(page: dict | None, *, duration_ms: float, code: str | None =
 
 __all__ = [
     'ActivityPacket', 'AnnotationPacket', 'BrowseItem', 'BrowsePacket', 'CitationsPacket', 'CorrectionPacket',
-    'HealthPacket', 'InspectionPacket', 'RecallPacket', 'RememberPacket', 'StatsPacket', 'TimelinePacket',
+    'ExploreItem', 'ExploreLink', 'ExplorePacket', 'HealthPacket', 'InspectionPacket', 'RecallPacket',
+    'RememberPacket', 'StatsPacket', 'TimelinePacket',
     'ToolPacket', 'activity_packet', 'annotation_packet', 'browse_packet', 'citations_packet',
-    'correction_packet', 'envelope', 'inspection_result', 'recall_error_packet', 'recall_packet',
+    'correction_packet', 'envelope', 'explore_packet', 'inspection_result', 'recall_error_packet', 'recall_packet',
     'remember_packet', 'stats_packet', 'timeline_packet', 'PendingToolResult',
 ]

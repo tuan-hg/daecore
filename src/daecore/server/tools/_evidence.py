@@ -25,10 +25,8 @@ from daecore.server.lifecycle import get_context
 
 # The currency every corpus read applies: not a memory projection, not
 # withdrawn, and not sealed.
-_CURRENT_OCCURRENCE_SQL = (
-    'SELECT rowid, * FROM chunks WHERE id = ? AND memory_id IS NULL '
-    "AND invalid_at IS NULL AND corpus_state = 'live' LIMIT 1"
-)
+_CURRENT_OCCURRENCE = "memory_id IS NULL AND invalid_at IS NULL AND corpus_state = 'live'"
+_CURRENT_OCCURRENCE_SQL = f'SELECT rowid, * FROM chunks WHERE id = ? AND {_CURRENT_OCCURRENCE} LIMIT 1'
 _CITABLE_KINDS = (EvidenceKind.CORPUS, EvidenceKind.DOCUMENT)
 
 
@@ -130,7 +128,14 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
                 canonical_by_ref, rows, handles = {}, {}, {}
                 for ref in references:
                     try:
-                        canonical = _reference.resolve_evidence_reference(ref, index_conn=conn)
+                        canonical = _reference.resolve_evidence_reference(ref, index_conn=conn, selections={
+                            EvidenceKind.CORPUS: (
+                                f'SELECT id FROM chunks WHERE {_CURRENT_OCCURRENCE}', (),
+                            ),
+                            EvidenceKind.DOCUMENT: (
+                                "SELECT id FROM documents WHERE origin='corpus' AND corpus_state='live'", (),
+                            ),
+                        })
                     except AmbiguousEvidenceReference as exc:
                         raise CitationError(
                             'citation_target_ambiguous',

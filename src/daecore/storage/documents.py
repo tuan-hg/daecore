@@ -1321,6 +1321,15 @@ class IndexLinkView:
             'SELECT COUNT(*) FROM document_outline WHERE document_id = ? AND parent_ordinal = ?', (document.id, parent),
         ).fetchone()[0])
 
+    def document_selection(self) -> tuple[str, tuple]:
+        """Visible file ids, for bounded lookups that must filter before paging."""
+        admitted, parameters = [], []
+        for scope in sorted(self._visible_workspaces):
+            eligible, params = self._admission(scope)
+            admitted.append(f'(workspace_id = ? AND {eligible})')
+            parameters.extend((scope, *params))
+        return 'SELECT id FROM documents WHERE ' + (' OR '.join(admitted) or '0'), tuple(parameters)
+
     def incoming(
         self,
         document: VisibleDocument,
@@ -1347,16 +1356,11 @@ class IndexLinkView:
         # page is cut, so it costs the reader nothing; a memory's links are
         # every reader's, and whether the memory is current is the caller's.
         memory_sql, memory_params = self._memory_selection or ('', ())
-        admitted, admission_params = [], []
-        for scope in sorted(self._visible_workspaces):
-            eligible, params = self._admission(scope)
-            admitted.append(f'(workspace_id = ? AND {eligible})')
-            admission_params.extend((scope, *params))
-        visible = ' OR '.join(admitted) or '0'
+        document_sql, admission_params = self.document_selection()
         query = (
             'SELECT source_id, owner, ordinal FROM link_keys WHERE key = ?'
-            + " AND (source_id NOT GLOB 'doc_*' OR EXISTS (SELECT 1 FROM documents "
-            + f'WHERE id = link_keys.source_id AND ({visible})))'
+            + f" AND (source_id NOT GLOB 'doc_*' OR EXISTS (SELECT 1 FROM ({document_sql}) visible_document "
+            + 'WHERE visible_document.id = link_keys.source_id))'
             + (f" AND (source_id GLOB 'doc_*' OR EXISTS (SELECT 1 FROM ({memory_sql}) visible_memory "
                'WHERE visible_memory.id = link_keys.source_id))' if memory_sql else '')
             + (' AND (source_id, owner, ordinal) > (?, ?, ?)' if after is not None else '')

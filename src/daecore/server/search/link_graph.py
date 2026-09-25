@@ -249,6 +249,27 @@ class IndexGraph:
             return self._passage(spec), 'document'
         return self._path(spec), 'document'
 
+    def resolve_reference(self, reference: str, *, memory_available: bool) -> str:
+        """Expand an inspection abbreviation only within this reader's evidence."""
+        from daecore.evidence_identity import EvidenceKind
+        from daecore.memory.policy import canonical_selection_sql
+        from daecore.memory.reference import resolve_evidence_reference
+
+        eligible, parameters = canonical_selection_sql(self._consent, current=not self._request.history)
+        documents, document_params = self._view.document_selection()
+        memory = f'SELECT r.id FROM record_queries r WHERE {eligible}', parameters
+        passages = (
+            'SELECT c.id FROM chunks c JOIN documents d '
+            'ON d.workspace_id=c.workspace_id AND d.source_path=c.source_path '
+            "WHERE c.memory_id IS NULL AND c.invalid_at IS NULL AND c.corpus_state='live' "
+            f'AND EXISTS (SELECT 1 FROM ({documents}) visible_document WHERE visible_document.id=d.id)', document_params,
+        )
+        return resolve_evidence_reference(reference, store=self._store if memory_available else None,
+                                          index_conn=self._conn, selections={
+            EvidenceKind.MEMORY: memory, EvidenceKind.IMPORTED: memory,
+            EvidenceKind.CORPUS: passages, EvidenceKind.DOCUMENT: (documents, document_params),
+        })
+
     def _passage(self, passage: str) -> str:
         """The heading holding a current passage's words, else its file."""
         from daecore.storage.index_payloads import hydrate_text_rows

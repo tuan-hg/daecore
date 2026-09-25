@@ -1,12 +1,49 @@
-"""Paired index and canonical memory snapshots for link navigation."""
+"""Link reads for agents: walks and the inspection link view.
+
+Each read runs inside one index read snapshot and one canonical store read
+snapshot and holds neither afterwards. What a reader may see is decided on
+every read: its selected workspaces, the import sources its consent allows,
+and the memories consent and holds leave visible. A change that retires either
+snapshot while a read ran retires that read.
+"""
+
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import json
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.server.search.link_walks import SnapshotRetired
+from daecore.server.search.link_graph import IndexGraph, restore_position
+from daecore.server.search.link_walks import (
+    ContinuationCache,
+    Link,
+    SnapshotRetired,
+    WalkPage,
+    WalkRequest,
+    read_instant,
+    walk_page,
+)
+from daecore.server.search.pagination import PageError, decode_cursor, digest, encode_cursor
+
+INSPECTION_LINKS = 32
+INSPECTION_CHARS = 8_000
+INSPECTION_EXAMINED = 512
+INSPECTION_CURSOR = 'inspect_links'
+# What the inspection view lists around an item: its own links both ways. The
+# co-citation shortcut, structure and correction history are walks' business.
+_LISTED = ('cites_out', 'reasons_out', 'links_out', 'passage_links_out', 'cites_in', 'links_in')
+_ROW_DETAIL = ('owner', 'status', 'moved_to', 'archived', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason')
+
+
+class LinkReadError(RuntimeError):
+    """A link read cannot be served as asked; ``code`` is stable."""
+
+    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +72,49 @@ class LinkAccess:
         return record_is_consented(record, dict(self.consent))
 
 
+def link_access(workspace_ids: Sequence[str], registry, consent: Mapping[str, Any]) -> LinkAccess:
+    """The access of a reader of ``workspace_ids`` under this registry and consent."""
+    from daecore.memory.policy import consented_source_ids
+
+    workspaces = tuple(workspace_ids)
+    roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
+    sources = tuple(sorted(consented_source_ids(dict(consent))))
+    return LinkAccess(
+        workspaces=workspaces,
+        scopes=(*workspaces, *sources),
+        roots=roots,
+        consent=consent,
+        epoch=digest([roots, list(workspaces), list(sources)]),
+    )
+
+
+def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
+    """The access of the reader a request describes, and its notices: a
+    request whose workspace does not resolve sees no workspace's documents, and
+    is told so, while memory stays walkable. Raises ValueError for a workspace
+    name that does not exist."""
+    from daecore.memory.native_import import consent_state
+    from daecore.server.notices import tool_notice
+    from daecore.server.scoping import _load_registry_or_none, resolve_workspace_selection
+    from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
+
+    selection = resolve_workspace_selection(workspaces, cwd=cwd)
+    registry = _load_registry_or_none()
+    if registry is None:
+        raise LinkReadError('links_unavailable', 'the workspace registry could not be read', retryable=True)
+    notices = []
+    if selection.state == 'unresolved':
+        notices.append(tool_notice(
+            CORPUS_UNRESOLVED_CODE, reason=selection.reason, display_name=selection.display_name,
+        ))
+    return link_access(selection.workspace_ids, registry, consent_state()), notices
+
+
+def index_generation(searcher) -> str:
+    """The index generation a searcher serves; a new one retires cursors."""
+    return digest([searcher.resolved_db_path, searcher.generation])
+
+
 class _SnapshotStore:
     """A canonical store read snapshot, as the graph and citation lookups read it."""
 
@@ -43,7 +123,6 @@ class _SnapshotStore:
 
     def get(self, record_id: str):
         return self.backend.get_record(record_id)
-
 
 class _NoMemory:
     """An installation that has provisioned no memory store yet: nothing cites
@@ -87,3 +166,165 @@ def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, _S
                     yield searcher.conn, _SnapshotStore(reader)
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise SnapshotRetired(str(exc)) from exc
+
+
+def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAccess) -> IndexGraph:
+    from daecore.memory.policy import indexed_memory_selection
+
+    return IndexGraph(
+        conn=conn, store=snapshot, request=request, roots=access.roots, scopes=access.scopes, consent=access.consent,
+        memory_selection=(('SELECT NULL AS id WHERE 0', ()) if isinstance(snapshot, _NoMemory) else
+                          indexed_memory_selection(dict(access.consent), current=not request.history)),
+    )
+
+
+# -- explore_links -----------------------------------------------------------
+
+
+def explore_page(
+    request: WalkRequest, *, cursor: str | None, searcher, store, access: LinkAccess, cache: ContinuationCache,
+    validate_page: Callable[[WalkPage], None] | None = None,
+) -> WalkPage:
+    """One page of a walk, each page read in its own pair of snapshots."""
+
+    @contextmanager
+    def open_graph():
+        with link_snapshot(searcher, store, access) as (conn, snapshot):
+            yield _graph(conn, snapshot, request, access)
+
+    return walk_page(
+        request, cursor=cursor, open_graph=open_graph, epoch=access.epoch,
+        generation=index_generation(searcher), cache=cache, validate_page=validate_page,
+    )
+
+
+# -- inspect: the links around one item ---------------------------------------
+
+
+def inspect_links(reference: str, *, cursor: str | None, searcher, store, access: LinkAccess) -> dict[str, Any]:
+    """One page of every link around one item, followed by a walk or not.
+
+    Outgoing links come in text order and incoming ones in source order, each
+    with its type, direction, the item at its other end, and what it says: a
+    citation's owner, status and where its file probably moved; a written
+    link's form, written text and match; and, for a link that does not
+    resolve, the reason. Pages hold at most 32 links and 8,000 JSON characters.
+    An oversized written-text preview is shortened and carries
+    ``written_truncated`` and its original ``written_length``.
+    A cursor binds the item, the reader's access and the index generation. An
+    id is resolved as inspection resolves it; one that names nothing raises the
+    evidence identity error inspection raises.
+    """
+    state = digest([access.epoch, index_generation(searcher)])
+    try:
+        page = decode_cursor(cursor, kind=INSPECTION_CURSOR, frozen_time=True)
+    except PageError as exc:
+        raise LinkReadError(exc.code, str(exc)) from exc
+    if page is not None and page['state'] != state:
+        raise LinkReadError(
+            'cursor_stale', 'workspace access, consent or the index changed; restart without a cursor',
+        )
+    start = (int(page['after'][0]), json.loads(page['after'][1])) if page is not None else (0, None)
+    for attempt in range(2):
+        try:
+            with link_snapshot(searcher, store, access) as (conn, snapshot):
+                request = WalkRequest((reference,), workspaces=access.workspaces)
+                graph = _graph(conn, snapshot, request, access)
+                exact = graph.resolve_reference(reference, memory_available=store is not None)
+                request_key = digest(['inspect_links', exact, list(access.workspaces)])
+                if page is not None and page['request'] != request_key:
+                    raise LinkReadError(
+                        'invalid_cursor', 'the cursor belongs to another item or workspaces; restart without it',
+                    )
+                item, kind = graph.root(exact)
+                rows, after = _link_rows(graph, item, kind, *start)
+                shown = graph.describe(item, kind)
+            break
+        except SnapshotRetired:
+            if attempt:
+                raise LinkReadError(
+                    'index_busy', 'the index kept changing while the links were read; retry', retryable=True,
+                ) from None
+    continuation = None
+    if after is not None:
+        continuation = encode_cursor(
+            request_key, state, [str(after[0]), json.dumps(after[1])], kind=INSPECTION_CURSOR,
+            now=page['now'] if page is not None else read_instant(),
+        )
+    return {'of': shown, 'items': rows, 'continuation': continuation}
+
+
+def _link_rows(graph: IndexGraph, item: str, kind: str, index: int, resume: Any):
+    """The next rows from ``index`` and ``resume``, and where the page after
+    them starts (None when every link was listed)."""
+    phases = [phase for phase in graph.phases(item, kind) if phase in _LISTED]
+    rows: list[dict[str, Any]] = []
+    chars, examined = 2, 0  # The items array's brackets count too.
+    resume = restore_position(resume) if index < len(phases) else None
+    while index < len(phases):
+        room = min(INSPECTION_EXAMINED - examined, INSPECTION_LINKS - len(rows))
+        if room <= 0:
+            return rows, (index, resume)
+        expanded = graph.expand(item, kind, phases[index], resume, examine=room)
+        if not expanded.steps and not expanded.examined and expanded.resume == resume and resume is not None:
+            raise RuntimeError(f'the link view made no progress listing {item}')
+        examined += expanded.examined
+        for step in expanded.steps:
+            for link in step.links:
+                row = _bounded_row(_row(item, link, step.skipped))
+                size = len(json.dumps(row, ensure_ascii=False)) + (2 if rows else 0)
+                if rows and (len(rows) >= INSPECTION_LINKS or chars + size > INSPECTION_CHARS):
+                    return rows, (index, resume)
+                rows.append(row)
+                chars += size
+            resume = step.position
+        resume = expanded.resume
+        if resume is None:
+            index += 1
+    return rows, None
+
+
+def _bounded_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep a link's identity and verdict; only its written preview may shrink."""
+    budget = INSPECTION_CHARS - 2
+    if len(json.dumps(row, ensure_ascii=False)) <= budget:
+        return row
+    written = row.get('written')
+    if written is not None:
+        row.update(written='', written_truncated=True, written_length=len(written))
+    remaining = budget - len(json.dumps(row, ensure_ascii=False))
+    if written is None or remaining < 0:
+        raise LinkReadError('link_too_large', 'link metadata exceeds the inspection page budget')
+    # JSON escaping can cost more than one character per source character.
+    low, high = 0, min(len(written), remaining)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(json.dumps(written[:middle], ensure_ascii=False)) - 2 <= remaining:
+            low = middle
+        else:
+            high = middle - 1
+    row['written'] = written[:low]
+    return row
+
+
+def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
+    outgoing = link.source == item
+    other = link.target if outgoing else link.source
+    row: dict[str, Any] = {'type': link.kind, 'direction': 'out' if outgoing else 'in', 'item': other or None}
+    for key in _ROW_DETAIL:
+        value = link.detail.get(key)
+        if value is not None:
+            row[key] = value
+    if link.kind == 'cites' and 'status' not in row:
+        # A citation of what the reader may not see reads as nothing more.
+        row['status'] = 'unresolved'
+        row['reason'] = 'not available here'
+    if skipped == 'pending':
+        row['pending'] = True
+    return row
+
+
+__all__ = [
+    'LinkAccess', 'LinkReadError', 'explore_page', 'index_generation',
+    'inspect_links', 'link_access', 'link_snapshot', 'reader_access',
+]

@@ -5,6 +5,7 @@ tool and the operator `search --inspect` mode.
 """
 from __future__ import annotations
 
+import logging
 import time
 
 from mcp.server.mcpserver import Context
@@ -16,6 +17,8 @@ from daecore.server.attribution import extract_agent_attribution, telemetry_clie
 from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.tool_runtime import mcp_tool_guard
 
+logger = logging.getLogger(__name__)
+
 
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('inspect', breach_check=True)
@@ -23,6 +26,8 @@ def inspect(
     id: str,
     include_bodies: bool = False,
     cursor: str | None = None,
+    links: bool = False,
+    workspaces: str | list[str] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:
     """Read the full evidence or provenance behind one exact returned id.
@@ -57,6 +62,14 @@ def inspect(
     carries returns a stale result asking for a fresh recall; similar content
     is never substituted.
 
+    **Links** (`links: true`, also for a `doc_` file or heading id) list every
+    link around the item a page at a time, 32 at most: what it cites and what
+    cites it, the links it writes and receives, each with its direction, the
+    item at the other end, its owner, a citation's status and probable move, a
+    written link's form, words and match, and why a link is not followed:
+    stale, `not available here`, `ambiguous`, `web address` or pending. A
+    walk only counts these; `explore_links` follows the rest.
+
     Read-only and bounded: inspection records no delivery, use, tier,
     attention, or query credit, invokes no model, and generates no summary.
 
@@ -67,9 +80,12 @@ def inspect(
             replacement wording matters, not just to read the referenced body.
             Bodies are exact, never truncated.
         cursor: opaque continuation token from a previous response's
-            `events.continuation`. Omit for the first page; continue with the
-            same id and options only when more events matter. On an invalid
-            continuation restart without it.
+            `events.continuation`, or with links `links.continuation`. Omit
+            for the first page; continue with the same id and options only
+            when more matters. On an invalid continuation restart without it.
+        links: list the item's links instead of its evidence.
+        workspaces: with links, `current`, `all`, or exact public workspace
+            names: whose documents are visible.
     """
 
     from daecore.evidence_identity import EvidenceIdentityError
@@ -85,6 +101,9 @@ def inspect(
     from daecore.server.search.service import execute_inspection
     t0 = time.perf_counter()
     agent_runtime, agent_session = extract_agent_attribution(ctx)
+    if links:
+        return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0,
+                              requester=agent_runtime, client_id=telemetry_client_id(agent_runtime, agent_session))
     stale = False
     failure = None
 
@@ -129,3 +148,64 @@ def inspect(
     except Exception:  # noqa: BLE001 - audit failure cannot hide evidence
         pass
     return result
+
+
+def _inspect_links(reference, *, cursor, workspaces, ctx, started, requester, client_id):
+    """One page of the links around one item, or the refusal naming why not."""
+    from daecore.evidence_identity import EvidenceIdentityError
+    from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
+    from daecore.observability.event_log import append_mcp_event
+    from daecore.server.attribution import request_cwd
+    from daecore.server.lifecycle import get_context
+    from daecore.server.search.link_walks import WalkRootError
+    from daecore.server.search.links import LinkReadError, inspect_links, reader_access
+    from daecore.storage.read_pool import ReadPoolUnavailable
+
+    failure = None
+    page = None
+    notices = []
+    retryable = False
+    try:
+        access, notices = reader_access(workspaces, cwd=request_cwd(ctx))
+    except LinkReadError as exc:
+        retryable = exc.retryable
+        failure = ('unavailable', exc.code, str(exc), 'retry shortly')
+    except ValueError as exc:
+        failure = ('invalid', 'invalid_request', str(exc), 'name an exact id and valid workspaces')
+    if failure is None:
+        try:
+            searcher = get_context().searcher(allow_build=False)
+            if searcher is None:
+                raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly',
+                                    retryable=True)
+            page = inspect_links(str(reference), cursor=cursor, searcher=searcher,
+                                 store=get_context().memory_store(prepare=False), access=access)
+        except LinkReadError as exc:
+            retryable = exc.retryable
+            restart = exc.code in ('invalid_cursor', 'cursor_stale')
+            failure = ('invalid_continuation' if restart else 'unavailable', exc.code, str(exc),
+                       'call inspect again without a cursor' if restart else 'retry shortly')
+        except (EvidenceIdentityError, WalkRootError) as exc:
+            failure = ('stale', getattr(exc, 'code', 'stale_id'), str(exc), 'use an id a read tool returned')
+        except ReadPoolUnavailable as exc:
+            retryable = True
+            failure = ('unavailable', 'index_busy', str(exc), 'retry shortly')
+        except Exception:  # noqa: BLE001 - the refusal names the lane; the log keeps the diagnosis
+            logger.exception('inspect link view failed')
+            failure = ('unavailable', 'links_unavailable', 'links could not be read; run daecore doctor',
+                       'retry shortly')
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    try:
+        append_mcp_event('read_audit', 'info', tool='inspect', records_read=len(page['items']) if page else 0,
+                         scores=[], scope={'links': True}, requester=requester or 'unknown', client_id=client_id,
+                         duration_ms=round(elapsed_ms, 1))
+    except Exception:  # noqa: BLE001 - audit failure cannot hide evidence
+        pass
+    if failure is not None:
+        outcome, code, error, action = failure
+        return inspection_result(outcome=outcome, ok=False, code=code, error=error, action=action,
+                                 duration_ms=elapsed_ms, requested_id=str(reference), notices=notices,
+                                 retryable=retryable)
+    return inspection_result(outcome='served', duration_ms=elapsed_ms, notices=notices, inspection={
+        'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'link_inspection', 'lane': 'links', 'links': page,
+    })

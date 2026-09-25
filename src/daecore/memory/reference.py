@@ -14,7 +14,7 @@ it is ambiguous.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from daecore.evidence_identity import (
@@ -29,13 +29,27 @@ _MATCH_LIMIT = 6
 """Enough matches to report an ambiguity honestly without reading the store."""
 
 
-def _candidates(conn: Any, table: str, column: str, prefix: str) -> list[str]:
+def _candidates(
+    conn: Any, table: str, column: str, prefix: str, *,
+    selection: tuple[str, tuple] | None = None, parent: str | None = None,
+) -> list[str]:
     """Return up to ``_MATCH_LIMIT`` stored references starting with ``prefix``."""
+    if table == 'records' and selection is None:
+        from daecore.memory.native_import import consent_state
+        from daecore.memory.policy import canonical_selection_sql
+
+        eligible, parameters = canonical_selection_sql(consent_state())
+        selection = f'SELECT r.id FROM record_queries r WHERE {eligible}', parameters
     upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    eligible = (
+        f'AND EXISTS (SELECT 1 FROM ({selection[0]}) eligible_reference '
+        f'WHERE eligible_reference.id={table}.{parent or column}) '
+    ) if selection is not None else ''
+    parameters = selection[1] if selection is not None else ()
     rows = conn.execute(
         f"SELECT {column} AS value FROM {table} "  # noqa: S608 - fixed identifiers
-        f"WHERE {column} >= ? AND {column} < ? ORDER BY {column} LIMIT ?",
-        (prefix, upper, _MATCH_LIMIT),
+        f"WHERE {column} >= ? AND {column} < ? {eligible}ORDER BY {column} LIMIT ?",
+        (prefix, upper, *parameters, _MATCH_LIMIT),
     ).fetchall()
     return [str(row["value"]) for row in rows]
 
@@ -72,16 +86,21 @@ def resolve_evidence_reference(
     *,
     store: Any | None = None,
     index_conn: Any | None = None,
+    selections: Mapping[EvidenceKind, tuple[str, tuple]] | None = None,
 ) -> str:
     """Resolve any typed reference against whichever lane owns its kind.
 
     Inspection reads both owned memory and corpus evidence, so an abbreviation
     is resolved by the authority its namespace names -- never by trying one
-    lane and falling through to the other.
+    lane and falling through to the other. Reader selections name eligible ids;
+    the document selection names files, admitting their headings too. Apply
+    these before the match limit, so hidden candidates neither disclose ids
+    nor crowd out visible matches. Memory always enforces consent and holds.
     """
     parsed = parse_lookup(reference)
     if parsed.is_canonical:
         return parsed.text
+    selection = (selections or {}).get(parsed.kind)
     if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
         if store is None:
             raise UnknownEvidenceReference(
@@ -94,11 +113,14 @@ def resolve_evidence_reference(
                 f"no corpus index is served, so {parsed.text} cannot be resolved"
             )
         if parsed.kind is EvidenceKind.DOCUMENT:
+            if selection is None:
+                raise UnknownEvidenceReference('document abbreviations require a visible-file selection')
             # A text document's handles are its outline entries, the first of
             # which shares the file's id; a records file has only its row.
             candidates = sorted({
-                *_candidates(index_conn, "documents", "id", parsed.text),
-                *_candidates(index_conn, "document_outline", "id", parsed.text),
+                *_candidates(index_conn, "documents", "id", parsed.text, selection=selection),
+                *_candidates(index_conn, "document_outline", "id", parsed.text,
+                             selection=selection, parent='document_id'),
             })[:_MATCH_LIMIT]
             return resolve(parsed.text, candidates, operation="inspection")
         conn, table = index_conn, "chunks"
@@ -108,7 +130,7 @@ def resolve_evidence_reference(
         )
     return resolve(
         parsed.text,
-        _candidates(conn, table, "id", parsed.text),
+        _candidates(conn, table, "id", parsed.text, selection=selection),
         operation="inspection",
     )
 
