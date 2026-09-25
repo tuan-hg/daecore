@@ -82,7 +82,7 @@ def read_native_discovery_state() -> NativeDiscoveryState:
         }
         if not isinstance(payload, dict) or set(payload) != expected_keys:
             raise ValueError('discovery document fields do not match the current schema')
-        if payload.get('schema_version') != DISCOVERY_SCHEMA_VERSION:
+        if type(payload.get('schema_version')) is not int or payload['schema_version'] != DISCOVERY_SCHEMA_VERSION:
             raise ValueError('unsupported schema version')
         if parse_time(payload.get('updated_at')) is None:
             raise ValueError('updated_at must be a timezone-qualified timestamp')

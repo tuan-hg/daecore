@@ -44,6 +44,7 @@ StoredFormat = Literal['markdown', 'text', 'records']
 DocumentOrigin = Literal['corpus', 'imported']
 
 _DOCUMENT_CHECK = sql_reference_check('id', EvidenceKind.DOCUMENT)
+_MEMBER_CHECK = sql_reference_check('memory_id', EvidenceKind.IMPORTED)
 
 
 def _digest_ddl(column: str, *, nullable: bool = False) -> str:
@@ -160,6 +161,13 @@ DOCUMENT_DDL = (
     """CREATE INDEX IF NOT EXISTS document_link_position
     ON document_links(document_id, start_byte, ordinal)""",
 
+    f"""CREATE TABLE IF NOT EXISTS document_members (
+    document_id TEXT NOT NULL,
+    memory_id TEXT NOT NULL CHECK ({_MEMBER_CHECK}),
+    PRIMARY KEY (document_id, memory_id)
+) WITHOUT ROWID""",
+    """CREATE INDEX IF NOT EXISTS document_member_memory
+    ON document_members(memory_id)""",
 )
 
 _CONTRACTS = {}
@@ -297,8 +305,9 @@ def _delete_children(conn, doc_id: str) -> None:
 
 
 def delete_document_by_id(conn, doc_id: str) -> bool:
-    """Remove one document with its outline, anchors and links; False when absent."""
+    """Remove one document with its outline, anchors, links and members; False when absent."""
     _delete_children(conn, doc_id)
+    conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
     removed = conn.execute('DELETE FROM documents WHERE id = ?', (doc_id,)).rowcount > 0
     return removed
 
@@ -698,6 +707,18 @@ def document_integrity_faults(conn) -> list[str]:
             'SELECT 1 FROM documents d WHERE d.workspace_id = c.workspace_id '
             'AND d.source_path = c.source_path) LIMIT 1'
         ),
+        'mirrored document without imported records': (
+            "SELECT 1 FROM documents d WHERE d.origin = 'imported' AND NOT EXISTS ("
+            'SELECT 1 FROM document_members m WHERE m.document_id = d.id) LIMIT 1'
+        ),
+        'member without its mirrored document': (
+            'SELECT 1 FROM document_members m LEFT JOIN documents d ON d.id = m.document_id '
+            "WHERE d.id IS NULL OR d.origin <> 'imported' LIMIT 1"
+        ),
+        'member without its projected record': (
+            'SELECT 1 FROM document_members m WHERE NOT EXISTS (SELECT 1 FROM chunks c '
+            'WHERE c.memory_id = m.memory_id) LIMIT 1'
+        ),
     }
     return [name for name, query in checks.items() if conn.execute(query).fetchone()]
 
@@ -945,7 +966,53 @@ class IndexLinkView:
             'SELECT COUNT(*) FROM document_outline WHERE document_id = ? AND parent_ordinal = ?', (document.id, parent),
         ).fetchone()[0])
 
+
+def document_input_digest(conn, doc_id: str) -> str | None:
+    """The parser-input digest a stored document was built from, if it is stored."""
+    row = conn.execute('SELECT input_sha256_bytes FROM documents WHERE id = ?', (doc_id,)).fetchone()
+    return bytes(row[0]).hex() if row is not None else None
+
+
+def set_document_member(conn, memory_id: str, doc_id: str | None) -> None:
+    """Make ``doc_id`` the one mirrored document holding an imported record, or
+    none, deleting any document this leaves holding no record."""
+    previous = [
+        str(row[0]) for row in conn.execute(
+            'SELECT document_id FROM document_members WHERE memory_id = ?', (memory_id,),
+        )
+    ]
+    conn.execute(
+        'DELETE FROM document_members WHERE memory_id = ? AND document_id IS NOT ?',
+        (memory_id, doc_id),
+    )
+    if doc_id is not None:
+        conn.execute(
+            'INSERT OR IGNORE INTO document_members(document_id, memory_id) VALUES (?, ?)',
+            (doc_id, memory_id),
+        )
+    for old in previous:
+        if old != doc_id and conn.execute(
+            'SELECT 1 FROM document_members WHERE document_id = ? LIMIT 1', (old,),
+        ).fetchone() is None:
+            delete_document_by_id(conn, old)
+
+
+def clear_document_members(conn, doc_id: str) -> None:
+    """Drop every record from a mirrored document rebuilt from other file bytes."""
+    conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
+
+
+def clear_mirrored_documents(conn) -> None:
+    """Remove every mirrored document with its members."""
+    for (doc_id,) in conn.execute("SELECT id FROM documents WHERE origin = 'imported'").fetchall():
+        delete_document_by_id(conn, str(doc_id))
+
+
 __all__ = [
+    'document_input_digest',
+    'set_document_member',
+    'clear_document_members',
+    'clear_mirrored_documents',
     'read_document_links',
     'read_document_text',
     'DOCUMENT_DDL',

@@ -1,0 +1,338 @@
+"""Mirrored note files become index documents read from the host file itself.
+
+Every fixture imports a real note file through the native importer, so the
+content hash a document is checked against is the one a sync really stores.
+"""
+from __future__ import annotations
+
+import hashlib
+from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
+
+from daecore import storage
+from daecore.documents import normalize_document_text
+from daecore.memory import index_projection
+from daecore.memory.mirrored_documents import read_mirrored_file
+from daecore.memory.native_import import (
+    discover_native_memory_sources,
+    import_native_memory_sources,
+)
+from daecore.memory.store import MemoryStore
+from daecore.storage import documents
+from tests._helpers.native_import import _config, _grant_consent, _wire_home
+from tests._helpers.serving_index import create_index
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+NOTE = (
+    '# Native Memory\r\n\r\n## First\r\nAlpha context for the first section.\r\n\r\n'
+    '## Second\r\nBeta context for the second section.\r\n'
+)
+
+
+def _import(tmp_path, monkeypatch, text=NOTE):
+    home = _wire_home(monkeypatch, tmp_path)
+    folder = home / '.codex' / 'memories'
+    folder.mkdir(parents=True)
+    note = folder / 'raw_memories.md'
+    note.write_bytes(text.encode('utf-8'))
+    source = discover_native_memory_sources(home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source])
+    return home, cfg, note
+
+
+def _sync(home, cfg):
+    import_native_memory_sources(cfg, [discover_native_memory_sources(home)[0]])
+
+
+def _many_files(tmp_path, monkeypatch):
+    from daecore.memory.mirrored_documents import MAX_CACHED_FILES
+
+    home, cfg, note = _import(tmp_path, monkeypatch)
+    notes = [note]
+    for number in range(MAX_CACHED_FILES):
+        folder = note.parent / f'folder-{number}'
+        folder.mkdir()
+        path = folder / note.name
+        path.write_bytes(NOTE.encode())
+        notes.append(path)
+    _sync(home, cfg)
+    return cfg, notes
+
+
+def _records(cfg):
+    with closing(MemoryStore(cfg)) as store:
+        return sorted(
+            (record for record in store.list_records(include_inactive=True) if record.is_current),
+            key=lambda record: record.metadata['_daecore_chunk_index'],
+        )
+
+
+def _index(tmp_path):
+    path = tmp_path / 'index.db'
+    create_index(path)
+    return path
+
+
+def _project(path, records):
+    vector = [0.25] * storage.infer_embed_dim(storage.EMBED_MODEL)
+    with closing(storage.open_db(path)) as conn:
+        for record in records:
+            index_projection.project_record(conn, record, vector)
+        conn.commit()
+
+
+def _full_project(path, batches):
+    from daecore.retrieval.build.memory import project_memory_records
+
+    vector = [0.25] * storage.infer_embed_dim(storage.EMBED_MODEL)
+    embedder = SimpleNamespace(embed=lambda texts, **_kwargs: [vector for _ in texts])
+    with closing(storage.open_db(path)) as conn:
+        return project_memory_records(
+            conn, serving=None, record_batches=batches, embedder=embedder,
+            embed_batch_size=8, now_epoch=1,
+        )
+
+
+def _mirrored(path):
+    """Mirrored documents by path, each document's members, and the integrity faults."""
+    with closing(storage.open_db(path)) as conn:
+        ids = [str(row[0]) for row in conn.execute("SELECT id FROM documents WHERE origin = 'imported'")]
+        stored = {
+            document.source_path: document
+            for document in (documents.read_document_by_id(conn, doc_id, include_text=True) for doc_id in ids)
+        }
+        members = {
+            document.source_path: {
+                str(row[0]) for row in conn.execute(
+                    'SELECT memory_id FROM document_members WHERE document_id = ?', (document.id,),
+                )
+            }
+            for document in stored.values()
+        }
+        return stored, members, documents.document_integrity_faults(conn)
+
+
+def test_a_mirrored_file_becomes_one_document_holding_its_records(tmp_path, monkeypatch):
+    _home, cfg, note = _import(tmp_path, monkeypatch)
+    records = _records(cfg)
+    path = _index(tmp_path)
+
+    _project(path, records)
+
+    stored, members, faults = _mirrored(path)
+    document = stored['raw_memories.md']
+    assert document.workspace_id == records[0].metadata['_daecore_source_id']
+    assert document.input_sha256 == hashlib.sha256(note.read_bytes()).hexdigest()
+    assert document.text == normalize_document_text(NOTE)
+    assert [entry.title for entry in document.entries[1:]] == ['Native Memory', 'First', 'Second']
+    assert members == {'raw_memories.md': {record.id for record in records}}
+    assert faults == []
+
+
+def test_a_file_changed_since_its_sync_has_no_document_until_the_next_sync(tmp_path, monkeypatch):
+    home, cfg, note = _import(tmp_path, monkeypatch)
+    note.write_bytes(NOTE.replace('Alpha', 'Gamma').encode('utf-8'))
+    path = _index(tmp_path)
+
+    _project(path, _records(cfg))
+
+    assert _mirrored(path) == ({}, {}, [])
+    assert read_mirrored_file(_records(cfg)[0]) is None
+
+    _sync(home, cfg)
+    _project(path, _records(cfg))
+    stored, members, faults = _mirrored(path)
+    assert 'Gamma context' in stored['raw_memories.md'].text
+    assert members['raw_memories.md'] == {record.id for record in _records(cfg)}
+    assert faults == []
+
+
+def test_mirrored_bytes_are_checked_before_parsing_and_reused_for_a_matching_record(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from daecore.memory import mirrored_documents
+
+    home, cfg, note = _import(tmp_path, monkeypatch)
+    before = _records(cfg)[0]
+    text = NOTE.replace('Alpha', 'Gamma')
+    note.write_bytes(text.encode('utf-8'))
+    _sync(home, cfg)
+    after = _records(cfg)[0]
+    parsed, opened = [], []
+    parse, open_file = mirrored_documents.outline_document, Path.open
+
+    def observed_parse(*args, **kwargs):
+        parsed.append(args[0])
+        return parse(*args, **kwargs)
+
+    def observed_open(path, *args, **kwargs):
+        if path == note:
+            opened.append(path)
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(mirrored_documents, 'outline_document', observed_parse)
+    monkeypatch.setattr(Path, 'open', observed_open)
+    files = mirrored_documents.MirroredFiles()
+    assert files.of(before) is None
+    assert parsed == []
+    current = files.of(after)
+    assert current is not None and current.outline.text == normalize_document_text(text)
+    assert files.of(before) is None and files.of(after) is current
+    assert parsed == [normalize_document_text(text)] and opened == [note]
+
+
+def test_a_resynced_file_rebuilds_its_document_from_the_new_bytes(tmp_path, monkeypatch):
+    home, cfg, note = _import(tmp_path, monkeypatch)
+    path = _index(tmp_path)
+    _project(path, _records(cfg))
+    before, _members, _faults = _mirrored(path)
+
+    note.write_bytes(NOTE.replace('Beta', 'Delta').encode('utf-8'))
+    _sync(home, cfg)
+    [first, second] = _records(cfg)
+    # One record reaches the index before the other: the document follows the
+    # new bytes at once and holds only the records imported from them.
+    _project(path, [second])
+    stored, members, faults = _mirrored(path)
+    assert stored['raw_memories.md'].input_sha256 != before['raw_memories.md'].input_sha256
+    assert 'Delta context' in stored['raw_memories.md'].text
+    assert members['raw_memories.md'] == {second.id}
+    assert faults == []
+
+    _project(path, [first])
+    assert _mirrored(path)[1]['raw_memories.md'] == {first.id, second.id}
+
+
+def test_a_host_file_is_never_read_past_the_largest_file_the_importer_mirrors(tmp_path, monkeypatch):
+    from daecore.memory.native_import import MAX_NATIVE_MEMORY_BYTES
+
+    _home, cfg, note = _import(tmp_path, monkeypatch)
+    [record, _second] = _records(cfg)
+    note.write_bytes(b'x' * (3 * MAX_NATIVE_MEMORY_BYTES))
+    consumed = []
+    original = type(note).open
+
+    class Counted:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.handle.close()
+
+        def read(self, size=-1):
+            data = self.handle.read(size)
+            consumed.append(len(data))
+            return data
+
+    def counted(self, *args, **kwargs):
+        handle = original(self, *args, **kwargs)
+        return Counted(handle) if self == note else handle
+
+    monkeypatch.setattr(type(note), 'open', counted)
+    assert read_mirrored_file(record) is None
+    assert 0 < sum(consumed) <= MAX_NATIVE_MEMORY_BYTES + 1
+
+
+def test_a_record_leaving_the_index_leaves_its_document_and_the_last_takes_it(tmp_path, monkeypatch):
+    _home, cfg, _note = _import(tmp_path, monkeypatch)
+    [first, second] = _records(cfg)
+    path = _index(tmp_path)
+    _project(path, [first, second])
+
+    with closing(storage.open_db(path)) as conn:
+        index_projection.remove_record(conn, first.id)
+        conn.commit()
+    assert _mirrored(path)[1] == {'raw_memories.md': {second.id}}
+
+    with closing(storage.open_db(path)) as conn:
+        index_projection.remove_record(conn, second.id)
+        conn.commit()
+    assert _mirrored(path) == ({}, {}, [])
+
+
+def test_a_full_projection_reads_each_file_once_and_skips_records_of_other_bytes(tmp_path, monkeypatch):
+    cfg, notes = _many_files(tmp_path, monkeypatch)
+    records = _records(cfg)
+    path = _index(tmp_path)
+    reads = []
+    original = type(notes[0]).open
+
+    def counted(self, *args, **kwargs):
+        reads.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(notes[0]), 'open', counted)
+    _full_project(path, [records])
+    assert all(reads.count(note) == 1 for note in notes)
+    expected = {}
+    for record in records:
+        expected.setdefault(record.metadata['_daecore_source_relative_path'], set()).add(record.id)
+    assert len(expected) == len(notes)
+    assert _mirrored(path)[1] == expected
+
+    # Records imported from other bytes never make a document that holds none.
+    for note in notes:
+        note.write_bytes(b'# Rewritten\n')
+    fresh = tmp_path / 'fresh'
+    fresh.mkdir()
+    other = _index(fresh)
+    _full_project(other, [records])
+    assert _mirrored(other) == ({}, {}, [])
+
+
+@pytest.mark.parametrize('matching', [True, False], ids=['parsed', 'unmatched'])
+def test_capture_cache_evicts_old_files_and_rechecks_them_on_next_use(tmp_path, monkeypatch, matching):
+    from pathlib import Path
+
+    from daecore.memory.mirrored_documents import MirroredFiles
+
+    cfg, notes = _many_files(tmp_path, monkeypatch)
+    records = [record for record in _records(cfg) if record.metadata['_daecore_chunk_index'] == 0]
+    assert len(records) == len(notes)
+    if not matching:
+        for note in notes:
+            note.write_bytes(b'# Different bytes\n')
+    opened = []
+    open_file = Path.open
+
+    def counted(path, *args, **kwargs):
+        if path in notes:
+            opened.append(path)
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', counted)
+    files = MirroredFiles()
+    for record in records:
+        assert (files.of(record) is not None) is matching
+    first_path = Path(records[0].metadata['_daecore_source_path'])
+    assert (files.of(records[0]) is not None) is matching
+    assert opened.count(first_path) == 2
+    assert len(opened) == len(notes) + 1
+
+
+def test_a_failed_full_projection_removes_restored_mirrored_documents(tmp_path, monkeypatch):
+    _home, cfg, _note = _import(tmp_path, monkeypatch)
+    records = _records(cfg)
+    path = _index(tmp_path)
+    _full_project(path, [records])
+    assert _mirrored(path)[1] == {'raw_memories.md': {record.id for record in records}}
+
+    def interrupted():
+        yield records[:1]
+        raise OSError('projection input was interrupted')
+
+    with pytest.raises(OSError, match='projection input was interrupted'):
+        _full_project(path, interrupted())
+    assert _mirrored(path) == ({}, {}, [])
+    with closing(storage.open_db(path)) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0] == 0
+    _full_project(path, [records])
+    assert _mirrored(path)[1] == {'raw_memories.md': {record.id for record in records}}

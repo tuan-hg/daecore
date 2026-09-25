@@ -655,6 +655,7 @@ def _write_consent(
         _consent_write_guard,
         _save_consent_entries,
     )
+    from daecore.sync.discovery import NativeDiscoveryError, read_native_discovery
 
     consent_state = _consent_state
 
@@ -667,6 +668,20 @@ def _write_consent(
                     f'source {plan.source_ref} changed after the plan was displayed; '
                     'rerun the command'
                 )
+            if not previous and enabled:
+                # Discovery owns the identity until this first grant. Its
+                # writer takes this same lock, so preflight cannot go stale
+                # between this check and consent publication.
+                discovered = next(
+                    (row for row in read_native_discovery() if row.consent_key == plan.consent_key), None,
+                )
+                if discovered is None or (
+                    discovered.source_id, discovered.source_ref,
+                ) != (plan.source_id, plan.source_ref):
+                    raise SourceConsentError(
+                        f'source {plan.source_ref} changed after the plan was displayed; '
+                        'rerun the command'
+                    )
             entry = _next_consent_entry(
                 plan,
                 previous=previous,
@@ -679,7 +694,7 @@ def _write_consent(
             return _entry_revision(entry)
     except SourceConsentError:
         raise
-    except (NativeConsentError, OSError, TimeoutError) as exc:
+    except (NativeConsentError, NativeDiscoveryError, OSError, TimeoutError) as exc:
         raise SourceConsentError(
             f'consent state for {plan.source_ref} could not be updated: {exc}'
         ) from exc

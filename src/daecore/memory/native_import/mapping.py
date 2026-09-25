@@ -15,6 +15,7 @@ from daecore.memory.coordinate_runtime import (
     IMPORTED_AT_KEY,
     IMPORTED_SOURCE_UID_KEY,
     SOURCE_ID_KEY,
+    SOURCE_RELATIVE_PATH_KEY,
     SOURCE_WRITTEN_AT_KEY,
 )
 from daecore.memory.coordinates import (
@@ -100,7 +101,7 @@ def _import_file(
     source_path = str(item.path)
     seen: set[str] = set()
     t_parse = time.perf_counter()
-    chunks = _parse_native_chunks(source, item, content)
+    chunks = _parse_native_chunks(source, item, content, content_hash=content_hash)
     report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
     try:
         if item.path.read_bytes() != raw:
@@ -160,11 +161,13 @@ def _parse_native_chunks(
     source: NativeMemorySource,
     item: NativeMemoryFile,
     content: str,
+    *,
+    content_hash: str,
 ) -> list[NativeMemoryChunk]:
     import daecore.memory.native_import as _pkg
     try:
-        from daecore.parsers.auto import parse_auto
-        raw_chunks = parse_auto(
+        from daecore.parsers.auto import parse_auto_outcome
+        outcome = parse_auto_outcome(
             item.path,
             source.provenance,
             NATIVE_PARSER_OPTIONS,
@@ -172,6 +175,15 @@ def _parse_native_chunks(
         )
     except Exception:  # noqa: BLE001 - parser failure must not drop import
         raw_chunks = []
+    else:
+        # An unreadable parser input emits neither chunks nor a fingerprint;
+        # the captured file below still supplies a valid fallback. Never admit
+        # parsed chunks without proof they came from that same capture.
+        if (outcome.chunks or outcome.input_content_hash is not None) and (
+            outcome.input_content_hash != content_hash.removeprefix('sha256:')
+        ):
+            raise ValueError('source changed while it was being parsed; retrying later')
+        raw_chunks = outcome.chunks
 
     chunks: list[NativeMemoryChunk] = []
     if not raw_chunks:
@@ -287,6 +299,7 @@ def _import_chunk(
             report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
         return False
     t_compare = time.perf_counter()
+    relative_path = _source_relative_key(source, item)
     existing = store.get(record_id)
     prior = existing
     # Identity and passage bytes prove whether classification can be reused.
@@ -303,6 +316,7 @@ def _import_chunk(
         bytes_unchanged
         and existing.metadata.get('_daecore_content_hash') == content_hash
         and existing.metadata.get('_daecore_source_path') == source_path
+        and existing.metadata.get(SOURCE_RELATIVE_PATH_KEY) == relative_path
         and existing.metadata.get(HEADER_LENGTH_KEY, 0) == chunk.header_length
         and existing.workspace_id == source.workspace_id
     ):
@@ -336,6 +350,7 @@ def _import_chunk(
         '_daecore_source_kind': source.kind,
         '_daecore_source_consent_key': source.consent_key,
         SOURCE_ID_KEY: source_id,
+        SOURCE_RELATIVE_PATH_KEY: relative_path,
         IMPORTED_SOURCE_UID_KEY: source_uid,
         '_daecore_parser': 'auto',
         '_daecore_parser_source_path': chunk.parser_source_path,

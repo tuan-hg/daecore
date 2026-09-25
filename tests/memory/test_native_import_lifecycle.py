@@ -103,7 +103,7 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
     monkeypatch.setattr(
         mapping,
         '_parse_native_chunks',
-        lambda *_args: [NativeMemoryChunk(
+        lambda *_args, **_kwargs: [NativeMemoryChunk(
             content=oversized,
             index=0,
             count=1,

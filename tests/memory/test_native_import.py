@@ -1360,14 +1360,19 @@ def test_import_uses_universal_parser_chunks(tmp_path, monkeypatch):
         assert record_to_chunk(record)['header_length'] == frame
     from dataclasses import replace
 
+    from daecore.memory.validation import RecordValidationError, validate_record
     from tests._helpers.records import make_record
 
     first = records[0]
     for frame in (None, False, '3', -1, len(first.content) + 1):
-        older = replace(first, metadata={**first.metadata, '_daecore_header_length': frame})
-        assert record_to_chunk(older)['header_length'] == 0
+        malformed = replace(first, metadata={**first.metadata, '_daecore_header_length': frame})
+        with pytest.raises(RecordValidationError, match='header length'):
+            validate_record(malformed)
+        with pytest.raises(ValueError, match='header length'):
+            record_to_chunk(malformed)
     older = replace(first, metadata={key: value for key, value in first.metadata.items()
                                      if key != '_daecore_header_length'})
+    validate_record(older)
     assert record_to_chunk(older)['header_length'] == 0
     authored = make_record('All of this authored memory is its own text.')
     authored.metadata = {'_daecore_header_length': len(authored.content)}
@@ -1390,13 +1395,14 @@ def _import_two_sections(tmp_path, monkeypatch):
     return fake_home, cfg
 
 
-def test_a_resync_adds_the_header_boundary_without_reclassifying(tmp_path, monkeypatch):
+def test_a_resync_adds_the_file_name_and_frame_without_reclassifying(tmp_path, monkeypatch):
     fake_home, cfg = _import_two_sections(tmp_path, monkeypatch)
     store = MemoryStore(cfg)
     before = store.list_records(include_inactive=True)
     stripped = []
     for record in before:
         metadata = dict(record.metadata)
+        metadata.pop('_daecore_source_relative_path')
         metadata.pop('_daecore_header_length')
         record.metadata = metadata
         stripped.append(record)
@@ -1422,6 +1428,7 @@ def test_a_resync_adds_the_header_boundary_without_reclassifying(tmp_path, monke
         assert refreshed.content == record.content
         assert refreshed.content_types == record.content_types
         assert refreshed.correction_revision_identity == record.correction_revision_identity
+        assert refreshed.metadata['_daecore_source_relative_path'] == 'raw_memories.md'
         assert refreshed.metadata['_daecore_header_length'] > 0
     again = import_native_memory_sources(
         cfg, [discover_native_memory_sources(fake_home)[0]], classifier=NoInference(),

@@ -25,14 +25,22 @@ The instant the file's content was last written, so it is the write time
 recency browsing orders mirrored memory on: a re-import, a re-chunk, a
 classifier re-stamp, or a delivery credit never moves it."""
 
-
 SOURCE_ID_KEY = '_daecore_source_id'
 """The permanent local identity of that source, independent of its provider key."""
 
+SOURCE_RELATIVE_PATH_KEY = '_daecore_source_relative_path'
+"""Metadata key carrying the mirrored file's path within its consent unit."""
 
 HEADER_LENGTH_KEY = '_daecore_header_length'
 """Metadata key carrying the length of the title and heading frame the parser
 prepended to a mirrored passage; absent when there is none."""
+
+SOURCE_PATH_KEY = '_daecore_source_path'
+"""Metadata key carrying the host path of the file a mirrored record came from."""
+
+CONTENT_HASH_KEY = '_daecore_content_hash'
+"""Metadata key carrying ``sha256:`` and the digest of the whole file's bytes
+at the sync that stored the record."""
 
 
 def is_native_source_id(value: object) -> bool:
@@ -40,13 +48,29 @@ def is_native_source_id(value: object) -> bool:
     return isinstance(value, str) and _SOURCE_ID.fullmatch(value) is not None
 
 
+def mirrored_file(metadata: dict | None) -> tuple[str, str] | None:
+    """The mirrored file a record's passage came from: its local source identity and path.
+
+    A consent unit plays a workspace's part for its files, so one mirrored
+    file is named the way an indexed document is: a scope and a path within it.
+    """
+    metadata = metadata or {}
+    scope = metadata.get(SOURCE_ID_KEY)
+    path = metadata.get(SOURCE_RELATIVE_PATH_KEY)
+    if not isinstance(scope, str) or not scope or not isinstance(path, str) or not path:
+        return None
+    return scope, path
+
+
 def mirrored_header_length(record) -> int:
     """How many leading characters of a mirrored passage are the title and
-    heading frame its parser prepended; 0 for any other record."""
+    heading frame its parser prepended; 0 for an owned record or a mirror
+    without an added frame. A present malformed boundary is never guessed."""
     if record.origin is not Origin.IMPORTED:
         return 0
-    frame = (record.metadata or {}).get(HEADER_LENGTH_KEY)
-    return frame if type(frame) is int and 0 < frame <= len(record.content) else 0
+    from daecore.chunking.structural import validate_header_length
+
+    return validate_header_length(record.content, record.metadata.get(HEADER_LENGTH_KEY, 0))
 
 
 def authored_origin(producer: str | None) -> tuple[str, str]:
@@ -83,12 +107,16 @@ def correction_rights(*, origin: str) -> tuple[bool, bool, bool]:
 
 
 __all__ = [
+    "CONTENT_HASH_KEY",
     "HEADER_LENGTH_KEY",
-    "mirrored_header_length",
     "IMPORTED_SOURCE_UID_KEY",
     "SOURCE_ID_KEY",
     "SOURCE_ID_PREFIX",
+    "SOURCE_PATH_KEY",
+    "SOURCE_RELATIVE_PATH_KEY",
     "authored_origin",
     "correction_rights",
     "is_native_source_id",
+    "mirrored_file",
+    "mirrored_header_length",
 ]

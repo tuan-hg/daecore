@@ -45,7 +45,7 @@ from daecore.time_utils import (
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 6
+MEMORY_RECORD_VALIDATOR_REVISION = 7
 
 # An annotation is one additive note about an otherwise coherent memory. The
 # note is denormalized onto the record for O(1) recall rendering and linked to

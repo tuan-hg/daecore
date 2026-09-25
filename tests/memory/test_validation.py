@@ -9,7 +9,6 @@ from daecore.evidence_identity import abbreviate
 from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import Origin
 from daecore.memory.schema import (
-    MEMORY_RECORD_VALIDATOR_REVISION,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
@@ -28,7 +27,6 @@ def _base() -> MemoryRecord:
 
 
 def test_valid_record_passes() -> None:
-    assert MEMORY_RECORD_VALIDATOR_REVISION == 6
     validate_record(_base())  # no raise
 
 

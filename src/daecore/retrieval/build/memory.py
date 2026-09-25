@@ -5,7 +5,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from daecore import storage
+from daecore.memory.coordinates import Origin
 from daecore.memory.index_projection import record_to_chunk
+from daecore.memory.mirrored_documents import MirroredDocumentPass
+from daecore.storage.documents import clear_mirrored_documents
 from daecore.storage.search_atoms import chunk_vector_relation
 
 
@@ -77,6 +80,7 @@ def clear_projected_memory_rows(conn, *, batch_size: int = 256) -> None:
     try:
         conn.execute("BEGIN")
         _delete_projected_memory_rows(conn, batch_size=batch_size)
+        clear_mirrored_documents(conn)
         conn.commit()
     except BaseException as cleanup_error:
         conn.rollback()
@@ -116,6 +120,8 @@ def project_memory_records(
     conn.execute("BEGIN")
     try:
         _delete_projected_memory_rows(conn, batch_size=delete_batch_size)
+        clear_mirrored_documents(conn)
+        mirrored = MirroredDocumentPass()
 
         for batch in record_batches:
             live = _projectable(batch)
@@ -159,6 +165,8 @@ def project_memory_records(
                     embedding=vector,
                     now_epoch=now_epoch,
                 )
+                if record.origin is Origin.IMPORTED:
+                    mirrored.add(conn, record)
                 projected += 1
             report()
         conn.commit()

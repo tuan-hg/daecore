@@ -22,7 +22,7 @@ from typing import Any
 
 from daecore import storage
 from daecore.memory.coordinate_runtime import mirrored_header_length
-from daecore.memory.coordinates import primary_content_type
+from daecore.memory.coordinates import Origin, primary_content_type
 from daecore.memory.schema import MemoryRecord, validate_content_types
 from daecore.storage.schema import (
     PROJECTION_VERSION,
@@ -114,17 +114,27 @@ def project_record(
     if not imported_record_is_eligible(record, consent):
         remove_record(conn, record.id)
         return 0
-    return storage.upsert_memory_chunk(
+    written = storage.upsert_memory_chunk(
         conn,
         chunk=record_to_chunk(record),
         embedding=embedding,
         now_epoch=int(time.time()),
     )
+    if record.origin is Origin.IMPORTED:
+        from daecore.memory.mirrored_documents import project_mirrored_record
+
+        project_mirrored_record(conn, record)
+    return written
 
 
 def remove_record(conn, memory_id: str) -> bool:
     """Remove a record's index row (forgotten/expired records)."""
-    return storage.delete_memory_chunk(conn, memory_id)
+    removed = storage.delete_memory_chunk(conn, memory_id)
+    if memory_id.startswith('imp_'):
+        from daecore.memory.mirrored_documents import forget_mirrored_record
+
+        forget_mirrored_record(conn, memory_id)
+    return removed
 
 
 def _projection_matches(record: MemoryRecord, row: dict | None, *, dimensions: int) -> bool:

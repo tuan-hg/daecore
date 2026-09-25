@@ -135,10 +135,18 @@ def validate_record(record: MemoryRecord) -> None:
             'source identity'
         )
     if origin is Origin.IMPORTED:
-        from daecore.memory.coordinate_runtime import SOURCE_ID_KEY, is_native_source_id
+        from daecore.memory.coordinate_runtime import (
+            SOURCE_ID_KEY,
+            is_native_source_id,
+            mirrored_header_length,
+        )
 
         if not is_native_source_id(record.metadata.get(SOURCE_ID_KEY)):
             raise RecordValidationError('imported memory requires its locally minted source identity')
+        try:
+            mirrored_header_length(record)
+        except ValueError as exc:
+            raise RecordValidationError(str(exc)) from exc
     expected_revision = correction_revision_identity(record.id, record.content)
     if record.correction_revision_identity != expected_revision:
         raise RecordValidationError(

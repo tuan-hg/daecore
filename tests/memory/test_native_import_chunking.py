@@ -1,6 +1,7 @@
 """Native memory files chunk on paragraph boundaries and open with their lead."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,14 +18,17 @@ def test_native_mapping_adjusts_real_boundaries_and_rejects_invalid_ones(tmp_pat
     from daecore.memory.native_import.mapping import _parse_native_chunks
 
     raw = ' \nTitle\n\nBody  '
-    monkeypatch.setattr('daecore.parsers.auto.parse_auto', lambda *_: [{'content': raw, 'header_length': frame}])
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    monkeypatch.setattr('daecore.parsers.auto.parse_auto_outcome', lambda *_: SimpleNamespace(
+        input_content_hash=digest, chunks=[{'content': raw, 'header_length': frame}],
+    ))
     source = SimpleNamespace(provenance='native', path=tmp_path)
     item = SimpleNamespace(path=tmp_path / 'note.md')
     if expected is None:
         with pytest.raises(ValueError, match='header length'):
-            _parse_native_chunks(source, item, raw)
+            _parse_native_chunks(source, item, raw, content_hash='sha256:' + digest)
     else:
-        [chunk] = _parse_native_chunks(source, item, raw)
+        [chunk] = _parse_native_chunks(source, item, raw, content_hash='sha256:' + digest)
         assert chunk.content == 'Title\n\nBody'
         assert chunk.header_length == expected
 

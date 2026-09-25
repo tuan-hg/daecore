@@ -277,7 +277,7 @@ def test_discovery_refuses_identity_fields_it_could_not_have_minted(
         read_native_discovery()
 
 
-@pytest.mark.parametrize('version', [1, 3])
+@pytest.mark.parametrize('version', [1, 3, 2.0])
 def test_discovery_refuses_noncurrent_identity_semantics_without_rewriting(tmp_path, monkeypatch, version):
     from daecore.sync.discovery import NativeDiscoveryError, discovery_path, read_native_discovery
 

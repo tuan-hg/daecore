@@ -334,14 +334,17 @@ def test_first_discovery_and_consent_share_one_identity_under_concurrent_publica
     (again,) = discovery.persist_native_discovery([source], complete_scan=True)
     assert again.source_id == saved['source_id']
 
+@pytest.mark.parametrize('rediscovered_before_write', [False, True])
 def test_connect_completes_a_real_import_under_the_nested_source_lock(
     tmp_path,
     monkeypatch,
     canonical_store_authority,
+    rediscovered_before_write,
 ):
     from daecore.memory.native_import import import_native_memory_sources
     from daecore.memory.store import MemoryStore
-    from daecore.sync.discovery import persist_native_discovery
+    from daecore.sync import consent
+    from daecore.sync.discovery import persist_native_discovery, read_native_discovery
     from tests._helpers.native_import import _config
 
     _wire_home(tmp_path, monkeypatch)
@@ -365,11 +368,28 @@ def test_connect_completes_a_real_import_under_the_nested_source_lock(
         )
 
     with patch('daecore.sync.consent._import_sources', side_effect=import_real):
+        if rediscovered_before_write:
+            write_consent = consent._write_consent
+
+            def rediscover_then_write(*args, **kwargs):
+                # Another discovery completes after connect's preflight, but
+                # before it can acquire the consent publication lock.
+                persist_native_discovery([], complete_scan=True)
+                (fresh,) = persist_native_discovery([source], complete_scan=True)
+                assert fresh.source_id != plan.source_id
+                return write_consent(*args, **kwargs)
+
+            with patch.object(consent, '_write_consent', side_effect=rediscover_then_write):
+                with pytest.raises(SourceConsentError, match='changed after the plan'):
+                    apply_connect(plan)
+            assert consent_state() == {}
+            plan = plan_connect('codex')
         outcome = apply_connect(plan)
 
     assert outcome.reconciled is True
     assert outcome.lifecycle == 'current'
     assert consent_state()['imported:codex']['last_indexed_at']
+    assert consent_state()['imported:codex']['source_id'] == read_native_discovery()[0].source_id
     store = MemoryStore(config)
     try:
         records = store.list_records(include_inactive=True)

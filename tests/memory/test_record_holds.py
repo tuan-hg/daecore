@@ -21,7 +21,7 @@ from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
 from tests._helpers.evidence_ids import mem_ref
-from tests._helpers.records import make_created_event
+from tests._helpers.records import make_created_event, make_record
 
 
 def _record() -> MemoryRecord:
@@ -46,17 +46,21 @@ def _scope():
     )
 
 
-def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path) -> None:
+@pytest.mark.parametrize('fault', ['facet', 'imported_header'])
+def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> None:
     key = hashlib.sha256(b"record-hold-test-key").digest()
     backend = SqlcipherBackend(tmp_path, key)
-    record = _record()
+    record = _record() if fault == 'facet' else make_record(origin=Origin.IMPORTED, origin_subtype='codex')
     with _scope():
         backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
         conn = backend._connection()
         raw = json.loads(
             conn.execute("SELECT payload FROM records WHERE id=?", (record.id,)).fetchone()[0]
         )
-        raw["facet_posteriors"]["constraint"] = 2.0
+        if fault == 'facet':
+            raw["facet_posteriors"]["constraint"] = 2.0
+        else:
+            raw['metadata']['_daecore_header_length'] = len(record.content) + 1
         malformed = json.dumps(raw, sort_keys=True)
         conn.execute("UPDATE records SET payload=? WHERE id=?", (malformed, record.id))
         conn.commit()
@@ -70,6 +74,7 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path) -> None:
             (record.id,),
         ).fetchone()
         assert tuple(hold) == (payload_sha256(malformed), "payload_schema_invalid")
+        assert conn.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0] == malformed
         obligation = conn.execute(
             "SELECT op FROM projection_outbox WHERE record_id=?", (record.id,)
         ).fetchone()
