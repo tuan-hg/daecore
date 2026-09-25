@@ -29,6 +29,8 @@ import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from tests import conftest as root_conftest
 from tests.architecture import _census
 
@@ -213,7 +215,8 @@ def test_temporary_file_custody_is_isolated_in_tests_and_their_children(tmp_path
     assert Path(child.stdout.strip()).resolve() == temporary
 
 
-def test_operation_teardown_cannot_write_to_an_out_of_sandbox_home(tmp_path):
+@pytest.mark.parametrize('location', ['outside', 'inside_extended', 'outside_alias'])
+def test_operation_teardown_enforces_the_resolved_home_boundary(tmp_path, location):
     import os
     import subprocess
     import sys
@@ -221,10 +224,28 @@ def test_operation_teardown_cannot_write_to_an_out_of_sandbox_home(tmp_path):
     leaked = tmp_path / 'outside-child-sandbox'
     scenario = tmp_path / 'test_outside_home.py'
     scenario.write_text(
+        'import os\n'
+        'import subprocess\n'
+        'from pathlib import Path\n'
+        'from daecore.filesystem_walk import physical_path\n'
         'from daecore.operations.contract import Initiator\n'
         'from daecore.operations.runtime import operation_scope\n'
-        'def test_operation(monkeypatch):\n'
-        f'    monkeypatch.setenv("DAECORE_HOME", {str(leaked)!r})\n'
+        'def test_operation(monkeypatch, tmp_path):\n'
+        f'    location = {location!r}\n'
+        f'    outside = Path({str(leaked)!r})\n'
+        '    selected = outside\n'
+        '    if location == "inside_extended":\n'
+        '        selected = physical_path(tmp_path / "home")\n'
+        '    elif location == "outside_alias":\n'
+        '        outside.mkdir()\n'
+        '        selected = tmp_path / "alias"\n'
+        '        if os.name == "nt":\n'
+        '            subprocess.run(["cmd", "/c", "mklink", "/J",\n'
+        '                            str(selected), str(outside)], check=True,\n'
+        '                           capture_output=True, timeout=10)\n'
+        '        else:\n'
+        '            selected.symlink_to(outside, target_is_directory=True)\n'
+        '    monkeypatch.setenv("DAECORE_HOME", str(selected))\n'
         '    with operation_scope("daecore.cli.update", initiator=Initiator.CLI):\n'
         '        pass\n',
         encoding='utf-8',
@@ -236,6 +257,10 @@ def test_operation_teardown_cannot_write_to_an_out_of_sandbox_home(tmp_path):
         env={**os.environ, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1'},
         capture_output=True, text=True, timeout=30,
     )
-    assert child.returncode == 1, child.stdout + child.stderr
-    assert 'Daecore home escaped the test sandbox' in child.stdout
-    assert not leaked.exists()
+    expected = 0 if location == 'inside_extended' else 1
+    assert child.returncode == expected, child.stdout + child.stderr
+    assert ('Daecore home escaped the test sandbox' in child.stdout) == bool(expected)
+    if location == 'outside_alias':
+        assert list(leaked.iterdir()) == []
+    else:
+        assert not leaked.exists()

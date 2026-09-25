@@ -540,16 +540,19 @@ def _daecore_env_isolation(tmp_path):
     })
     os.environ.pop('XDG_RUNTIME_DIR', None)
     from daecore import paths, relay
+    from daecore.filesystem_walk import resolved_logical_path
 
     resolve_home = paths.daecore_home
-    sandbox = tmp_path.parent.resolve()
+    sandbox = resolved_logical_path(tmp_path.parent)
     escaped_homes = set()
 
     def checked_home():
         selected = resolve_home()
-        if not selected.resolve().is_relative_to(sandbox):
-            escaped_homes.add(str(selected))
-            raise AssertionError(f'Daecore home escaped the test sandbox: {selected}')
+        resolved = resolved_logical_path(selected)
+        if not resolved.is_relative_to(sandbox):
+            detail = f'{selected} resolves to {resolved}, outside {sandbox}'
+            escaped_homes.add(detail)
+            raise AssertionError(f'Daecore home escaped the test sandbox: {detail}')
         return selected
 
     home_guard = pytest.MonkeyPatch()
