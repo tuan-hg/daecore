@@ -1,7 +1,8 @@
 """A change to a memory's citations or notes alone refreshes its links in the index, and nothing else.
 
 The text, its vector and every ranking cache stay as they were, so no model
-runs; the record's written links follow the change, and readers see the links changed.
+runs; the record's written links and the statuses of the documents it cites
+follow the change, and readers see the links changed.
 """
 
 from __future__ import annotations
@@ -73,6 +74,35 @@ def _remember(store, content):
     record = store.remember(content).record
     complete_pending_classification(store, classifier=None)
     return store.get(record.id)
+
+
+def _index_state(index, record_id):
+    with closing(storage.open_db(index)) as conn:
+        row = tuple(conn.execute('SELECT rowid, written_at FROM chunks WHERE memory_id = ?', (record_id,)).fetchone())
+        statuses = [tuple(found) for found in conn.execute(
+            'SELECT memory_id, status FROM citation_statuses ORDER BY memory_id',
+        )]
+        return row, statuses, links_revision(conn, (WS,))
+
+
+def test_a_citation_change_refreshes_the_links_without_projecting_the_text_again(world):
+    store, index, drainer, calls = world
+    record = _remember(store, 'Installs run twice.')
+    drainer.drain_once()
+    assert calls == {'project': [record.id], 'links': []}
+    row, statuses, revision = _index_state(index, record.id)
+    assert statuses == []
+    store.update_citations(
+        record.id, citations_revision=citations_revision_for(record),
+        add=(CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),), corpus_resolver=_resolve,
+    )
+    assert [item.op for item in store.backend.pending_projection()] == ['links']
+    drainer.drain_once()
+    assert calls == {'project': [record.id], 'links': [record.id]}
+    after_row, after_statuses, after_revision = _index_state(index, record.id)
+    assert after_row == row
+    assert after_statuses == [(record.id, 'current')]
+    assert after_revision > revision
 
 
 def test_a_note_brings_its_links_and_a_memory_citation_moves_the_links_revision(world):

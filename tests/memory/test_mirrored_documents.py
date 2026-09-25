@@ -5,6 +5,7 @@ content hash a document is checked against is the one a sync really stores.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from contextlib import closing
 from types import SimpleNamespace
@@ -14,6 +15,8 @@ import pytest
 from daecore import storage
 from daecore.documents import normalize_document_text
 from daecore.memory import index_projection
+from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
+from daecore.memory.coordinate_runtime import mirrored_header_length
 from daecore.memory.mirrored_documents import read_mirrored_file
 from daecore.memory.native_import import (
     discover_native_memory_sources,
@@ -21,7 +24,9 @@ from daecore.memory.native_import import (
 )
 from daecore.memory.store import MemoryStore
 from daecore.storage import documents
+from daecore.time_utils import utc_now
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
+from tests._helpers.records import make_record
 from tests._helpers.serving_index import create_index
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -336,3 +341,37 @@ def test_a_failed_full_projection_removes_restored_mirrored_documents(tmp_path, 
         assert conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0] == 0
     _full_project(path, [records])
     assert _mirrored(path)[1] == {'raw_memories.md': {record.id for record in records}}
+
+
+def _citation_status(path):
+    with closing(storage.open_db(path)) as conn:
+        (row,) = conn.execute('SELECT status, resolved_document_id FROM citation_statuses').fetchall()
+        return row[0], row[1]
+
+
+def test_a_citation_of_mirrored_memory_is_judged_when_its_file_arrives_and_after_edits_around_it(
+    tmp_path, monkeypatch,
+):
+    home, cfg, note = _import(tmp_path, monkeypatch)
+    [first, second] = _records(cfg)
+    mirrored = read_mirrored_file(first)
+    target = CitationTarget(id=first.id, content=first.content, document=DocumentTarget(
+        scope=mirrored.scope, path=mirrored.path, outline=mirrored.outline, input_digest=mirrored.digest,
+        near=first.content[mirrored_header_length(first):],
+    ))
+    owned = make_record('The first section sets the alpha context.')
+    owned = dataclasses.replace(owned, citations=[build_citation_entry(
+        source_record=owned, target=target, source_quote=None,
+        target_quote='Alpha context for the first section.', now=utc_now(),
+    )])
+    path = _index(tmp_path)
+    # The citing memory reaches the index before the note file's document does.
+    _project(path, [owned])
+    assert _citation_status(path) == ('stale', None)
+    _project(path, [first, second])
+    assert _citation_status(path) == ('current', mirrored.document_id)
+    # An edit around the quoted words, once synced, keeps the citation current.
+    note.write_bytes(NOTE.replace('Beta', 'Delta').encode('utf-8'))
+    _sync(home, cfg)
+    _project(path, _records(cfg))
+    assert _citation_status(path) == ('current', mirrored.document_id)

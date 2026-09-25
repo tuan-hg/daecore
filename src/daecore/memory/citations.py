@@ -243,6 +243,25 @@ def quote_span(text: str, quote: str, *, role: str) -> list[int]:
     return [prefix, prefix + len(quote.encode('utf-8'))]
 
 
+def cites_document(entry: dict[str, Any]) -> bool:
+    """Whether a citation entry points into a document through a locator,
+    rather than binding an owned memory's revision."""
+    return set(entry['target_binding']) != _RECORD_BINDING_FIELDS
+
+
+def record_citations(record: Any) -> tuple[tuple[str, dict[str, Any]], ...]:
+    """Every citation a record's body and active notes make, each with its
+    owner: ``body`` or the note's event id. A correction's reason citations
+    live on its event, not here."""
+    from daecore.memory.schema import ANNOTATIONS_KEY
+
+    notes = (record.metadata or {}).get(ANNOTATIONS_KEY) or ()
+    return (
+        *(('body', entry) for entry in record.citations),
+        *((str(note['event_id']), entry) for note in notes for entry in note['citations']),
+    )
+
+
 def record_binding(record: Any) -> dict[str, str]:
     """The lifetime binding of one cited owned memory.
 
@@ -1138,6 +1157,7 @@ __all__ = [
     'citation_deltas_from',
     'citations_match',
     'citations_revision_for',
+    'cites_document',
     'correction_exclusive_citations',
     'edge_identity',
     'initial_citations_revision',
@@ -1149,6 +1169,7 @@ __all__ = [
     'reason_edge_identity',
     'rebind_note_citation_entries',
     'record_binding',
+    'record_citations',
     'reduce_citations',
     'resolve_citation_entries',
     'resolve_citation_target',

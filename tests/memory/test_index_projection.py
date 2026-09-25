@@ -1,6 +1,8 @@
 """Canonical memory projection comparison at the convergence boundary."""
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 from contextlib import closing
 from datetime import UTC, datetime
@@ -9,11 +11,15 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import storage
+from daecore.documents import outline_document
 from daecore.inference.model.registry import embed_model_fingerprint
+from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.index_projection import converge_projection, record_to_chunk
 from daecore.memory.record_holds import PayloadFailure, create_hold
 from daecore.memory.store import MemoryStore
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.storage.documents import IndexedDocument, document_id, write_document
+from daecore.time_utils import utc_now
 from tests._helpers.execution_profile import stamp_active_embedding_execution
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.operation_authority import offline_store_operation
@@ -93,19 +99,36 @@ def test_offline_convergence_names_the_quarantine_that_keeps_classification_pend
 
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('store_present', [False, True])
-def test_convergence_accounts_for_links_left_without_a_memory_row(tmp_path, store_present):
+@pytest.mark.parametrize('derived', ['links', 'statuses'])
+def test_convergence_accounts_for_derived_rows_left_without_a_memory(tmp_path, store_present, derived):
     from daecore.memory.index_projection import project_record
     from tests._helpers.memory_links import stored_memory_links
 
     config = config_for_index(tmp_path / 'index.db')
     _index(config)
     record = make_record('See [the guide](docs/guide.md).')
+    if derived == 'statuses':
+        text = '# Guide\n\nFollow these steps.\n'
+        record = dataclasses.replace(record, citations=[build_citation_entry(
+            source_record=record, target=CitationTarget(
+                id=document_id('ws-a', 'docs/guide.md'), content='', document=DocumentTarget(
+                    scope='ws-a', path='docs/guide.md', outline=outline_document(text, markdown=True),
+                    input_digest=hashlib.sha256(text.encode()).hexdigest(),
+                ),
+            ), source_quote=None, target_quote=None, now=utc_now(),
+        )])
     with closing(storage.open_db(config.index_path)) as conn:
         project_record(conn, record, [0.125] * storage.infer_embed_dim(config.embedder_model))
-        # A damaged derived index has lost its memory row but still holds links.
+        # Each family must be accounted for even when every other family is gone.
         storage.delete_memory_chunk(conn, record.id)
+        if derived == 'statuses':
+            from daecore.storage.documents import delete_memory_links
+
+            delete_memory_links(conn, record.id)
+            assert conn.execute('SELECT COUNT(*) FROM citation_statuses').fetchone()[0] == 1
+        else:
+            assert stored_memory_links(conn, record.id)
         conn.commit()
-        assert stored_memory_links(conn, record.id)
     store = MemoryStore(config, encryption_key=b'o' * 32) if store_present else None
     try:
         with offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
@@ -122,7 +145,51 @@ def test_convergence_accounts_for_links_left_without_a_memory_row(tmp_path, stor
                 assert converge()['completed_obligations'] == 1
                 with closing(storage.open_db_readonly(config.index_path)) as conn:
                     assert stored_memory_links(conn, record.id) == {}
+                    assert conn.execute('SELECT COUNT(*) FROM citation_statuses').fetchone()[0] == 0
                 assert converge()['completed_obligations'] == 0
     finally:
         if store is not None:
             store.close()
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_projection_convergence_restores_missing_citation_statuses(tmp_path):
+    config = config_for_index(tmp_path / 'index.db')
+    _index(config)
+    text = '# Deploys\n\nRebuild the index before every deploy.\n'
+    cited = DocumentTarget(
+        scope='ws-a', path='docs/deploy.md', outline=outline_document(text, markdown=True),
+        input_digest=hashlib.sha256(text.encode()).hexdigest(),
+    )
+    with closing(storage.open_db(config.index_path)) as conn:
+        write_document(conn, IndexedDocument(
+            workspace_id='ws-a', source_path='docs/deploy.md', corpus_state='live',
+            input_sha256=cited.input_digest, outline=cited.outline,
+        ))
+        conn.commit()
+    record = make_record('Deploys rebuild the index first.')
+    record = dataclasses.replace(record, citations=[build_citation_entry(
+        source_record=record,
+        target=CitationTarget(id=document_id('ws-a', 'docs/deploy.md'), content='', document=cited),
+        source_quote=None, target_quote='Rebuild the index before every deploy.', now=utc_now(),
+    )])
+    dimensions = storage.infer_embed_dim(config.embedder_model)
+    with closing(MemoryStore(config, encryption_key=b'r' * 32)) as store:
+        set_exact_record_state(store, [record])
+        with offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
+            def converge():
+                return converge_projection(
+                    config, store, fence=SimpleNamespace(operation_context=context),
+                    embed_fn=lambda texts: [[0.125] * dimensions for _ in texts],
+                )['completed_obligations']
+
+            assert converge() == 1
+            assert converge() == 0
+            with closing(storage.open_db(config.index_path)) as conn:
+                conn.execute('DELETE FROM citation_statuses')
+                conn.commit()
+            assert converge() == 1
+    with closing(storage.open_db_readonly(config.index_path)) as conn:
+        assert [tuple(row) for row in conn.execute('SELECT edge_id, status FROM citation_statuses')] == [
+            (record.citations[0]['edge_id'], 'current'),
+        ]

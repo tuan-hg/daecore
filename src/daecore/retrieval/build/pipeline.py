@@ -472,8 +472,12 @@ def run_candidate_pipeline(
                 if storage.get_meta(conn, 'resolver_contract_version') != str(
                     contract.resolver_contract_version
                 ):
+                    from daecore.storage.citation_reading import clear_citation_statuses
                     from daecore.storage.documents import delete_document_by_id
 
+                    # Memory projection judges every citation again after the
+                    # walk; judging each against a half-emptied index is waste.
+                    clear_citation_statuses(conn)
                     for (document,) in conn.execute('SELECT id FROM documents').fetchall():
                         delete_document_by_id(conn, str(document))
                 conn.commit()

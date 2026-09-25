@@ -14,6 +14,11 @@ document offers -- the file and each heading -- lives in the one outline table.
 ``IndexLinkView`` shows one reader the documents it may see, for resolving
 links when they are read.
 
+An owned memory's body and each of its notes have their written links too,
+recorded with the revision they were found in, in the transaction that
+projects the memory. The status of every document citation a projected memory
+makes is cached beside them and judged again by each change to a document it
+can depend on, in the same transaction (see ``storage.citation_reading``).
 """
 
 from __future__ import annotations
@@ -47,6 +52,9 @@ _DOCUMENT_CHECK = sql_reference_check('id', EvidenceKind.DOCUMENT)
 _MEMBER_CHECK = sql_reference_check('memory_id', EvidenceKind.IMPORTED)
 _NOTE_CHECK = sql_reference_check('owner', EvidenceKind.EVENT)
 _CITING_CHECK = sql_reference_check('memory_id', (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
+_EDGE_CHECK = sql_reference_check('edge_id', EvidenceKind.EDGE)
+_CITED_CHECK = sql_reference_check('cited_document_id', EvidenceKind.DOCUMENT)
+_RESOLVED_CHECK = sql_reference_check('resolved_document_id', EvidenceKind.DOCUMENT)
 
 
 def _digest_ddl(column: str, *, nullable: bool = False) -> str:
@@ -129,6 +137,12 @@ DOCUMENT_DDL = (
     ON document_outline(document_id, section_number, ordinal)""",
     """CREATE INDEX IF NOT EXISTS document_outline_children
     ON document_outline(document_id, parent_ordinal, ordinal)""",
+    # Where a cited file may have moved: another file holding exactly its words,
+    # or for a records file, its bytes.
+    """CREATE INDEX IF NOT EXISTS document_file_words
+    ON document_outline(subtree_fingerprint) WHERE ordinal = 0""",
+    """CREATE INDEX IF NOT EXISTS document_record_bytes
+    ON documents(workspace_id, input_sha256_bytes) WHERE format = 'records'""",
     """CREATE TABLE IF NOT EXISTS document_anchors (
     document_id TEXT NOT NULL,
     name TEXT NOT NULL CHECK (length(name) > 0),
@@ -202,6 +216,43 @@ DOCUMENT_DDL = (
     CHECK ((kind = 'section') = (section IS NOT NULL)),
     PRIMARY KEY (memory_id, owner, ordinal)
 ) WITHOUT ROWID""",
+    # Each document citation of a projected memory's body and active notes, as
+    # judged against the documents indexed now: the locator it was judged from,
+    # the document it was judged in and that document's revision, and when it
+    # was first seen stale.
+    f"""CREATE TABLE IF NOT EXISTS citation_statuses (
+    edge_id TEXT PRIMARY KEY CHECK ({_EDGE_CHECK}),
+    memory_id TEXT NOT NULL CHECK ({_CITING_CHECK}),
+    citing_scope TEXT CHECK (citing_scope IS NULL OR length(citing_scope) > 0),
+    owner TEXT NOT NULL CHECK (owner = 'body' OR ({_NOTE_CHECK})),
+    scope TEXT NOT NULL CHECK (length(scope) > 0),
+    cited_document_id TEXT NOT NULL CHECK ({_CITED_CHECK}),
+    {_digest_ddl('file_fingerprint')},
+    locator TEXT NOT NULL CHECK (json_valid(locator)),
+    quote TEXT CHECK (quote IS NULL OR length(quote) > 0),
+    status TEXT NOT NULL CHECK (status IN ('current', 'modified', 'stale')),
+    resolved_document_id TEXT CHECK (resolved_document_id IS NULL OR ({_RESOLVED_CHECK})),
+    {_digest_ddl('target_revision', nullable=True)},
+    heading TEXT CHECK (heading IS NULL OR json_valid(heading)),
+    span_start INTEGER CHECK (span_start IS NULL OR span_start >= 0),
+    span_end INTEGER,
+    heading_entry INTEGER CHECK (heading_entry IS NULL OR heading_entry >= 0),
+    stale_since INTEGER,
+    CHECK ((memory_id GLOB 'imp_*') = (citing_scope IS NOT NULL)),
+    CHECK ((resolved_document_id IS NULL) = (target_revision IS NULL)),
+    CHECK (heading_entry IS NULL OR resolved_document_id IS NOT NULL),
+    CHECK ((span_start IS NULL) = (span_end IS NULL)),
+    CHECK (span_start IS NULL OR span_start < span_end),
+    CHECK ((status = 'stale') = (stale_since IS NOT NULL))
+)""",
+    """CREATE INDEX IF NOT EXISTS citation_status_memory
+    ON citation_statuses(memory_id)""",
+    """CREATE INDEX IF NOT EXISTS citation_status_cited
+    ON citation_statuses(cited_document_id)""",
+    """CREATE INDEX IF NOT EXISTS citation_status_resolved
+    ON citation_statuses(resolved_document_id, memory_id)""",
+    """CREATE INDEX IF NOT EXISTS citation_status_words
+    ON citation_statuses(scope, file_fingerprint)""",
 )
 
 _CONTRACTS = {}
@@ -338,11 +389,38 @@ def _delete_children(conn, doc_id: str) -> None:
     conn.execute('DELETE FROM document_outline WHERE document_id = ?', (doc_id,))
 
 
+def _file_words(conn, doc_id: str) -> tuple[str, bytes | None] | None:
+    """A stored document's scope and the words a cited file is found again by:
+    its whole text's fingerprint, or a records file's bytes. None when absent."""
+    row = conn.execute(
+        "SELECT d.workspace_id, CASE WHEN d.format = 'records' THEN d.input_sha256_bytes "
+        'ELSE o.subtree_fingerprint END FROM documents d LEFT JOIN document_outline o '
+        'ON o.document_id = d.id AND o.ordinal = 0 WHERE d.id = ?',
+        (doc_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return str(row[0]), bytes(row[1]) if row[1] is not None else None
+
+
+def _document_changed(conn, doc_id: str, scope: str, words) -> None:
+    """What one document's change moves: every cached citation it can decide,
+    judged again, and its scope's links revision."""
+    from daecore.storage.citation_reading import refresh_citation_statuses
+
+    refresh_citation_statuses(conn, doc_id, scope, words)
+    links_changed(conn, links_scope(scope))
+
+
 def delete_document_by_id(conn, doc_id: str) -> bool:
-    """Remove one document with its outline, anchors, links and members; False when absent."""
+    """Remove one document with its outline, anchors, links and members; False
+    when absent. Every cached citation it can have decided is judged again."""
+    previous = _file_words(conn, doc_id)
     _delete_children(conn, doc_id)
     conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
     removed = conn.execute('DELETE FROM documents WHERE id = ?', (doc_id,)).rowcount > 0
+    if previous is not None:
+        _document_changed(conn, doc_id, previous[0], (previous[1],))
     return removed
 
 
@@ -356,7 +434,8 @@ def write_document(conn, document: IndexedDocument) -> bool:
 
     A document whose parser input, format and state are unchanged is left as
     it is: its outline and links are a pure function of that input under the
-    current resolver contract. Returns whether anything was written.
+    current resolver contract. Otherwise every cached citation the old or new
+    document can decide is judged again. Returns whether anything was written.
     """
     from daecore.storage.index_payloads import payloads
 
@@ -390,6 +469,7 @@ def write_document(conn, document: IndexedDocument) -> bool:
         return False
     if text is not None and payloads(conn).stage(text) != text_digest:
         raise ValueError('document text payload identity does not match its bytes')
+    previous = _file_words(conn, doc_id) if existing is not None else None
     _delete_children(conn, doc_id)
     values = (
         document.workspace_id,
@@ -424,8 +504,14 @@ def write_document(conn, document: IndexedDocument) -> bool:
             'declared_name = ? WHERE id = ?',
             (*values, doc_id),
         )
-    if document.outline is not None:
+    if document.outline is None:
+        words = input_digest
+    else:
         _write_outline(conn, doc_id, document)
+        words = document.outline.entries[0].subtree_fingerprint
+    _document_changed(
+        conn, doc_id, document.workspace_id, (words, previous[1] if previous is not None else None),
+    )
     return True
 
 
@@ -735,6 +821,20 @@ def document_integrity_faults(conn) -> list[str]:
             'SELECT 1 FROM memory_link_owners o WHERE NOT EXISTS (SELECT 1 FROM chunks c '
             'WHERE c.memory_id = o.memory_id) LIMIT 1'
         ),
+        'citation status without its memory': (
+            'SELECT 1 FROM citation_statuses s WHERE NOT EXISTS (SELECT 1 FROM chunks c '
+            'WHERE c.memory_id = s.memory_id) LIMIT 1'
+        ),
+        'citation status judged against another revision': (
+            'SELECT 1 FROM citation_statuses s LEFT JOIN documents d ON d.id = s.resolved_document_id '
+            'WHERE s.resolved_document_id IS NOT NULL AND (d.id IS NULL '
+            'OR d.input_sha256_bytes <> s.target_revision) LIMIT 1'
+        ),
+        # A citation is looked for elsewhere only while its own file is missing.
+        'present cited document judged elsewhere': (
+            'SELECT 1 FROM citation_statuses s JOIN documents d ON d.id = s.cited_document_id '
+            'WHERE s.resolved_document_id IS NOT s.cited_document_id LIMIT 1'
+        ),
         'outline beyond its text': (
             'SELECT 1 FROM document_outline o JOIN documents d ON d.id = o.document_id '
             'WHERE o.subtree_end_byte > d.text_length LIMIT 1'
@@ -790,7 +890,9 @@ def links_changed(conn, key: str) -> None:
 
 
 def links_revision(conn, scopes) -> int:
-    """The written-link watermark visible to owned memory and these sources."""
+    """A watermark of what a reader of ``scopes`` can walk: it rises when a
+    document of those scopes changes, when owned memory's links, citations or
+    notes do, and when those of imported memory from one of those scopes do."""
     keys = [LINKS_MEMORY, *(links_scope(scope) for scope in sorted(set(scopes)))]
     row = conn.execute(
         'SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions '

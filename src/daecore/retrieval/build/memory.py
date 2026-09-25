@@ -8,10 +8,12 @@ from daecore import storage
 from daecore.memory.coordinates import Origin
 from daecore.memory.index_projection import (
     citing_scope,
+    document_citations,
     memory_link_owners,
     record_to_chunk,
 )
 from daecore.memory.mirrored_documents import MirroredDocumentPass
+from daecore.storage.citation_reading import clear_citation_statuses, write_citation_statuses
 from daecore.storage.documents import (
     clear_memory_links,
     clear_mirrored_documents,
@@ -85,10 +87,12 @@ def _delete_projected_memory_rows(conn, *, batch_size: int) -> None:
 
 def clear_projected_memory_rows(conn, *, batch_size: int = 256) -> None:
     """Durably remove every projected memory row, with the mirrored documents
-    that hold them and the links memories write, or raise a typed blocker."""
+    that hold them, the links memories write and the statuses of the documents
+    they cite, or raise a typed blocker."""
     try:
         conn.execute("BEGIN")
         _delete_projected_memory_rows(conn, batch_size=batch_size)
+        clear_citation_statuses(conn)
         clear_mirrored_documents(conn)
         clear_memory_links(conn)
         conn.commit()
@@ -130,6 +134,8 @@ def project_memory_records(
     conn.execute("BEGIN")
     try:
         _delete_projected_memory_rows(conn, batch_size=delete_batch_size)
+        # The statuses go first, so removing the documents judges none again.
+        clear_citation_statuses(conn)
         clear_mirrored_documents(conn)
         clear_memory_links(conn)
         mirrored = MirroredDocumentPass()
@@ -179,6 +185,11 @@ def project_memory_records(
                 if record.origin is Origin.IMPORTED:
                     mirrored.add(conn, record)
                 write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record), fresh=True)
+                # A citation of a note file this pass writes later is judged
+                # again when that file's document is written.
+                write_citation_statuses(
+                    conn, record.id, document_citations(record), now=now_epoch, citing_scope=citing_scope(record), fresh=True,
+                )
                 projected += 1
             report()
         conn.commit()
