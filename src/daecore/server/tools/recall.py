@@ -53,6 +53,39 @@ def _invalid_request(message: str, *, started: float):
     return _recall_error('invalid_request', message, started=started)
 
 
+def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
+    """Flag each returned memory whose cited support changed, is gone or
+    probably moved, and add the links hint; ranking and excerpts stay as they
+    are. Returns the notice saying the flags could not be read, if they could not."""
+    import logging
+
+    from daecore.retrieval.presentation import evidence_reference
+    from daecore.server.notices import tool_notice
+    from daecore.server.search.links import LINKS_HINT, SUPPORT_HINT, reader_access, recall_support
+
+    if not bundle['items']:
+        return []
+    try:
+        access, _notices = reader_access(workspaces, cwd=cwd)
+        searcher = get_context().searcher(allow_build=False)
+        if searcher is None:
+            return [tool_notice('link_support_unavailable')]
+        flags, linked = recall_support(
+            [evidence_reference(atom) for atom in bundle['items']], searcher=searcher,
+            get_store=lambda: get_context().memory_store(prepare=False), access=access,
+        )
+    except Exception:  # noqa: BLE001 - the served evidence stands; the notice says what is missing
+        logging.getLogger(__name__).exception('recall support flags could not be read')
+        return [tool_notice('link_support_unavailable')]
+    for atom in bundle['items']:
+        flag = flags.get(evidence_reference(atom))
+        if flag is not None:
+            atom['presentation']['support'] = flag
+    if linked or flags:
+        bundle['links_hint'] = LINKS_HINT + (SUPPORT_HINT if flags else '')
+    return []
+
+
 def _memory_query_log_row(
     item: dict,
     *,
@@ -128,6 +161,8 @@ def recall(
     If the source already changed, rely on its current content; sync indexes it
     automatically. If repair is blocked, report the conflict and blocker instead
     of relying on the disputed claim or claiming a correction succeeded.
+    A memory whose cited evidence changed, is gone or probably moved carries
+    a `support` flag; `links_hint` says how to check and repair it.
 
     Args:
         query: one short natural-language evidence question, such as "Why was
@@ -273,11 +308,14 @@ def recall(
 
     from daecore.retrieval.context_composer import CompositionBudgetExceeded
 
+    # Change awareness describes the present, so a question about an earlier
+    # state carries no flags, even when its history could not be served.
+    support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd) if as_of_dt is None else []
     try:
         packet = recall_packet(
             response=execution.response, bundle=bundle, as_of_status=as_of_status,
             index_building=not bundle['items'] and get_context().index_build_in_progress(),
-            duration_ms=(time.perf_counter() - t0) * 1000,
+            duration_ms=(time.perf_counter() - t0) * 1000, notices=support_notices,
         )
     except CompositionBudgetExceeded:
         return _recall_error('composition_failed', 'Required recall notices exceed the response budget.', started=t0)

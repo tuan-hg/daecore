@@ -149,8 +149,8 @@ def test_invalid_packet_rolls_back_domain_writes_before_commit(harness, monkeypa
     manager, store = harness
     original = memory._remember_result
 
-    def invalid(outcome):
-        result = original(outcome)
+    def invalid(outcome, **options):
+        result = original(outcome, **options)
         result.packet['unapproved_result_field'] = 'must not commit'
         return result
 

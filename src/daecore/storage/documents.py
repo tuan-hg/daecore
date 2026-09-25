@@ -1064,6 +1064,19 @@ def read_memory_links(conn, memory_id: str, owner: str, *, after: int, limit: in
     return tuple(_link_from_row(row) for row in rows)
 
 
+def has_memory_links(conn, owners: Sequence[tuple[str, str, str]]) -> bool:
+    """One existence check over the recalled memories' current owner revisions."""
+    if not owners:
+        return False
+    return conn.execute(
+        'SELECT 1 FROM json_each(?) wanted JOIN memory_link_owners o '
+        "ON o.memory_id = json_extract(wanted.value, '$[0]') AND o.owner = json_extract(wanted.value, '$[1]') "
+        "AND o.revision = json_extract(wanted.value, '$[2]') "
+        'WHERE EXISTS (SELECT 1 FROM memory_links l WHERE l.memory_id = o.memory_id AND l.owner = o.owner) LIMIT 1',
+        (json.dumps(owners),),
+    ).fetchone() is not None
+
+
 def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
     """Every projected memory's link owners and their revisions."""
     revisions: dict[str, dict[str, str]] = {}
@@ -1471,6 +1484,7 @@ __all__ = [
     'read_memory_link_revisions',
     'read_memory_links',
     'matching_memory_link_owners',
+    'has_memory_links',
     'replace_workspace_documents',
     'set_document_member',
     'write_document',

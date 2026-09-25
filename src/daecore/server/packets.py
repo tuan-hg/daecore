@@ -124,6 +124,7 @@ class RecallPacket(ToolPacket):
     metadata_omitted: NotRequired[bool]
     guide: NotRequired[str]
     inspection_hint: NotRequired[str]
+    links_hint: NotRequired[str]
     evidence_policy: NotRequired[str]
 
 
@@ -141,18 +142,20 @@ def recall_error_packet(code: str, error: str, *, retryable: bool = False, durat
 
 
 def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
-                  duration_ms: float, index_building: bool = False) -> RecallPacket:
+                  duration_ms: float, index_building: bool = False, notices=()) -> RecallPacket:
     """Only agent-useful facts; diagnostics remain with the execution/health owners."""
     from daecore.retrieval.context_composer import INSPECTION_HINT
     from daecore.retrieval.presentation import FOCUS_PROFILES
 
-    notices = [dict(notice) for notice in response.notices]
+    notices = [dict(notice) for notice in (*response.notices, *notices)]
     if index_building and not bundle['items']:
         from daecore.server.notices import tool_notice
 
         notices.append(tool_notice('source_index_building'))
+    # Unreadable support flags leave the evidence itself whole: recall served.
     degraded = any(notice['code'] not in {
                        'sealed_corpus_excluded', 'corpus_workspace_unresolved', 'recall_limit_reached',
+                       'link_support_unavailable',
                    }
                    for notice in notices)
     all_items = []
@@ -198,6 +201,8 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
             ' Source excerpts are indexed snapshots. Check the actual source with host tools '
             'when currency or conflicting evidence matters; correct it only within existing authority.'
         )
+    if bundle.get('links_hint'):
+        packet['links_hint'] = bundle['links_hint']
     if notes_omitted:
         # Notes left out by the disclosure bounds are omitted metadata too; each
         # affected item also carries its exact total and the inspection hint.

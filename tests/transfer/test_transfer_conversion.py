@@ -638,8 +638,8 @@ def test_citations_into_the_source_workspaces_travel_unchanged_and_stay_unresolv
 
     from daecore.memory.citations import CitationInput
     from daecore.security.key_material import derive_index_key, resolve_master
+    from daecore.storage.citation_reading import NOT_AVAILABLE, IndexCitationView
     from daecore.storage.connections import open_db_readonly
-    from daecore.storage.documents import IndexLinkView
     from daecore.storage.index_generations import resolve_index_path
     from tests._helpers.document_targets import document_target
     from tests._helpers.evidence_ids import corp_ref
@@ -668,8 +668,8 @@ def test_citations_into_the_source_workspaces_travel_unchanged_and_stay_unresolv
         index = resolve_index_path(pathlib.Path(config.index_path))
         key = derive_index_key(bytes(master.key))
         with closing(open_db_readonly(index, encryption_key=key, allow_wal=True)) as conn:
-            view = IndexLinkView(conn, ('ws-destination',))
-            assert view.document(arrived['target_binding']['scope'], arrived['target_binding']['path']) is None
+            view = IndexCitationView(conn, ('ws-destination',))
+            assert view.read(arrived['target_binding'], quote=arrived['target_quote']) is NOT_AVAILABLE
 
     onward = TransferHomes(tmp_path / 'second-move', source_user=SECOND_USER)
     onward.source = homes.destination
@@ -1505,11 +1505,18 @@ def test_a_citation_whose_note_changed_after_it_was_cited_keeps_its_locator(home
 
 
 def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes) -> None:
-    from contextlib import closing
+    from contextlib import closing, contextmanager
 
+    from daecore import storage
     from daecore.config import load_config
+    from daecore.memory import index_projection
     from daecore.memory.citations import CitationInput
+    from daecore.memory.native_import import consent_state
     from daecore.memory.store import MemoryStore
+    from daecore.server.search.link_walks import ContinuationCache, WalkRequest
+    from daecore.server.search.links import explore_page, link_access, recall_support
+    from daecore.storage.citation_reading import IndexCitationView
+    from tests._helpers.serving_index import create_index
     from tests.transfer._harness import canonical_mutation
 
     native_files = {'raw_memories.md': DECIMAL_NOTE}
@@ -1537,7 +1544,46 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
                 'The destination checked its own decimal rule.',
                 citations=(CitationInput(native_id, target_quote='never a binary float'),),
             ).record
-        assert written[0]['target_binding']['scope'] != local.citations[0]['target_binding']['scope']
+        consent = consent_state()
+        access = link_access((), SimpleNamespace(workspaces=()), consent)
+        path = homes.root / 'citation-read.db'
+        create_index(path)
+        with closing(storage.open_db(path)) as conn:
+            for record in store.list_records():
+                index_projection.project_record(
+                    conn, record, [0.25] * storage.infer_embed_dim(storage.EMBED_MODEL), consent=consent,
+                )
+            conn.commit()
+
+        with closing(storage.open_db_readonly(path, allow_wal=True)) as conn:
+            @contextmanager
+            def read_snapshot(**_options):
+                with closing(storage.open_db_readonly(path, allow_wal=True)) as snapshot:
+                    searcher.conn = snapshot
+                    snapshot.execute('BEGIN')
+                    try:
+                        yield
+                    finally:
+                        snapshot.rollback()
+
+            searcher = SimpleNamespace(
+                conn=conn, read_snapshot=read_snapshot, resolved_db_path=str(path), generation='test',
+            )
+            (carried,) = written
+            (checked,) = local.citations
+            view = IndexCitationView(conn, access.scopes)
+            assert view.read(carried['target_binding'], quote=carried['target_quote']).status is None
+            assert view.read(checked['target_binding'], quote=checked['target_quote']).status == 'current'
+            assert carried['target_binding']['scope'] != checked['target_binding']['scope']
+            flags, linked = recall_support([citing_id], searcher=searcher, get_store=lambda: store, access=access)
+            assert flags == {} and linked is True
+            page = explore_page(
+                WalkRequest((citing_id,), direction='outgoing'), cursor=None, searcher=searcher,
+                store=store, access=access, cache=ContinuationCache(),
+            )
+            assert page.status == 'complete' and page.cursor is None
+            assert [item.item for item in page.items] == [citing_id]
+            assert page.skipped == {'unresolved': 1}
 
 
 @pytest.mark.parametrize('missing_field', ['at', 'event_id'])

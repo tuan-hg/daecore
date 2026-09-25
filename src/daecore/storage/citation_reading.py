@@ -122,6 +122,33 @@ class IndexCitationView:
         cached = self._cached(edge_id, locator, _binding_text(binding)) if edge_id is not None else None
         return cached if cached is not None else self._judge(locator)[0]
 
+    def cached(self, binding: Mapping[str, Any], *, quote: str | None, edge_id: str) -> CitationReading | None:
+        """The cached judgement alone: None when the cache holds none that
+        still describes this citation, as while its memory waits to be
+        projected. For a read that must never judge a document afresh."""
+        locator = self._locate(binding, quote)
+        if locator is None:
+            return NOT_AVAILABLE
+        return self._cached(edge_id, locator, _binding_text(binding))
+
+    def prefetch(self, citations: Iterable[Mapping[str, Any]]) -> None:
+        """Load the visible citations' cache rows together inside this snapshot.
+
+        Missing rows are remembered too. ``cached`` still checks each binding,
+        quote and target revision; prefetch never judges source text afresh.
+        """
+        edges = {str(entry['edge_id']) for entry in citations
+                 if 'scope' in entry['target_binding'] and (
+                     self._visible is None or entry['target_binding']['scope'] in self._visible
+                 )} - self._statuses.keys()
+        if not edges:
+            return
+        rows = self._conn.execute(
+            _CACHED_SQL + 'WHERE s.edge_id IN (SELECT value FROM json_each(?))', (json.dumps(sorted(edges)),),
+        ).fetchall()
+        self._statuses.update(dict.fromkeys(edges))
+        self._statuses.update((str(row[0]), tuple(row)[1:]) for row in rows)
+
     def _locate(self, binding: Mapping[str, Any], quote: str | None) -> DocumentLocator | None:
         """The citation's locator, or None when the reader may not see its scope."""
         locator = locator_from_binding(binding, quote=quote, span=None)

@@ -13,6 +13,14 @@ _MESSAGES = {
     'memory_channel_degraded': 'The memory channel served with reduced coverage.',
     'source_index_building': 'The source index is being built; source coverage is incomplete.',
     'calibration_rejected': 'Relevance calibration was rejected; returning best-available evidence.',
+    'files_mentioned_uncited': (
+        'Saved; it names indexed files but cites none. Cite what it relies on (citations, or update_citations) '
+        'so a later change to those files reaches it.'
+    ),
+    'link_support_unavailable': (
+        'Cited support could not be read, so no returned memory carries a support flag; this says nothing '
+        'about whether its support changed.'
+    ),
 }
 
 

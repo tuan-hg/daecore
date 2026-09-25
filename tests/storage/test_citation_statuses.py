@@ -318,6 +318,29 @@ def test_a_recited_locator_is_judged_now_until_its_memory_is_projected_again(ind
     assert [row['status'] for row in _rows(index).values()] == ['current']
 
 
+def test_prefetch_preserves_missing_recited_and_hidden_cache_results(index):
+    _write(index, 'docs/deploy.md')
+    record = _citing('Deploys rebuild first.', (_target(), QUOTE))
+    _project(index, record)
+    _write(index, 'docs/deploy.md', SECTION_EDIT)
+    entry = record.citations[0]
+    recited = _cite(record, _target(text=SECTION_EDIT), QUOTE)
+    missing = _citing('An unprojected citation.', (_target(), QUOTE)).citations[0]
+    view = IndexCitationView(index, ('ws-a',))
+    view.prefetch((entry, recited, missing))
+
+    def cached(reader, citation):
+        return reader.cached(citation['target_binding'], quote=citation['target_quote'], edge_id=citation['edge_id'])
+
+    assert cached(view, entry).status == 'modified'
+    assert cached(view, recited) is None
+    assert cached(view, missing) is None
+    hidden = IndexCitationView(index, ('ws-b',))
+    hidden.prefetch((entry, missing))
+    assert cached(hidden, entry) is NOT_AVAILABLE
+    assert cached(hidden, missing) is NOT_AVAILABLE
+
+
 def test_stale_since_is_the_first_observation_until_the_citation_recovers(index):
     _write(index, 'docs/deploy.md')
     record = _citing('Deploys rebuild first.', (_target(), QUOTE))

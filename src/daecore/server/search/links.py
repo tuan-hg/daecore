@@ -1,4 +1,4 @@
-"""Link reads for agents: walks and the inspection link view.
+"""Link reads for agents: walks, the inspection link view, recall's support flags and the save notice.
 
 Each read runs inside one index read snapshot and one canonical store read
 snapshot and holds neither afterwards. What a reader may see is decided on
@@ -35,6 +35,15 @@ INSPECTION_CURSOR = 'inspect_links'
 # co-citation shortcut, structure and correction history are walks' business.
 _LISTED = ('cites_out', 'reasons_out', 'links_out', 'passage_links_out', 'cites_in', 'links_in')
 _ROW_DETAIL = ('owner', 'status', 'moved_to', 'archived', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason')
+# Recall's support flags, worst first.
+SUPPORT = ('gone', 'changed', 'moved')
+# Recall's one hint line: returned items have links, and what a flag asks for.
+LINKS_HINT = 'Returned items have written links: explore_links(roots=[id]) follows what they cite and what cites them.'
+SUPPORT_HINT = (
+    ' A `support` flag means cited evidence changed since it was cited (`changed`: recheck before relying), is'
+    ' gone (`gone`), or probably moved, unconfirmed (`moved`): check the source, then re-cite (update_citations),'
+    ' correct the memory, or note what blocks you (annotate_memory).'
+)
 
 
 class LinkReadError(RuntimeError):
@@ -324,7 +333,140 @@ def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
     return row
 
 
+# -- recall: support flags and the links hint ---------------------------------
+
+
+def recall_support(
+    references: Sequence[str], *, searcher, get_store: Callable[[], Any], access: LinkAccess,
+) -> tuple[dict[str, str], bool]:
+    """Support flags for returned memories, and whether any returned item has links.
+
+    A memory is flagged by the worst of its citations the reader may see:
+    ``gone`` when cited text, its file or the cited memory is gone, ``changed``
+    when other text in the cited scope changed, and ``moved`` when the cited
+    file probably moved and no agent has confirmed it. Document citations are
+    read from the status cache alone, never judged afresh, so a memory whose
+    projection is still pending carries no flag. A returned item has links
+    when a memory cites or writes a link, or a passage's file writes an explicit
+    link that is not a web address. Nothing here changes what recall ranks.
+    """
+    from functools import cache
+
+    from daecore.memory.citations import cites_document, record_citations
+    from daecore.memory.index_projection import has_current_memory_links
+    from daecore.storage.citation_reading import IndexCitationView
+
+    memories = [reference for reference in references if reference.startswith(('mem_', 'imp_'))]
+    passages = [reference for reference in references if reference.startswith('corp_')]
+    flags: dict[str, str] = {}
+    linked = False
+    with link_snapshot(searcher, get_store() if memories else None, access) as (conn, snapshot):
+        # Several selected memories may cite the same memory. Decode each
+        # canonical identity once, within the same read snapshot.
+        record_for = cache(snapshot.get)
+        view = IndexCitationView(conn, access.scopes)
+        selected = []
+        records = []
+        for memory_id in memories:
+            record = record_for(memory_id)
+            if record is None or not access.admit(record):
+                continue
+            citations = record_citations(record)
+            linked = linked or bool(citations)
+            records.append(record)
+            selected.append((memory_id, citations))
+        if not linked:
+            linked = has_current_memory_links(conn, records)
+        view.prefetch(entry for _memory, citations in selected for _owner, entry in citations)
+        for memory_id, citations in selected:
+            found = [
+                _support(entry, view, record_for, access, cites_document(entry)) for _owner, entry in citations
+            ]
+            worst = min((SUPPORT.index(flag) for flag in found if flag is not None), default=None)
+            if worst is not None:
+                flags[memory_id] = SUPPORT[worst]
+        if not linked and passages:
+            linked = _passages_link(conn, passages)
+    return flags, linked
+
+
+def _support(entry: Mapping[str, Any], view, record_for, access: LinkAccess, document: bool) -> str | None:
+    if document:
+        reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+        if reading is None or reading.status is None:
+            return None
+        if reading.status == 'stale':
+            return 'gone'
+        if reading.status == 'modified':
+            return 'changed'
+        return 'moved' if reading.moved else None
+    cited = record_for(str(entry['target_id']))
+    if cited is None or not access.admit(cited):
+        return None
+    if not cited.is_current:
+        return 'gone'
+    revision = entry['target_binding']['content_revision']
+    return None if revision == str(cited.correction_revision_identity) else 'changed'
+
+
+def _passages_link(conn, passages: Sequence[str]) -> bool:
+    from daecore.storage.documents import document_id
+
+    placeholders = ','.join('?' for _ in passages)
+    files = conn.execute(
+        f'SELECT DISTINCT workspace_id, source_path FROM chunks WHERE id IN ({placeholders})', tuple(passages),
+    ).fetchall()
+    return any(
+        conn.execute(
+            "SELECT 1 FROM document_links WHERE document_id = ? AND form = 'explicit' "
+            "AND target_kind <> 'address' LIMIT 1",
+            (document_id(str(workspace), str(path)),),
+        ).fetchone() is not None
+        for workspace, path in files
+    )
+
+
+# -- remember: the uncited-files notice ----------------------------------------
+
+
+def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], Any]) -> bool:
+    """Whether a memory that cites nothing names a file of its workspace: a
+    link or path in its body that resolves to an indexed file or heading
+    there. The index is read, through ``searcher`` (None while no index can
+    be read), only for a body that writes links."""
+    from daecore.documents import LinkSource, resolve_link
+    from daecore.memory.index_projection import memory_link_owners
+    from daecore.server.scoping import _load_registry_or_none
+    from daecore.storage.documents import IndexLinkView
+
+    if record.citations:
+        return False
+    links = next((links for owner, _revision, links in memory_link_owners(record) if owner == 'body'), ())
+    if not links:
+        return False
+    served, registry = searcher(), _load_registry_or_none()
+    if served is None or registry is None:
+        return False
+    roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
+    with served.read_snapshot(workspace_ids=[workspace_id], include_vectors=False):
+        view = IndexLinkView(served.conn, [workspace_id], roots=roots)
+        return any(resolve_link(link, LinkSource(), view).resolved for link in links)
+
+
 __all__ = [
-    'LinkAccess', 'LinkReadError', 'explore_page', 'index_generation',
-    'inspect_links', 'link_access', 'link_snapshot', 'reader_access',
+    'INSPECTION_CHARS',
+    'INSPECTION_LINKS',
+    'LINKS_HINT',
+    'SUPPORT',
+    'SUPPORT_HINT',
+    'LinkAccess',
+    'LinkReadError',
+    'explore_page',
+    'index_generation',
+    'inspect_links',
+    'link_access',
+    'link_snapshot',
+    'mentions_uncited_files',
+    'reader_access',
+    'recall_support',
 ]

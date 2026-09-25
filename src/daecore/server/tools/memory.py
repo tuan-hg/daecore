@@ -81,6 +81,11 @@ def remember(
     the point is settled, in the same turn; a write deferred to wrap-up is the
     one that never happens.
 
+    **Sources:** cite the files, headings, passages or memories a point rests
+    on, so a later change to them reaches this memory. Store what they do not
+    already say (the decision, its reason, how things connect) instead of
+    copying a document; recall already returns document passages.
+
     Args:
         content: the memory body — coherent free-form prose in the shape
             above.
@@ -165,16 +170,39 @@ def remember(
     except (TypeError, ValueError) as e:
         return _remember_failed('invalid_request', f"ERROR: {e}")
 
-    return _remember_result(outcome)
+    return _remember_result(outcome, notices=_uncited_files_notices(outcome))
 
 
-def _remember_result(outcome):
-    """One projection of a committed write into its compact agent response."""
+def _uncited_files_notices(outcome) -> list[dict]:
+    """The nudge for a new memory whose text names files of its workspace but
+    cites none. The index is read only for a body that writes links; a check
+    that cannot run is logged and leaves the nudge out, since the memory is
+    saved either way."""
+    from daecore.memory.remember import RememberDisposition
+    from daecore.server.notices import tool_notice
+    from daecore.server.search.links import mentions_uncited_files
+
+    if outcome.disposition is not RememberDisposition.CREATED or outcome.workspace_id is None:
+        return []
+    try:
+        mentioned = mentions_uncited_files(
+            outcome.record, workspace_id=outcome.workspace_id,
+            searcher=lambda: get_context().searcher(allow_build=False),
+        )
+    except Exception:  # noqa: BLE001 - a nudge; the saved memory stands without it
+        logger.warning('the uncited-files check could not run', exc_info=True)
+        return []
+    return [tool_notice('files_mentioned_uncited')] if mentioned else []
+
+
+def _remember_result(outcome, *, notices=()):
+    """One projection of a committed write into its compact agent response,
+    with any ``notices`` about the saved memory."""
     from daecore.memory.remember import ClassificationState, RememberDisposition
     from daecore.server.notices import tool_notices
 
     stored = outcome.record
-    notices = tool_notices(outcome.warnings)
+    notices = [*tool_notices(outcome.warnings), *notices]
     if outcome.disposition is RememberDisposition.NEAR_DUPLICATE:
         notices.append({'code': 'near_duplicate', 'message':
                         'Existing memory retained; your wording was saved as an alternate phrasing. '

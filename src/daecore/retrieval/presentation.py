@@ -84,6 +84,8 @@ class PresentedEvidence(TypedDict):
     historical_versions: NotRequired[int]
     metadata_omitted: NotRequired[bool]
     corroboration_count: NotRequired[int]
+    # What happened to the memory's cited support: changed, gone or moved.
+    support: NotRequired[str]
 
 
 class LabelCoverage(TypedDict):
