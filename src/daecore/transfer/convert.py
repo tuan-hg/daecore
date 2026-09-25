@@ -14,7 +14,8 @@ Because owned identity is content-derived, several native records -- and
 sometimes an owned record the source already had -- collapse onto one target.
 This module owns the deterministic rules for that collapse: which body is
 canonical, how provenance, active-note limits and historical/wording summaries
-combine, and which events remain true afterwards.
+combine, and which events remain true afterwards. Citation conversion is
+handled separately over the encrypted transfer staging database.
 Every rule here is a pure function of the source snapshot and receive-request
 identity. Retrying one request therefore reproduces its manifest while a later
 transfer remains a distinct lifecycle occurrence.
@@ -758,7 +759,6 @@ def absorbed_native_event(
 
 
 __all__ = [
-    'EdgeRekeyMap',
     'ABSORBED_NATIVE_DOMAIN',
     'CONVERTED_CREATION_DOMAIN',
     'CONTINUITY_NATIVE_RECORDS_KEY',
@@ -779,9 +779,6 @@ __all__ = [
     'native_target_id',
     'owned_event_metadata',
     'normalize_links',
-    'rekey_citation_entries',
-    'rekey_event_citations',
-    'rekey_record_citations',
     'sort_key',
     'transferable_native_event_types',
     'owned_event_transfers',
@@ -802,236 +799,3 @@ def _payload_order(payload: dict[str, Any], *, time_key: str = 'created_at', id_
             'the source dates and identities were preserved',
             repair='daecore doctor --verbose',
         ) from exc
-
-
-def rekey_citation_entries(
-    entries: Any,
-    *,
-    mapping: dict[str, str],
-    bindings: dict[str, dict[str, str]],
-    edge_for: Any,
-) -> tuple[Any, dict[str, str]]:
-    """Re-bind citation entries whose target becomes converted owned memory.
-
-    A citation binds its target by incarnation and content revision, and
-    its edge identity derives from that binding, so a target that takes a
-    new identity on the destination needs a new binding and a new edge.
-    ``edge_for(target, source_quote, target_quote)`` mints the edge for the
-    citing source. Every other entry passes through untouched. Returns the
-    entries and the old-to-new edge map for bare edge references; the
-    caller merges maps through :class:`EdgeRekeyMap`, which refuses a map
-    under which two citations would become one.
-    """
-    if not isinstance(entries, list) or not mapping:
-        return entries, {}
-    from daecore.memory.citations import CitationTarget
-
-    rewritten: list[Any] = []
-    edge_map: dict[str, str] = {}
-    for entry in entries:
-        target_id = entry.get('target_id') if isinstance(entry, dict) else None
-        converted = mapping.get(target_id) if isinstance(target_id, str) else None
-        binding = bindings.get(converted) if converted is not None else None
-        if binding is None:
-            rewritten.append(entry)
-            continue
-        target = CitationTarget(id=converted, content='', binding=dict(binding))
-        edge_id = edge_for(target, entry.get('source_quote'), entry.get('target_quote'))
-        if isinstance(entry.get('edge_id'), str):
-            edge_map[entry['edge_id']] = edge_id
-        rewritten.append({
-            **entry, 'edge_id': edge_id, 'target_id': converted, 'target_binding': dict(binding),
-        })
-    return rewritten, edge_map
-
-
-class EdgeRekeyMap:
-    """The old-to-new edge map of one snapshot, kept one-to-one.
-
-    An edge identity is unique per citing memory, so two of them mapping
-    onto one converted edge means two citations of targets that become the
-    same memory on the destination, with the same quotes. No record may
-    carry that edge twice, and a history holding both could not replay to
-    the set it materializes once one of them is removed. The sender refuses
-    before anything ships and names the pair; nothing on the source is
-    invalid, so the operator retracts one there and moves again.
-    """
-
-    def __init__(self) -> None:
-        self.forward: dict[str, str] = {}
-        self._by_new: dict[str, str] = {}
-
-    def extend(self, found: dict[str, str], *, subject: str) -> None:
-        for old, new in found.items():
-            other = self._by_new.get(new)
-            if other is not None and other != old:
-                raise TransferRefusal(
-                    'source_state_inconsistent',
-                    f'{subject} carries two citations that become one once their targets '
-                    f'are converted ({other}, {old}); remove one on the source '
-                    '(update_citations for a body, an annotate_memory edit for a note), or '
-                    'supersede the memory when the pair only remains in its history, then '
-                    'transfer again',
-                )
-            self._by_new[new] = old
-            self.forward[old] = new
-
-
-def _note_edge_for(annotation_event_id: object, revision: object):
-    from daecore.evidence_identity import (
-        EvidenceIdentityError,
-        EvidenceKind,
-        require_canonical_kind,
-    )
-    from daecore.memory.citations import note_edge_identity
-    from daecore.memory.schema import is_revision_token
-
-    def rekey(target, source_quote, target_quote):
-        # Held payloads may pass through unchanged. Validate the identity only
-        # when a converted target requires us to mint a replacement edge.
-        try:
-            require_canonical_kind(annotation_event_id, EvidenceKind.EVENT, operation='transfer note citation')
-        except EvidenceIdentityError as exc:
-            raise TransferRefusal('source_state_inconsistent',
-                                  'a note citation cannot be converted without its canonical annotation event id') from exc
-        if not is_revision_token(revision):
-            raise TransferRefusal('source_state_inconsistent',
-                                  'a note citation cannot be converted without its valid note revision')
-        return note_edge_identity(
-            annotation_event_id=annotation_event_id, revision=revision, target=target,
-            source_quote=source_quote, target_quote=target_quote,
-        )
-
-    return rekey
-
-
-def _rekey_note_entries(
-    notes: Any,
-    *,
-    mapping: dict[str, str],
-    bindings: dict[str, dict[str, str]],
-) -> tuple[Any, dict[str, str]]:
-    """Re-bind the citations every note in one collection carries."""
-    if not isinstance(notes, list):
-        return notes, {}
-    rewritten: list[Any] = []
-    edge_map: dict[str, str] = {}
-    for note in notes:
-        if not isinstance(note, dict) or not isinstance(note.get('citations'), list):
-            rewritten.append(note)
-            continue
-        entries, found = rekey_citation_entries(
-            note['citations'], mapping=mapping, bindings=bindings,
-            edge_for=_note_edge_for(note.get('event_id'), note.get('revision')),
-        )
-        edge_map.update(found)
-        rewritten.append({**note, 'citations': entries} if found else note)
-    return rewritten, edge_map
-
-
-def rekey_record_citations(
-    payload: dict[str, Any],
-    *,
-    mapping: dict[str, str],
-    bindings: dict[str, dict[str, str]],
-) -> tuple[dict[str, Any], dict[str, str]]:
-    """Re-bind one record's body and note citations; see :func:`rekey_citation_entries`."""
-    if not mapping:
-        return payload, {}
-    from daecore.memory.citations import edge_identity
-
-    edge_map: dict[str, str] = {}
-    rewritten = payload
-    entries = payload.get('citations')
-    if isinstance(entries, list) and entries:
-        record_id = str(payload['id'])
-        incarnation_id = str(payload['incarnation_id'])
-        rebound, found = rekey_citation_entries(
-            entries, mapping=mapping, bindings=bindings,
-            edge_for=lambda target, source_quote, target_quote: edge_identity(
-                source_id=record_id, source_incarnation_id=incarnation_id, target=target,
-                source_quote=source_quote, target_quote=target_quote,
-            ),
-        )
-        if found:
-            edge_map.update(found)
-            rewritten = {**rewritten, 'citations': rebound}
-    metadata = payload.get('metadata')
-    if isinstance(metadata, dict):
-        new_metadata = dict(metadata)
-        notes_changed = False
-        for key in ('annotations', 'annotations_stale'):
-            notes, found = _rekey_note_entries(metadata.get(key), mapping=mapping, bindings=bindings)
-            if found:
-                edge_map.update(found)
-                new_metadata[key] = notes
-                notes_changed = True
-        if notes_changed:
-            rewritten = {**rewritten, 'metadata': new_metadata}
-    return rewritten, edge_map
-
-
-def rekey_event_citations(
-    payload: dict[str, Any],
-    *,
-    mapping: dict[str, str],
-    bindings: dict[str, dict[str, str]],
-    citing_incarnations: dict[str, str],
-    edge_map: dict[str, str],
-) -> tuple[dict[str, Any], dict[str, str]]:
-    """Re-bind the citations one event carries and its bare edge references.
-
-    A citation-change event follows its record, so its history replays to
-    the record's re-bound set even when the record cites nothing now.
-    Reason citations belong to their correction and always follow the target.
-    """
-    metadata = payload.get('metadata')
-    if not mapping or not isinstance(metadata, dict):
-        return payload, {}
-    event_type = payload.get('event_type')
-    if event_type == 'citations_changed':
-        record_id = str(payload.get('record_id'))
-        incarnation_id = citing_incarnations.get(record_id)
-        if incarnation_id is None:
-            return payload, {}
-        from daecore.memory.citations import edge_identity
-
-        added, found = rekey_citation_entries(
-            metadata.get('added'), mapping=mapping, bindings=bindings,
-            edge_for=lambda target, source_quote, target_quote: edge_identity(
-                source_id=record_id, source_incarnation_id=incarnation_id, target=target,
-                source_quote=source_quote, target_quote=target_quote,
-            ),
-        )
-        combined = {**edge_map, **found}
-        metadata = {
-            **metadata,
-            'added': added,
-            'removed': [combined.get(str(edge), edge) for edge in metadata.get('removed') or []],
-            'reasserted': [combined.get(str(edge), edge) for edge in metadata.get('reasserted') or []],
-        }
-        return {**payload, 'metadata': metadata}, found
-    if event_type in {'annotated', 'annotation_edited'} and isinstance(metadata.get('citations'), list):
-        pointer = payload.get('event_id') if event_type == 'annotated' else metadata.get('annotation_event_id')
-        entries, found = rekey_citation_entries(
-            metadata['citations'], mapping=mapping, bindings=bindings,
-            edge_for=_note_edge_for(pointer, metadata.get('revision')),
-        )
-        if not found:
-            return payload, {}
-        return {**payload, 'metadata': {**metadata, 'citations': entries}}, found
-    if event_type == 'superseded' and isinstance(metadata.get('reason_citations'), list):
-        from daecore.memory.citations import reason_edge_identity
-
-        correction_id = str(metadata.get('correction_id'))
-        entries, found = rekey_citation_entries(
-            metadata['reason_citations'], mapping=mapping, bindings=bindings,
-            edge_for=lambda target, source_quote, target_quote: reason_edge_identity(
-                correction_id=correction_id, target=target,
-                source_quote=source_quote, target_quote=target_quote,
-            ),
-        )
-        if not found:
-            return payload, {}
-        return {**payload, 'metadata': {**metadata, 'reason_citations': entries}}, found
-    return payload, {}

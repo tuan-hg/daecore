@@ -1,12 +1,13 @@
-"""Read-only corpus resolution shared by the mutating tools.
+"""Read-only document resolution shared by the mutating tools.
 
-A mutation that cites a source occurrence must prove the occurrence is
-currently served without starting an index build. The resolver reads the already-published generation through the
-searcher's snapshot. A passage that is not served is unavailable; a
-generation that cannot be read is a retryable lookup failure, and a
-reference matching several occurrences is its own refusal, because a
-caller told "not a current occurrence" would drop a citation the index
-could have resolved a moment later.
+A mutation that cites a source passage or an indexed document must prove it is
+currently served without starting an index build, and place the cited words in
+the document they live in. The resolver reads the already-published generation
+through the searcher's snapshot. A passage or document that is not served is
+unavailable; a generation that cannot be read is a retryable lookup failure,
+and a reference matching several items is its own refusal, because a caller
+told "not a current occurrence" would drop a citation the index could have
+resolved a moment later.
 """
 from __future__ import annotations
 
@@ -28,17 +29,18 @@ _CURRENT_OCCURRENCE_SQL = (
     'SELECT rowid, * FROM chunks WHERE id = ? AND memory_id IS NULL '
     "AND invalid_at IS NULL AND corpus_state = 'live' LIMIT 1"
 )
+_CITABLE_KINDS = (EvidenceKind.CORPUS, EvidenceKind.DOCUMENT)
 
 
 def corpus_citation_resolver(inputs: Sequence[CitationInput]) -> Callable[[str], dict | None]:
-    """Lazily read a write's corpus targets together, before its durable commit.
+    """Lazily read a write's corpus and document targets together, before its durable commit.
 
     Creating the resolver does no IO: a stale write token can refuse first.
     The first lookup completes and verifies one snapshot, then all citations
     in this write share its bounded results. Never retain it across writes.
     """
     references = tuple(dict.fromkeys(item.target_id for item in inputs
-                                    if parse_lookup(item.target_id).kind is EvidenceKind.CORPUS))
+                                    if parse_lookup(item.target_id).kind in _CITABLE_KINDS))
     resolved = None
 
     def resolve(ref: str) -> dict | None:
@@ -52,10 +54,64 @@ def corpus_citation_resolver(inputs: Sequence[CitationInput]) -> Callable[[str],
     return resolve
 
 
+def _document_target(stored, *, target_id: str, content: str, near=None, entry=None) -> dict:
+    return {
+        'id': target_id, 'content': content, 'scope': stored.workspace_id, 'path': stored.source_path,
+        'outline': stored.outline(), 'input_digest': stored.input_sha256, 'near': near, 'entry': entry,
+    }
+
+
+def _missing_document() -> CitationError:
+    return CitationError(
+        'citation_lookup_failed',
+        'the source index lacks the document of a current passage; rebuild the index',
+        retryable=True,
+    )
+
+
+def _passage_targets(conn, rows, read_file) -> dict[str, dict]:
+    """Current passages placed in their files: the passage's own words find its section."""
+    from daecore.storage.documents import document_id
+    from daecore.storage.index_payloads import hydrate_text_rows
+
+    targets = {}
+    for row in hydrate_text_rows(conn, rows) if rows else ():
+        stored = read_file(document_id(row['workspace_id'], row['source_path']))
+        if stored is None:
+            raise _missing_document()
+        targets[row['id']] = _document_target(
+            stored, target_id=row['id'], content=row['content'],
+            near=row['content'][row['header_length']:],
+        )
+    return targets
+
+
+def _document_handle_target(conn, canonical: str, read_file) -> dict | None:
+    """A served workspace file or heading, by its ``doc_`` handle."""
+    row = conn.execute(
+        'SELECT document_id, ordinal FROM document_outline WHERE id = ?', (canonical,),
+    ).fetchone()
+    doc_id, entry = (str(row[0]), int(row[1])) if row is not None else (canonical, 0)
+    # Mirrored note files are cited through their memory records, whose
+    # consent governs them; a live workspace file is cited directly.
+    served = conn.execute(
+        "SELECT 1 FROM documents WHERE id = ? AND origin = 'corpus' AND corpus_state = 'live'",
+        (doc_id,),
+    ).fetchone()
+    if served is None:
+        return None
+    stored = read_file(doc_id)
+    if stored is None:
+        return None
+    return _document_target(stored, target_id=canonical, content='', entry=entry)
+
+
 def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | None]:
     """Resolve one complete list; a retired snapshot retries the whole list."""
+    from functools import cache
+
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.index_payloads import hydrate_text_rows
+    from daecore.storage.documents import read_document_by_id
 
     for _attempt in range(2):
         try:
@@ -65,31 +121,33 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
                                     'no serving source index is available; retry when the index is ready',
                                     retryable=True)
             with searcher.read_snapshot(include_memory=False, include_vectors=False):
-                canonical_by_ref, rows = {}, {}
+                conn = searcher.conn
+
+                @cache
+                def read_file(doc_id, connection=conn):
+                    return read_document_by_id(connection, doc_id, include_text=True, include_navigation=False)
+
+                canonical_by_ref, rows, handles = {}, {}, {}
                 for ref in references:
                     try:
-                        canonical = _reference.resolve_evidence_reference(ref, index_conn=searcher.conn)
+                        canonical = _reference.resolve_evidence_reference(ref, index_conn=conn)
                     except AmbiguousEvidenceReference as exc:
                         raise CitationError(
                             'citation_target_ambiguous',
-                            f'{ref} names several source occurrences ({", ".join(exc.matches)}); cite one exact id',
+                            f'{ref} names several sources ({", ".join(exc.matches)}); cite one exact id',
                         ) from exc
                     except EvidenceIdentityError:
                         canonical_by_ref[ref] = None
                         continue
                     canonical_by_ref[ref] = canonical
-                    if canonical not in rows:
-                        rows[canonical] = searcher.conn.execute(_CURRENT_OCCURRENCE_SQL, (canonical,)).fetchone()
-                targets = {}
-                current_rows = [row for row in rows.values() if row is not None]
+                    if parse_lookup(canonical).kind is EvidenceKind.DOCUMENT:
+                        if canonical not in handles:
+                            handles[canonical] = _document_handle_target(conn, canonical, read_file)
+                    elif canonical not in rows:
+                        rows[canonical] = conn.execute(_CURRENT_OCCURRENCE_SQL, (canonical,)).fetchone()
                 # Missing or sealed occurrences require no payload access.
-                hydrated = hydrate_text_rows(searcher.conn, current_rows) if current_rows else ()
-                for row in hydrated:
-                    if not row.get('source_uid') or not row.get('passage_content_hash'):
-                        raise CitationError('citation_lookup_failed',
-                                            'the source index lacks a complete passage binding; rebuild the index',
-                                            retryable=True)
-                    targets[row['id']] = {key: row[key] for key in ('id', 'content', 'source_uid', 'passage_content_hash')}
+                targets = _passage_targets(conn, [row for row in rows.values() if row is not None], read_file)
+                targets.update((key, value) for key, value in handles.items() if value is not None)
                 result = {ref: targets.get(canonical) for ref, canonical in canonical_by_ref.items()}
             return result
         except RetrievalStateChanged:

@@ -45,6 +45,10 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path) -> None:
         chunk_hash='sha256:' + hashlib.sha256(b'   ').hexdigest(),
     )
     report = NativeImportReport()
+
+    def source_words():
+        raise AssertionError('invalid content must be refused before reading source positions')
+
     store = MemoryStore(SimpleNamespace(
         repo_root=tmp_path / 'project',
         memory_root=tmp_path / 'home' / '.daecore' / 'memory',
@@ -65,6 +69,7 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path) -> None:
             record_id=record_id,
             source_uid=source_uid,
             source_id='src_' + '1' * 32,
+            source_words=source_words,
         )
 
         assert accepted is False

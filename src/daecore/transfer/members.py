@@ -169,14 +169,17 @@ def rewrite_record_references(
     rewritten = rewrite_references(structural, mapping)
     if has_content:
         rewritten['content'] = content
+    # A document citation travels exactly as written, the target it names
+    # included; only a citation of owned memory follows that memory's new id.
     if has_metadata:
         rewritten['metadata'] = map_record_metadata_references(
             metadata,
             lambda value: rewrite_references(value, mapping),
+            carried=True,
         )
     if has_citations:
         rewritten['citations'] = map_citation_references(
-            citations, lambda value: rewrite_references(value, mapping),
+            citations, lambda value: rewrite_references(value, mapping), carried=True,
         )
     return rewritten
 
@@ -198,6 +201,7 @@ def rewrite_event_references(
             payload.get('event_type'),
             metadata,
             lambda value: rewrite_references(value, mapping),
+            carried=True,
         )
     return rewritten
 
@@ -220,6 +224,11 @@ def _imported_references(value: Any) -> set[str]:
 
 
 def _record_imported_residue(payload: dict[str, Any]) -> set[str]:
+    """Source-owned identities a record still names structurally.
+
+    A citation of mirrored memory is not residue: it travels whole with the
+    locator into its note file, the target it names included.
+    """
     structural = dict(payload)
     structural.pop('content', None)
     metadata = structural.pop('metadata', None)
@@ -230,8 +239,8 @@ def _record_imported_residue(payload: dict[str, Any]) -> set[str]:
         found.update(_imported_references(value))
         return value
 
-    map_record_metadata_references(metadata, _collect)
-    map_citation_references(citations, _collect)
+    map_record_metadata_references(metadata, _collect, carried=True)
+    map_citation_references(citations, _collect, carried=True)
     return found
 
 
@@ -244,7 +253,7 @@ def _event_imported_residue(payload: dict[str, Any]) -> set[str]:
         found.update(_imported_references(value))
         return value
 
-    map_event_metadata_references(payload.get('event_type'), metadata, _collect)
+    map_event_metadata_references(payload.get('event_type'), metadata, _collect, carried=True)
     return found
 
 
@@ -457,7 +466,7 @@ class MemberValidator:
 
     def _observe_event(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
-        from daecore.memory.reference_cleanup import durable_event_references
+        from daecore.memory.reference_cleanup import owned_event_references
         from daecore.memory.schema import MemoryEvent
 
         try:
@@ -489,7 +498,9 @@ class MemberValidator:
                 repair=REPAIR_DOCTOR,
             )
         self._observe_request_conversion_event(event)
-        refs = durable_event_references(data)
+        # Owned memory must travel with what names it. A citation of mirrored
+        # memory names the note file it was written against, which stays behind.
+        refs = owned_event_references(data)
         for target in refs:
             self._pending_event_refs.append((event.event_id, 'record', target))
             self._add_facts()

@@ -220,8 +220,7 @@ def test_unchanged_notes_check_the_revision_without_opening_a_write_transaction(
 
 
 def test_full_note_set_skips_unnecessary_corpus_reads_but_rechecks_possible_duplicates(store):
-    import hashlib
-
+    from tests._helpers.document_targets import document_target
     from tests._helpers.evidence_ids import corp_ref
 
     parent = store.remember('A fully annotated memory.', now=NOW).record
@@ -231,8 +230,7 @@ def test_full_note_set_skips_unnecessary_corpus_reads_but_rechecks_possible_dupl
 
     def resolve(reference):
         lookups.append(reference)
-        return {'id': source_id, 'content': body[0], 'source_uid': 'note-evidence',
-                'passage_content_hash': hashlib.sha256(body[0].encode()).hexdigest()}
+        return document_target(source_id, f'# Evidence\n\n{body[0]}\n', near=body[0])
 
     citations = (CitationInput(source_id),)
     first = annotate_record(store, parent.id, content='Cited note.', citations=citations,

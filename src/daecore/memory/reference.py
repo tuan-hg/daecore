@@ -88,11 +88,19 @@ def resolve_evidence_reference(
                 f"the memory store is unavailable, so {parsed.text} cannot be resolved"
             )
         conn, table = store.backend._connection(), "records"
-    elif parsed.kind is EvidenceKind.CORPUS:
+    elif parsed.kind in (EvidenceKind.CORPUS, EvidenceKind.DOCUMENT):
         if index_conn is None:
             raise UnknownEvidenceReference(
                 f"no corpus index is served, so {parsed.text} cannot be resolved"
             )
+        if parsed.kind is EvidenceKind.DOCUMENT:
+            # A text document's handles are its outline entries, the first of
+            # which shares the file's id; a records file has only its row.
+            candidates = sorted({
+                *_candidates(index_conn, "documents", "id", parsed.text),
+                *_candidates(index_conn, "document_outline", "id", parsed.text),
+            })[:_MATCH_LIMIT]
+            return resolve(parsed.text, candidates, operation="inspection")
         conn, table = index_conn, "chunks"
     else:
         raise UnknownEvidenceReference(

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.documents import locate_citation, locator_from_binding, outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.memory import citations
 from daecore.memory.citations import (
@@ -24,6 +25,7 @@ from daecore.memory.reference_cleanup import scrub_event_fields, scrub_record_fi
 from daecore.memory.schema import MemoryEventType, memory_id
 from daecore.memory.store import MemoryStore
 from daecore.memory.validation import RecordValidationError, validate_record
+from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.records import make_record
 
@@ -38,10 +40,9 @@ def _corpus(passages: dict[str, dict]):
 
 
 PASSAGE = corp_ref('deploy-notes')
-CORPUS = {PASSAGE: {
-    'id': PASSAGE, 'content': 'The deploy failed because the index was stale. Rebuild first.',
-    'source_uid': 'a' * 64, 'passage_content_hash': 'b' * 64,
-}}
+PASSAGE_WORDS = 'The deploy failed because the index was stale. Rebuild first.'
+DEPLOY_NOTES = f'# Deploys\n\n{PASSAGE_WORDS}\n'
+CORPUS = {PASSAGE: document_target(PASSAGE, DEPLOY_NOTES, path='docs/deploy.md', near=PASSAGE_WORDS)}
 
 
 def test_public_inputs_are_closed_and_typed() -> None:
@@ -78,7 +79,12 @@ def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tm
     assert parse_canonical(owned['edge_id']).kind is EvidenceKind.EDGE
     assert owned['target_id'] == evidence.id and owned['target_span'] == [len('the index rebuild takes '), len('the index rebuild takes eight minutes')]
     assert owned['target_binding'] == {'incarnation_id': evidence.incarnation_id, 'content_revision': evidence.correction_revision_identity}
-    assert corpus['target_binding'] == {'source_uid': 'a' * 64, 'passage_content_hash': 'b' * 64}
+    # A passage is cited through its file: the section holding it, located by its words.
+    locator = locator_from_binding(corpus['target_binding'], quote=None, span=None)
+    assert (locator.scope, locator.path, locator.cited, locator.heading.path) == (
+        'ws-docs', 'docs/deploy.md', 'section', ('Deploys',),
+    )
+    assert corpus['target_span'] is None
     events = [e for e in store.subject_events_for_record(record.id) if e.event_type is MemoryEventType.CITATIONS_CHANGED]
     assert len(events) == 1 and events[0].metadata['operation'] == 'create'
     assert events[0].metadata['client'] == 'codex' and events[0].metadata['model'] == 'claude-test'
@@ -92,6 +98,48 @@ def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tm
     ).record
     assert [e['edge_id'] for e in again.citations] == [e['edge_id'] for e in record.citations]
     assert again.citations_revision != record.citations_revision, 'a reassertion advances the token'
+
+
+def test_a_passage_before_any_heading_is_cited_as_that_section(tmp_path) -> None:
+    """The text before a file's first heading is a section without a heading;
+    citing a passage there without a quote stores and replays like any other."""
+    opening = corp_ref('opening')
+    words = 'Opening words before any heading.'
+    corpus = {opening: document_target(opening, f'{words}\n\n# Later\n\nMore.\n', near=words)}
+    store = MemoryStore(_config(tmp_path))
+
+    record = store.remember(
+        'the notes open before their first heading', citations=(CitationInput(opening),),
+        corpus_resolver=_corpus(corpus),
+    ).record
+
+    (entry,) = record.citations
+    locator = locator_from_binding(entry['target_binding'], quote=None, span=None)
+    assert (locator.cited, locator.heading, locator.quote) == ('section', None, None)
+    assert store.get(record.id).citations == record.citations
+
+
+def test_the_same_words_under_two_headings_stay_two_citations(tmp_path) -> None:
+    """Each section's copy of the words is its own support; citing one never
+    drops or replaces the other."""
+    from daecore.storage.documents import heading_id
+
+    text = '# A\n\nShared words.\n\n# B\n\nShared words.\n'
+    in_a = heading_id('ws-docs', 'docs/notes.md', ('A',), 0)
+    in_b = heading_id('ws-docs', 'docs/notes.md', ('B',), 0)
+    corpus = _corpus({in_a: document_target(in_a, text, entry=1), in_b: document_target(in_b, text, entry=2)})
+    quoted = {ref: CitationInput(ref, target_quote='Shared words.') for ref in (in_a, in_b)}
+    store = MemoryStore(_config(tmp_path))
+
+    both = store.remember('both sections repeat the words', citations=(quoted[in_a], quoted[in_b]),
+                          corpus_resolver=corpus).record
+    assert [entry['target_id'] for entry in both.citations] == [in_a, in_b]
+
+    first = store.remember('the first section says so', citations=(quoted[in_a],), corpus_resolver=corpus).record
+    result = store.update_citations(first.id, citations_revision=citations_revision_for(first),
+                                    add=(quoted[in_b],), corpus_resolver=corpus)
+    assert len(result['added']) == 1 and result['reasserted'] == []
+    assert [entry['target_id'] for entry in store.get(first.id).citations] == [in_a, in_b]
 
 
 def test_multiline_quotes_cannot_collide_with_edge_field_delimiters(tmp_path) -> None:
@@ -196,12 +244,12 @@ def test_reciting_rechunked_corpus_refreshes_binding_and_replay_proof(tmp_path, 
     ).record
     token = citations_revision_for(record)
     edge = record.citations[0]['edge_id']
+    # The file was re-indexed under a new passage id; a quoted citation's
+    # section also gained words around the quote.
     new_id = corp_ref('rechunked-deploy-notes')
-    refreshed = {
-        **CORPUS[PASSAGE], 'id': new_id,
-        'content': ('New heading. ' if target_quote else '') + CORPUS[PASSAGE]['content'],
-        'passage_content_hash': 'c' * 64 if target_quote else 'b' * 64,
-    }
+    words = f'New words first. {PASSAGE_WORDS}' if target_quote else PASSAGE_WORDS
+    text = f'# Deploys\n\n{words}\n'
+    refreshed = document_target(new_id, text, path='docs/deploy.md', near=words)
     request = (CitationInput(new_id, target_quote=target_quote),)
     resolver = _corpus({new_id: refreshed})
     result = store.update_citations(record.id, citations_revision=token, add=request, corpus_resolver=resolver)
@@ -209,10 +257,12 @@ def test_reciting_rechunked_corpus_refreshes_binding_and_replay_proof(tmp_path, 
     current = store.get(record.id)
     entry = current.citations[0]
     assert entry['edge_id'] == edge and entry['target_id'] == new_id
-    assert entry['target_binding']['passage_content_hash'] == refreshed['passage_content_hash']
-    assert entry['target_span'] == (
-        quote_span(refreshed['content'], target_quote, role='target_quote') if target_quote else None
+    expected = locate_citation(
+        outline_document(text, markdown=True), scope='ws-docs', path='docs/deploy.md',
+        quote=target_quote, near=words,
     )
+    assert entry['target_binding'] == expected.to_binding()
+    assert entry['target_span'] == (list(expected.span) if target_quote else None)
     replayed, revision, consistent = reduce_citations(
         store.subject_events_for_record(record.id), incarnation_id=current.incarnation_id,
     )
@@ -274,12 +324,10 @@ def test_durable_shape_is_closed_and_mirrored_memory_cannot_cite() -> None:
         validate_record(mirrored)
 
 
-def test_an_incomplete_mirror_cannot_mint_an_empty_endpoint_binding() -> None:
-    record = make_record('A mirror awaiting its source metadata.', origin='imported')
-    record.metadata.pop('_daecore_chunk_hash', None)
-    with pytest.raises(CitationError) as refused:
-        citations.record_binding(record)
-    assert refused.value.code == 'citation_lookup_failed' and refused.value.retryable
+def test_mirrored_memory_is_never_bound_as_a_record() -> None:
+    # A mirror is cited through a locator into its note file, never by revision.
+    with pytest.raises(ValueError, match='cited through a locator'):
+        citations.record_binding(make_record('A mirrored passage.', origin='imported'))
 
 
 def test_a_stale_retry_is_proven_applied_only_while_nothing_moved_since(tmp_path) -> None:

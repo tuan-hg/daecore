@@ -10,7 +10,7 @@ from daecore import storage
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import correction
 from daecore.storage import index_generations as gens
-from tests._helpers.chunks import make_chunk, project_chunks
+from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
@@ -64,6 +64,10 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
     with closing(storage.open_db(path)) as conn:
         for chunk in chunks:
             storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+            write_source_document(
+                conn, workspace_id=chunk['workspace_id'], source_path=chunk['source_path'],
+                text=f"{chunk['content']}\n",
+            )
         conn.commit()
         refs = [row['id'] for row in conn.execute('SELECT id FROM chunks')]
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
@@ -89,6 +93,93 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
+def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(correction_store):
+    import hashlib
+
+    from daecore.documents import locator_from_binding
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.documents import IndexedDocument, document_id, heading_id, write_document
+
+    serving, store, target = correction_store
+    base = serving.config().index_path
+    path = gens.begin_generation(base)
+    create_index(path)
+    records_bytes = b'{"id": 1}\n'
+    with closing(storage.open_db(path)) as conn:
+        write_source_document(
+            conn, workspace_id='ws-test', source_path='docs/guide.md',
+            text='# Guide\n\nIntro words.\n\n## Install\n\nRun the installer.\n',
+        )
+        write_document(conn, IndexedDocument(
+            workspace_id='ws-test', source_path='data/records.jsonl', corpus_state='live',
+            input_sha256=hashlib.sha256(records_bytes).hexdigest(), outline=None,
+        ))
+        conn.commit()
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(base, path)
+    guide = document_id('ws-test', 'docs/guide.md')
+    install = heading_id('ws-test', 'docs/guide.md', ('Guide', 'Install'), 0)
+    records = document_id('ws-test', 'data/records.jsonl')
+
+    def annotate(content, citations):
+        return json.loads(text_of(correction.annotate_memory(
+            target.id, content, model='claude-test', citations=citations,
+        )))
+
+    assert annotate('The guide and its records.', [
+        {'target_id': guide}, {'target_id': install, 'target_quote': 'Run the installer.'},
+        {'target_id': records},
+    ])['ok'] is True
+    whole, heading, data = store.get(target.id).metadata['annotations'][0]['citations']
+    assert [entry['target_id'] for entry in (whole, heading, data)] == [guide, install, records]
+    located = [
+        locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=entry['target_span'])
+        for entry in (whole, heading, data)
+    ]
+    assert [(locator.path, locator.cited) for locator in located] == [
+        ('docs/guide.md', 'file'), ('docs/guide.md', 'section'), ('data/records.jsonl', 'file'),
+    ]
+    assert located[1].heading.path == ('Guide', 'Install')
+    assert located[2].file_fingerprint == hashlib.sha256(records_bytes).digest()
+
+    # A records file keeps no document text, so it cannot be quoted.
+    refused = annotate('Quoting the records.', [{'target_id': records, 'target_quote': '"id"'}])
+    assert (refused['ok'], refused['code']) == (False, 'invalid_citation')
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_citation_batch_loads_one_document_for_all_its_heading_targets(correction_store, monkeypatch):
+    from daecore.memory.citations import CitationInput
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.server.tools._evidence import corpus_citation_resolver
+    from daecore.storage import documents
+
+    serving, _store, _target = correction_store
+    path = gens.begin_generation(serving.config().index_path)
+    create_index(path)
+    body = '\n'.join(f'# Heading {number}\n\nPassage {number}.\n' for number in range(32))
+    with closing(storage.open_db(path)) as conn:
+        write_source_document(conn, workspace_id='ws-test', source_path='many.md', text=body)
+        conn.commit()
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(serving.config().index_path, path)
+    read = documents.read_document_by_id
+    loaded = []
+
+    def counted(conn, reference, **options):
+        loaded.append(reference)
+        return read(conn, reference, **options)
+
+    monkeypatch.setattr(documents, 'read_document_by_id', counted)
+    targets = [documents.heading_id('ws-test', 'many.md', (f'Heading {number}',), 0) for number in range(32)]
+    resolve = corpus_citation_resolver(tuple(CitationInput(reference) for reference in targets))
+    assert [resolve(reference)['entry'] for reference in targets] == list(range(1, 33))
+    assert loaded == [documents.document_id('ws-test', 'many.md')]
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
 @pytest.mark.parametrize('retained', [True, False])
 def test_reference_validation_retries_a_retired_reader(correction_store, monkeypatch, retained):
     serving, store, target = correction_store
@@ -104,6 +195,10 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         if include:
             with closing(storage.open_db(path)) as conn:
                 storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+                write_source_document(
+                    conn, workspace_id='ws-test', source_path='docs/proof.md',
+                    text='# Proof\n\nCurrent corpus evidence\n',
+                )
                 conn.commit()
         with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
             gens.commit_generation(base, path)

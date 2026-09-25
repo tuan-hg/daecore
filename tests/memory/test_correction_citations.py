@@ -217,6 +217,33 @@ def test_a_later_independent_reassertion_keeps_the_edge_through_revert(store) ->
     assert store.get(existing.id).citations_revision == reasserted['revision'], 'nothing was written to the winner'
 
 
+def test_revert_removes_only_the_document_citations_its_correction_added(store) -> None:
+    """A document citation is named by its file and cited words, so the same
+    section cited again is the winner's own edge and survives the revert."""
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.evidence_ids import corp_ref
+
+    guide = '# Pools\n\nThe pool size was measured at ten.\n\n# Load\n\nLoad peaks at noon.\n'
+    sized, loaded = corp_ref('sized'), corp_ref('loaded')
+    corpus = {
+        sized: document_target(sized, guide, near='The pool size was measured at ten.'),
+        loaded: document_target(loaded, guide, near='Load peaks at noon.'),
+    }
+    existing = _remember(store, 'the pool size is ten', citations=(CitationInput(sized),), corpus_resolver=corpus.get)
+    target = _remember(store, 'the pool size is eight')
+    correction = supersede_record(
+        store, target.id, reason='ten was measured', winner=existing, winner_created=False,
+        activate_winner=False, citations=(CitationInput(sized), CitationInput(loaded)),
+        corpus_resolver=corpus.get, now=NOW + timedelta(seconds=1),
+    )
+    added = next(entry['edge_id'] for entry in store.get(existing.id).citations if entry['target_id'] == loaded)
+
+    reverted = revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=2))
+
+    assert reverted['citations_removed'] == [added]
+    assert _targets(store.get(existing.id)) == [sized]
+
+
 def test_revert_refuses_atomically_when_the_citation_history_does_not_replay(store) -> None:
     b = _remember(store, 'evidence b')
     existing = _remember(store, 'the pool size is ten')

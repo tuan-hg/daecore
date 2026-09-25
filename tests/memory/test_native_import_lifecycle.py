@@ -951,7 +951,9 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
         record for record in store.list_records(include_inactive=True)
         if record.origin_subtype == SOURCE_CODEX
     ]
-    quote = imported.content
+    # A quote is placed in the note file, which holds the words but not the
+    # title line the parser puts before them.
+    quote = 'The staging cluster uses port 3001.'
     request = {'content': 'Our deployment notes agree with the mirrored host note.'}
     with MutationInvocation(store, 'remember', request) as invocation:
         citing = store.remember(
@@ -986,9 +988,11 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     after.close()
     assert owned.citations == []
     assert [note['citations'] for note in owned.metadata['annotations']] == [[]]
-    assert imported.id not in repr(owned.to_dict()) and quote not in repr(owned.to_dict())
+    # The locators into the note file go with their entries.
+    for revoked in (imported.id, quote, 'raw_memories.md'):
+        assert revoked not in repr(owned.to_dict())
+        for event in events:
+            assert revoked not in repr(event.to_dict()), event.to_dict()
     for event in events:
         assert event.record_id != imported.id
-        assert imported.id not in repr(event.to_dict()), event.to_dict()
-        assert quote not in repr(event.to_dict()), event.to_dict()
     MemberValidator().observe(MEMBER_RECORD, owned.to_dict())

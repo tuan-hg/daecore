@@ -333,7 +333,7 @@ class TransferHomes:
             if record_id.startswith('imp_')
         ]
 
-    def connect_local_codex_on_destination(self) -> Any:
+    def connect_local_codex_on_destination(self, *, native_files: dict[str, str] | None = None) -> Any:
         """Consent an independent destination-native Codex source."""
         from daecore.config import load_config
         from daecore.memory.native_import import import_native_memory_sources
@@ -342,10 +342,10 @@ class TransferHomes:
 
         memories = self.destination_codex_root / 'memories'
         memories.mkdir(parents=True, exist_ok=True)
-        (memories / 'memory_summary.md').write_text(
-            'A different Codex memory that exists only on the destination.\n',
-            encoding='utf-8',
-        )
+        for name, body in (native_files or {
+            'memory_summary.md': 'A different Codex memory that exists only on the destination.',
+        }).items():
+            (memories / name).write_bytes(body.encode('utf-8') + b'\n')
         source = _codex_source(memories)
         with self.as_destination():
             persist_native_discovery([source], complete_scan=True)
@@ -424,7 +424,8 @@ class TransferHomes:
 
         The real import path owns discovery and parsing, and the round trip
         proves it end to end. A collapse test needs exact bodies instead, so
-        these rows use the exact persisted shape that path writes.
+        these rows use the exact persisted shape that path writes, each the
+        whole of its own note file on the old device so it can be cited.
         """
         from daecore.config import load_config
         from daecore.evidence_identity import EvidenceKind, derive
@@ -435,6 +436,8 @@ class TransferHomes:
         from daecore.time_utils import format_time
 
         at_base = base or datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+        notes = self.root / 'old-device' / kind
+        notes.mkdir(parents=True, exist_ok=True)
         created: list[str] = []
         with self.as_source():
             store = MemoryStore(load_config())
@@ -447,7 +450,10 @@ class TransferHomes:
                     ).hexdigest()[:32]
                     record_id = derive(EvidenceKind.IMPORTED, source_uid)
                     at = at_base + timedelta(minutes=index)
-                    path = f'C:/old-device/{kind}/note-{index}.md'
+                    relative = f'note-{source_uid.removeprefix("native:")[:12]}.md'
+                    note = notes / relative
+                    note.write_bytes(content.encode('utf-8') + b'\n')
+                    path = str(note)
                     records.append(MemoryRecord(
                         id=record_id,
                         content=content,
@@ -464,7 +470,11 @@ class TransferHomes:
                             '_daecore_source_kind': kind,
                             '_daecore_source_consent_key': consent_key,
                             '_daecore_source_id': consent_state()[consent_key]['source_id'],
+                            '_daecore_source_relative_path': relative,
                             '_daecore_source_uid': source_uid,
+                            '_daecore_content_hash': (
+                                'sha256:' + hashlib.sha256(note.read_bytes()).hexdigest()
+                            ),
                             '_daecore_chunk_hash': (
                                 'sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest()
                             ),
@@ -488,6 +498,38 @@ class TransferHomes:
         seeded['imported_ids'] = sorted(seeded['imported_ids'] + created)
         seeded['record_ids'] = sorted(seeded['record_ids'] + created)
         return created
+
+    def resync_native_record(self, record_id: str, content: str) -> None:
+        """Rewrite one native record's note file and re-sync the record to it,
+        as the importer does when the file changes: same identity, new words."""
+        from daecore.config import load_config
+        from daecore.memory.schema import MemoryEvent, MemoryEventType, correction_revision_identity
+        from daecore.memory.store import MemoryStore
+        from daecore.time_utils import utc_now
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                record = store.get(record_id)
+                assert record is not None
+                note = Path(record.metadata['_daecore_source_path'])
+                note.write_bytes(content.encode('utf-8') + b'\n')
+                record.content = content
+                record.correction_revision_identity = correction_revision_identity(record_id, content)
+                record.metadata = {
+                    **record.metadata,
+                    '_daecore_content_hash': 'sha256:' + hashlib.sha256(note.read_bytes()).hexdigest(),
+                    '_daecore_chunk_hash': 'sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest(),
+                }
+                record.updated_at = max(utc_now(), record.updated_at)
+                event = MemoryEvent(
+                    record_id=record_id, event_type=MemoryEventType.CREATED,
+                    created_at=record.updated_at, reason='native external memory refreshed',
+                )
+                with canonical_mutation():
+                    store.backend.commit_record_events([record], [event])
+            finally:
+                store.close()
 
     def append_source_refresh_events(self, record_id: str, *, count: int) -> int:
         """Replay the ``CREATED`` events a re-synced native mirror accumulates."""
@@ -803,17 +845,18 @@ class TransferHomes:
         """Append one operator note to a source record through the real verb.
 
         ``cites`` are whole-record citation targets; a corpus id resolves
-        through a stand-in that serves any current-looking occurrence, since
-        the source has no index behind it in these tests.
+        through a stand-in that serves any current-looking occurrence as the
+        only passage of its file, since the source has no index behind it in
+        these tests.
         """
         from daecore.config import load_config
         from daecore.memory.citations import CitationInput
         from daecore.memory.correction import annotate_record
         from daecore.memory.store import MemoryStore
+        from tests._helpers.document_targets import document_target
 
         def corpus(ref: str) -> dict[str, Any]:
-            return {'id': ref, 'content': 'served corpus passage', 'source_uid': 'a' * 64,
-                    'passage_content_hash': 'b' * 64}
+            return document_target(ref, 'served corpus passage\n', near='served corpus passage')
 
         with self.as_source():
             store = MemoryStore(load_config())
@@ -874,8 +917,14 @@ class TransferHomes:
                 store.close()
         return record.id
 
-    def remember_on_source(self, content: str, *, citations: tuple[Any, ...] = ()) -> str:
-        """Write one owned record on the source through the ordinary write path."""
+    def remember_on_source(
+        self, content: str, *, citations: tuple[Any, ...] = (), corpus_resolver: Any = None,
+    ) -> str:
+        """Write one owned record on the source through the ordinary write path.
+
+        ``corpus_resolver`` stands in for the source's serving index when a
+        citation names a document.
+        """
         from daecore.config import load_config
         from daecore.memory.store import MemoryStore
 
@@ -883,7 +932,9 @@ class TransferHomes:
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    return store.remember(content, citations=citations).record.id
+                    return store.remember(
+                        content, citations=citations, corpus_resolver=corpus_resolver,
+                    ).record.id
             finally:
                 store.close()
 

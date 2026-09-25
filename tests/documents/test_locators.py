@@ -83,6 +83,14 @@ def test_a_repeated_quote_is_narrowed_to_the_whole_recalled_passage(outline) -> 
     assert located.heading.path == ('Guide', 'Install', 'Checks')
 
 
+def test_passage_placement_includes_children_but_stops_before_siblings(outline):
+    install = next(entry for entry in outline.headings if entry.title == 'Install')
+    words = 'Run the installer once. Repeated words.\n\n### Checks\n\nVerify the checksum.'
+    start, end = passage_span(outline, words, within=install)
+    assert GUIDE.encode()[start:end].decode() == words
+    assert passage_span(outline, 'Run the upgrade later.', within=install) is None
+
+
 def test_passages_with_the_same_opening_words_are_placed_by_their_full_text() -> None:
     prefix = ' '.join(f'word{number}' for number in range(16))
     text = f'# First\n\n{prefix} first ending.\n\n# Second\n\n{prefix} second ending.\n'

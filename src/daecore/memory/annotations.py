@@ -8,6 +8,7 @@ projection of those events; every version stays retained history.
 """
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
@@ -54,11 +55,15 @@ def stale_annotations(record: Any) -> list[dict[str, Any]]:
 
 
 def citation_bindings(entries: list[dict[str, Any]]) -> frozenset[tuple[Any, ...]]:
-    """What a citation set asserts, independent of the note version that minted it."""
+    """What a citation set asserts, independent of the note version that minted it.
+
+    A binding compares as canonical JSON: a locator nests a heading, and a
+    stored note may hold its keys in a different order than a fresh one.
+    """
     return frozenset(
         (
             str(entry.get('target_id')),
-            tuple(sorted((str(key), str(value)) for key, value in (entry.get('target_binding') or {}).items())),
+            json.dumps(entry.get('target_binding') or {}, sort_keys=True, separators=(',', ':')),
             entry.get('source_quote'),
             entry.get('target_quote'),
         )

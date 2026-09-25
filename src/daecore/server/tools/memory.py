@@ -89,10 +89,13 @@ def remember(
             omission is an error. Declared provenance only, never verified
             or guessed.
         citations: optional evidence the body rests on, as objects with
-            `target_id` (an exact `mem_`, `imp_`, or `corp_` id) and optional
-            `source_quote` / `target_quote`, each an exact passage that occurs
-            once in the body or the cited record. Omitted quotes cite the
-            whole record. Cite only evidence actually returned by a read
+            `target_id` (an exact `mem_`, `imp_`, `corp_`, or `doc_` id; a
+            `doc_` id names a file or one heading) and optional
+            `source_quote` / `target_quote`. Source quotes occur once in this
+            body; document target quotes use the source's actual text, excluding
+            added display titles. Without a quote, a passage cites its containing
+            section, a heading its subtree, a file its whole contents, and owned
+            memory its whole body. Cite only evidence actually returned by a read
             tool; a citation is a link, never proof. Up to 32 per memory.
 
     Returns: the authoritative created, reaffirmed, or near-duplicate

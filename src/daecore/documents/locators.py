@@ -365,15 +365,20 @@ def locate_citation(
     )
 
 
-def passage_span(outline: DocumentOutline, words: str) -> tuple[int, int] | None:
+def passage_span(
+    outline: DocumentOutline, words: str, *, within: OutlineEntry | None = None,
+) -> tuple[int, int] | None:
     """The byte range a passage's words take in the document, however their
-    whitespace was laid out; None unless they occur there exactly once."""
+    whitespace was laid out; None unless they occur there exactly once.
+    ``within`` restricts placement to an identified heading and its children:
+    a passage may contain nested headings without crossing into a sibling."""
     text = outline.text
-    matches = _passage_spans(text, words)
+    positions = TextPositions(text)
+    start, end = _char_range(positions, within, subtree=True) if within is not None else (0, len(text))
+    matches = _passage_spans(text[start:end], words)
     if len(matches) != 1:
         return None
-    positions = TextPositions(text)
-    return positions.char_to_byte(matches[0][0]), positions.char_to_byte(matches[0][1])
+    return positions.char_to_byte(start + matches[0][0]), positions.char_to_byte(start + matches[0][1])
 
 
 def locate_records_file(

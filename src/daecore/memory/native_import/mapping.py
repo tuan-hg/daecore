@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
+from functools import cache, partial
 from typing import TYPE_CHECKING, Any
 
 from daecore.chunking.structural import validate_header_length
@@ -37,6 +39,7 @@ from daecore.memory.schema import (
 from daecore.memory.store import MemoryStore
 
 if TYPE_CHECKING:
+    from daecore.documents import DocumentOutline
     from daecore.inference.classifier import FacetClassifier
     from daecore.memory.native_import import (
         NativeImportReport,
@@ -121,6 +124,17 @@ def _import_file(
     if any(record.metadata.get(SOURCE_ID_KEY) != source_id for record in prior_mirrors):
         raise ValueError('stored native records belong to a different source identity')
     identities = assign_native_identities(source, item, chunks, prior_mirrors)
+
+    @cache
+    def source_outline() -> DocumentOutline:
+        # Only notes quoting their changed passage need this parse. Share it
+        # across the file, using the exact capture checked against the parser.
+        from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
+        from daecore.documents import normalize_document_text, outline_document
+
+        return outline_document(normalize_document_text(content),
+                                markdown=item.path.suffix.lower() in MARKDOWN_DOCUMENT_SUFFIXES)
+
     for chunk in chunks:
         record_id, source_uid = identities[chunk.index]
         accepted = _import_chunk(
@@ -136,6 +150,7 @@ def _import_file(
             record_id=record_id,
             source_uid=source_uid,
             source_id=source_id,
+            source_words=partial(_source_passage, source_outline, chunk),
         )
         if accepted:
             seen.add(record_id)
@@ -274,6 +289,7 @@ def _import_chunk(
     record_id: str,
     source_uid: str,
     source_id: str,
+    source_words: Callable[[], tuple[str, ...]],
 ) -> bool:
     # Classify-only: the classifier is the sole source of an
     # imported record's routing facets — and therefore of its lifecycle tier,
@@ -398,12 +414,11 @@ def _import_chunk(
         declared_types=[item.memory_type],
     )
     t_write = time.perf_counter()
-    from daecore.memory.citations import CitationError
-
     try:
         _save_native_record(
             store,
             record,
+            source_words=source_words,
             event_type=MemoryEventType.CREATED,
             reason=(
                 'native external memory imported'
@@ -411,11 +426,6 @@ def _import_chunk(
                 else 'native external memory refreshed'
             ),
         )
-    except CitationError as exc:
-        # Rebinding happens before commit. Keep the former body and notes,
-        # identify this source file, and let other imports make progress.
-        report.errors.append(f'{item.path}: {exc.code}: {exc}')
-        return False
     finally:
         report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
     if prior is None:
@@ -623,6 +633,7 @@ def _save_native_record(
     *,
     event_type: MemoryEventType,
     reason: str,
+    source_words: Callable[[], tuple[str, ...]],
 ) -> None:
     # Cross-field schema validation belongs on every persistence path, not just
     # the canonical Engine.remember() write. Native imports construct
@@ -648,17 +659,18 @@ def _save_native_record(
             record.created_at = record.updated_at
         else:
             store.backend.require_write_time([record.id], record.updated_at)
-        note_events = _preserve_native_notes(record, prior) if prior is not None else []
+        if prior is not None:
+            _preserve_native_notes(record, prior, source_words=source_words)
         validate_record(record)
         store._backend.commit_correction([record], [MemoryEvent(
             record_id=record.id,
             event_type=event_type,
             created_at=record.updated_at,
             reason=reason,
-        ), *note_events])
+        )])
 
 
-def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord) -> list[MemoryEvent]:
+def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord, *, source_words: Callable[[], tuple[str, ...]]) -> None:
     """Carry current authorship and keep notes tied to the text they describe."""
     from daecore.memory.correction import AUTHORS_KEY
 
@@ -668,75 +680,116 @@ def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord) -> list[Me
         metadata[AUTHORS_KEY] = authors
     stale = deepcopy((prior.metadata or {}).get(ANNOTATIONS_STALE_KEY) or [])
     active = []
-    events = []
     unchanged = prior.content == record.content
     same_body = body_signal(
         prior.content, title=(prior.metadata or {}).get('_daecore_parser_title'),
     ) == body_signal(record.content, title=metadata.get('_daecore_parser_title'))
+    captured = cache(source_words)
     for note in deepcopy((prior.metadata or {}).get(ANNOTATIONS_KEY) or []):
-        if unchanged:
+        words_hold, anchored = (True, False) if unchanged else _quoted_words(note, record.id, captured)
+        if unchanged or (words_hold and (same_body or anchored)):
             active.append(note)
-        elif same_body:
-            refreshed, event = _refresh_native_note(note, record)
-            (active if refreshed is not None else stale).append(refreshed if refreshed is not None else note)
-            if event is not None:
-                events.append(event)
         else:
             stale.append(note)
     if active:
         metadata[ANNOTATIONS_KEY] = active
     if stale:
         metadata[ANNOTATIONS_STALE_KEY] = stale[-ANNOTATIONS_STORED_CAP:]
-    return events
 
 
-def _refresh_native_note(
-    note: dict[str, Any], record: MemoryRecord,
-) -> tuple[dict[str, Any] | None, MemoryEvent | None]:
-    """Retain a note only while its parent quotes still locate, recording any rebind."""
-    from daecore.memory.annotations import build_note_entry
-    from daecore.memory.citations import (
-        CitationError,
-        quote_span,
-        rebind_note_citation_entries,
-        record_binding,
-    )
-    from daecore.memory.schema import annotation_revision, memory_event_id
+def _source_passage(source_outline: Callable[[], DocumentOutline], chunk: NativeMemoryChunk) -> tuple[str, ...]:
+    """The captured passage and its real enclosing headings, each counted once.
 
-    entries = []
-    for citation in note.get('citations') or []:
-        if citation['target_id'] != record.id:
-            entries.append(citation)
+    Headings outside the passage are separate regions: intervening paragraphs
+    do not become evidence for this note. An unplaceable passage provides no
+    evidence for keeping a quote anchored through an edit.
+    """
+    from daecore.documents import passage_span
+
+    outline = source_outline()
+    raw = outline.text.encode('utf-8')
+    words = chunk.content[chunk.header_length:]
+    span = passage_span(outline, words)
+    if span is None and chunk.section_path:
+        # A repeated body is still placeable when the parser's actual heading
+        # path identifies one section. Part labels are parser framing, not
+        # headings; require the remaining breadcrumb to match source headings.
+        sections = {chunk.section_path, re.sub(r' \(part \d+/\d+\)$', '', chunk.section_path)}
+        breadcrumbs: dict[int, tuple[str, ...]] = {0: ()}
+
+        @cache
+        def matches(path: tuple[str, ...], section: str) -> bool:
+            if not path:
+                return False
+            title = path[-1]
+            if section == title:
+                return True
+            suffix = ' > ' + title
+            return section.endswith(suffix) and matches(path[:-1], section[:-len(suffix)])
+
+        candidates = []
+        for heading in outline.entries[1:]:
+            title = raw[heading.start:heading.heading_end].decode('utf-8').strip()
+            # The passage parser trims ATX padding but keeps inline Markdown
+            # and closing hashes. The outline's rendered title loses those,
+            # so match its source heading using the parser's whitespace rule.
+            if title.startswith('#'):
+                title = '#' * heading.level + ' ' + title.lstrip('#').strip()
+            parent = breadcrumbs[heading.parent or 0]
+            breadcrumb = (*parent, title)
+            breadcrumbs[heading.ordinal] = breadcrumb
+            if any(matches(breadcrumb, section) for section in sections):
+                candidates.append(heading)
+                if len(candidates) == 2:
+                    break
+        if len(candidates) == 1:
+            span = passage_span(outline, words, within=candidates[0])
+    if span is None:
+        return ()
+    first, last = span
+    regions = [(first, last)]
+    entry = next(entry for entry in reversed(outline.entries) if entry.start <= first)
+    while entry.ordinal:
+        if entry.heading_end <= first:
+            if not raw[entry.heading_end:regions[0][0]].strip():
+                regions[0] = entry.start, regions[0][1]
+            else:
+                regions.insert(0, (entry.start, entry.heading_end))
+        entry = outline.entries[entry.parent or 0]
+    return tuple(raw[start:end].decode('utf-8') for start, end in regions)
+
+
+def _quoted_words(
+    note: dict[str, Any], record_id: str, source_words: Callable[[], tuple[str, ...]],
+) -> tuple[bool, bool]:
+    """Whether a note's quotes of its own passage all still hold, and whether
+    those quotes alone anchor it.
+
+    A note describes the words of its passage. One that quotes every word it
+    cites from the passage is anchored to them: it stays through edits
+    elsewhere and goes when any quoted word is gone or no longer unique.
+    Otherwise it follows the passage's words, so a heading-only edit keeps it.
+    A citation's locator is never rewritten; reads judge what changed around
+    the words.
+    """
+    from daecore.memory.citations import CitationError, quote_span
+
+    quotes = [
+        citation['target_quote'] for citation in note.get('citations') or []
+        if citation['target_id'] == record_id
+    ]
+    for quote in quotes:
+        if quote is None:
             continue
-        quote = citation['target_quote']
-        if quote is not None:
+        matches = 0
+        for words in source_words():
             try:
-                span = quote_span(record.content, quote, role='target_quote')
-            except CitationError:
-                return None, None
-        elif citation['target_binding']['passage_content_hash'] != record.metadata['_daecore_chunk_hash']:
-            return None, None
-        else:
-            span = None
-        entries.append({**citation, 'target_span': span, 'target_binding': record_binding(record)})
-    if entries == note['citations']:
-        return note, None
-    event_id = memory_event_id()
-    revision = annotation_revision(event_id)
-    entries = rebind_note_citation_entries(
-        entries, annotation_event_id=note['event_id'], revision=revision, content=note['content'],
-    )
-    # This is an internal binding refresh, not a new claim from the original
-    # author. Their attribution and the prior exact binding remain in history.
-    event = MemoryEvent(
-        record_id=record.id, event_type=MemoryEventType.ANNOTATION_EDITED,
-        event_id=event_id, created_at=record.updated_at,
-        reason='annotation citations rebound after a source heading change',
-        metadata={'annotation_event_id': note['event_id'], 'revision': revision,
-                  'previous_revision': note['revision'], 'content': note['content'],
-                  'citations': entries, 'client': None, 'model': None, 'session': None},
-    )
-    return build_note_entry(
-        event_id=note['event_id'], revision=revision, content=note['content'],
-        citations=entries, at=record.updated_at, client=None, model=None,
-    ), event
+                quote_span(words, quote, role='target_quote')
+            except CitationError as exc:
+                if exc.code != 'quote_not_found':
+                    return False, False
+            else:
+                matches += 1
+        if matches != 1:
+            return False, False
+    return True, bool(quotes) and None not in quotes

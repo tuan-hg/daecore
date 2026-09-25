@@ -61,7 +61,7 @@ def _restore_exact_bodies(value: Any) -> Any:
     return value
 
 
-def _protected_record_metadata(metadata: Any) -> Any:
+def _protected_record_metadata(metadata: Any, *, carried: bool = False) -> Any:
     """Replace exact record-side bodies with opaque placeholders."""
 
     if not isinstance(metadata, dict):
@@ -81,7 +81,7 @@ def _protected_record_metadata(metadata: Any) -> Any:
                 item = dict(entry)
                 item['content'] = _ExactBody(item['content'])
                 if 'citations' in item:
-                    item['citations'] = _protected_citation_entries(item['citations'])
+                    item['citations'] = _protected_citation_entries(item['citations'], carried=carried)
                 copied.append(item)
             else:
                 copied.append(entry)
@@ -89,14 +89,23 @@ def _protected_record_metadata(metadata: Any) -> Any:
     return protected
 
 
-def _protected_citation_entries(entries: Any) -> Any:
-    """Protect exact quotes and saved target bindings as evidence, never references."""
+def _protected_citation_entries(entries: Any, *, carried: bool = False) -> Any:
+    """Protect the exact quotes a citation entry carries and its whole binding.
+
+    A binding records the cited target as it was: a document locator keeps
+    headings and context copied from the document, which are text, never links.
+    ``carried`` holds a document citation whole, target included: a transfer
+    carries it exactly as written, so its locator keeps saying what it said.
+    """
 
     if not isinstance(entries, list):
         return entries
     copied: list[Any] = []
     for entry in entries:
         if isinstance(entry, dict):
+            if carried and not str(entry.get('target_id') or '').startswith('mem_'):
+                copied.append(_ExactBody(entry))
+                continue
             item = dict(entry)
             for key in CITATION_QUOTE_FIELDS:
                 if isinstance(item.get(key), str):
@@ -109,7 +118,7 @@ def _protected_citation_entries(entries: Any) -> Any:
     return copied
 
 
-def _protected_event_metadata(event_type: object, metadata: Any) -> Any:
+def _protected_event_metadata(event_type: object, metadata: Any, *, carried: bool = False) -> Any:
     """Protect the exact note body on an ANNOTATED event and citation quotes."""
 
     kind = getattr(event_type, 'value', event_type)
@@ -117,44 +126,52 @@ def _protected_event_metadata(event_type: object, metadata: Any) -> Any:
         return metadata
     if str(kind) == 'citations_changed':
         protected = dict(metadata)
-        protected['added'] = _protected_citation_entries(protected.get('added'))
+        protected['added'] = _protected_citation_entries(protected.get('added'), carried=carried)
         return protected
     if str(kind) == 'superseded' and 'reason_citations' in metadata:
         protected = dict(metadata)
-        protected['reason_citations'] = _protected_citation_entries(protected['reason_citations'])
+        protected['reason_citations'] = _protected_citation_entries(
+            protected['reason_citations'], carried=carried,
+        )
         return protected
     if str(kind) not in {'annotated', 'annotation_edited'} or 'content' not in metadata:
         return metadata
     protected = dict(metadata)
     protected['content'] = _ExactBody(protected['content'])
     if 'citations' in protected:
-        protected['citations'] = _protected_citation_entries(protected['citations'])
+        protected['citations'] = _protected_citation_entries(protected['citations'], carried=carried)
     return protected
 
 
 def map_record_metadata_references(
     metadata: Any,
     transform: Callable[[Any], Any],
+    *,
+    carried: bool = False,
 ) -> Any:
     """Apply a reference transform while preserving every record-side body."""
 
-    return _restore_exact_bodies(transform(_protected_record_metadata(metadata)))
+    return _restore_exact_bodies(transform(_protected_record_metadata(metadata, carried=carried)))
 
 
-def map_citation_references(entries: Any, transform: Callable[[Any], Any]) -> Any:
+def map_citation_references(
+    entries: Any, transform: Callable[[Any], Any], *, carried: bool = False,
+) -> Any:
     """Transform structural citation fields while preserving exact quotes."""
-    return _restore_exact_bodies(transform(_protected_citation_entries(entries)))
+    return _restore_exact_bodies(transform(_protected_citation_entries(entries, carried=carried)))
 
 
 def map_event_metadata_references(
     event_type: object,
     metadata: Any,
     transform: Callable[[Any], Any],
+    *,
+    carried: bool = False,
 ) -> Any:
     """Apply a reference transform while preserving an annotation event's note."""
 
     return _restore_exact_bodies(
-        transform(_protected_event_metadata(event_type, metadata))
+        transform(_protected_event_metadata(event_type, metadata, carried=carried))
     )
 
 

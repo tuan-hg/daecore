@@ -8,12 +8,12 @@ the store serves. The graph projection reads those events; it is never a
 second authority for membership.
 
 Endpoint binding follows the cited words. An owned target binds its stored
-incarnation and content revision. Imported and corpus targets bind source
-identity plus either the exact cited quote or, for a whole-passage citation,
-the passage's content hash. An imported target also keeps its record identity.
-An unrelated edit elsewhere in the same document leaves the citation valid,
-while a change to the cited words, a removed document, or an erased record
-invalidates it.
+incarnation and content revision. A document target -- a corpus passage, an
+indexed file or heading, or a mirrored memory record, whose file is its note
+file -- stores a locator instead: the file, the heading holding the cited
+words, the quoted words with a little context, and fingerprints of the file
+and of the cited scope. A locator is written once, when the agent cites, and
+is never rewritten; reads judge whether its words still hold.
 """
 from __future__ import annotations
 
@@ -23,6 +23,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.documents import (
+    DocumentOutline,
+    LocatorError,
+    locate_citation,
+    locate_records_file,
+    locator_from_binding,
+)
 from daecore.evidence_identity import (
     EvidenceIdentityError,
     EvidenceKind,
@@ -43,7 +50,6 @@ CITATION_ENTRY_FIELDS = frozenset({
     'target_quote', 'target_span', 'at',
 })
 _RECORD_BINDING_FIELDS = frozenset({'incarnation_id', 'content_revision'})
-_SOURCE_BINDING_FIELDS = frozenset({'source_uid', 'passage_content_hash'})
 _CITATION_INPUT_FIELDS = frozenset({'target_id', 'source_quote', 'target_quote'})
 CITATIONS_EVENT_FIELDS = frozenset({
     'operation', 'added', 'removed', 'reasserted', 'client', 'model',
@@ -53,7 +59,9 @@ CITATIONS_EVENT_FIELDS = frozenset({
 # reaffirmation, an explicit edit, a correction citing its winner, and the
 # inverse a revert applies.
 CITATION_OPERATIONS = frozenset({'create', 'reaffirm', 'update', 'correction', 'revert'})
-_CITED_KINDS = (EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS)
+_CITED_KINDS = (
+    EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS, EvidenceKind.DOCUMENT,
+)
 
 
 class CitationError(ValueError):
@@ -106,12 +114,34 @@ class CitationInput:
 
 
 @dataclass(frozen=True)
+class DocumentTarget:
+    """Where a document citation's words are placed.
+
+    ``outline`` is the file's outline, or None for a records file, which keeps
+    no text. A citation without a quote cites the heading ``entry`` names (0 is
+    the whole file) or the section holding the passage words ``near``.
+    """
+
+    scope: str
+    path: str
+    outline: DocumentOutline | None
+    input_digest: str
+    near: str | None = None
+    entry: int | None = None
+
+
+@dataclass(frozen=True)
 class CitationTarget:
-    """One resolved, currently available citation target and its binding."""
+    """One resolved, currently available citation target.
+
+    An owned memory carries its ``binding``. A document target carries its
+    ``document``; its binding is the locator one citation's words produce.
+    """
 
     id: str
     content: str
-    binding: dict[str, str]
+    binding: dict[str, Any] | None = None
+    document: DocumentTarget | None = None
 
 
 def _sha256(text: str) -> str:
@@ -174,7 +204,7 @@ def normalize_citation_inputs(raw: object) -> tuple[CitationInput, ...]:
             raise CitationError(
                 'invalid_citation',
                 f'{parsed.text} is {parsed.kind.label} and cannot be cited; '
-                'cite a memory or corpus record',
+                'cite a memory, a corpus passage or a document',
             )
         inputs.append(CitationInput(
             target_id=parsed.text,
@@ -214,44 +244,43 @@ def quote_span(text: str, quote: str, *, role: str) -> list[int]:
 
 
 def record_binding(record: Any) -> dict[str, str]:
-    """The lifetime binding of one cited memory endpoint.
+    """The lifetime binding of one cited owned memory.
 
-    An OWNED body is a statement this installation made: citing it binds that
-    exact revision, so a correction forces the citation to be re-judged.
-
-    A MIRROR is not a statement, it is a reflection of a file somebody else
-    owns, and Daecore re-syncs the whole file whenever any of it changes.
-    Binding a revision there meant an unrelated typo fix elsewhere in the same
-    document silently killed every citation into it. A mirror therefore binds
-    what a corpus passage binds -- which passage, and the words it held -- so a
-    citation stays true exactly while the words it quoted do.
+    An owned body is a statement this installation made: citing it binds that
+    exact revision, so a correction forces the citation to be re-judged. A
+    mirrored record is not a statement but a reflection of a file somebody
+    else owns, so it is cited through a locator into that file instead.
     """
     if not record.is_owned:
-        from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
-
-        metadata = record.metadata or {}
-        source_uid = metadata.get(IMPORTED_SOURCE_UID_KEY)
-        passage_hash = metadata.get('_daecore_chunk_hash')
-        if any(not isinstance(value, str) or not value.strip() for value in (source_uid, passage_hash)):
-            raise CitationError('citation_lookup_failed',
-                                f'{record.id} lacks a complete source binding; refresh its source before citing it',
-                                retryable=True)
-        return source_binding(
-            source_uid=source_uid,
-            passage_content_hash=passage_hash,
-        )
+        raise ValueError(f'{record.id} is mirrored memory, cited through a locator into its file')
     return {
         'incarnation_id': str(record.incarnation_id),
         'content_revision': str(record.correction_revision_identity),
     }
 
 
-def source_binding(*, source_uid: str, passage_content_hash: str) -> dict[str, str]:
-    """The binding shared by source-owned passages: which passage, which words."""
-    return {
-        'source_uid': str(source_uid),
-        'passage_content_hash': str(passage_content_hash),
-    }
+def _mirrored_target(record: Any, files: Any) -> CitationTarget:
+    """A mirrored record as a citation target: its passage within its note file."""
+    from daecore.memory.coordinate_runtime import mirrored_header_length
+    mirrored = files.of(record)
+    if mirrored is None:
+        raise CitationError(
+            'citation_lookup_failed',
+            f'{record.id} comes from a note file that is unreadable or changed since its last sync; '
+            'retry after the next sync',
+            retryable=True,
+        )
+    return CitationTarget(
+        id=record.id,
+        content=record.content,
+        document=DocumentTarget(
+            scope=mirrored.scope,
+            path=mirrored.path,
+            outline=mirrored.outline,
+            input_digest=mirrored.digest,
+            near=record.content[mirrored_header_length(record):],
+        ),
+    )
 
 
 def _consent_snapshot():
@@ -280,12 +309,16 @@ def resolve_citation_target(
     store: Any,
     corpus_resolver: Any | None,
     consent: Any = None,
+    mirrored_files: Any = None,
 ) -> CitationTarget:
-    """Resolve a cited id to its current record and lifetime binding.
+    """Resolve a cited id to its current target.
 
     Memory targets come from the canonical store and must be current and
-    eligible. Corpus targets come from the caller's read-only index resolver,
-    which returns ``None`` when no current occurrence carries the id.
+    eligible; a mirrored record is placed in its note file, read now. Corpus
+    passages and indexed documents come from the caller's read-only index
+    resolver, which returns ``None`` when nothing current carries the id and
+    otherwise the document to place the citation in: ``id``, ``content``,
+    ``scope``, ``path``, ``outline``, ``input_digest``, ``near`` and ``entry``.
     """
     parsed = parse_lookup(reference)
     if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
@@ -309,6 +342,10 @@ def resolve_citation_target(
                 'citation_target_unavailable',
                 f'{canonical} belongs to a disconnected source and cannot be cited',
             )
+        if not record.is_owned:
+            from daecore.memory.mirrored_documents import MirroredFiles
+
+            return _mirrored_target(record, mirrored_files if mirrored_files is not None else MirroredFiles())
         return CitationTarget(id=record.id, content=record.content, binding=record_binding(record))
     if corpus_resolver is None:
         raise CitationError(
@@ -324,25 +361,61 @@ def resolve_citation_target(
     return CitationTarget(
         id=str(resolved['id']),
         content=str(resolved['content']),
-        binding=source_binding(
-            source_uid=str(resolved['source_uid']),
-            passage_content_hash=str(resolved['passage_content_hash']),
+        document=DocumentTarget(
+            scope=str(resolved['scope']),
+            path=str(resolved['path']),
+            outline=resolved['outline'],
+            input_digest=str(resolved['input_digest']),
+            near=resolved.get('near'),
+            entry=resolved.get('entry'),
         ),
     )
 
 
+def _bind(target: CitationTarget, target_quote: str | None) -> tuple[CitationTarget, list[int] | None]:
+    """The target as one citation binds it, and the span of its quoted words.
+
+    An owned memory's words are placed in its body. A document citation's
+    words are placed in its file, whose locator becomes the binding.
+    """
+    if target.document is None:
+        span = quote_span(target.content, target_quote, role='target_quote') if target_quote is not None else None
+        return target, span
+    document = target.document
+    try:
+        if document.outline is None:
+            locator = locate_records_file(
+                scope=document.scope, path=document.path,
+                input_digest=bytes.fromhex(document.input_digest), quote=target_quote,
+            )
+        else:
+            locator = locate_citation(
+                document.outline, scope=document.scope, path=document.path,
+                quote=target_quote, entry=document.entry, near=document.near,
+            )
+    except LocatorError as exc:
+        if exc.code == 'quote_not_found' and target_quote in target.content:
+            raise CitationError(exc.code, (
+                'target_quote is in the passage as recall shows it but not in the document: the title '
+                'and heading lines shown before a passage are not part of the text; quote the words '
+                'as the document writes them'
+            )) from exc
+        raise CitationError(exc.code, str(exc)) from exc
+    bound = CitationTarget(id=target.id, content=target.content, binding=locator.to_binding())
+    return bound, list(locator.span) if locator.span is not None else None
+
+
 def _binding_identity(target: CitationTarget, *, target_quote: str | None) -> str:
-    """The part of a target's identity that a re-chunked or re-served copy keeps."""
-    binding = target.binding
-    if 'incarnation_id' in binding:
+    """What names a bound target across re-chunking, re-syncs and rebuilds.
+
+    An owned memory is named by its incarnation. A document citation is named
+    by its locator's file and cited heading or words, never by an occurrence
+    id or a fingerprint, so re-citing unchanged words is the same citation.
+    """
+    binding = target.binding or {}
+    if set(binding) == _RECORD_BINDING_FIELDS:
         return f'{target.id}\nincarnation={binding["incarnation_id"]}'
-    passage = '-' if target_quote is not None else binding['passage_content_hash']
-    if target.id.startswith('imp_'):
-        # A mirror keeps its identity across a re-sync, so the edge can name it
-        # directly. A corpus occurrence cannot: re-chunking mints new ones, so
-        # its edge is anchored on the document instead.
-        return f'{target.id}\nsource_uid={binding["source_uid"]}\npassage={passage}'
-    return f'corpus\nsource_uid={binding["source_uid"]}\npassage={passage}'
+    return locator_from_binding(binding, quote=target_quote, span=None).durable_identity
 
 
 def _edge_identity(
@@ -413,25 +486,23 @@ def note_edge_identity(
 
 def _citation_entry(
     *,
-    edge_id: str,
+    edge_for: Any,
     source_text: str,
     target: CitationTarget,
     source_quote: str | None,
     target_quote: str | None,
     now: Any,
 ) -> dict[str, Any]:
+    """Bind the target, then mint the entry and its edge from the bound target."""
+    bound, target_span = _bind(target, target_quote)
     source_span = (
         quote_span(source_text, source_quote, role='source_quote')
         if source_quote is not None else None
     )
-    target_span = (
-        quote_span(target.content, target_quote, role='target_quote')
-        if target_quote is not None else None
-    )
     return {
-        'edge_id': edge_id,
-        'target_id': target.id,
-        'target_binding': dict(target.binding),
+        'edge_id': edge_for(target=bound, source_quote=source_quote, target_quote=target_quote),
+        'target_id': bound.id,
+        'target_binding': dict(bound.binding),
         'source_quote': source_quote,
         'source_span': source_span,
         'target_quote': target_quote,
@@ -452,12 +523,10 @@ def build_citation_entry(
     if target.id == source_record.id:
         raise CitationError('self_citation', 'a memory cannot cite itself')
     return _citation_entry(
-        edge_id=edge_identity(
+        edge_for=lambda **bound: edge_identity(
             source_id=source_record.id,
             source_incarnation_id=str(source_record.incarnation_id),
-            target=target,
-            source_quote=source_quote,
-            target_quote=target_quote,
+            **bound,
         ),
         source_text=source_record.content,
         target=target,
@@ -478,12 +547,7 @@ def build_reason_citation_entry(
 ) -> dict[str, Any]:
     """Mint one citation the correction reason asserts; it lives on the event."""
     return _citation_entry(
-        edge_id=reason_edge_identity(
-            correction_id=correction_id,
-            target=target,
-            source_quote=source_quote,
-            target_quote=target_quote,
-        ),
+        edge_for=lambda **bound: reason_edge_identity(correction_id=correction_id, **bound),
         source_text=reason,
         target=target,
         source_quote=source_quote,
@@ -504,9 +568,8 @@ def build_note_citation_entry(
 ) -> dict[str, Any]:
     """Mint one citation a note version asserts; the note text is its source."""
     return _citation_entry(
-        edge_id=note_edge_identity(
-            annotation_event_id=annotation_event_id, revision=revision, target=target,
-            source_quote=source_quote, target_quote=target_quote,
+        edge_for=lambda **bound: note_edge_identity(
+            annotation_event_id=annotation_event_id, revision=revision, **bound,
         ),
         source_text=content,
         target=target,
@@ -563,12 +626,15 @@ def _resolve_entries(
     store: Any,
     corpus_resolver: Any | None,
 ) -> list[dict[str, Any]]:
+    from daecore.memory.mirrored_documents import MirroredFiles
+
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     consent = _consent_snapshot()
+    mirrored_files = MirroredFiles()
     for item in inputs:
         target = resolve_citation_target(
-            item.target_id, store=store, corpus_resolver=corpus_resolver, consent=consent,
+            item.target_id, store=store, corpus_resolver=corpus_resolver, consent=consent, mirrored_files=mirrored_files,
         )
         entry = build(target=target, source_quote=item.source_quote, target_quote=item.target_quote)
         if entry['edge_id'] in seen:
@@ -662,15 +728,6 @@ def validate_citation_entries(raw: object, *, record_id: str | None) -> list[dic
         )
         if record_id is not None and target.text == record_id:
             raise ValueError('a citation cannot target its own record')
-        binding = entry['target_binding']
-        if target.kind in {EvidenceKind.CORPUS, EvidenceKind.IMPORTED}:
-            expected = _SOURCE_BINDING_FIELDS
-        else:
-            expected = _RECORD_BINDING_FIELDS
-        if not isinstance(binding, dict) or set(binding) != expected or any(
-            not isinstance(value, str) or not value for value in binding.values()
-        ):
-            raise ValueError('citation target_binding does not match the target kind')
         for quote_key, span_key in (('source_quote', 'source_span'), ('target_quote', 'target_span')):
             quote, span = entry[quote_key], entry[span_key]
             if quote is None:
@@ -685,6 +742,18 @@ def validate_citation_entries(raw: object, *, record_id: str | None) -> list[dic
                 or span[0] >= span[1]
             ):
                 raise ValueError(f'{span_key} must be a half-open byte span [start, end]')
+        binding = entry['target_binding']
+        if target.kind is EvidenceKind.MEMORY:
+            if not isinstance(binding, dict) or set(binding) != _RECORD_BINDING_FIELDS or any(
+                not isinstance(value, str) or not value for value in binding.values()
+            ):
+                raise ValueError('citation target_binding does not match the target kind')
+        else:
+            # Every other target is a document, bound by its locator.
+            try:
+                locator_from_binding(binding, quote=entry['target_quote'], span=entry['target_span'])
+            except ValueError as exc:
+                raise ValueError(f'citation target_binding is not a document locator: {exc}') from exc
         at = entry['at']
         parsed_at = parse_time(at) if isinstance(at, str) and at else None
         if parsed_at is None or format_time(parsed_at) != at:
@@ -1059,6 +1128,7 @@ __all__ = [
     'CitationRevertConflict',
     'CitationRevisionConflict',
     'CitationTarget',
+    'DocumentTarget',
     'NearDuplicateCitationRefusal',
     'already_applied',
     'apply_citation_delta',
@@ -1078,7 +1148,6 @@ __all__ = [
     'refuse_retired_targets',
     'reason_edge_identity',
     'rebind_note_citation_entries',
-    'source_binding',
     'record_binding',
     'reduce_citations',
     'resolve_citation_entries',
