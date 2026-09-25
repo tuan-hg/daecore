@@ -46,6 +46,8 @@ from daecore.documents.resolution import (
     Resolution,
     VisibleDocument,
     fold_path,
+    incoming_keys,
+    link_keys,
     resolve_fragment,
     resolve_link,
 )
@@ -88,6 +90,8 @@ __all__ = [
     'fold_path',
     'github_slug',
     'heading_key',
+    'incoming_keys',
+    'link_keys',
     'link_target',
     'locate_citation',
     'locate_records_file',

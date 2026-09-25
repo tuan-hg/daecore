@@ -1,4 +1,7 @@
 """A synthetic index for tests of readers and serving, without model assets."""
+from contextlib import closing, contextmanager
+from types import SimpleNamespace
+
 from daecore import storage
 from daecore.config import Config
 from daecore.storage import index_generations as gens
@@ -23,3 +26,23 @@ def publish_index(base):
     create_index(path)
     gens.commit_generation(base, path)
     return path
+
+
+@contextmanager
+def index_memory_snapshot(conn, store):
+    """Real read-only index and canonical snapshots, including their SQL join."""
+    from daecore.server.search.links import LinkAccess, link_snapshot
+
+    path = next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main')
+    with closing(storage.open_db_readonly(path, allow_wal=True)) as index:
+        @contextmanager
+        def read_snapshot(**_options):
+            index.execute('BEGIN')
+            try:
+                yield
+            finally:
+                index.rollback()
+
+        searcher = SimpleNamespace(conn=index, read_snapshot=read_snapshot)
+        with link_snapshot(searcher, store, LinkAccess((), (), {}, {}, 'test')) as snapshot:
+            yield snapshot

@@ -1,0 +1,762 @@
+"""The link graph one walk page reads: indexed documents and canonical memory together.
+
+Items are memories -- owned ``mem_`` and imported ``imp_`` records -- and
+documents: files and their headings, named by ``doc_`` ids. A memory is
+expanded by what it cites, what cites it and the links written in its text and
+notes, and, when the walk goes both ways, by the other memories citing the same
+section: a shortcut through two citations, whose second one the walk pays for
+too. A document is expanded by what cites it and the explicit links it writes
+and receives; the structure option adds direct children, the enclosing heading
+or file, and adjacent headings in file order. Documents reached through memories continue under the
+same depth limit as every other item. The shared-evidence shortcut stays within
+the same passage or section. Starting from a heading includes what
+lands anywhere under it.
+
+Mentions are counted and followed only when asked. A stale citation, a link
+that does not resolve and the links of a memory the index has not caught up
+with are counted and never followed; each such step still carries what it
+names, for the inspection view that lists them. What the reader may not see is
+neither followed nor counted, so hidden evidence changes nothing a page shows.
+With history, retired memories and archived documents are reachable too, and a
+memory is also expanded by its correction history: what replaced it and what
+it replaced.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, replace
+from typing import Any
+
+from daecore.documents import (
+    LinkSource,
+    OutlineEntry,
+    VisibleDocument,
+    locate_citation,
+    passage_span,
+    resolve_fragment,
+    resolve_link,
+)
+from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
+from daecore.memory.citations import cites_document, record_citations
+from daecore.memory.coordinate_runtime import mirrored_header_length
+from daecore.memory.correction import standing_correction_id
+from daecore.memory.index_projection import current_memory_link_page, link_revisions
+from daecore.memory.policy import record_is_consented
+from daecore.memory.schema import MemoryRecord
+from daecore.server.search.link_walks import (
+    Expanded,
+    Link,
+    Reached,
+    Step,
+    WalkRequest,
+    WalkRootError,
+)
+from daecore.storage.citation_reading import CitationReading, IndexCitationView
+from daecore.storage.documents import (
+    IndexLinkView,
+    StoredDocument,
+    links_revision,
+    read_document_by_id,
+    read_document_links,
+    read_document_text,
+)
+
+EXCERPT_MIN = 256
+EXCERPT_MAX = 512
+OUTLINE_ENTRIES = 32
+_LEADING_NEWLINES = re.compile(b'\n*')
+_CURRENT_PASSAGE_SQL = (
+    'SELECT rowid, * FROM chunks WHERE id = ? AND memory_id IS NULL '
+    "AND invalid_at IS NULL AND corpus_state = 'live' LIMIT 1"
+)
+
+
+def excerpt(text: str) -> tuple[str, bool]:
+    """Exact words from the start of ``text``: all of it up to the maximum,
+    else cut at the last space after the minimum. Returns them and whether
+    anything was left out."""
+    if len(text) <= EXCERPT_MAX:
+        return text, False
+    cut = text.rfind(' ', EXCERPT_MIN, EXCERPT_MAX)
+    return text[:cut if cut > 0 else EXCERPT_MAX], True
+
+
+@dataclass(frozen=True, slots=True)
+class _Document:
+    """A visible file, or one of its headings."""
+
+    item: str
+    visible: VisibleDocument
+    entry: OutlineEntry | None
+
+    def holds(self, start: int) -> bool:
+        """Whether a byte offset lies under this item: anywhere in a file, or
+        within a heading's section and its subsections."""
+        return self.entry is None or self.entry.start <= start < self.entry.subtree_end
+
+
+@dataclass(frozen=True, slots=True)
+class _CoCitation:
+    """One shortcut's first reading, reusable only while both snapshots agree.
+
+    Keeping this small position lets a one-citation page read the two sides
+    on successive pages. A changed revision requires a new first reading.
+    """
+
+    index: int = 0
+    after: Any = None
+    revision: int | None = None
+    reading: CitationReading | None = None
+    section: str | None = None
+
+
+class IndexGraph:
+    """One walk page's reading of the graph.
+
+    ``roots`` maps every registered workspace to its root, for resolving links.
+    ``scopes`` are the workspaces and import sources whose documents the reader
+    may see, and ``consent`` the snapshot the visibility of imported memory
+    follows; held and erased memories never come back from the store. The walk
+    reaches a visible memory while it is current, or with history any committed
+    revision. Use one graph inside one index read snapshot and one store read
+    snapshot.
+    """
+
+    def __init__(
+        self,
+        *,
+        conn,
+        store,
+        request: WalkRequest,
+        roots: Mapping[str, str],
+        scopes: Collection[str],
+        consent: Mapping[str, Any],
+        memory_selection: tuple[str, tuple],
+    ) -> None:
+        self._conn, self._store, self._request = conn, store, request
+        self._consent = dict(consent)
+        self._scopes = tuple(scopes)
+        imports = [scope for scope in self._scopes if scope not in request.workspaces]
+        self._view = IndexLinkView(
+            conn, request.workspaces, history=request.history, roots=roots, imports=imports,
+            memory_selection=memory_selection,
+        )
+        self._citations = IndexCitationView(conn, self._scopes)
+        self._records: dict[str, MemoryRecord | None] = {}
+        self._documents: dict[str, _Document | None] = {}
+        self._stored: dict[str, StoredDocument | None] = {}
+        self._texts: dict[str, bytes | None] = {}
+        self._passages: dict[str, tuple[str, str]] = {}
+
+    # -- what the reader may see -------------------------------------------
+
+    def _record(self, memory_id: str) -> MemoryRecord | None:
+        if memory_id not in self._records:
+            self._records[memory_id] = self._store.get(memory_id)
+        return self._records[memory_id]
+
+    def _admit(self, record: MemoryRecord) -> bool:
+        return record_is_consented(record, self._consent)
+
+    def _visible(self, memory_id: str) -> MemoryRecord | None:
+        record = self._record(memory_id)
+        return record if record is not None and self._admit(record) else None
+
+    def _walkable(self, record: MemoryRecord) -> bool:
+        """A visible memory the walk may reach: current, or with history any
+        revision a committed correction left behind."""
+        if not self._admit(record):
+            return False
+        return record.is_current or (self._request.history and record.pending_winner_for is None)
+
+    def _memory(self, memory_id: str) -> MemoryRecord | None:
+        record = self._record(memory_id)
+        return record if record is not None and self._walkable(record) else None
+
+    def _document(self, item: str) -> _Document | None:
+        if item not in self._documents:
+            self._documents[item] = self._find_document(item)
+        return self._documents[item]
+
+    def _find_document(self, item: str) -> _Document | None:
+        row = self._conn.execute(
+            'SELECT document_id, ordinal FROM document_outline WHERE id = ?', (item,),
+        ).fetchone()
+        file_id, ordinal = (str(row[0]), int(row[1])) if row is not None else (item, 0)
+        placed = self._conn.execute(
+            'SELECT workspace_id, source_path FROM documents WHERE id = ?', (file_id,),
+        ).fetchone()
+        visible = self._view.document(str(placed[0]), str(placed[1])) if placed is not None else None
+        if visible is None or visible.id != file_id:
+            return None
+        heading = self._view.outline_entry(visible, ordinal) if ordinal else None
+        entry = heading[0] if heading is not None else None
+        return _Document(item, visible, entry)
+
+    def _text(self, file_id: str) -> StoredDocument | None:
+        if file_id not in self._stored:
+            self._stored[file_id] = read_document_by_id(
+                self._conn, file_id, include_text=True, include_navigation=False,
+            )
+        return self._stored[file_id]
+
+    def _section(self, reading: CitationReading) -> str | None:
+        """The item a citation reading lands on: the heading holding its words
+        or the cited heading, else the file. Headings of one title are told
+        apart by their place in the outline."""
+        document = self._document(reading.document_id) if reading.document_id else None
+        if document is None:
+            return None
+        heading = self._view.outline_entry(document.visible, reading.entry) if reading.entry is not None else None
+        if heading is not None:
+            return heading[1]
+        return document.item
+
+    def _inside(self, document: _Document, reading: CitationReading) -> bool:
+        """Whether a citation of ``document``'s file lands under ``document``."""
+        if document.entry is None:
+            return True
+        if reading.span is not None:
+            return document.holds(reading.span[0])
+        if reading.entry is None:
+            return False
+        heading = self._view.outline_entry(document.visible, reading.entry)
+        return heading is not None and document.holds(heading[0].start)
+
+    # -- the walk's questions ------------------------------------------------
+
+    def kind(self, item: str) -> str:
+        return 'memory' if item.startswith(('mem_', 'imp_')) else 'document'
+
+    def links_revision(self) -> int:
+        return links_revision(self._conn, self._scopes) + self._store.backend.links_revision(self._scopes)
+
+    def root(self, spec: str) -> tuple[str, str]:
+        if spec.startswith(('mem_', 'imp_')):
+            record = self._visible(spec)
+            if record is None or record.pending_winner_for is not None:
+                raise WalkRootError('not_available', f'{spec} is not available here')
+            if not self._walkable(record):
+                raise WalkRootError('retired', f'{spec} is retired; walk with history to start from it')
+            return spec, 'memory'
+        if spec.startswith('doc_'):
+            if self._document(spec) is None:
+                raise WalkRootError('not_available', f'{spec} is not available here')
+            return spec, 'document'
+        if spec.startswith('corp_'):
+            return self._passage(spec), 'document'
+        return self._path(spec), 'document'
+
+    def _passage(self, passage: str) -> str:
+        """The heading holding a current passage's words, else its file."""
+        from daecore.storage.index_payloads import hydrate_text_rows
+
+        row = self._conn.execute(_CURRENT_PASSAGE_SQL, (passage,)).fetchone()
+        rows = hydrate_text_rows(self._conn, [row]) if row is not None else []
+        visible = self._view.document(str(rows[0]['workspace_id']), str(rows[0]['source_path'])) if rows else None
+        if visible is None:
+            raise WalkRootError('not_available', f'{passage} is not a current passage here')
+        stored = self._text(visible.id)
+        outline = stored.outline() if stored is not None else None
+        if outline is None:
+            self._passages.setdefault(visible.id, (passage, rows[0]['content'][rows[0]['header_length']:]))
+            return visible.id
+        try:
+            locator = locate_citation(
+                outline, scope=visible.workspace_id, path=visible.path,
+                near=rows[0]['content'][rows[0]['header_length']:],
+            )
+        except ValueError:
+            return visible.id
+        if locator.heading is None:
+            return visible.id
+        for entry, entry_id in zip(stored.entries, stored.entry_ids, strict=True):
+            if entry.path == locator.heading.path and entry.duplicate == locator.heading.duplicate:
+                return entry_id
+        return visible.id
+
+    def _path(self, spec: str) -> str:
+        """A workspace-relative path with an optional ``#heading`` anchor."""
+        path, _, anchor = spec.partition('#')
+        found = [
+            document for document in (self._view.document(workspace, path) for workspace in self._request.workspaces)
+            if document is not None
+        ]
+        if not found:
+            raise WalkRootError('not_available', f'{path} is not an indexed file of the selected workspaces')
+        if len(found) > 1:
+            raise WalkRootError(
+                'ambiguous_root',
+                f'{path} names a file in several workspaces: ' + ', '.join(document.id for document in found),
+            )
+        if not anchor:
+            return found[0].id
+        landed = resolve_fragment(found[0], anchor, self._view)
+        if landed is None or not landed.resolved:
+            raise WalkRootError('not_available', f'{path} has no heading #{anchor}')
+        return landed.target
+
+    def phases(self, item: str, kind: str) -> tuple[str, ...]:
+        out = self._request.direction in ('outgoing', 'both')
+        into = self._request.direction in ('incoming', 'both')
+        history = self._request.history
+        if kind == 'memory':
+            wanted = (
+                ('cites_out', out), ('reasons_out', out), ('links_out', out),
+                ('passage_links_out', out and item.startswith('imp_')), ('replaced_out', out and history),
+                ('cites_in', into), ('replaced_in', into and history),
+                ('co_cites', self._request.direction == 'both'),
+            )
+        else:
+            wanted = (
+                ('links_out', out), ('structure', self._request.structure), ('contains', self._request.structure),
+                ('cites_in', into), ('links_in', into),
+            )
+        return tuple(phase for phase, on in wanted if on)
+
+    def expand(self, item: str, kind: str, phase: str, resume: Any, *, examine: int) -> Expanded:
+        if kind == 'memory':
+            record = self._memory(item)
+            if record is None:
+                return Expanded((), 0)
+            if phase == 'cites_out':
+                return self._cites_out(record, resume or 0, examine)
+            if phase == 'reasons_out':
+                return self._reasons_out(record, resume, examine)
+            if phase == 'links_out':
+                return self._memory_links(record, resume, examine)
+            if phase == 'passage_links_out':
+                return self._passage_links(record, resume, examine)
+            if phase == 'replaced_out':
+                return self._replaced_out(record, resume or 0, examine)
+            if phase == 'cites_in':
+                return self._cites_in(item, None, resume, examine)
+            if phase == 'replaced_in':
+                return self._replaced_in(record, resume or '', examine)
+            return self._co_cites(record, resume or _CoCitation(), examine)
+        document = self._document(item)
+        if document is None:
+            return Expanded((), 0)
+        if phase == 'links_out':
+            return self._document_links(document, resume, examine)
+        if phase == 'contains':
+            return self._contains(document, resume or 0, examine)
+        if phase == 'structure':
+            return self._structure(document, resume or 0, examine)
+        if phase == 'cites_in':
+            return self._cites_in(document.visible.id, document, resume, examine)
+        return self._links_in(document, resume, examine)
+
+    # -- expansions ----------------------------------------------------------
+
+    @staticmethod
+    def _slice(made: list, start: int, examine: int, step: Callable[[Any, int], Step]) -> Expanded:
+        chunk = made[start:start + examine]
+        end = start + len(chunk)
+        return Expanded(
+            tuple(step(value, start + offset + 1) for offset, value in enumerate(chunk)),
+            len(chunk), end if end < len(made) else None,
+        )
+
+    def _cites_out(self, record: MemoryRecord, start: int, examine: int) -> Expanded:
+        return self._slice(
+            list(record_citations(record)), start, examine, lambda cited, position: self._cited(record.id, *cited, position),
+        )
+
+    def _reasons_out(self, record: MemoryRecord, start: str | None, examine: int) -> Expanded:
+        found, after, examined = reason_citation_page(
+            self._store, record.id, consent=self._consent, history=self._request.history, after=start, examine=examine,
+        )
+        steps = tuple(self._cited(record.id, citation.owner, citation.entry, citation.entry['edge_id'])
+                      for citation in found)
+        return Expanded(steps, examined, after)
+
+    def _cited(self, memory_id: str, owner: str, entry: Mapping[str, Any], position: Any) -> Step:
+        target = str(entry['target_id'])
+        detail = {'edge': entry['edge_id'], 'owner': owner}
+        if not cites_document(entry):
+            # What the reader may not see reads as unresolved whatever its
+            # state, before its currency is judged.
+            cited = self._visible(target)
+            if cited is None:
+                return _unfollowed('unresolved', Link('cites', memory_id, target, {**detail, 'status': None}), position)
+            if not cited.is_current:
+                return _unfollowed('stale', Link('cites', memory_id, target, {**detail, 'status': 'stale'}), position)
+            revision = entry['target_binding']['content_revision']
+            status = 'current' if revision == str(cited.correction_revision_identity) else 'modified'
+            return Step(position, (Link('cites', memory_id, target, {**detail, 'status': status}),), target)
+        reading = self._citations.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+        named = {**detail, 'path': entry['target_binding'].get('path')}
+        if reading.status is None:
+            return _unfollowed('unresolved', Link('cites', memory_id, target, {**named, 'status': None}), position)
+        if reading.status == 'stale':
+            return _unfollowed('stale', Link('cites', memory_id, target, _read(named, reading)), position)
+        landed = target if target.startswith('imp_') else self._section(reading)
+        if landed is None or (landed.startswith('imp_') and self._memory(landed) is None):
+            return _unfollowed('unresolved', Link('cites', memory_id, target, {**named, 'status': None}), position)
+        return Step(position, (Link('cites', memory_id, landed, _read(detail, reading)),), landed)
+
+    def _memory_links(self, record: MemoryRecord, start: Any, examine: int) -> Expanded:
+        found, resume = current_memory_link_page(self._conn, record, after=start, limit=examine)
+        steps = tuple(
+            _unfollowed('pending', Link('links_to', record.id, '', {'owner': owner}), position)
+            if link is None else self._linked(record.id, LinkSource(), link, position, owner=owner)
+            for position, owner, link in found
+        )
+        return Expanded(steps, len(steps), resume)
+
+    def _passage_links(self, record: MemoryRecord, start: Any, examine: int) -> Expanded:
+        """An imported memory's links: those its mirrored note file writes
+        inside the memory's own passage, when the reader may see that file."""
+        placed = self._placed(record)
+        if placed is None:
+            return Expanded((), 0)
+        document, (first, last) = placed
+        return self._file_links(record.id, document, first, last, start, examine)
+
+    def _placed(self, record: MemoryRecord) -> tuple[_Document, tuple[int, int]] | None:
+        """The visible mirrored file an imported memory belongs to, and the
+        byte range its passage takes there; None while either is unknown."""
+        member = self._conn.execute(
+            'SELECT document_id FROM document_members WHERE memory_id = ?', (record.id,),
+        ).fetchone()
+        document = self._document(str(member[0])) if member is not None else None
+        stored = self._text(document.visible.id) if document is not None else None
+        outline = stored.outline() if stored is not None else None
+        if outline is None:
+            return None
+        span = passage_span(outline, record.content[mirrored_header_length(record):])
+        return (document, span) if span is not None else None
+
+    def _document_links(self, document: _Document, start: Any, examine: int) -> Expanded:
+        first, last = (document.entry.start, document.entry.subtree_end) if document.entry is not None else (0, None)
+        return self._file_links(document.item, document, first, last, start, examine)
+
+    def _file_links(self, item, document, first, last, start, examine) -> Expanded:
+        links = read_document_links(
+            self._conn, document.visible.id, first=first, last=last, after=start, limit=examine + 1,
+        )
+        source = LinkSource(document.visible.workspace_id, document.visible.path)
+        steps = tuple(self._linked(item, source, link, (link.start, link.ordinal)) for link in links[:examine])
+        return Expanded(steps, len(steps), steps[-1].position if len(links) > examine else None)
+
+    def _linked(self, item: str, source: LinkSource, link, position: Any, *, owner: str | None = None) -> Step:
+        resolution = resolve_link(link, source, self._view)
+        detail = {'form': link.form, 'written': link.written, **({'owner': owner} if owner is not None else {})}
+        if not resolution.resolved:
+            if not resolution.counted:
+                return Step(position)
+            return _unfollowed('unresolved', Link('links_to', item, '', {**detail, 'reason': resolution.reason}), position)
+        link_to = Link('links_to', item, resolution.target, {
+            **detail, 'match': resolution.match,
+            **({'path_case_fallback': True} if resolution.path_case_fallback else {}),
+        })
+        if link.form == 'mention' and not self._request.mentions:
+            return _unfollowed('mention', link_to, position)
+        return Step(position, (link_to,), resolution.target)
+
+    def _replaced_out(self, record: MemoryRecord, start: int, examine: int) -> Expanded:
+        """The memory that replaced this one, when a correction did."""
+        winners = [record.superseded_by] if record.superseded_by else []
+        return self._slice(winners, start, examine, lambda winner, position: self._replaced(
+            record.id, winner, winner, position,
+        ))
+
+    def _replaced_in(self, record: MemoryRecord, start: str, examine: int) -> Expanded:
+        """The memories this one replaced, in id order."""
+        replaced = self._store.backend.predecessor_ids(record.id, after=start, limit=examine + 1, consent=self._consent)
+        steps = tuple(self._replaced(predecessor, record.id, predecessor, predecessor) for predecessor in replaced[:examine])
+        return Expanded(steps, len(steps), replaced[examine - 1] if len(replaced) > examine else None)
+
+    def _replaced(self, retired: str, winner: str, reaches: str, position: int) -> Step:
+        """``retired`` replaced by ``winner``, labeled a merge when the
+        correction combined several memories; hidden ends are left out."""
+        if self._memory(reaches) is None:
+            return Step(position)
+        subject = self._record(retired)
+        label = self._store.backend.replacement_kind(
+            retired, winner, standing_correction_id(subject.metadata or {}),
+        )
+        return Step(position, (Link('replaced_by', retired, winner, {'correction': label}),), reaches)
+
+    def _contains(self, document: _Document, start: int, examine: int) -> Expanded:
+        parent = document.entry.ordinal if document.entry is not None else 0
+        children = self._view.children(document.visible, parent, after=start, limit=examine + 1)
+        steps = tuple(Step(entry.ordinal, (self._structural_link('contains', document.item, child),), child)
+                      for entry, child in children[:examine])
+        return Expanded(steps, len(steps), steps[-1].position if len(children) > examine else None)
+
+    def _structural_link(self, kind: str, source: str, target: str) -> Link:
+        # Each structural relation has its inverse. For a walk in both
+        # directions the outgoing witness wins the same-neighbor tie.
+        if self._request.direction == 'incoming':
+            inverse = {'contains': 'part_of', 'part_of': 'contains', 'next': 'previous', 'previous': 'next'}
+            return Link(inverse[kind], target, source)
+        return Link(kind, source, target)
+
+    def _structure(self, document: _Document, start: int, examine: int) -> Expanded:
+        if document.entry is None:
+            return Expanded((), 0)
+        entry = document.entry
+        neighbors = [(entry.parent, 'part_of')]
+        if entry.ordinal > 1:
+            neighbors.append((entry.ordinal - 1, 'previous'))
+        neighbors.append((entry.ordinal + 1, 'next'))
+        neighbors.sort(key=lambda item: item[0])
+        steps = []
+        for position, (ordinal, kind) in enumerate(neighbors[start:start + examine], start + 1):
+            heading = self._view.outline_entry(document.visible, ordinal)
+            steps.append(Step(position) if heading is None else Step(
+                position, (self._structural_link(kind, document.item, heading[1]),), heading[1],
+            ))
+        end = start + len(steps)
+        return Expanded(tuple(steps), len(steps), end if end < len(neighbors) else None)
+
+    def _links_in(self, document: _Document, resume: Any, examine: int) -> Expanded:
+        found, after, examined = self._view.incoming(document.visible, after=resume, examine=examine)
+        steps = []
+        for incoming in found:
+            position = (incoming.source_id, incoming.owner or '', incoming.link.ordinal)
+            heading = incoming.resolution.heading
+            if document.entry is not None and (heading is None or not document.holds(heading.start)):
+                steps.append(Step(position))
+                continue
+            if incoming.owner is not None:
+                record = self._memory(incoming.source_id)
+                if record is None:
+                    steps.append(Step(position))
+                    continue
+                if link_revisions(record).get(incoming.owner) != incoming.revision:
+                    # Found in an earlier revision: the memory's links are
+                    # pending, as its outgoing view counts them.
+                    pending = Link('links_to', incoming.source_id, incoming.resolution.target, {'owner': incoming.owner})
+                    steps.append(_unfollowed('pending', pending, position))
+                    continue
+            detail = {
+                'form': incoming.link.form, 'written': incoming.link.written, 'match': incoming.resolution.match,
+                **({'path_case_fallback': True} if incoming.resolution.path_case_fallback else {}),
+                **({'owner': incoming.owner} if incoming.owner is not None else {}),
+            }
+            link = Link('links_to', incoming.source_id, incoming.resolution.target, detail)
+            if incoming.link.form == 'mention' and not self._request.mentions:
+                steps.append(_unfollowed('mention', link, position))
+                continue
+            steps.append(Step(position, (link,), incoming.source_id))
+        return Expanded(tuple(steps), max(1, examined), after)
+
+    def _cites_in(self, target: str, document: _Document | None, resume: Any, examine: int) -> Expanded:
+        found, after, examined = incoming_citations(
+            self._store, self._conn, target, visible_scopes=self._scopes, consent=self._consent,
+            history=self._request.history, after=resume, limit=examine, examine=examine,
+        )
+        steps = []
+        for citation in found:
+            detail = {'edge': citation.entry['edge_id'], 'owner': citation.owner}
+            if citation.reading is None and not cites_document(citation.entry):
+                # Judge the same binding in either direction. History admits a
+                # retired root, but cannot make its supporting citation current.
+                step = self._cited(citation.memory_id, citation.owner, citation.entry, citation.key)
+                steps.append(replace(step, reaches=citation.memory_id) if step.skipped is None else step)
+                continue
+            if citation.reading is None:
+                # A mirrored memory, cited through a locator into its note file.
+                reading = self._citations.read(
+                    citation.entry['target_binding'], quote=citation.entry['target_quote'],
+                    edge_id=citation.entry['edge_id'],
+                )
+                link = Link('cites', citation.memory_id, target, _read(detail, reading))
+                if reading.status in (None, 'stale'):
+                    steps.append(_unfollowed(reading.status or 'unresolved', link, citation.key))
+                    continue
+                steps.append(Step(citation.key, (link,), citation.memory_id))
+                continue
+            if document is not None and not self._inside(document, citation.reading):
+                steps.append(Step(citation.key))
+                continue
+            if citation.reading.status == 'stale':
+                link = Link('cites', citation.memory_id, target, _read(detail, citation.reading))
+                steps.append(_unfollowed('stale', link, citation.key))
+                continue
+            landed = self._section(citation.reading) or target
+            link = Link('cites', citation.memory_id, landed, _read(detail, citation.reading))
+            steps.append(Step(citation.key, (link,), citation.memory_id))
+        return Expanded(tuple(steps), max(1, examined), after)
+
+    def _co_cites(self, record: MemoryRecord, resume: _CoCitation, examine: int) -> Expanded:
+        """Other memories citing the same passage or section."""
+        own = [(owner, entry) for owner, entry in record_citations(record)
+               if cites_document(entry) and not str(entry['target_id']).startswith('imp_')]
+        steps: list[Step] = []
+        spent = 0
+        revision = self.links_revision()
+        for index in range(resume.index, len(own)):
+            owner, entry = own[index]
+            state = resume if index == resume.index else _CoCitation(index)
+            if state.reading is None or state.revision != revision:
+                reading = self._citations.read(
+                    entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'],
+                )
+                spent += 1
+                section = self._section(reading) if reading.status in ('current', 'modified') else None
+                state = _CoCitation(index, state.after, revision, reading, section)
+            reading, section = state.reading, state.section
+            if section is None:
+                if spent >= examine:
+                    return Expanded(tuple(steps), spent, _CoCitation(index + 1) if index + 1 < len(own) else None)
+                continue
+            if spent >= examine:
+                return Expanded(tuple(steps), spent, state)
+            found, after, examined = incoming_citations(
+                self._store, self._conn, reading.document_id, visible_scopes=self._scopes, consent=self._consent,
+                history=self._request.history, after=state.after,
+                limit=examine - spent, examine=examine - spent,
+            )
+            spent += examined
+            for citation in found:
+                position = _CoCitation(index, citation.key, revision, reading, section)
+                theirs = citation.reading
+                if citation.memory_id == record.id or theirs is None or theirs.status == 'stale':
+                    steps.append(Step(position))
+                    continue
+                landed = self._section(theirs)
+                if reading.span is not None and theirs.span is not None and (
+                    reading.span[0] < theirs.span[1] and theirs.span[0] < reading.span[1]
+                ):
+                    shared = 'passage'
+                elif landed == section:
+                    shared = 'section'
+                else:
+                    steps.append(Step(position))
+                    continue
+                links = (
+                    Link('cites', record.id, section, _read({'edge': entry['edge_id'], 'owner': owner}, reading)),
+                    Link('cites', citation.memory_id, landed or section, {
+                        **_read({'edge': citation.entry['edge_id'], 'owner': citation.owner}, theirs),
+                        'shared': shared,
+                    }),
+                )
+                steps.append(Step(position, links, citation.memory_id))
+            if after is not None:
+                return Expanded(tuple(steps), spent, _CoCitation(index, after, revision, reading, section))
+            if spent >= examine:
+                return Expanded(tuple(steps), spent, _CoCitation(index + 1) if index + 1 < len(own) else None)
+        return Expanded(tuple(steps), spent, None)
+
+    # -- presentation --------------------------------------------------------
+
+    def describe(self, item: str, kind: str) -> dict[str, Any]:
+        """One item as the inspection view names it: its id and kind, and for
+        a document its file and heading."""
+        shown: dict[str, Any] = {'id': item, 'kind': kind}
+        document = self._document(item) if kind == 'document' else None
+        if document is not None:
+            shown['file'] = document.visible.path
+            if document.visible.archived:
+                shown['archived'] = True
+            if document.entry is not None:
+                shown['heading'] = list(document.entry.path)
+        return shown
+
+    def present(self, reached: Reached) -> Mapping[str, Any]:
+        # ``via``: the ids from its root to it, one shortest way it was found.
+        shown: dict[str, Any] = {
+            'id': reached.item, 'kind': reached.kind, 'depth': reached.depth, 'via': list(reached.path),
+        }
+        if reached.links:
+            shown['links'] = [_shown_link(link) for link in reached.links]
+        if reached.kind == 'memory':
+            record = self._record(reached.item)
+            text, cut = excerpt(record.content if record is not None else '')
+            if record is not None and not record.is_current:
+                shown['retired'] = True
+        else:
+            text, cut = self._document_excerpt(reached, shown)
+        if text is not None:
+            shown['excerpt'] = text
+        if cut:
+            shown['excerpt_truncated'] = True
+        return shown
+
+    def _document_excerpt(self, reached: Reached, shown: dict[str, Any]) -> tuple[str | None, bool]:
+        document = self._document(reached.item)
+        if document is None:
+            return '', False
+        shown['file'] = document.visible.path
+        if document.visible.archived:
+            shown['archived'] = True
+        if document.entry is not None:
+            shown['heading'] = list(document.entry.path)
+        file_id = document.visible.id
+        if document.visible.format == 'records':
+            passage = self._passages.get(file_id)
+            if passage is None:
+                return None, False
+            shown['passage'] = passage[0]
+            return excerpt(passage[1])
+        if file_id not in self._texts:
+            stored = self._stored.get(file_id)
+            text = stored.text if stored is not None else read_document_text(self._conn, file_id)
+            self._texts[file_id] = text.encode('utf-8') if text is not None else None
+        raw = self._texts[file_id]
+        if raw is None:
+            return '', False
+        cited = next((
+            link.detail['span'] for link in reached.links
+            if link.kind == 'cites' and link.target == reached.item and link.detail.get('span')
+        ), None)
+        if cited is not None:
+            return raw[cited[0]:cited[1]].decode('utf-8'), False
+        if self._request.structure:
+            parent = document.entry.ordinal if document.entry is not None else 0
+            children = [
+                {'id': entry_id, 'title': entry.title}
+                for entry, entry_id in self._view.children(document.visible, parent, after=0, limit=OUTLINE_ENTRIES)
+            ]
+            shown['outline'] = {'entries': children, 'total': self._view.child_count(document.visible, parent)}
+        start, end = (
+            (document.entry.heading_end, document.entry.subtree_end) if document.entry is not None else (0, len(raw))
+        )
+        start = _LEADING_NEWLINES.match(raw, start, end).end()
+        # At most four UTF-8 bytes per character: this prefix contains enough
+        # characters to decide truncation without decoding the whole section.
+        stop = min(end, start + 4 * (EXCERPT_MAX + 1))
+        while stop < end and raw[stop] & 0xC0 == 0x80:
+            stop -= 1
+        return excerpt(raw[start:stop].decode('utf-8'))
+
+
+def restore_position(value: Any) -> Any:
+    """A phase's resume position read back from JSON, where tuples arrive as lists."""
+    if value is None or isinstance(value, int | str):
+        return value
+    return tuple(value)
+
+
+def _unfollowed(reason: str, link: Link, position: Any) -> Step:
+    """A link the walk counts and does not follow, kept with what it names."""
+    return Step(position, (link,), skipped=reason)
+
+
+def _read(detail: dict[str, Any], reading: CitationReading) -> dict[str, Any]:
+    """A citation link's detail from its reading: its status, where its file
+    probably moved, and the byte span of its words now."""
+    detail = {**detail, 'status': reading.status}
+    if reading.moved:
+        detail['moved_to'] = reading.path
+    if reading.archived:
+        detail['archived'] = True
+    if reading.span is not None:
+        detail['span'] = reading.span
+    return detail
+
+
+def _shown_link(link: Link) -> dict[str, Any]:
+    return {
+        'kind': link.kind, 'from': link.source, 'to': link.target,
+        **{key: value for key, value in link.detail.items() if key not in ('span', 'edge') and value is not None},
+    }
+
+
+__all__ = ['EXCERPT_MAX', 'EXCERPT_MIN', 'IndexGraph', 'excerpt', 'restore_position']

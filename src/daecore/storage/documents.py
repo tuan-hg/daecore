@@ -24,6 +24,7 @@ can depend on, in the same transaction (see ``storage.citation_reading``).
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import os
 import posixpath
@@ -31,15 +32,21 @@ import sys
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from itertools import groupby, islice
 from typing import Literal
 
 from daecore.documents import (
     DocumentOutline,
+    LinkSource,
     OutlineAnchor,
     OutlineEntry,
+    Resolution,
     VisibleDocument,
     WrittenLink,
     fold_path,
+    incoming_keys,
+    link_keys,
+    resolve_link,
 )
 from daecore.evidence_identity import EvidenceKind, derive, sql_reference_check
 from daecore.sqlite_identity import sql_contract_tokens
@@ -51,8 +58,9 @@ DocumentOrigin = Literal['corpus', 'imported']
 _DOCUMENT_CHECK = sql_reference_check('id', EvidenceKind.DOCUMENT)
 _MEMBER_CHECK = sql_reference_check('memory_id', EvidenceKind.IMPORTED)
 _NOTE_CHECK = sql_reference_check('owner', EvidenceKind.EVENT)
-_CITING_CHECK = sql_reference_check('memory_id', (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
+_LINK_SOURCE_CHECK = sql_reference_check('source_id', (EvidenceKind.DOCUMENT, EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
 _EDGE_CHECK = sql_reference_check('edge_id', EvidenceKind.EDGE)
+_CITING_CHECK = sql_reference_check('memory_id', (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
 _CITED_CHECK = sql_reference_check('cited_document_id', EvidenceKind.DOCUMENT)
 _RESOLVED_CHECK = sql_reference_check('resolved_document_id', EvidenceKind.DOCUMENT)
 
@@ -176,7 +184,6 @@ DOCUMENT_DDL = (
 ) WITHOUT ROWID""",
     """CREATE INDEX IF NOT EXISTS document_link_position
     ON document_links(document_id, start_byte, ordinal)""",
-
     f"""CREATE TABLE IF NOT EXISTS document_members (
     document_id TEXT NOT NULL,
     memory_id TEXT NOT NULL CHECK ({_MEMBER_CHECK}),
@@ -216,6 +223,17 @@ DOCUMENT_DDL = (
     CHECK ((kind = 'section') = (section IS NOT NULL)),
     PRIMARY KEY (memory_id, owner, ordinal)
 ) WITHOUT ROWID""",
+    # Every place a stored link could land, so the links landing on a
+    # document are found without reading every link: see resolution.link_keys.
+    f"""CREATE TABLE IF NOT EXISTS link_keys (
+    key TEXT NOT NULL CHECK (length(key) > 0),
+    source_id TEXT NOT NULL CHECK ({_LINK_SOURCE_CHECK}),
+    owner TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    PRIMARY KEY (key, source_id, owner, ordinal)
+) WITHOUT ROWID""",
+    """CREATE INDEX IF NOT EXISTS link_key_source
+    ON link_keys(source_id, owner)""",
     # Each document citation of a projected memory's body and active notes, as
     # judged against the documents indexed now: the locator it was judged from,
     # the document it was judged in and that document's revision, and when it
@@ -384,6 +402,7 @@ def _one_snapshot(conn, *, protect_payloads: bool):
 
 
 def _delete_children(conn, doc_id: str) -> None:
+    conn.execute('DELETE FROM link_keys WHERE source_id = ?', (doc_id,))
     conn.execute('DELETE FROM document_links WHERE document_id = ?', (doc_id,))
     conn.execute('DELETE FROM document_anchors WHERE document_id = ?', (doc_id,))
     conn.execute('DELETE FROM document_outline WHERE document_id = ?', (doc_id,))
@@ -410,6 +429,44 @@ def _document_changed(conn, doc_id: str, scope: str, words) -> None:
 
     refresh_citation_statuses(conn, doc_id, scope, words)
     links_changed(conn, links_scope(scope))
+
+
+LINKS_MEMORY = 'links:memory'
+"""The links revision of owned memory, which every reader walks."""
+
+
+def links_scope(scope: str) -> str:
+    """The links revision of one workspace or import source."""
+    return 'links:scope:' + scope
+
+
+def links_key(citing_scope: str | None) -> str:
+    """The links revision a memory's own changes advance: owned memory's, or,
+    for imported memory, its import source's, which only a reader whose
+    consent admits that source walks."""
+    return LINKS_MEMORY if citing_scope is None else links_scope(citing_scope)
+
+
+def links_changed(conn, key: str) -> None:
+    """Advance one links revision, inside the transaction that changed its links."""
+    conn.execute(
+        'INSERT INTO search_scope_revisions(scope, revision) VALUES (?, 1) '
+        'ON CONFLICT(scope) DO UPDATE SET revision = revision + 1',
+        (key,),
+    )
+
+
+def links_revision(conn, scopes) -> int:
+    """A watermark of what a reader of ``scopes`` can walk: it rises when a
+    document of those scopes changes, when owned memory's links, citations or
+    notes do, and when those of imported memory from one of those scopes do."""
+    keys = [LINKS_MEMORY, *(links_scope(scope) for scope in sorted(set(scopes)))]
+    row = conn.execute(
+        'SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions '
+        'WHERE scope IN (SELECT value FROM json_each(?))',
+        (json.dumps(keys),),
+    ).fetchone()
+    return int(row[0])
 
 
 def delete_document_by_id(conn, doc_id: str) -> bool:
@@ -516,7 +573,7 @@ def write_document(conn, document: IndexedDocument) -> bool:
 
 
 def _write_outline(conn, doc_id: str, document: IndexedDocument) -> None:
-    """A text document's outline entries, anchors and written links."""
+    """A text document's outline entries, anchors, written links and their keys."""
     from daecore.documents.links import heading_key, heading_number
 
     conn.executemany(
@@ -567,6 +624,11 @@ def _write_outline(conn, doc_id: str, document: IndexedDocument) -> None:
             )
             for link in document.outline.links
         ],
+    )
+    source = LinkSource(document.workspace_id, normalize_path(document.source_path))
+    conn.executemany(
+        'INSERT INTO link_keys(key, source_id, owner, ordinal) VALUES (?, ?, ?, ?)',
+        [(key, doc_id, '', link.ordinal) for link in document.outline.links for key in link_keys(link, source)],
     )
 
 
@@ -813,6 +875,12 @@ def document_integrity_faults(conn) -> list[str]:
             'SELECT 1 FROM document_links l WHERE NOT EXISTS (SELECT 1 FROM document_outline o '
             'WHERE o.document_id = l.document_id AND o.ordinal = l.entry) LIMIT 1'
         ),
+        'link key without its link': (
+            'SELECT 1 FROM link_keys k WHERE NOT EXISTS (SELECT 1 FROM document_links l '
+            'WHERE l.document_id = k.source_id AND l.ordinal = k.ordinal) AND NOT EXISTS ('
+            'SELECT 1 FROM memory_links m WHERE m.memory_id = k.source_id AND m.owner = k.owner '
+            'AND m.ordinal = k.ordinal) LIMIT 1'
+        ),
         'memory link without its owner': (
             'SELECT 1 FROM memory_links m WHERE NOT EXISTS (SELECT 1 FROM memory_link_owners o '
             'WHERE o.memory_id = m.memory_id AND o.owner = m.owner) LIMIT 1'
@@ -865,41 +933,45 @@ def document_integrity_faults(conn) -> list[str]:
     return [name for name, query in checks.items() if conn.execute(query).fetchone()]
 
 
-LINKS_MEMORY = 'links:memory'
+def document_input_digest(conn, doc_id: str) -> str | None:
+    """The parser-input digest a stored document was built from, if it is stored."""
+    row = conn.execute('SELECT input_sha256_bytes FROM documents WHERE id = ?', (doc_id,)).fetchone()
+    return bytes(row[0]).hex() if row is not None else None
 
 
-def links_scope(scope: str) -> str:
-    """The links revision of one workspace or import source."""
-    return 'links:scope:' + scope
-
-
-def links_key(citing_scope: str | None) -> str:
-    """The links revision a memory's own changes advance: owned memory's, or,
-    for imported memory, its import source's, which only a reader whose
-    consent admits that source walks."""
-    return LINKS_MEMORY if citing_scope is None else links_scope(citing_scope)
-
-
-def links_changed(conn, key: str) -> None:
-    """Advance one links revision, inside the transaction that changed its links."""
+def set_document_member(conn, memory_id: str, doc_id: str | None) -> None:
+    """Make ``doc_id`` the one mirrored document holding an imported record, or
+    none, deleting any document this leaves holding no record."""
+    previous = [
+        str(row[0]) for row in conn.execute(
+            'SELECT document_id FROM document_members WHERE memory_id = ?', (memory_id,),
+        )
+    ]
     conn.execute(
-        'INSERT INTO search_scope_revisions(scope, revision) VALUES (?, 1) '
-        'ON CONFLICT(scope) DO UPDATE SET revision = revision + 1',
-        (key,),
+        'DELETE FROM document_members WHERE memory_id = ? AND document_id IS NOT ?',
+        (memory_id, doc_id),
     )
+    if doc_id is not None:
+        conn.execute(
+            'INSERT OR IGNORE INTO document_members(document_id, memory_id) VALUES (?, ?)',
+            (doc_id, memory_id),
+        )
+    for old in previous:
+        if old != doc_id and conn.execute(
+            'SELECT 1 FROM document_members WHERE document_id = ? LIMIT 1', (old,),
+        ).fetchone() is None:
+            delete_document_by_id(conn, old)
 
 
-def links_revision(conn, scopes) -> int:
-    """A watermark of what a reader of ``scopes`` can walk: it rises when a
-    document of those scopes changes, when owned memory's links, citations or
-    notes do, and when those of imported memory from one of those scopes do."""
-    keys = [LINKS_MEMORY, *(links_scope(scope) for scope in sorted(set(scopes)))]
-    row = conn.execute(
-        'SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions '
-        'WHERE scope IN (SELECT value FROM json_each(?))',
-        (json.dumps(keys),),
-    ).fetchone()
-    return int(row[0])
+def clear_document_members(conn, doc_id: str) -> None:
+    """Drop every record from a mirrored document rebuilt from other file bytes."""
+    conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
+
+
+def clear_mirrored_documents(conn) -> None:
+    """Remove every mirrored document with its members."""
+    for (doc_id,) in conn.execute("SELECT id FROM documents WHERE origin = 'imported'").fetchall():
+        delete_document_by_id(conn, str(doc_id))
 
 
 def write_memory_links(
@@ -937,13 +1009,22 @@ def write_memory_links(
             for link in links
         ],
     )
-
+    conn.executemany(
+        'INSERT INTO link_keys(key, source_id, owner, ordinal) VALUES (?, ?, ?, ?)',
+        [
+            (key, memory_id, owner, link.ordinal)
+            for owner, _revision, links in owners
+            for link in links
+            for key in link_keys(link, LinkSource())
+        ],
+    )
 
 
 def delete_memory_links(conn, memory_id: str) -> None:
     scopes = conn.execute(
         'SELECT DISTINCT citing_scope FROM memory_link_owners WHERE memory_id = ?', (memory_id,),
     ).fetchall()
+    conn.execute('DELETE FROM link_keys WHERE source_id = ?', (memory_id,))
     conn.execute('DELETE FROM memory_links WHERE memory_id = ?', (memory_id,))
     conn.execute('DELETE FROM memory_link_owners WHERE memory_id = ?', (memory_id,))
     for (scope,) in scopes:
@@ -953,6 +1034,7 @@ def delete_memory_links(conn, memory_id: str) -> None:
 def clear_memory_links(conn) -> None:
     """Remove every memory's links, as a whole memory projection does first."""
     scopes = conn.execute('SELECT DISTINCT citing_scope FROM memory_link_owners').fetchall()
+    conn.execute("DELETE FROM link_keys WHERE source_id GLOB 'mem_*' OR source_id GLOB 'imp_*'")
     conn.execute('DELETE FROM memory_links')
     conn.execute('DELETE FROM memory_link_owners')
     for (scope,) in scopes:
@@ -992,6 +1074,8 @@ def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
     return revisions
 
 
+# Roots compare the way the platform's default filesystem does: Windows and
+# macOS fold case, other systems do not.
 _FOLD_ROOT_CASE = os.name == 'nt' or sys.platform == 'darwin'
 _VISIBLE_COLUMNS = 'id, workspace_id, source_path, format, corpus_state, declared_name'
 
@@ -1023,12 +1107,14 @@ class IndexLinkView:
         roots: Mapping[str, str] | None = None,
         imports: Sequence[str] = (),
         fold_case: bool = _FOLD_ROOT_CASE,
+        memory_selection: tuple[str, tuple] | None = None,
     ) -> None:
         self._conn = conn
         self._selected = tuple(dict.fromkeys(selected))
         self._imports = frozenset(imports)
         self._visible_workspaces = frozenset(self._selected) | self._imports
         self._history = history
+        self._memory_selection = memory_selection
         self._fold_case = fold_case
         self._roots = {
             workspace_id: _absolute_form(root).rstrip('/')
@@ -1235,84 +1321,154 @@ class IndexLinkView:
             'SELECT COUNT(*) FROM document_outline WHERE document_id = ? AND parent_ordinal = ?', (document.id, parent),
         ).fetchone()[0])
 
+    def incoming(
+        self,
+        document: VisibleDocument,
+        *,
+        examine: int,
+        after: LinkPosition | None = None,
+    ) -> tuple[tuple[IncomingLink, ...], LinkPosition | None, int]:
+        """The written links that land on ``document`` for this reader, after
+        ``after`` in source order, examining at most ``examine`` candidates;
+        the position the next page resumes after (None when the candidates
+        are exhausted); and how many candidates were examined.
 
-def document_input_digest(conn, doc_id: str) -> str | None:
-    """The parser-input digest a stored document was built from, if it is stored."""
-    row = conn.execute('SELECT input_sha256_bytes FROM documents WHERE id = ?', (doc_id,)).fetchone()
-    return bytes(row[0]).hex() if row is not None else None
-
-
-def set_document_member(conn, memory_id: str, doc_id: str | None) -> None:
-    """Make ``doc_id`` the one mirrored document holding an imported record, or
-    none, deleting any document this leaves holding no record."""
-    previous = [
-        str(row[0]) for row in conn.execute(
-            'SELECT document_id FROM document_members WHERE memory_id = ?', (memory_id,),
+        The keys stored beside each link find the candidates; each is then
+        resolved forward exactly as its reader would, so incoming links always
+        agree with outgoing ones. A link from a document the reader may not see
+        is never returned. A memory's links are returned with the revision they
+        were found in: whether that memory and revision are current is the
+        caller's to judge against the store.
+        """
+        if examine < 1:
+            raise ValueError('incoming examination allowance must be positive')
+        keys = incoming_keys(document, self._roots, fold_case=self._fold_case)
+        # A link from a document the reader may not see is left out before the
+        # page is cut, so it costs the reader nothing; a memory's links are
+        # every reader's, and whether the memory is current is the caller's.
+        memory_sql, memory_params = self._memory_selection or ('', ())
+        admitted, admission_params = [], []
+        for scope in sorted(self._visible_workspaces):
+            eligible, params = self._admission(scope)
+            admitted.append(f'(workspace_id = ? AND {eligible})')
+            admission_params.extend((scope, *params))
+        visible = ' OR '.join(admitted) or '0'
+        query = (
+            'SELECT source_id, owner, ordinal FROM link_keys WHERE key = ?'
+            + " AND (source_id NOT GLOB 'doc_*' OR EXISTS (SELECT 1 FROM documents "
+            + f'WHERE id = link_keys.source_id AND ({visible})))'
+            + (f" AND (source_id GLOB 'doc_*' OR EXISTS (SELECT 1 FROM ({memory_sql}) visible_memory "
+               'WHERE visible_memory.id = link_keys.source_id))' if memory_sql else '')
+            + (' AND (source_id, owner, ordinal) > (?, ?, ?)' if after is not None else '')
+            + ' ORDER BY source_id, owner, ordinal LIMIT ?'
         )
-    ]
-    conn.execute(
-        'DELETE FROM document_members WHERE memory_id = ? AND document_id IS NOT ?',
-        (memory_id, doc_id),
-    )
-    if doc_id is not None:
-        conn.execute(
-            'INSERT OR IGNORE INTO document_members(document_id, memory_id) VALUES (?, ?)',
-            (doc_id, memory_id),
-        )
-    for old in previous:
-        if old != doc_id and conn.execute(
-            'SELECT 1 FROM document_members WHERE document_id = ? LIMIT 1', (old,),
-        ).fetchone() is None:
-            delete_document_by_id(conn, old)
+        # Each key seeks an already ordered range. Bound every read before
+        # merging duplicate candidates; never sort the file's entire fan-in.
+        pages = [
+            [tuple(row) for row in self._conn.execute(query, (
+                key, *admission_params, *memory_params, *(after or ()), examine,
+            ))]
+            for key in keys
+        ]
+        rows = list(islice((row for row, _ in groupby(heapq.merge(*pages))), examine))
+        found: list[IncomingLink] = []
+        examined: LinkPosition | None = None
+        for source_id, owner, ordinal in rows:
+            position = (str(source_id), str(owner), int(ordinal))
+            confirmed = self._confirmed(document, *position)
+            if confirmed is not None:
+                found.append(confirmed)
+            examined = position
+        return tuple(found), examined if len(rows) == examine else None, len(rows)
+
+    def _confirmed(
+        self, document: VisibleDocument, source_id: str, owner: str, ordinal: int,
+    ) -> IncomingLink | None:
+        """One candidate link, when this reader resolves it to ``document``."""
+        if source_id.startswith('doc_'):
+            row = self._conn.execute(
+                'SELECT workspace_id, source_path FROM documents WHERE id = ?', (source_id,),
+            ).fetchone()
+            visible = self.document(str(row[0]), str(row[1])) if row is not None else None
+            if visible is None or visible.id != source_id:
+                return None
+            stored = self._conn.execute(
+                f'SELECT {_LINK_COLUMNS} FROM document_links WHERE document_id = ? AND ordinal = ?',
+                (source_id, ordinal),
+            ).fetchone()
+            source, revision = LinkSource(visible.workspace_id, visible.path), None
+        else:
+            stored = self._conn.execute(
+                'SELECT l.ordinal, 0, l.start_byte, l.end_byte, l.form, l.kind, l.written, '
+                'l.target_kind, l.target, l.fragment, l.section, o.revision FROM memory_links l '
+                'JOIN memory_link_owners o ON o.memory_id = l.memory_id AND o.owner = l.owner '
+                'WHERE l.memory_id = ? AND l.owner = ? AND l.ordinal = ?',
+                (source_id, owner, ordinal),
+            ).fetchone()
+            source, revision = LinkSource(), (str(stored[11]) if stored is not None else None)
+        if stored is None:
+            return None
+        link = _link_from_row(stored)
+        resolution = resolve_link(link, source, self)
+        if not resolution.resolved or resolution.document.id != document.id:
+            return None
+        return IncomingLink(source_id, owner or None, revision, link, resolution)
 
 
-def clear_document_members(conn, doc_id: str) -> None:
-    """Drop every record from a mirrored document rebuilt from other file bytes."""
-    conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
+LinkPosition = tuple[str, str, int]
+"""Where an incoming link stands in source order: its source id, owner
+(empty for a document) and ordinal."""
 
 
-def clear_mirrored_documents(conn) -> None:
-    """Remove every mirrored document with its members."""
-    for (doc_id,) in conn.execute("SELECT id FROM documents WHERE origin = 'imported'").fetchall():
-        delete_document_by_id(conn, str(doc_id))
+@dataclass(frozen=True, slots=True)
+class IncomingLink:
+    """One written link landing on a document: from a document (``owner`` None)
+    or from an owned memory's body or note, with the revision it was found in."""
+
+    source_id: str
+    owner: str | None
+    revision: str | None
+    link: WrittenLink
+    resolution: Resolution
 
 
 __all__ = [
-    'LINKS_MEMORY',
-    'links_scope',
-    'links_key',
-    'links_changed',
-    'links_revision',
-    'write_memory_links',
-    'delete_memory_links',
-    'clear_memory_links',
-    'matching_memory_link_owners',
-    'read_memory_links',
-    'read_memory_link_revisions',
-
-    'document_input_digest',
-    'set_document_member',
-    'clear_document_members',
-    'clear_mirrored_documents',
     'read_document_links',
     'read_document_text',
     'DOCUMENT_DDL',
     'DocumentOrigin',
+    'IncomingLink',
     'IndexLinkView',
     'IndexedDocument',
+    'LINKS_MEMORY',
+    'LinkPosition',
     'StoredDocument',
     'StoredFormat',
+    'clear_document_members',
+    'clear_memory_links',
+    'clear_mirrored_documents',
     'delete_document',
     'delete_document_by_id',
+    'delete_memory_links',
     'document_id',
+    'document_input_digest',
     'document_integrity_faults',
     'document_membership',
     'document_payload_membership',
     'document_schema_faults',
     'heading_id',
     'init_document_schema',
+    'links_changed',
+    'links_key',
+    'links_revision',
+    'links_scope',
     'read_document',
     'read_document_by_id',
+    'read_memory_link_revisions',
+    'read_memory_links',
+    'matching_memory_link_owners',
     'replace_workspace_documents',
+    'set_document_member',
     'write_document',
+    'write_memory_links',
 ]

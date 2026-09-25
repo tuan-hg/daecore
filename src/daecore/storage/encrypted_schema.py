@@ -474,8 +474,9 @@ INDEX_DDL = (
     *QUERY_INDEX_DDL,
     *INVOCATION_INDEX_DDL,
     "CREATE INDEX IF NOT EXISTS idx_records_origin ON records(origin, origin_subtype)",
-    "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by)",
-    "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id, event_type)",
+    "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by, id)",
+    "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events("
+    "record_id, event_type, json_extract(payload, '$.metadata.correction_id'))",
     "CREATE INDEX IF NOT EXISTS idx_events_winner ON events("
     "event_type, json_extract(payload, '$.metadata.winner_id'), record_id)",
     "CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)",

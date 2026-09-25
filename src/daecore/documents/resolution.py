@@ -44,7 +44,7 @@ names a visible document, since a path that names nothing is only text. Prose pa
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
@@ -311,10 +311,111 @@ def resolve_link(
     return _UNAVAILABLE
 
 
+# --------------------------------------------------------------------------
+# Incoming lookups: where a link may land, as keys stored beside it
+# --------------------------------------------------------------------------
+#
+# A link resolves only when it is read, so the documents that link to a file
+# are found through keys naming every place a link could land. Keys are folded
+# and so only narrow the search: each link they find is resolved forward before
+# it is shown, and incoming links therefore always agree with outgoing ones.
+
+
 def fold_path(path: str) -> str:
     """A path as a case-folding filesystem compares it. A character whose lower
     case is longer stays as written, so every offset is the written one."""
     return ''.join(lower if len(lower := character.lower()) == 1 else character for character in path)
+
+
+def _key_path(path: str) -> str:
+    """A written path as a key: a folder named with or without its slash alike."""
+    if path == './':
+        return ''
+    return path[:-1] if path.endswith('/') else path
+
+
+def link_keys(link: WrittenLink, source: LinkSource) -> tuple[str, ...]:
+    """The keys of every place one written link could land."""
+    kind = link.target_kind
+    if kind == 'address':
+        return ()
+    if kind == 'absolute':
+        return (f'abs\t{fold_path(_key_path(link.target))}',)
+    if source.workspace_id is None or source.path is None:
+        if kind in ('self', 'name') or link.target == '..' or link.target.startswith('../'):
+            return ()
+        return (f'any\t{fold_path(_key_path(link.target))}',)
+    workspace = source.workspace_id
+    if kind == 'self':
+        return (f'rel\t{workspace}\t{fold_path(source.path)}',)
+    if kind == 'name':
+        if '/' in link.target:
+            return ()
+        return (f'name\t{workspace}\t{fold_path(source.folder)}\t{link.target.casefold()}',)
+    if kind == 'rooted':
+        paths = [link.target]
+    else:
+        joined = join_path(source.folder, link.target)
+        paths = [joined] if link.form == 'explicit' else [joined, join_path('', link.target)]
+    return tuple(dict.fromkeys(f'rel\t{workspace}\t{fold_path(_key_path(path))}' for path in paths))
+
+
+def _segments_of(path: str) -> list[str]:
+    return [segment for segment in path.split('/') if segment]
+
+
+def _relative(target: str, root: str, *, fold_case: bool) -> str:
+    """``target`` relative to ``root``, climbing out of it with ``..`` as needed."""
+    to, base = _segments_of(target), _segments_of(root)
+    if fold_case:
+        compared_to, compared_base = list(map(fold_path, to)), list(map(fold_path, base))
+    else:
+        compared_to, compared_base = to, base
+    common = 0
+    while common < min(len(to), len(base)) and compared_to[common] == compared_base[common]:
+        common += 1
+    return '/'.join(['..'] * (len(base) - common) + to[common:])
+
+
+def _climbs(path: str) -> bool:
+    return path == '..' or path.startswith('../')
+
+
+def incoming_keys(document: VisibleDocument, roots: Mapping[str, str], *, fold_case: bool) -> tuple[str, ...]:
+    """The keys every link that could land on ``document`` is stored under.
+
+    ``roots`` are the registered workspaces' normalized roots. A document is
+    named by its path in its own workspace and, through the roots, by its path
+    from every other registered workspace, nested and climbing alike; a
+    folder's page is named by its folder too.
+    """
+    folder = document.path.rsplit('/', 1)[0] if '/' in document.path else ''
+    named = [document.path, folder] if document.file_name.casefold() in _FOLDER_PAGES else [document.path]
+    places = [(document.workspace_id, path) for path in named]
+    root = roots.get(document.workspace_id)
+    absolutes: list[str] = []
+    if root is not None:
+        absolutes = [f'{root}/{path}' if path else root for path in named]
+        places.extend(
+            (workspace, _relative(absolute, other, fold_case=fold_case))
+            for workspace, other in roots.items() if workspace != document.workspace_id
+            for absolute in absolutes
+        )
+    keys = dict.fromkeys(f'abs\t{fold_path(absolute)}' for absolute in absolutes)
+    for workspace, path in places:
+        keys[f'rel\t{workspace}\t{fold_path(path)}'] = None
+        if not _climbs(path):
+            keys[f'any\t{fold_path(path)}'] = None
+    stem = document.file_name.rsplit('.', 1)[0]
+    names = {name.casefold() for name in (document.declared_name, document.file_name, stem) if name}
+    for workspace, path in places:
+        # A wiki name finds a document among its linking file's folder.
+        if _climbs(path) or path.rsplit('/', 1)[-1] != document.file_name:
+            continue
+        parent = path.rsplit('/', 1)[0] if '/' in path else ''
+        for name in names:
+            keys[f'name\t{workspace}\t{fold_path(parent)}\t{name}'] = None
+    return tuple(keys)
 
 
 __all__ = [
@@ -325,6 +426,8 @@ __all__ = [
     'Resolution',
     'VisibleDocument',
     'fold_path',
+    'incoming_keys',
+    'link_keys',
     'resolve_fragment',
     'resolve_link',
 ]

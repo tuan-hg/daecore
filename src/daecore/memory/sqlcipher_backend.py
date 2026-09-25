@@ -2591,6 +2591,31 @@ class SqlcipherBackend:
         except (KeyError, TypeError, ValueError, RecursionError) as exc:
             raise MemoryStoreIntegrityError(f'citation event {event_id!r} is unreadable') from exc
 
+    def replacement_kind(self, retired_id: str, winner_id: str, correction_id: str | None) -> str:
+        """The specific standing correction's label, even for a reused winner."""
+        row = self._connection().execute(
+            "SELECT json_extract(payload, '$.metadata.merge') FROM events "
+            "WHERE record_id=? AND event_type='superseded' "
+            "AND json_extract(payload, '$.metadata.correction_id')=? "
+            "AND json_extract(payload, '$.metadata.winner_id')=? LIMIT 1",
+            (retired_id, correction_id, winner_id),
+        ).fetchone()
+        if row is None:
+            raise MemoryStoreIntegrityError('the standing replacement has no matching correction event')
+        return 'merge' if row[0] else 'replace'
+
+    def predecessor_ids(self, record_id: str, *, after: str, limit: int, consent: dict) -> list[str]:
+        """One visible page of a replacement's predecessors, before hydration."""
+        from daecore.memory.policy import canonical_selection_sql
+
+        eligible, parameters = canonical_selection_sql(consent)
+        rows = self._connection().execute(
+            'SELECT p.id FROM records p JOIN record_queries r ON r.id=p.id '
+            f'WHERE p.superseded_by=? AND p.id>? AND {eligible} ORDER BY p.id LIMIT ?',
+            (record_id, after, *parameters, limit),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def annotation_history(self, record_id: str, *, limit: int) -> list[MemoryEvent]:
         """A bounded note-event read, excluding unrelated usage and lifecycle work.
 

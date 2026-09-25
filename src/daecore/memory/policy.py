@@ -37,6 +37,19 @@ def canonical_selection_sql(consent: dict, *, current: bool = False, database: s
     return predicate, parameters
 
 
+def consented_source_ids(consent: dict) -> tuple[str, ...]:
+    """Local document scopes, separate from the provider keys used to grant consent."""
+    from daecore.sync.consent import eligible_consent_keys
+
+    return tuple(consent[key]['source_id'] for key in eligible_consent_keys(consent))
+
+
+def indexed_memory_selection(consent: dict, *, current: bool) -> tuple[str, tuple]:
+    """Eligible memory ids in the canonical snapshot attached to an index read."""
+    predicate, parameters = canonical_selection_sql(consent, current=current, database='canonical_memory')
+    return f'SELECT r.id FROM canonical_memory.record_queries r WHERE {predicate}', parameters
+
+
 def record_is_consented(record: MemoryRecord, consent: dict) -> bool:
     """Whether a reader under ``consent`` may see ``record``: owned memory
     always, imported memory while its source stays consented. The Python

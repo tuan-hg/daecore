@@ -310,16 +310,19 @@ def test_rewriting_or_deleting_a_document_replaces_its_links(conn) -> None:
     doc_id = documents.document_id('ws-a', 'docs/linked.md')
     _write(conn, _document(LINKED, path='docs/linked.md'))
     assert _rows(conn, 'document_links', doc_id) == 3
+    assert conn.execute('SELECT COUNT(*) FROM link_keys WHERE source_id=?', (doc_id,)).fetchone()[0] == 4
     before = list(documents.document_payload_membership(conn))
 
     _write(conn, _document(LINKED.replace('[[other]]', 'No link.'), path='docs/linked.md'))
     assert _rows(conn, 'document_links', doc_id) == 2
+    assert conn.execute('SELECT COUNT(*) FROM link_keys WHERE source_id=?', (doc_id,)).fetchone()[0] == 3
     assert list(documents.document_payload_membership(conn)) != before
 
     conn.execute('BEGIN')
     documents.delete_document(conn, 'ws-a', 'docs/linked.md')
     conn.commit()
     assert _rows(conn, 'document_links', doc_id) == 0
+    assert conn.execute('SELECT COUNT(*) FROM link_keys WHERE source_id=?', (doc_id,)).fetchone()[0] == 0
 
 
 def test_integrity_checks_find_misplaced_links(conn) -> None:
