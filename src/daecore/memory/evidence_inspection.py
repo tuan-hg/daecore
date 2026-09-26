@@ -450,6 +450,19 @@ def _chunk_row(index_conn, chunk_id: str):
     return hydrate_text_rows(index_conn, [row])[0]
 
 
+def _declaration(row) -> dict[str, Any]:
+    """The declared type a passage's source gave it, from its metadata."""
+    try:
+        metadata = json.loads(_row_get(row, 'metadata') or '{}')
+    except (TypeError, ValueError):
+        metadata = {}
+    declared = metadata.get('declared_types') if isinstance(metadata, dict) else None
+    if not isinstance(declared, list) or not all(isinstance(item, str) for item in declared):
+        return {'declared_types': None, 'declared_by': None}
+    by = metadata.get('declared_by')
+    return {'declared_types': list(declared), 'declared_by': by if isinstance(by, str) else None}
+
+
 def _row_get(row, key):
     try:
         return row[key]
@@ -607,6 +620,9 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
             'facet_confidence': _row_get(row, 'facet_confidence'),
             'classifier_version': _row_get(row, 'classifier_version'),
             'tau_version': _row_get(row, 'tau_version'),
+            # What the source declared its type to be, and how: provenance kept
+            # beside the classifier's labels, never in their place.
+            **_declaration(row),
             'identities': {
                 'qrel_target_id': _row_get(row, 'qrel_target_id'),
                 'source_uid': _row_get(row, 'source_uid'),

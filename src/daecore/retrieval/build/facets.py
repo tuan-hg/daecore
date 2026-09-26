@@ -38,7 +38,7 @@ from daecore.retrieval.build.state import (
     verify_stage_membership,
 )
 from daecore.retrieval.build.vectors import BuildCancelled
-from daecore.storage.schema import FACET_STAMP_COLUMNS, digest_bytes
+from daecore.storage.schema import FACET_PROVENANCE_KEYS, FACET_STAMP_COLUMNS, digest_bytes
 
 # One planning batch targets this many rows but always extends to the end of
 # the current source file (see module docstring).
@@ -325,7 +325,9 @@ def _partition_rows(
 def _hydrate_stamped_parent(conn: sqlite3.Connection, parent_id: str) -> dict | None:
     row = conn.execute(
         "SELECT id, content_type, content_types, facet_confidence, corpus_date, "
-        "facet_posteriors, classifier_version, tau_version "
+        "facet_posteriors, classifier_version, tau_version, "
+        "json_extract(metadata, '$.declared_types') AS declared_types, "
+        "json_extract(metadata, '$.declared_by') AS declared_by "
         "FROM chunk_parents WHERE id = ? AND content_type IS NOT NULL",
         (parent_id,),
     ).fetchone()
@@ -339,6 +341,8 @@ def _hydrate_stamped_parent(conn: sqlite3.Connection, parent_id: str) -> dict | 
         "facet_posteriors": storage.decode_posteriors(row["facet_posteriors"]),
         "classifier_version": row["classifier_version"],
         "tau_version": row["tau_version"],
+        "declared_types": storage.decode_content_types(row["declared_types"]) or None,
+        "declared_by": row["declared_by"],
     }
 
 
@@ -360,6 +364,7 @@ def _stamp_row(
         tau_version=row.get("tau_version"),
         now_epoch=now_epoch,
         table=table,
+        declaration=(row.get("declared_types"), row.get("declared_by")),
     )
 
 
@@ -516,7 +521,7 @@ def _process_batch(
                         "facet plan left an in-batch parent unstamped: "
                         f"{parent['id']}"
                     )
-                for field in FACET_STAMP_COLUMNS:
+                for field in (*FACET_STAMP_COLUMNS, *FACET_PROVENANCE_KEYS):
                     row[field] = parent.get(field)
                 _stamp_row(conn, row, table="chunks", now_epoch=now_epoch)
             for row in orphans:
@@ -529,7 +534,7 @@ def _process_batch(
                         "passage row references a parent that is neither "
                         f"unprocessed nor stamped: {row['parent_id']}"
                     )
-                for field in FACET_STAMP_COLUMNS:
+                for field in (*FACET_STAMP_COLUMNS, *FACET_PROVENANCE_KEYS):
                     row[field] = source.get(field)
                 _stamp_row(conn, row, table="chunks", now_epoch=now_epoch)
         conn.commit()

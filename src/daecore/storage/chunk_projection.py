@@ -6,6 +6,7 @@ canonical chunks, keyword publication, vectors, and sign-code partitions in step
 """
 
 import json
+import math
 import sqlite3
 
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
@@ -15,6 +16,7 @@ from daecore.storage.profiles import SchemaMismatchError, chunk_column_diff
 from daecore.storage.schema import (
     CHUNK_COLUMNS,
     CHUNK_DIGEST_COLUMNS,
+    FACET_PROVENANCE_KEYS,
     FACET_STAMP_COLUMNS,
     INGESTION_REPORT_ENTRIES_DDL,
     INGESTION_REPORT_PATH_INDEX_DDL,
@@ -159,7 +161,11 @@ def encode_posteriors(posteriors: object) -> str | None:
 
 
 def decode_posteriors(raw: str | None) -> dict[str, float]:
-    """Inverse of encode_posteriors. NULL/garbage decodes to {}."""
+    """Read stored probabilities; an absent or damaged map has no usable scores.
+
+    Do not coerce strings or booleans into probabilities: that would turn a
+    malformed stamp into apparently measured classifier evidence.
+    """
     if not raw:
         return {}
     try:
@@ -168,7 +174,10 @@ def decode_posteriors(raw: str | None) -> dict[str, float]:
         return {}
     if not isinstance(parsed, dict):
         return {}
-    return {str(k): float(v) for k, v in parsed.items()}
+    if any(isinstance(value, bool) or not isinstance(value, int | float)
+           or not 0 <= value <= 1 or not math.isfinite(value) for value in parsed.values()):
+        return {}
+    return {key: float(value) for key, value in parsed.items()}
 
 
 def _vec_chunks_ddl() -> str:
@@ -367,6 +376,13 @@ def _chunk_row_values(
     row.setdefault("parent_content_hash", row.get("passage_content_hash"))
     row.setdefault("passage_ordinal", 0)
     row.setdefault("passage_count", 1)
+    if "declared_types" in row and isinstance(row.get("metadata") or {}, dict):
+        # A stamped chunk carries its declaration into its metadata.
+        declared = {key: value for key, value in (row.get("metadata") or {}).items()
+                    if key not in FACET_PROVENANCE_KEYS}
+        if row["declared_types"]:
+            declared.update(declared_types=list(row["declared_types"]), declared_by=row.get("declared_by"))
+        row["metadata"] = declared
     row["metadata"] = (
         json.dumps(row["metadata"], sort_keys=True, separators=(",", ":"))
         if row.get("metadata")
@@ -451,12 +467,22 @@ def _upsert_chunk_row(
         # so the chunk id — unchanged keeps its prior deterministic stamp
         # until the next fresh build or single-file delta re-stamps it.)
         facet_columns = set(FACET_STAMP_COLUMNS)
+        # The declaration travels with the stamp it was recorded beside.
+        kept_declaration = (
+            f"CASE WHEN excluded.content_type IS NULL "
+            f"AND json_type({table}.metadata, '$.declared_types') IS NOT NULL "
+            f"THEN json_set(COALESCE(excluded.metadata, '{{}}'), "
+            f"'$.declared_types', json(json_extract({table}.metadata, '$.declared_types')), "
+            f"'$.declared_by', json_extract({table}.metadata, '$.declared_by')) "
+            "ELSE excluded.metadata END"
+        )
         assignments = ", ".join(
             (
                 f"{column}=CASE WHEN excluded.content_type IS NULL "
                 f"THEN {column} ELSE excluded.{column} END"
             )
             if column in facet_columns
+            else f"metadata={kept_declaration}" if column == "metadata"
             else f"{column}=excluded.{column}"
             for column in updated_columns
         )
@@ -595,16 +621,33 @@ def update_chunk_classifier_stamp(
     tau_version: str | None,
     now_epoch: int,
     table: str = "chunks",
+    declaration: tuple[list[str] | None, str | None] | None = None,
 ) -> None:
     """Update only classifier-owned metadata without touching identities.
 
     ``chunk_parents`` shares the chunks DDL and carries its own classifier
     stamps (canonical overflow parents), so a corpus-wide restamp must be able
-    to address both tables.
+    to address both tables. ``declaration`` -- the declared types and their
+    tier, or ``(None, None)`` for none -- records the stamp's provenance in
+    the row's metadata; omitted, the recorded declaration stays as it is.
     """
 
     if table not in {"chunks", "chunk_parents"}:
         raise ValueError(f"unsupported chunk row table: {table!r}")
+    provenance, provenance_values = "", ()
+    if declaration is not None:
+        declared_types, declared_by = declaration
+        if declared_types:
+            provenance = (
+                ", metadata = json_set(COALESCE(metadata, '{}'), '$.declared_types', json(?), "
+                "'$.declared_by', ?)"
+            )
+            provenance_values = (json.dumps(list(declared_types)), declared_by)
+        else:
+            provenance = (
+                ", metadata = NULLIF(json_remove(COALESCE(metadata, '{}'), '$.declared_types', "
+                "'$.declared_by'), '{}')"
+            )
     changed = conn.execute(
         f"""
         UPDATE {table} SET
@@ -615,7 +658,7 @@ def update_chunk_classifier_stamp(
             facet_posteriors = ?,
             classifier_version = ?,
             tau_version = ?,
-            written_at = ?
+            written_at = ?{provenance}
         WHERE id = ? AND memory_id IS NULL
         """,
         (
@@ -627,6 +670,7 @@ def update_chunk_classifier_stamp(
             classifier_version,
             tau_version,
             now_epoch,
+            *provenance_values,
             chunk_id_val,
         ),
     )

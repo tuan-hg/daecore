@@ -1091,8 +1091,8 @@ def _facet_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) ->
     """Both facet cuts of the whole population, side by side.
 
     ``loose`` counts the stored recall-leaning labels; ``strict`` counts the
-    contract cut over the stored posteriors, with the records the current
-    classifier never scored reported as ``unscored`` rather than guessed.
+    contract cut over the stored posteriors, with records lacking usable scores
+    from the current classifier reported as ``unscored`` rather than guessed.
     """
     loose: dict[str, int] = {}
     strict: dict[str, int] = {}

@@ -45,6 +45,18 @@ _DIM = 4
 _TEST_KEY = b'k' * 32
 
 
+@pytest.mark.parametrize('raw', [None, '', 'not-json', '[]', '{"trap":true}', '{"trap":"0.9"}',
+                                  '{"trap":null}', '{"trap":NaN}', '{"trap":Infinity}',
+                                  '{"trap":-0.1}', '{"trap":1.1}', '{"trap":0.9,"decision":{}}'])
+def test_damaged_stored_probabilities_never_become_classifier_scores(raw):
+    assert storage.decode_posteriors(raw) == {}
+
+
+def test_stored_probability_boundaries_and_complete_maps_stay_usable():
+    assert storage.decode_posteriors('{"trap":0,"decision":1,"mechanism":0.5}') == {
+        'trap': 0.0, 'decision': 1.0, 'mechanism': 0.5}
+
+
 def _embedding():
     return [0.1, 0.2, 0.3, 0.4]
 

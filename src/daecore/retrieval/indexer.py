@@ -45,9 +45,6 @@ from daecore.retrieval.ingest_governor import (
 from daecore.retrieval.recall_policy import (
     FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE,
 )
-from daecore.retrieval.recall_policy import (
-    TRAP_BASE_SHAPES as _TRAP_BASE_SHAPES,
-)
 from daecore.retrieval.workspace_resolution import (
     _autodetect_workspace_config,  # noqa: F401 — patched/called via indexer
     _discovery_lane_report,  # noqa: F401 — resolved via indexer
@@ -1645,18 +1642,6 @@ def _load_ingest_classifier(config: Config, *, providers=None):
     return cc.load_default(providers=providers)
 
 
-def _chunk_base_shape(chunk: dict) -> str | None:
-    """The auto parser's detected `base_shape` for a chunk, if recorded.
-
-    The auto path stamps `metadata.parser_trace.base_shape` on every chunk it
-    emits, so a renamed or archived bullet log is recognised as trap by shape
-    without enumerating its source name.
-    """
-    meta = chunk.get('metadata') or {}
-    trace = meta.get('parser_trace') or {}
-    return trace.get('base_shape')
-
-
 def _plan_facets(
     config: Config,
     chunks: list[dict],
@@ -1675,16 +1660,15 @@ def _plan_facets(
     the GPU work this workspace adds. Returns None for an empty chunk list
     (nothing to stamp).
 
-    A frontmatter ``type`` applies only when it names a current facet and then
-    yields a single-element content_types set with NULL
-    posteriors/versions/confidence — `facet_confidence IS NULL` remains the
-    deterministic-stamp marker. Retired taxonomy labels are not folded into a
-    new meaning. Sections with no deterministic signal go to `clf_idx` (the
-    classifier, run later) ONLY when their source is
-    `embedding_eligible`; a warm `facet_cache` hit reuses the prior stamp
-    verbatim (keyed by the workspace-scoped chunk id, invalidated on a
-    classifier/tau version change). Sections with neither a deterministic
-    signal nor an eligible classifier stay unstamped (NULL).
+    Labels are the classifier's. A declared type -- a frontmatter ``type``
+    naming a current facet, else a source named for one -- is kept as
+    provenance and never stands in for classification. Every section of an
+    ``embedding_eligible`` source goes to `clf_idx` (the classifier, run
+    later), declared or not; a warm `facet_cache` hit reuses a well-formed
+    prior stamp verbatim (keyed by the workspace-scoped chunk id, invalidated
+    on a classifier/tau version change). A section no classifier stamps keeps
+    the unclassified ``observation`` residual with NULL
+    posteriors/versions/confidence, whatever it declares.
 
     Source admission provenance is already resolved on each ``SourceConfig``;
     the plan carries that immutable mapping to the stamping boundary.
@@ -1696,9 +1680,8 @@ def _plan_facets(
     groups = group_logical_sections(chunks)
 
     # Sources whose chunks may be CLASSIFIER-stamped — eligible by default; a
-    # source opts out with `embedding_eligible = false`. The deterministic
-    # frontmatter signal is ungated and stamps regardless; this
-    # set gates only the learned generalization.
+    # source opts out with `embedding_eligible = false`. A declaration is
+    # recorded for every source, eligible or not; it gates nothing.
     eligible_sources = {
         s.name for s in config.sources if getattr(s, 'embedding_eligible', False)
     }
@@ -1714,20 +1697,11 @@ def _plan_facets(
         doc_fm, doc_head = _doc_frontmatter(config, sp, fm_cache)
         resolved = _fc.resolve_deterministic_facets(doc_fm)
         if resolved.content_type is None:
-            # Last-resort deterministic tier. The source NAME maps to its routing
-            # facet first (operator intent: a source named `decisions` is a
-            # decision even if its file happens to parse as a dated log); only an
-            # unnamed/renamed trap log (no facet name) falls back to its detected
-            # trap base_shape. Keeps a zero-config operator's facet sources
-            # reachable through the facet-aware recall tools with no classifier.
+            # An operator's source named for a facet (`decisions`) declares it
+            # for the file's sections when the file itself declares nothing.
             facet_ct = _FACET_SOURCE_CONTENT_TYPE.get(first.get('source'))
-            if facet_ct is None and _chunk_base_shape(first) in _TRAP_BASE_SHAPES:
-                facet_ct = 'trap'
             if facet_ct is not None:
-                resolved = _fc.DeterministicFacets(
-                    content_type=facet_ct,
-                    source='source_parser',
-                )
+                resolved = _fc.DeterministicFacets(content_type=facet_ct, source='source_name')
         det.append(resolved)
         # Resolve from the file HEAD (not the parsed section body) so the
         # frontmatter + in-body marker tiers see real markers; the git tier is
@@ -1757,8 +1731,8 @@ def _plan_facets(
         cache = facet_cache or {}
         cur_ver = getattr(classifier, 'version', None)
         cur_tau = getattr(classifier, 'tau_version', None)
-        for i, (group, d) in enumerate(zip(groups, det, strict=True)):
-            if d.content_type is not None or group[0].get('source') not in eligible_sources:
+        for i, group in enumerate(groups):
+            if group[0].get('source') not in eligible_sources:
                 continue
             first = group[0]
             # Workspace-aware key: in the global index the stored chunk id is
@@ -1776,7 +1750,8 @@ def _plan_facets(
             hit = cache.get(cid)
             if (hit is not None
                     and getattr(hit, 'classifier_version', None) == cur_ver
-                    and getattr(hit, 'tau_version', None) == cur_tau):
+                    and getattr(hit, 'tau_version', None) == cur_tau
+                    and _well_formed_stamp(hit, getattr(classifier, 'tau', None))):
                 clf_stamps[i] = hit          # warm-cache hit: skip the GPU
             else:
                 clf_idx.append(i)
@@ -1880,10 +1855,28 @@ def _run_classify(
         progress.update(progress_base + span)
 
 
+def _well_formed_stamp(stamp, facets) -> bool:
+    """Whether a cached classifier stamp can be reused as it stands: labels
+    and a finite probability for every facet the live classifier scores. A
+    damaged stamp is classified again rather than carried forward."""
+    import math
+
+    labels = tuple(getattr(stamp, 'content_types', None) or ())
+    posteriors = getattr(stamp, 'posteriors', None)
+    if not labels or not isinstance(posteriors, dict) or not posteriors:
+        return False
+    if any(isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value)
+           or not 0 <= value <= 1 for value in posteriors.values()):
+        return False
+    return not facets or (set(posteriors) == set(facets)
+                          and set(labels) <= {*facets, 'observation'})
+
+
 def _stamp_chunks_from_plan(plan: dict) -> None:
     """Write the resolved facet columns onto the plan's chunk dicts in place —
-    deterministic facets plus any classifier stamps scattered by `_run_classify`.
-    No GPU work; safe to call whether or not the classify pass ran.
+    any classifier stamps scattered by `_run_classify`, else the unclassified
+    residual — and record each section's declared type as provenance. No GPU
+    work; safe to call whether or not the classify pass ran.
     """
     from daecore.memory.coordinates import ContentType, primary_content_type
     from daecore.memory.schema import derive_facet_confidence
@@ -1894,8 +1887,8 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
     for i, (group, d, corpus_date) in enumerate(
         zip(groups, det, corpus_dates, strict=True)
     ):
-        content_type = d.content_type or ContentType.OBSERVATION.value
-        content_types: list[str] | None = [content_type] if content_type else None
+        content_type = ContentType.OBSERVATION.value
+        content_types: list[str] | None = [content_type]
         facet_confidence = None
         facet_posteriors = None
         classifier_version = None
@@ -1921,6 +1914,9 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
             c['classifier_version'] = classifier_version
             c['tau_version'] = tau_version
             c['corpus_date'] = corpus_date
+            # Provenance, stored beside the labels by every row writer.
+            c['declared_types'] = [d.content_type] if d.content_type is not None else None
+            c['declared_by'] = d.source if d.content_type is not None else None
 
 
 def _classify_and_stamp_facets(

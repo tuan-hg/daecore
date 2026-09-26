@@ -153,6 +153,10 @@ FACET_STAMP_COLUMNS = (
     "tau_version",
 )
 
+# A passage's declared type and its declaring tier, kept in its metadata beside
+# the classifier's labels: provenance that travels with each facet stamp.
+FACET_PROVENANCE_KEYS = ("declared_types", "declared_by")
+
 
 INGESTION_REPORTS_DDL = """
 CREATE TABLE IF NOT EXISTS ingestion_reports (
@@ -583,6 +587,7 @@ __all__ = [
     "CHUNK_DIGEST_COLUMNS",
     "CHUNK_DIGEST_STORAGE",
     "CorpusRevisionIdentity",
+    "FACET_PROVENANCE_KEYS",
     "FACET_STAMP_COLUMNS",
     "INGESTION_REPORT_ENTRIES_DDL",
     "INGESTION_REPORT_PATH_INDEX_DDL",

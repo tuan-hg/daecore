@@ -329,13 +329,13 @@ def _restamp_corpus_chunks(
     which yields both `chunks` and `chunk_parents` rows) and write the resolved
     facets back via `storage.update_chunk_classifier_stamp` --
     No re-embedding or keyword reindexing. Reuses the same
-    ingest-time planner (`_classify_and_stamp_facets`) so a deterministically
-    stamped row (frontmatter/override/source-name) is left alone exactly as
-    ingest would leave it; only classifier-eligible sections move, and an
-    unchanged section under the SAME classifier is a warm-cache hit (no GPU
-    work) via `_read_existing_facets` -- the same version-keyed invalidation
-    ingest relies on, so a genuine classifier update still forces a
-    re-classify. Grouped by `workspace_id` because the facet-cache key
+    ingest-time planner (`_classify_and_stamp_facets`), so every section of a
+    classifier-eligible source moves exactly as ingest would move it, whatever
+    its source declares (the declaration recorded at ingest stays in the row's
+    metadata), and an unchanged section under the SAME classifier is a
+    warm-cache hit (no GPU work) via `_read_existing_facets` -- the same
+    version-keyed invalidation ingest relies on, so a genuine classifier
+    update still forces a re-classify. Grouped by `workspace_id` because the facet-cache key
     (`storage.chunk_id`) folds it in -- a global batch spanning several
     absorbed workspaces must classify each group under its OWN id space or
     the warm-cache lookup silently misses for every row.

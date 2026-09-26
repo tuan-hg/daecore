@@ -1603,8 +1603,9 @@ def _source_name_for_dir(rel_dir: str) -> str:
     """Deterministic, valid source name from a directory path.
 
     A directory literally named `decisions` / `rules` / `design` keeps that
-    name so the indexer's source-name facet tier (FACET_SOURCE_CONTENT_TYPE)
-    and the trap-log suppression still fire for a zero-config operator. Other
+    name so the facet it declares (FACET_SOURCE_CONTENT_TYPE, kept as
+    provenance) and the trap-log suppression still apply for a zero-config
+    operator. Other
     dirs get a path-joined, underscore-separated, lowercased identifier, capped
     to the loader's 32-char source-name limit (a deep dir hash-suffixes rather
     than overflowing and silently aborting the autodetect config build).

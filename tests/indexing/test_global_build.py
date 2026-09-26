@@ -798,6 +798,63 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
     assert resumed_calls["n"] == 1
 
 
+def test_declared_sections_are_classified_and_keep_their_declaration_across_a_resume(tmp_path, monkeypatch):
+    """Two files declare `type: decision`; the classifier fails after the first
+    window. The resumed build classifies the rest, and every published section
+    carries the classifier's labels with the declaration beside them."""
+    from daecore.inference.classifier import FacetStamps
+    from daecore.retrieval.build import facets, pipeline
+
+    root = tmp_path / "repo-a"
+    for name, title in (("a.md", "Alpha"), ("b.md", "Bravo")):
+        _make_workspace(
+            root, doc_name=name,
+            body=f"---\ntype: decision\n---\n# {title}\n\nWe chose {title.lower()} for its storage costs.\n",
+        )
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    _sync_stanzas()
+    cfg = load_config(repo_root=root)
+    monkeypatch.setattr(pipeline, "FACET_WINDOW_GROUPS", 1)
+    monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 1)
+    posteriors = {"trap": 0.1, "decision": 0.2, "constraint": 0.1, "mechanism": 0.9, "procedure": 0.1}
+    calls = {"n": 0, "fail": True}
+
+    class _Classifier:
+        version = "declared-clf@1"
+        tau_version = "declared-tau"
+
+        def classify_batch(self, texts, *, on_progress=None):
+            calls["n"] += 1
+            if calls["fail"] and calls["n"] == 2:
+                raise RuntimeError("injected classifier failure")
+            return [FacetStamps(("mechanism",), dict(posteriors), self.version, self.tau_version) for _ in texts]
+
+    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+         mock.patch.object(indexer, "_load_ingest_classifier", return_value=_Classifier()), \
+         pytest.raises(RuntimeError, match="injected classifier failure"):
+        indexer.build_global_index(cfg, load_registry())
+    calls.update(n=0, fail=False)
+    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+         mock.patch.object(indexer, "_load_ingest_classifier", return_value=_Classifier()):
+        result = indexer.build_global_index(cfg, load_registry())
+
+    assert result["metrics"]["candidate_adopted"] is True and calls["n"] == 1
+    conn = storage.open_db(cfg.index_path)
+    try:
+        rows = conn.execute(
+            "SELECT source_path, content_types, classifier_version, metadata FROM chunks "
+            "WHERE memory_id IS NULL AND source_path LIKE 'docs/%' ORDER BY source_path"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [row["source_path"] for row in rows] == ["docs/a.md", "docs/b.md"]
+    for row in rows:
+        assert storage.decode_content_types(row["content_types"]) == ["mechanism"]
+        assert row["classifier_version"] == "declared-clf@1"
+        declared = json.loads(row["metadata"])
+        assert (declared["declared_types"], declared["declared_by"]) == (["decision"], "frontmatter")
+
+
 def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     tmp_path,
     monkeypatch,
