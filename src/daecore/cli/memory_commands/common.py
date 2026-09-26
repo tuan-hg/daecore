@@ -67,21 +67,3 @@ def _render_write_refused(exc: ValueError, retry_command: str) -> int:
     )
     term.fix_hint(retry_command, stream=sys.stderr)
     return exit_codes.FAILED
-
-
-def _render_store_read_io_failure(exc: OSError, retry_command: str) -> int:
-    """Render an I/O failure on a read-only memory surface.
-
-    Distinct wording from the writing path on purpose: a read that failed
-    changed nothing, and telling an operator their write outcome "may be
-    partial" after a search would send them auditing a store that was never
-    touched.
-    """
-    term.step(
-        'fail',
-        'memory store I/O failed',
-        detail=f'{exc}; the operation is read-only — no state changed',
-        stream=sys.stderr,
-    )
-    term.fix_hint(retry_command, stream=sys.stderr)
-    return exit_codes.FAILED

@@ -171,7 +171,6 @@ QUERY_TABLES = frozenset({
     'record_queries', 'event_activity', 'canonical_citations', 'records_fts',
     *(f'records_fts_{suffix}' for suffix in ('data', 'idx', 'docsize', 'config')),
 })
-QUERY_INDEXES = frozenset(statement.split(' ON ', 1)[0].rsplit(' ', 1)[-1] for statement in QUERY_INDEX_DDL)
 
 _RECORD_INSERT_SQL = (
     'INSERT INTO record_queries(rowid, id, ' + ', '.join(RECORD_QUERY_COLUMNS) + ') VALUES ('

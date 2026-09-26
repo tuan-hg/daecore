@@ -39,7 +39,6 @@ PHASE_FAILED = 'failed'
 
 POSTURE_FULL = 'full'
 POSTURE_RERANKER_FALLBACK = 'reranker-fallback'
-POSTURE_DEGRADED = 'degraded'
 POSTURE_MODEL_FREE = 'model-free'
 
 FAILURE_MODELS_MISSING = 'models-missing'

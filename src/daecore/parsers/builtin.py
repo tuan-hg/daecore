@@ -50,7 +50,6 @@ from daecore.json_records import iter_json_record_fields
 from daecore.parsers import (
     ChunkDict,
     ExtractionOutcome,
-    expand_paths,
     open_source_text,
     read_source_text,
     relpath,
@@ -1420,30 +1419,3 @@ def parse_plaintext_blocks(
             section_path=section_path,
         ))
     return chunks
-
-
-# ----------------------------------------------------------------------------
-# Convenience: collect chunks across a SourceConfig's files in one call.
-# ----------------------------------------------------------------------------
-
-def collect_for_source(
-    source_config,
-    repo_root: Path,
-) -> list[ChunkDict]:
-    """Apply the source's parser to every file the source resolves to.
-
-    Used by the indexer to bridge SourceConfig → chunk list.
-    """
-    from daecore.parsers import get as get_parser
-    parser = get_parser(source_config.parser)
-    out: list[ChunkDict] = []
-    for path in expand_paths(
-        source_config.path,
-        source_config.path_glob,
-        source_config.glob,
-        source_config.recursive,
-        repo_root,
-        exclude_globs=source_config.exclude_globs,
-    ):
-        out.extend(parser(path, source_config.name, source_config.parser_options, repo_root))
-    return out

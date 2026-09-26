@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -13,8 +12,6 @@ import daecore.setup.install.native_memory as native_memory
 import daecore.setup.install.planning as planning
 import daecore.setup.install.readiness as readiness_steps
 from daecore import term
-from daecore.observability.rotate import append_with_rotation as _rotate_append
-from daecore.paths import home
 from daecore.setup.hosts import HOST_INTEGRATIONS
 from daecore.setup.install.types import (
     STEP_NAMES,
@@ -28,18 +25,6 @@ from daecore.setup.install.types import (
     StepResult,
     WorkspaceIntakePlan,
 )
-
-
-def _append_audit_log(entry: dict) -> None:
-    """Append `entry` to `~/.daecore/install_audit.jsonl`. Best-effort —
-    silent on write failures so audit never blocks install."""
-    log_dir = home()
-    try:
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / 'install_audit.jsonl'
-        _rotate_append(log_path, json.dumps(entry) + '\n')
-    except OSError:
-        pass
 
 
 def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:

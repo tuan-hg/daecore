@@ -58,11 +58,6 @@ def _store_access_for(config, *, operation: str):
     return store_access(_daecore_home(config), operation=operation)
 
 
-def _remove_dir(path: Path) -> None:
-    if path.exists():
-        shutil.rmtree(path)
-
-
 def _copy_existing(source: Path, target: Path) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     if not source.exists():

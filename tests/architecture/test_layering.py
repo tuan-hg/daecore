@@ -145,7 +145,6 @@ ALLOWED: dict[str, set[str]] = {
         "assurance",
         "memory",
         "work",  # Frozen approved sources hold reader leases until apply/cancel.
-        "observability",
         "operations",
         "security",
         "sentinel",
