@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: inspection checks access for full and shortened IDs (2026-09-25).**
+  Source passages from disabled or removed workspaces cannot be inspected
+  using either form of ID. An unreadable workspace registry produces a
+  retryable error while owned memory remains inspectable. Ambiguous IDs
+  return the full matching IDs so the agent can choose one explicitly.
+
 - **Changed: note and citation edits accept shortened IDs (2026-09-25).**
   Annotation edits and withdrawals, and citation removals, accept a unique
   shortened ID within the selected memory. Ambiguous IDs are refused with

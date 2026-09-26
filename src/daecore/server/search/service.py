@@ -34,6 +34,10 @@ from daecore.server.search.degradation import (
 from daecore.server.search.recall import search_channels
 
 
+class InspectionUnavailable(RuntimeError):
+    """Inspection cannot currently determine which source passages are accessible."""
+
+
 @dataclass(slots=True)
 class RetrievalExecution:
     """Public response plus the exact internal material recall composes.
@@ -592,13 +596,27 @@ def _inspection_workspace_root(config, workspace_id: str | None) -> str | None:
         return str(root) if root is not None else None
     if not workspace_id:
         return None
-    # An unreadable registry leaves the location unknown; the evidence itself
-    # does not depend on it and must still be inspectable.
+    # Access was checked before inspection. A later registry read can only
+    # enrich the location; it cannot authorize another workspace's root.
     registry = _load_registry_or_none()
     workspace = registry.get(workspace_id) if registry is not None else None
     if workspace is None or workspace.disabled or workspace.availability != 'available':
         return None
     return workspace.root_path
+
+
+def _visible_passages(config) -> tuple[str, tuple]:
+    """Current source passages accessible by either full or shortened id."""
+    current = 'SELECT id FROM chunks WHERE memory_id IS NULL AND invalid_at IS NULL'
+    if not getattr(config, 'is_global', False):
+        return current, ()
+    registry = _load_registry_or_none()
+    if registry is None:
+        raise InspectionUnavailable('workspace access could not be read; retry shortly')
+    enabled = sorted(entry.workspace_id for entry in registry.workspaces if not entry.disabled)
+    if not enabled:
+        return current + ' AND 0', ()
+    return current + f" AND workspace_id IN ({','.join('?' * len(enabled))})", tuple(enabled)
 
 
 def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
@@ -643,6 +661,10 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
             index_conn=index_connection,
             include_bodies=request.include_bodies,
             cursor=request.cursor,
+            selections=(
+                {EvidenceKind.CORPUS: _visible_passages(config)}
+                if parsed.kind is EvidenceKind.CORPUS else None
+            ),
         )
         if parsed.kind is EvidenceKind.CORPUS:
             occurrence = payload['occurrence']

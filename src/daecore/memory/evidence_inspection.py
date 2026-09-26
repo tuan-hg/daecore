@@ -651,6 +651,7 @@ def inspect_evidence(
     include_bodies: bool = False,
     cursor: str | None = None,
     now=None,
+    selections=None,
 ) -> dict[str, Any]:
     """Resolve one exact recall reference into its retained evidence.
 
@@ -666,6 +667,9 @@ def inspect_evidence(
     call. A token that is unreadable, carries a different layout version, or
     was issued for another reference is refused rather than silently reset or
     applied to the wrong record's event list.
+
+    ``selections`` names, per kind, the accessible evidence for both full and
+    shortened references, so hidden evidence cannot be read or cause ambiguity.
     """
     reference = str(reference or '').strip()
     if not reference:
@@ -676,6 +680,7 @@ def inspect_evidence(
         reference,
         store=store,
         index_conn=index_conn,
+        selections=selections,
     )
     page = _decode_cursor(cursor)
     at = now or utc_now()

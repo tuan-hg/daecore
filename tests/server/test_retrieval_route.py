@@ -322,3 +322,17 @@ def test_route_stream_limit_holds_without_a_content_length(monkeypatch, registry
 
     assert status == 413
     assert payload['code'] == 'request_too_large'
+
+
+def test_inspection_access_failure_is_retryable_over_http(monkeypatch, registry):
+    from daecore.server.search import service
+    from tests._helpers.evidence_ids import corp_ref
+
+    def unavailable(_request):
+        raise service.InspectionUnavailable('workspace access could not be read; retry shortly')
+
+    monkeypatch.setattr(service, 'execute_retrieval', unavailable)
+    status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.inspect(corp_ref('access')).to_payload())
+    assert status == 503
+    assert payload['ok'] is False and payload['mode'] == 'inspect'
+    assert payload['code'] == 'inspection_unavailable' and payload['retryable'] is True

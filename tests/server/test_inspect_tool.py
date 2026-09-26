@@ -4,7 +4,10 @@ import json
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from tests._helpers.evidence_ids import mem_ref
+from tests.server.test_recall_support import served as served
 
 
 def test_inspect_records_the_read_and_requester(monkeypatch) -> None:
@@ -67,3 +70,78 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
     assert payload['requested_id'] == ''
     assert result.is_error is True
     assert payload['outcome'] == 'invalid' and payload['error']
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('access', ['disabled', 'unregistered', 'unreadable'])
+def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):  # noqa: F811 - imported pytest fixture
+    from contextlib import closing
+    from dataclasses import replace
+
+    from daecore import storage
+    from daecore.evidence_identity import abbreviate
+    from daecore.workspace.registry import load_registry, registry_path, save_registry
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    tools, base, store = served
+    content = 'An indexed source passage must obey current workspace access.'
+    memory = store.remember('Owned memory stays inspectable without the workspace registry.').record
+    with closing(storage.open_db(base)) as conn:
+        chunk, = project_chunks([make_chunk(content, source_path='docs/item.md')])
+        rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[.25] * 3, now_epoch=0)
+        reference = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
+        conn.commit()
+
+    def inspect(value):
+        return json.loads(tools['inspect'](id=value).content[0].text)
+
+    forms = reference, abbreviate(reference)
+    for value in forms:
+        assert inspect(value)['ok']
+    path = registry_path()
+    original = path.read_bytes()
+    registry = load_registry()
+    if access == 'unreadable':
+        path.write_text('not valid TOML [', encoding='utf-8')
+    else:
+        entries = () if access == 'unregistered' else tuple(
+            replace(entry, disabled=True) for entry in registry.workspaces
+        )
+        save_registry(replace(registry, workspaces=entries))
+    for value in forms:
+        packet = inspect(value)
+        assert packet['ok'] is False and content not in repr(packet)
+        assert packet['code'] == ('inspection_unavailable' if access == 'unreadable' else 'stale_id')
+        assert bool(packet.get('retryable')) is (access == 'unreadable')
+    for value in (memory.id, abbreviate(memory.id)):
+        packet = inspect(value)
+        assert packet['ok'] and packet['inspection']['record']['content'] == memory.content
+    path.write_bytes(original)
+    for value in forms:
+        packet = inspect(value)
+        assert packet['ok'] and content in repr(packet)
+
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('links', [False, True])
+def test_ambiguous_inspection_names_full_candidates_for_an_exact_retry(served, links):  # noqa: F811
+    tools, _base, store = served
+    # These real record identities share eight characters after the namespace.
+    records = [store.remember(f'Memory prefix collision case {n}.').record for n in (30000, 91695)]
+    first, second = (record.id for record in records)
+    assert first[:12] == second[:12] and first != second
+    result = tools['inspect'](id=first[:12], links=links, workspaces='all')
+    packet = json.loads(result.content[0].text)
+    assert result.is_error and packet['code'] == 'ambiguous_id'
+    assert first in packet['error'] and second in packet['error']
+    assert packet['action'] == 'call inspect again with one of the ids the error names'
+    for record in records:
+        reference = record.id
+        result = tools['inspect'](id=reference, links=links, workspaces='all')
+        packet = json.loads(result.content[0].text)
+        assert not result.is_error and packet['ok']
+        if links:
+            assert packet['inspection']['links']['of']['id'] == reference
+        else:
+            assert packet['inspection']['record']['content'] == record.content

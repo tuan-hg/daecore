@@ -55,6 +55,17 @@ def test_a_canonical_reference_needs_no_lane_to_be_recognized() -> None:
     assert resolve_evidence_reference(reference) == reference
 
 
+def test_a_supplied_selection_applies_to_full_and_short_references(store):
+    visible = store.remember('A selected memory.').record
+    hidden = store.remember('A memory outside this selection.').record
+    selections = {EvidenceKind.MEMORY: ('SELECT id FROM records WHERE id=?', (visible.id,))}
+    for reference in (visible.id, abbreviate(visible.id)):
+        assert resolve_evidence_reference(reference, store=store, selections=selections) == visible.id
+    for reference in (hidden.id, abbreviate(hidden.id)):
+        with pytest.raises(UnknownEvidenceReference):
+            resolve_evidence_reference(reference, store=store, selections=selections)
+
+
 def test_memory_abbreviations_ignore_holds_and_reconsider_released_records(store):
     from daecore.evidence_identity import AmbiguousEvidenceReference
     from daecore.memory.evidence_inspection import inspect_evidence

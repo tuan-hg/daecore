@@ -18,6 +18,8 @@ from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.tool_runtime import mcp_tool_guard
 
 logger = logging.getLogger(__name__)
+# A prefix several visible records share: the error names each exactly.
+_AMBIGUOUS_ACTION = 'call inspect again with one of the ids the error names'
 
 
 @mcp.tool(structured_output=False)
@@ -58,6 +60,10 @@ def inspect(
     claims at the source within existing authority; if blocked, report the
     unresolved conflict. Daecore keeps no source revision chain.
 
+    Full and shortened source IDs obey the same workspace access rules.
+    If access cannot be checked, retry shortly. An ambiguous prefix names
+    the full matching IDs; choose one and call inspect again.
+
     **Stale ids fail explicitly.** An id the current serving state no longer
     carries returns a stale result asking for a fresh recall; similar content
     is never substituted.
@@ -88,7 +94,7 @@ def inspect(
             names: whose documents are visible.
     """
 
-    from daecore.evidence_identity import EvidenceIdentityError
+    from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
     from daecore.memory.evidence_inspection import (
         InvalidContinuation,
         StaleEvidenceReference,
@@ -98,7 +104,7 @@ def inspect(
         RetrievalContractError,
         RetrievalRequest,
     )
-    from daecore.server.search.service import execute_inspection
+    from daecore.server.search.service import InspectionUnavailable, execute_inspection
     t0 = time.perf_counter()
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     if links:
@@ -106,6 +112,7 @@ def inspect(
                               requester=agent_runtime, client_id=telemetry_client_id(agent_runtime, agent_session))
     stale = False
     failure = None
+    retryable = False
 
     try:
         payload = execute_inspection(RetrievalRequest.inspect(
@@ -114,8 +121,15 @@ def inspect(
             cursor=cursor,
         )).response.inspection or {}
         hits = 1
+    except InspectionUnavailable as exc:
+        failure = ('unavailable', str(exc), 'retry shortly')
+        retryable = True
+        hits = 0
     except InvalidContinuation as exc:
         failure = ('invalid_continuation', str(exc), 'call inspect again without a cursor')
+        hits = 0
+    except AmbiguousEvidenceReference as exc:
+        failure = ('ambiguous', str(exc), _AMBIGUOUS_ACTION)
         hits = 0
     except (EvidenceIdentityError, StaleEvidenceReference) as exc:
         stale = True
@@ -130,9 +144,11 @@ def inspect(
     else:
         outcome, error, action = failure
         result = inspection_result(outcome=outcome, ok=False,
-                                   code={'stale': 'stale_id', 'invalid': 'invalid_id'}.get(outcome, outcome),
+                                   code={'stale': 'stale_id', 'invalid': 'invalid_id',
+                                         'ambiguous': 'ambiguous_id',
+                                         'unavailable': 'inspection_unavailable'}.get(outcome, outcome),
                                    error=error, action=action, duration_ms=elapsed_ms,
-                                   requested_id=str(id))
+                                   requested_id=str(id), retryable=retryable)
     try:
         append_mcp_event(
             'read_audit',
@@ -152,7 +168,7 @@ def inspect(
 
 def _inspect_links(reference, *, cursor, workspaces, ctx, started, requester, client_id):
     """One page of the links around one item, or the refusal naming why not."""
-    from daecore.evidence_identity import EvidenceIdentityError
+    from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
     from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
     from daecore.observability.event_log import append_mcp_event
     from daecore.server.attribution import request_cwd
@@ -185,6 +201,8 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, requester, cl
             restart = exc.code in ('invalid_cursor', 'cursor_stale')
             failure = ('invalid_continuation' if restart else 'unavailable', exc.code, str(exc),
                        'call inspect again without a cursor' if restart else 'retry shortly')
+        except AmbiguousEvidenceReference as exc:
+            failure = ('ambiguous', 'ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
         except (EvidenceIdentityError, WalkRootError) as exc:
             failure = ('stale', getattr(exc, 'code', 'stale_id'), str(exc), 'use an id a read tool returned')
         except ReadPoolUnavailable as exc:

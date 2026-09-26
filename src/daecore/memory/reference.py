@@ -111,9 +111,9 @@ def resolve_evidence_reference(
     nor crowd out visible matches. Memory always enforces consent and holds.
     """
     parsed = parse_lookup(reference)
-    if parsed.is_canonical:
-        return parsed.text
     selection = (selections or {}).get(parsed.kind)
+    if parsed.is_canonical and selection is None:
+        return parsed.text
     if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
         if store is None:
             raise UnknownEvidenceReference(

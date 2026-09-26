@@ -1295,7 +1295,7 @@ def wrap_http_app(app):
             InvalidContinuation,
             StaleEvidenceReference,
         )
-        from daecore.server.search.service import execute_retrieval
+        from daecore.server.search.service import InspectionUnavailable, execute_retrieval
 
         serving = get_context()
 
@@ -1340,6 +1340,15 @@ def wrap_http_app(app):
                 code='invalid_reference',
             ).to_payload()
             return JSONResponse(response_payload, status_code=400)
+        except InspectionUnavailable as exc:
+            response_payload = RetrievalResponse.failure(
+                parsed,
+                mode=parsed.mode,
+                error=str(exc),
+                code='inspection_unavailable',
+                retryable=True,
+            ).to_payload()
+            return JSONResponse(response_payload, status_code=503)
         except StaleEvidenceReference as exc:
             response_payload = RetrievalResponse.failure(
                 parsed,
