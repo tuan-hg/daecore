@@ -197,6 +197,18 @@ def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str
     return (f'NOT {matched}' if links.get('absent') else matched), params
 
 
+def cited_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[str]:
+    """Which of ``memory_ids`` a current memory the reader may see cites in its
+    body or active notes: the incoming citations browse's links filter means."""
+    if not memory_ids:
+        return set()
+    predicate, params = links_sql({'type': 'cites', 'direction': 'in'}, consent=consent, scopes=(), roots={})
+    return {str(row[0]) for row in conn.execute(
+        f'SELECT rec.id FROM (SELECT value AS id FROM json_each(?)) rec WHERE {predicate}',
+        (json.dumps(sorted(memory_ids)), *params),
+    )}
+
+
 # -- fetch_stats ---------------------------------------------------------------
 
 
@@ -333,6 +345,7 @@ __all__ = [
     'LINK_TYPES',
     'LinkCountDeadline',
     'citation_counts',
+    'cited_memories',
     'compile_links',
     'links_sql',
     'written_link_counts',

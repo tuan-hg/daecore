@@ -199,12 +199,15 @@ def current_memory_link_page(conn, record: MemoryRecord, *, after: tuple[int, in
     return tuple(found[:limit]), found[limit - 1][0] if len(found) > limit else None
 
 
-def has_current_memory_links(conn, records) -> bool:
-    """Whether any recalled record writes a link in its current projection."""
-    from daecore.storage.documents import has_memory_links
+def current_memory_linkers(conn, records) -> set[str]:
+    """The recalled records whose current projection writes a local link.
 
-    return has_memory_links(conn, [(record.id, owner, revision) for record in records
-                                   for owner, revision in link_revisions(record).items()])
+    This establishes the link's presence, without resolving its target.
+    """
+    from daecore.storage.documents import memories_writing_links
+
+    return memories_writing_links(conn, [(record.id, owner, revision) for record in records
+                                         for owner, revision in link_revisions(record).items()])
 
 
 def citing_scope(record: MemoryRecord) -> str | None:

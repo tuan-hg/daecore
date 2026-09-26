@@ -38,11 +38,15 @@ _ROW_DETAIL = ('owner', 'status', 'moved_to', 'archived', 'path', 'form', 'writt
 # Recall's support flags, worst first.
 SUPPORT = ('gone', 'changed', 'moved')
 # Recall's one hint line: returned items have links, and what a flag asks for.
-LINKS_HINT = 'Returned items have written links: explore_link(root=id) follows what they cite and what cites them.'
+LINKS_HINT = (
+    '`links` names an item\'s citations (`cites`) and written file links (`links_to`), each `out`, `in` or `both`;'
+    ' `file_links` names links written in the passage\'s file, not necessarily in that passage. Written links'
+    ' may not resolve. explore_link(root=id) follows resolvable links; inspect(id, links=true) lists their status.'
+)
 SUPPORT_HINT = (
-    ' A `support` flag means cited evidence changed since it was cited (`changed`: recheck before relying), is'
-    ' gone (`gone`), or probably moved, unconfirmed (`moved`): check the source, then re-cite (update_citations),'
-    ' correct the memory, or note what blocks you (annotate_memory).'
+    ' A `support` flag means cited evidence changed since it was cited (`changed`), is gone (`gone`), or probably'
+    ' moved, unconfirmed (`moved`), so that memory holds only as far as its source still does. update_citations'
+    ' re-cites, a correction replaces the memory, and a note (annotate_memory) records what blocks either.'
 )
 
 
@@ -188,7 +192,7 @@ def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAcc
     )
 
 
-# -- explore_link -----------------------------------------------------------
+# -- explore_link ------------------------------------------------------------
 
 
 def explore_page(
@@ -339,28 +343,42 @@ def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
 
 def recall_support(
     references: Sequence[str], *, searcher, get_store: Callable[[], Any], access: LinkAccess,
-) -> tuple[dict[str, str], bool]:
-    """Support flags for returned memories, and whether any returned item has links.
+) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """Support flags for returned memories, and the connections each returned item has.
 
     A memory is flagged by the worst of its citations the reader may see:
     ``gone`` when cited text, its file or the cited memory is gone, ``changed``
     when other text in the cited scope changed, and ``moved`` when the cited
     file probably moved and no agent has confirmed it. Document citations are
     read from the status cache alone, never judged afresh, so a memory whose
-    projection is still pending carries no flag. A returned item has links
-    when a memory cites or writes a link, or a passage's file writes an explicit
-    link that is not a web address. Nothing here changes what recall ranks.
+    projection is still pending carries no flag.
+
+    Connections name citations and written links an agent can investigate, by type and
+    direction (``out``, ``in`` or ``both``): a memory ``cites`` when one of its
+    citations reaches current evidence the reader may see, is cited by a current
+    memory the reader may see, and ``links_to`` when its current text writes a
+    link to a path, heading or name. A passage's connections are its file's:
+    that file writes such a link. Citation targets the reader may not see or
+    that no longer resolve are left out. Written links are not resolved here;
+    their current wording establishes their presence, not a reachable target.
+    A few batched reads serve every item; nothing changes what recall ranks.
     """
     from functools import cache
 
     from daecore.memory.citations import cites_document, record_citations
-    from daecore.memory.index_projection import has_current_memory_links
+    from daecore.memory.index_projection import current_memory_linkers
+    from daecore.server.search.browse_links import cited_memories
     from daecore.storage.citation_reading import IndexCitationView
 
     memories = [reference for reference in references if reference.startswith(('mem_', 'imp_'))]
     passages = [reference for reference in references if reference.startswith('corp_')]
     flags: dict[str, str] = {}
-    linked = False
+    connections: dict[str, dict[str, str]] = {}
+
+    def connect(reference: str, kind: str, direction: str) -> None:
+        held = connections.setdefault(reference, {})
+        held[kind] = direction if held.get(kind) in (None, direction) else 'both'
+
     with link_snapshot(searcher, get_store() if memories else None, access) as (conn, snapshot):
         # Several selected memories may cite the same memory. Decode each
         # canonical identity once, within the same read snapshot.
@@ -372,12 +390,8 @@ def recall_support(
             record = record_for(memory_id)
             if record is None or not access.admit(record):
                 continue
-            citations = record_citations(record)
-            linked = linked or bool(citations)
             records.append(record)
-            selected.append((memory_id, citations))
-        if not linked:
-            linked = has_current_memory_links(conn, records)
+            selected.append((memory_id, record_citations(record)))
         view.prefetch(entry for _memory, citations in selected for _owner, entry in citations)
         for memory_id, citations in selected:
             found = [
@@ -386,9 +400,16 @@ def recall_support(
             worst = min((SUPPORT.index(flag) for flag in found if flag is not None), default=None)
             if worst is not None:
                 flags[memory_id] = SUPPORT[worst]
-        if not linked and passages:
-            linked = _passages_link(conn, passages)
-    return flags, linked
+            if any(_followable(entry, view, record_for, access, cites_document(entry)) for _owner, entry in citations):
+                connect(memory_id, 'cites', 'out')
+        if records:
+            for memory_id in sorted(cited_memories(conn, [record.id for record in records], consent=access.consent)):
+                connect(memory_id, 'cites', 'in')
+            for memory_id in sorted(current_memory_linkers(conn, records)):
+                connect(memory_id, 'links_to', 'out')
+        for passage in _passages_linking(conn, passages):
+            connect(passage, 'links_to', 'out')
+    return flags, {reference: connections[reference] for reference in references if reference in connections}
 
 
 def _support(entry: Mapping[str, Any], view, record_for, access: LinkAccess, document: bool) -> str | None:
@@ -410,21 +431,38 @@ def _support(entry: Mapping[str, Any], view, record_for, access: LinkAccess, doc
     return None if revision == str(cited.correction_revision_identity) else 'changed'
 
 
-def _passages_link(conn, passages: Sequence[str]) -> bool:
+def _followable(entry: Mapping[str, Any], view, record_for, access: LinkAccess, document: bool) -> bool:
+    """Whether a citation reaches current evidence the reader may see."""
+    if document:
+        reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+        if reading is None or reading.status not in ('current', 'modified'):
+            return False
+        if not str(entry['target_id']).startswith('imp_'):
+            return True
+        # A mirrored-file locator can still match after its particular
+        # imported passage retires. The walk also requires that passage.
+    cited = record_for(str(entry['target_id']))
+    return cited is not None and access.admit(cited) and cited.is_current
+
+
+def _passages_linking(conn, passages: Sequence[str]) -> set[str]:
+    """The passages whose file writes an explicit link that is not a web address."""
     from daecore.storage.documents import document_id
 
+    if not passages:
+        return set()
     placeholders = ','.join('?' for _ in passages)
-    files = conn.execute(
-        f'SELECT DISTINCT workspace_id, source_path FROM chunks WHERE id IN ({placeholders})', tuple(passages),
+    rows = conn.execute(
+        f'SELECT id, workspace_id, source_path FROM chunks WHERE id IN ({placeholders})', tuple(passages),
     ).fetchall()
-    return any(
-        conn.execute(
-            "SELECT 1 FROM document_links WHERE document_id = ? AND form = 'explicit' "
-            "AND target_kind <> 'address' LIMIT 1",
-            (document_id(str(workspace), str(path)),),
-        ).fetchone() is not None
-        for workspace, path in files
-    )
+    documents = {str(row[0]): document_id(str(row[1]), str(row[2])) for row in rows}
+    linking = {row[0] for row in conn.execute(
+        "SELECT value FROM json_each(?) wanted WHERE EXISTS ("
+        "SELECT 1 FROM document_links WHERE document_id = wanted.value AND form = 'explicit' "
+        "AND target_kind <> 'address')",
+        (json.dumps(sorted(set(documents.values()))),),
+    )}
+    return {passage for passage, document in documents.items() if document in linking}
 
 
 # -- remember: the uncited-files notice ----------------------------------------

@@ -1575,8 +1575,9 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
             assert view.read(carried['target_binding'], quote=carried['target_quote']).status is None
             assert view.read(checked['target_binding'], quote=checked['target_quote']).status == 'current'
             assert carried['target_binding']['scope'] != checked['target_binding']['scope']
-            flags, linked = recall_support([citing_id], searcher=searcher, get_store=lambda: store, access=access)
-            assert flags == {} and linked is True
+            flags, connections = recall_support([citing_id], searcher=searcher, get_store=lambda: store, access=access)
+            # The carried citation does not resolve here, so it is no connection to follow.
+            assert flags == {} and connections == {}
             page = explore_page(
                 WalkRequest(citing_id, direction='outgoing'), cursor=None, searcher=searcher,
                 store=store, access=access, cache=ContinuationCache(),

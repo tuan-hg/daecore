@@ -103,6 +103,11 @@ class PresentedEvidence(TypedDict):
     corroboration_count: NotRequired[int]
     # What happened to the memory's cited support: changed, gone or moved.
     support: NotRequired[str]
+    # Connections an agent can investigate, by type (cites, links_to) and
+    # direction (out, in, both): a memory's own; for a passage, the links
+    # its file writes.
+    links: NotRequired[dict[str, str]]
+    file_links: NotRequired[dict[str, str]]
 
 
 def evidence_reference(item: dict) -> str:
@@ -228,11 +233,12 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
     return result
 
 
-# Removal order sacrifices secondary labels before the primary source citation.
+# Removal order sacrifices connection and secondary labels before the primary
+# source citation.
 # Correction details may be large after a merge. Their reading-map positions
 # and response-level inspection hint remain even when the details do not fit.
 # Note text is trimmed separately; its disclosure header is required.
-OPTIONAL_METADATA = ('recorded_at', 'revised_at', 'section_path', 'correction', 'source_path')
+OPTIONAL_METADATA = ('file_links', 'links', 'recorded_at', 'revised_at', 'section_path', 'correction', 'source_path')
 
 # Per-memory note preview bounds and the response-wide bound on every note block.
 NOTES_PER_MEMORY_MAX = 2

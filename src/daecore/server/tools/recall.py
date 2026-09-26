@@ -55,11 +55,12 @@ def _invalid_request(message: str, *, started: float):
 
 def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
     """Flag each returned memory whose cited support changed, is gone or
-    probably moved, and add the links hint; ranking and excerpts stay as they
-    are. Returns the notice saying the flags could not be read, if they could not."""
+    probably moved, name each item's connections, and add the hint
+    explaining them; ranking and excerpts stay as they are. Returns the notice
+    saying the flags could not be read, if they could not."""
     import logging
 
-    from daecore.retrieval.presentation import evidence_reference
+    from daecore.retrieval.presentation import evidence_kind, evidence_reference
     from daecore.server.notices import tool_notice
     from daecore.server.search.links import LINKS_HINT, SUPPORT_HINT, reader_access, recall_support
 
@@ -70,7 +71,7 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
         searcher = get_context().searcher(allow_build=False)
         if searcher is None:
             return [tool_notice('link_support_unavailable')]
-        flags, linked = recall_support(
+        flags, connections = recall_support(
             [evidence_reference(atom) for atom in bundle['items']], searcher=searcher,
             get_store=lambda: get_context().memory_store(prepare=False), access=access,
         )
@@ -78,11 +79,17 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
         logging.getLogger(__name__).exception('recall support flags could not be read')
         return [tool_notice('link_support_unavailable')]
     for atom in bundle['items']:
-        flag = flags.get(evidence_reference(atom))
+        reference = evidence_reference(atom)
+        flag = flags.get(reference)
         if flag is not None:
             atom['presentation']['support'] = flag
-    if linked or flags:
-        bundle['links_hint'] = LINKS_HINT + (SUPPORT_HINT if flags else '')
+        held = connections.get(reference)
+        if held:
+            # A passage's connections are its file's; the key says so.
+            atom['presentation']['file_links' if evidence_kind(reference) == 'corpus' else 'links'] = held
+    hints = ([LINKS_HINT] if connections else []) + ([SUPPORT_HINT.strip()] if flags else [])
+    if hints:
+        bundle['links_hint'] = ' '.join(hints)
     return []
 
 

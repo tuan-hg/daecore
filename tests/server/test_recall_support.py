@@ -94,7 +94,8 @@ def _without_links(result) -> tuple[dict, list[str]]:
     packet.pop('links_hint', None)
     packet.pop('duration_ms')
     for item in packet['items']:
-        item.pop('support', None)
+        for key in ('support', 'links', 'file_links'):
+            item.pop(key, None)
     return packet, [block.text for block in result.content[1:]]
 
 
@@ -137,7 +138,7 @@ def test_links_add_only_the_hint_and_the_flags(served, monkeypatch):
     _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
     linked = recall('installer', workspaces='all')
     assert json.loads(linked.content[0].text)['links_hint'] == LINKS_HINT + SUPPORT_HINT
-    monkeypatch.setattr('daecore.server.search.links.recall_support', lambda *_args, **_kwargs: ({}, False))
+    monkeypatch.setattr('daecore.server.search.links.recall_support', lambda *_args, **_kwargs: ({}, {}))
     plain = recall('installer', workspaces='all')
     assert 'links_hint' not in json.loads(plain.content[0].text)
     assert _without_links(linked) == _without_links(plain)
@@ -147,7 +148,7 @@ def test_an_unreadable_support_is_said_and_changes_nothing_else(served, monkeypa
     tools, base, store = served
     recall = tools['recall']
     _remember(store, base, 'The installer runs twice.', CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-    monkeypatch.setattr('daecore.server.search.links.recall_support', lambda *_args, **_kwargs: ({}, False))
+    monkeypatch.setattr('daecore.server.search.links.recall_support', lambda *_args, **_kwargs: ({}, {}))
     plain = recall('installer', workspaces='all')
 
     def unreadable(*_args, **_kwargs):
@@ -228,6 +229,8 @@ def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, mon
     packet = _recall(recall)
     assert packet['ok'] and len(packet['items']) == 1
     assert packet['items'][0]['id'].startswith('corp_') and packet['links_hint'] == LINKS_HINT
+    # The written link is the file's, so the passage does not claim it.
+    assert packet['items'][0]['file_links'] == {'links_to': 'out'} and 'links' not in packet['items'][0]
     assert not snapshots, f'{len(snapshots)} canonical snapshots for a corpus-only result'
 
 
@@ -253,8 +256,10 @@ def test_recall_checks_for_written_links_without_loading_link_text(served, monke
     monkeypatch.setattr(links, 'link_snapshot', traced)
     packet = _recall(recall)
     assert len(packet['items']) == 2 and packet['links_hint'] == LINKS_HINT
+    assert [item['links'] for item in packet['items']] == [{'links_to': 'out'}] * 2
+    # One existence read for every returned memory, never their link text.
     reads = [sql for sql in statements if 'FROM memory_links' in sql]
-    assert len(reads) == 1 and reads[0].startswith('SELECT 1 ') and 'LIMIT 1' in reads[0], reads
+    assert len(reads) == 1 and reads[0].startswith('SELECT DISTINCT o.memory_id ') and 'EXISTS' in reads[0], reads
 
 
 def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
@@ -366,3 +371,198 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
         conn.commit()
     assert visible() == before
     assert len(call('explore_link', root=memory, history=True)['items']) == 2
+
+
+def test_each_item_names_its_own_followable_connections(served):
+    """A citation between returned memories reads as out on the citer and in on
+    the cited; a memory with nothing to follow carries no connection field."""
+    tools, base, store = served
+    recall = tools['recall']
+    cited = _remember(store, base, 'The installer writes its log beside the binary.')
+    citer = _remember(store, base, 'The installer log proves the second run.', CitationInput(cited))
+    both = _remember(store, base, 'The installer guide says to run twice.',
+                     CitationInput(GUIDE_ID, target_quote='Run the installer twice.'), CitationInput(citer))
+    packet = _recall(recall)
+    connections = {item['id']: item.get('links') for item in packet['items']}
+    assert connections == {
+        shown(cited): {'cites': 'in'}, shown(citer): {'cites': 'both'}, shown(both): {'cites': 'out'},
+    }
+    assert packet['links_hint'] == LINKS_HINT
+    plain = _remember(store, base, 'An installer fact with no links.')
+    flags, found = _support([plain], store)
+    assert (flags, found) == ({}, {})
+
+
+def _support(references, store):
+    from daecore.server.search.links import reader_access, recall_support
+
+    access, _notices = reader_access('all', cwd=None)
+    return recall_support(references, searcher=serving_context().searcher(allow_build=False),
+                          get_store=lambda: store, access=access)
+
+
+def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_still_matches(served, tmp_path):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from daecore.evidence_identity import EvidenceKind, derive
+    from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
+    from daecore.memory.coordinate_runtime import (
+        CONTENT_HASH_KEY,
+        IMPORTED_SOURCE_UID_KEY,
+        SOURCE_ID_KEY,
+        SOURCE_PATH_KEY,
+        SOURCE_RELATIVE_PATH_KEY,
+    )
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.native_import import consent_state
+    from daecore.sync.consent import grant_install_sources
+    from daecore.time_utils import utc_now
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
+
+    tools, base, store = served
+    folder = tmp_path / 'notes'
+    folder.mkdir()
+    text = '# Notes\n\nThe installer writes its log beside the binary.\n'
+    (folder / 'raw_memories.md').write_bytes(text.encode())
+    grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                                           path=folder, segment_key='', files=())])
+    consent = consent_state()
+    scope = consent['imported:codex']['source_id']
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    uid = 'test-imported-target'
+    imported = make_record(text, id=derive(EvidenceKind.IMPORTED, uid), origin=Origin.IMPORTED,
+                           origin_subtype='codex', metadata={
+        IMPORTED_SOURCE_UID_KEY: uid, SOURCE_ID_KEY: scope,
+        SOURCE_RELATIVE_PATH_KEY: 'raw_memories.md', CONTENT_HASH_KEY: 'sha256:' + digest,
+        SOURCE_PATH_KEY: str(folder / 'raw_memories.md'),
+    })
+    citer = make_record('The installer has a log we can check.')
+    citation = build_citation_entry(source_record=citer, source_quote=None, target_quote=None, now=utc_now(),
+                                    target=CitationTarget(id=imported.id, content=text, document=DocumentTarget(
+                                        scope, 'raw_memories.md', outline_document(text, markdown=True), digest, near=text)))
+    citer = replace(citer, citations=[citation])
+    set_exact_record_state(store, [citer, imported])
+    with closing(storage.open_db(base)) as conn:
+        for record in (imported, citer):
+            index_projection.project_record(conn, record, [1., 0., 0.], consent=consent)
+        conn.commit()
+    assert _support([citer.id], store) == ({}, {citer.id: {'cites': 'out'}})
+    # Canonical retirement is visible before projection removes the old passage.
+    set_exact_record_state(store, [citer, replace(imported, invalid_at=utc_now())])
+    walked = json.loads(tools['explore_link'](root=citer.id, workspaces='all', direction='outgoing').content[0].text)
+    assert walked['ok'] and len(walked['items']) == 1
+    assert _support([citer.id], store) == ({}, {})
+
+
+def test_connection_reads_stay_batched_as_more_items_are_returned(served, monkeypatch):
+    """Connections are read in a fixed number of statements, not one walk per item."""
+    from daecore.server.search import links
+
+    _tools, base, store = served
+    statements = []
+    snapshot = links.link_snapshot
+
+    @contextmanager
+    def traced(*args, **kwargs):
+        with snapshot(*args, **kwargs) as pair:
+            pair[0].set_trace_callback(statements.append)
+            try:
+                yield pair
+            finally:
+                pair[0].set_trace_callback(None)
+
+    monkeypatch.setattr(links, 'link_snapshot', traced)
+    memories = [_remember(store, base, f'Installer note {number} cites the guide.',
+                          CitationInput(GUIDE_ID, target_quote='Run the installer twice.')) for number in range(8)]
+    counts = []
+    for returned in (memories[:2], memories):
+        statements.clear()
+        _flags, found = _support(returned, store)
+        assert found == {memory: {'cites': 'out'} for memory in returned}
+        counts.append(len(statements))
+    assert counts[0] == counts[1], counts
+
+
+@pytest.mark.parametrize('file_count', [2, 20])
+def test_corpus_link_hints_use_two_reads_for_the_whole_result_set(served, monkeypatch, file_count):
+    from daecore.server.search import links
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    _tools, base, store = served
+    references, expected = [], {}
+    with closing(storage.open_db(base)) as conn:
+        for number in range(file_count):
+            path = f'docs/file-{number}.md'
+            body = ('See [guide](guide.md).', 'See [missing](missing.md).',
+                    'See [web](https://example.com).', 'No written link.')[number % 4]
+            text = f'# File {number}\n\n{body}\n'
+            write_document(conn, IndexedDocument(
+                workspace_id=WS, source_path=path, corpus_state='live',
+                input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
+            ))
+            chunk, = project_chunks([make_chunk(text, source_path=path)])
+            rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[.25] * 3, now_epoch=0)
+            reference = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
+            references.append(reference)
+            if number % 4 < 2:
+                # This is written-link presence, not proof the target resolves.
+                expected[reference] = {'links_to': 'out'}
+        conn.commit()
+    statements = []
+    snapshot = links.link_snapshot
+
+    @contextmanager
+    def traced(*args, **kwargs):
+        with snapshot(*args, **kwargs) as pair:
+            pair[0].set_trace_callback(statements.append)
+            try:
+                yield pair
+            finally:
+                pair[0].set_trace_callback(None)
+
+    monkeypatch.setattr(links, 'link_snapshot', traced)
+    assert _support(references, store) == ({}, expected)
+    reads = [sql for sql in statements if 'FROM document_links' in sql
+             or 'SELECT id, workspace_id, source_path' in sql]
+    assert len(reads) == 2, reads
+
+
+def test_a_citer_the_reader_may_not_see_gives_no_incoming_connection(served, tmp_path):
+    import dataclasses
+    from types import SimpleNamespace
+
+    from daecore.memory.citations import CitationTarget, build_citation_entry, record_binding
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.native_import import consent_state
+    from daecore.sync.consent import grant_install_sources
+    from daecore.time_utils import utc_now
+    from tests._helpers.annotations import make_annotation
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
+
+    _tools, base, store = served
+    cited = _remember(store, base, 'The installer writes its log beside the binary.')
+    target = store.get(cited)
+
+    def imported_citer(content, source_id):
+        record = make_record(content, origin=Origin.IMPORTED, origin_subtype='codex',
+                             metadata={'_daecore_source_id': source_id})
+        entry = build_citation_entry(
+            source_record=record, target=CitationTarget(id=target.id, content=target.content,
+                                                        binding=record_binding(target)),
+            source_quote=None, target_quote=None, now=utc_now(),
+        )
+        return dataclasses.replace(record, metadata={
+            **record.metadata, 'annotations': [make_annotation('It relies on the log.', citations=[entry])],
+        })
+
+    hidden = imported_citer('A note from a source never connected.', 'src_' + '0' * 32)
+    set_exact_record_state(store, [store.get(cited), hidden])
+    assert _support([cited], store) == ({}, {})
+    grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                                           path=tmp_path / 'native-memory', segment_key='', files=())])
+    admitted = imported_citer('A note from a connected source.', consent_state()['imported:codex']['source_id'])
+    set_exact_record_state(store, [store.get(cited), hidden, admitted])
+    assert _support([cited], store) == ({}, {cited: {'cites': 'in'}})

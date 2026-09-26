@@ -36,6 +36,7 @@ from itertools import groupby, islice
 from typing import Literal
 
 from daecore.documents import (
+    PROSE_PATHS_QUALIFIED,
     DocumentOutline,
     LinkSource,
     OutlineAnchor,
@@ -1128,17 +1129,21 @@ def read_memory_links(conn, memory_id: str, owner: str, *, after: int, limit: in
     return tuple(_link_from_row(row) for row in rows)
 
 
-def has_memory_links(conn, owners: Sequence[tuple[str, str, str]]) -> bool:
-    """One existence check over the recalled memories' current owner revisions."""
+def memories_writing_links(conn, owners: Sequence[tuple[str, str, str]]) -> set[str]:
+    """The memories among ``owners`` whose current owner revisions write a link
+    to a path, heading or name, in one read. A web address is not a link a walk
+    follows, and prose paths count only once they qualify."""
     if not owners:
-        return False
-    return conn.execute(
-        'SELECT 1 FROM json_each(?) wanted JOIN memory_link_owners o '
+        return set()
+    prose = '' if PROSE_PATHS_QUALIFIED else " AND l.kind <> 'prose'"
+    return {str(row[0]) for row in conn.execute(
+        'SELECT DISTINCT o.memory_id FROM json_each(?) wanted JOIN memory_link_owners o '
         "ON o.memory_id = json_extract(wanted.value, '$[0]') AND o.owner = json_extract(wanted.value, '$[1]') "
         "AND o.revision = json_extract(wanted.value, '$[2]') "
-        'WHERE EXISTS (SELECT 1 FROM memory_links l WHERE l.memory_id = o.memory_id AND l.owner = o.owner) LIMIT 1',
+        'WHERE EXISTS (SELECT 1 FROM memory_links l WHERE l.memory_id = o.memory_id AND l.owner = o.owner '
+        f"AND l.target_kind <> 'address'{prose})",
         (json.dumps(owners),),
-    ).fetchone() is not None
+    )}
 
 
 def document_links_of(conn, doc_ids: Sequence[str]) -> Iterator[tuple[str, WrittenLink]]:
@@ -1558,7 +1563,7 @@ __all__ = [
     'read_memory_link_revisions',
     'read_memory_links',
     'matching_memory_link_owners',
-    'has_memory_links',
+    'memories_writing_links',
     'replace_workspace_documents',
     'set_document_member',
     'write_document',
