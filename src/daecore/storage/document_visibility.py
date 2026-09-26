@@ -49,8 +49,22 @@ class DocumentVisibility:
         if origin != self.origin or (state == 'sealed' and not self.history) or path is None:
             return False
         compared = folded_path if self.folded else path
-        return compared is not None and not any(compared == prefix or compared.startswith(prefix + '/')
-                                                for prefix in self.excluded)
+        return compared is not None and not self._shadowed(compared)
+
+    def admits_folder(self, origin: str, state: str, folder: str) -> bool:
+        """Whether documents directly inside ``folder`` can be admitted.
+
+        A nested workspace's root is a folder, so it excludes whole folders:
+        this answers for every document of that folder at once.
+        """
+        from daecore.documents import fold_path
+
+        if origin != self.origin or (state == 'sealed' and not self.history):
+            return False
+        return not folder or not self._shadowed(fold_path(folder) if self.folded else folder)
+
+    def _shadowed(self, compared: str) -> bool:
+        return any(compared == prefix or compared.startswith(prefix + '/') for prefix in self.excluded)
 
     @staticmethod
     def row_sql(policy: str, *, alias: str) -> str:

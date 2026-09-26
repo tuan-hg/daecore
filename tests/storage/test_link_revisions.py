@@ -13,8 +13,10 @@ from daecore.documents import outline_document
 from daecore.memory import index_projection
 from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.coordinates import Origin
+from daecore.source_identity import is_native_source_id
 from daecore.storage.documents import (
     IndexedDocument,
+    IndexLinkView,
     delete_document,
     document_id,
     links_revision,
@@ -37,9 +39,9 @@ def index(tmp_path):
         yield conn
 
 
-def _write(conn, text=TEXT, *, scope='ws-a', path='docs/deploy.md'):
+def _write(conn, text=TEXT, *, scope='ws-a', path='docs/deploy.md', state='live'):
     write_document(conn, IndexedDocument(
-        workspace_id=scope, source_path=path, corpus_state='live',
+        workspace_id=scope, source_path=path, corpus_state=state,
         input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
     ))
     conn.commit()
@@ -50,10 +52,18 @@ def _project(conn, record):
     conn.commit()
 
 
-def _changed(conn, change, scopes=('ws-a',)):
-    before = links_revision(conn, scopes)
+def _changed(conn, change, scopes=('ws-a',), *, history=False, roots=None):
+    """Whether ``change`` moves the watermark of a reader of ``scopes``."""
+    def revision():
+        view = IndexLinkView(
+            conn, [scope for scope in scopes if not is_native_source_id(scope)], history=history, roots=roots,
+            imports=[scope for scope in scopes if is_native_source_id(scope)],
+        )
+        return links_revision(conn, scopes, view.visibility)
+
+    before = revision()
     change()
-    return links_revision(conn, scopes) != before
+    return revision() != before
 
 
 def test_a_document_change_moves_only_its_own_scope(index):
@@ -128,3 +138,25 @@ def test_an_imported_memory_moves_only_the_readers_of_its_source(index):
     assert _changed(index, remove, scopes=('ws-a', source))
     assert not _changed(index, project, scopes=())
     assert _changed(index, remove, scopes=(source,))
+
+
+def test_archived_documents_move_only_a_reader_of_history(index):
+    assert not _changed(index, lambda: _write(index, path='old/notes.md', state='sealed'))
+    assert _changed(index, lambda: _write(index, TEXT + 'Later.\n', path='old/notes.md', state='sealed'), history=True)
+    _write(index)
+    # Archiving a visible document takes it out of the ordinary reader's view:
+    # both readers see that move.
+    for history in (False, True):
+        state = 'sealed' if not history else 'live'
+        assert _changed(index, lambda state=state: _write(index, state=state), history=history)
+
+
+def test_a_folder_a_nested_workspace_owns_never_moves_the_enclosing_readers(index):
+    roots = {'ws-a': '/work/a', 'ws-inner': '/work/a/vendor/inner'}
+    for path in ('vendor/inner/notes.md', 'vendor/inner/deep/more.md'):
+        assert not _changed(index, lambda path=path: _write(index, path=path), roots=roots)
+    # A sibling whose name merely starts with the nested root's is this scope's.
+    assert _changed(index, lambda: _write(index, path='vendor/inner2/notes.md'), roots=roots)
+    assert _changed(index, lambda: _write(index, path='vendor/notes.md'), roots=roots)
+    # Without the nested registration, the same folder is the reader's own.
+    assert _changed(index, lambda: _write(index, TEXT + 'Again.\n', path='vendor/inner/notes.md'))

@@ -415,36 +415,58 @@ def _delete_children(conn, doc_id: str) -> None:
     conn.execute('DELETE FROM document_outline WHERE document_id = ?', (doc_id,))
 
 
-def _file_words(conn, doc_id: str) -> tuple[str, bytes | None] | None:
-    """A stored document's scope and the words a cited file is found again by:
-    its whole text's fingerprint, or a records file's bytes. None when absent."""
+@dataclass(frozen=True, slots=True)
+class _Placement:
+    """Where a stored document sits, as far as a reader's visibility is concerned."""
+
+    scope: str
+    origin: str
+    state: str
+    folder: str
+
+
+def _file_words(conn, doc_id: str) -> tuple[_Placement, bytes | None] | None:
+    """A stored document's placement and the words a cited file is found again
+    by: its whole text's fingerprint, or a records file's bytes. None when absent."""
     row = conn.execute(
-        "SELECT d.workspace_id, CASE WHEN d.format = 'records' THEN d.input_sha256_bytes "
-        'ELSE o.subtree_fingerprint END FROM documents d LEFT JOIN document_outline o '
+        "SELECT d.workspace_id, d.origin, d.corpus_state, d.source_path, CASE WHEN d.format = 'records' "
+        'THEN d.input_sha256_bytes ELSE o.subtree_fingerprint END FROM documents d LEFT JOIN document_outline o '
         'ON o.document_id = d.id AND o.ordinal = 0 WHERE d.id = ?',
         (doc_id,),
     ).fetchone()
     if row is None:
         return None
-    return str(row[0]), bytes(row[1]) if row[1] is not None else None
+    placement = _Placement(str(row[0]), str(row[1]), str(row[2]), str(row[3]).rpartition('/')[0])
+    return placement, bytes(row[4]) if row[4] is not None else None
 
 
-def _document_changed(conn, doc_id: str, scope: str, words) -> None:
+def _document_changed(conn, doc_id: str, scope: str, words, placements) -> None:
     """What one document's change moves: every cached citation it can decide,
-    judged again, and its scope's links revision."""
+    judged again, and the links revision of each place it was or now is."""
     from daecore.storage.citation_reading import refresh_citation_statuses
 
     refresh_citation_statuses(conn, doc_id, scope, words)
-    links_changed(conn, links_scope(scope))
+    for placement in set(placements):
+        links_changed(conn, _document_links_key(placement))
 
 
 LINKS_MEMORY = 'links:memory'
 """The links revision of owned memory, which every reader walks."""
+_DOCUMENT_LINKS = 'links:document:'
 
 
 def links_scope(scope: str) -> str:
-    """The links revision of one workspace or import source."""
+    """The links revision of imported memory from one import source."""
     return 'links:scope:' + scope
+
+
+def _document_links_key(placement: _Placement) -> str:
+    """The links revision of one folder's documents of one scope, origin and
+    archive state: the units a reader's visibility admits or leaves out."""
+    return _DOCUMENT_LINKS + json.dumps(
+        [placement.scope, placement.origin, placement.state, placement.folder],
+        ensure_ascii=False, separators=(',', ':'),
+    )
 
 
 def links_key(citing_scope: str | None) -> str:
@@ -463,17 +485,45 @@ def links_changed(conn, key: str) -> None:
     )
 
 
-def links_revision(conn, scopes) -> int:
+def links_revision(conn, scopes, visibility) -> int:
     """A watermark of what a reader of ``scopes`` can walk: it rises when a
-    document of those scopes changes, when owned memory's links, citations or
-    notes do, and when those of imported memory from one of those scopes do."""
+    document that reader may see changes, when owned memory's links, citations
+    or notes do, and when those of imported memory from one of those scopes do.
+
+    ``visibility`` gives each scope's document eligibility. Archived documents
+    count only for a reader of history, and folders a nested workspace owns
+    never count for its enclosing scope, so a change the reader cannot see
+    leaves the watermark as it was.
+    """
     keys = [LINKS_MEMORY, *(links_scope(scope) for scope in sorted(set(scopes)))]
     row = conn.execute(
         'SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions '
         'WHERE scope IN (SELECT value FROM json_each(?))',
         (json.dumps(keys),),
     ).fetchone()
-    return int(row[0])
+    total = int(row[0])
+    for scope in sorted(set(scopes)):
+        admitted = visibility(scope)
+        for state in ('live', 'sealed') if admitted.history else ('live',):
+            # Every folder key of this scope, origin and state, and nothing else:
+            # the folder is the one JSON string after this prefix.
+            prefix = _DOCUMENT_LINKS + json.dumps(
+                [scope, admitted.origin, state], ensure_ascii=False, separators=(',', ':'),
+            )[:-1] + ',"'
+            bounds = (prefix, prefix[:-1] + '#')
+            if not admitted.excluded:
+                total += int(conn.execute(
+                    'SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions WHERE scope >= ? AND scope < ?',
+                    bounds,
+                ).fetchone()[0])
+                continue
+            for key, revision in conn.execute(
+                'SELECT scope, revision FROM search_scope_revisions WHERE scope >= ? AND scope < ?', bounds,
+            ):
+                folder = json.loads(key[len(_DOCUMENT_LINKS):])[3]
+                if admitted.admits_folder(admitted.origin, state, folder):
+                    total += int(revision)
+    return total
 
 
 def delete_document_by_id(conn, doc_id: str) -> bool:
@@ -484,7 +534,8 @@ def delete_document_by_id(conn, doc_id: str) -> bool:
     conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
     removed = conn.execute('DELETE FROM documents WHERE id = ?', (doc_id,)).rowcount > 0
     if previous is not None:
-        _document_changed(conn, doc_id, previous[0], (previous[1],))
+        placement, words = previous
+        _document_changed(conn, doc_id, placement.scope, (words,), (placement,))
     return removed
 
 
@@ -573,8 +624,11 @@ def write_document(conn, document: IndexedDocument) -> bool:
     else:
         _write_outline(conn, doc_id, document)
         words = document.outline.entries[0].subtree_fingerprint
+    placement = _Placement(document.workspace_id, document.origin, document.corpus_state,
+                           source_path.rpartition('/')[0])
     _document_changed(
         conn, doc_id, document.workspace_id, (words, previous[1] if previous is not None else None),
+        (placement, *((previous[0],) if previous is not None else ())),
     )
     return True
 

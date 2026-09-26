@@ -188,6 +188,47 @@ def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, g
     assert set(found) == set(map(shown, expected)) and len(found) == len(expected)
 
 
+@pytest.mark.parametrize('hidden', ['archived', 'nested-workspace'])
+def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool, hidden):
+    """A document the reader may not see -- archived, or owned by a workspace
+    registered inside this one -- is written while a walk continues. Even when
+    it links the root, the continuation shows exactly what it would have shown
+    without it, and the walk is not marked as changed."""
+    from dataclasses import replace
+
+    from daecore.workspace.registry import WorkspaceEntry, load_registry, save_registry
+
+    registry = load_registry()
+    entry = registry.get(WS)
+    save_registry(replace(registry, workspaces=(
+        entry, WorkspaceEntry('ws-inner', 'inner', entry.root_path + '/vendor/inner'),
+    )))
+    _citing(tool, 25)
+
+    def continuation(change=None):
+        first = _packet(tool, root='docs/guide.md', direction='incoming')
+        assert first['status'] == 'partial' and first['links_changed'] is False
+        if change is not None:
+            path, state, target = change
+            text = f'# Notes\n\nSee [the guide]({target}).\n'
+            with closing(storage.open_db(tool.base)) as conn:
+                write_document(conn, IndexedDocument(
+                    workspace_id=WS, source_path=path, corpus_state=state,
+                    input_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                    outline=outline_document(text, markdown=True),
+                ))
+                conn.commit()
+        page = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
+        return {key: page[key] for key in ('items', 'skipped', 'status', 'links_changed')}
+
+    control = continuation()
+    change = (('archive/old.md', 'sealed', '../docs/guide.md') if hidden == 'archived'
+              else ('vendor/inner/notes.md', 'live', '../../docs/guide.md'))
+    assert continuation(change) == control
+    # A change the reader can see still marks the walk.
+    assert continuation(('docs/new.md', 'live', 'guide.md'))['links_changed'] is True
+
+
 def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(tool):
     from daecore.storage.documents import delete_document
 

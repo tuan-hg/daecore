@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -345,6 +345,7 @@ def write_citation_statuses(
 
 
 def lasting_stale_citations(conn, *, since: int, selection: tuple[str, tuple],
+                           admits_scope: Callable[[str], bool],
                            roots: Mapping[str, str] | None = None) -> tuple[int, int]:
     """How many cached citations were first seen stale at ``since`` or
     earlier and are stale still, and how many citations the cache holds, over
@@ -353,10 +354,14 @@ def lasting_stale_citations(conn, *, since: int, selection: tuple[str, tuple],
 
     Stale covers every citation that does not resolve here: its quoted words,
     section or file are gone, or its scope is not indexed on this machine.
+    A citation into a scope ``admits_scope`` refuses -- a workspace or import
+    source the reader cannot access -- is neither checked nor stale: whether
+    its target is present is not the reader's to learn, so it is left out
+    before anything is counted, as a link read leaves it out.
     """
     selected, parameters = selection
     scopes = [row[0] for row in conn.execute('SELECT DISTINCT scope FROM citation_statuses WHERE history = 0')]
-    policies = json.dumps(citation_visibility_keys(scopes, roots))
+    policies = json.dumps(citation_visibility_keys([scope for scope in scopes if admits_scope(scope)], roots))
     row = conn.execute(
         'SELECT COALESCE(SUM(s.stale_since <= ?), 0), COUNT(*) FROM citation_statuses s '
         'WHERE s.history = 0 AND s.visibility = (SELECT value FROM json_each(?) WHERE key=s.scope) '

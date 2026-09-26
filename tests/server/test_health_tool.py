@@ -182,8 +182,10 @@ def test_health_counts_citations_stale_for_thirty_days_with_the_citations_checke
     assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 0}
     observed = []
 
-    def count(conn, *, since, selection, roots):
+    def count(conn, *, since, selection, admits_scope, roots):
         assert roots['ws-test'] == (indexed.repo_root / 'workspace').as_posix()
+        # Workspaces are this reader's; an import source is only while consented.
+        assert admits_scope('ws-test') and not admits_scope('src_' + '0' * 32)
         observed.append(since)
         return 2, 7
 
@@ -255,6 +257,127 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
         release_hold(canonical, record_id=record.id, raw_hash=payload_sha256(payload), current_runtime_identity=identity)
         canonical.commit()
         assert surfaces()[0]['citations'] == expected
+
+
+def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reconnected(indexed, tmp_path):
+    """An owned memory cites a mirrored note file of an import source. While
+    the source is disconnected, whether that file is present or long gone
+    changes nothing health reports; reconnected, the citation counts again."""
+    import hashlib
+    import time
+    from unittest.mock import patch
+
+    from daecore.documents import outline_document
+    from daecore.memory import index_projection
+    from daecore.memory.citations import CitationInput
+    from daecore.memory.native_import import consent_state
+    from daecore.memory.native_import.consent import record_import_complete
+    from daecore.storage.documents import (
+        IndexedDocument,
+        delete_document,
+        document_id,
+        write_document,
+    )
+    from daecore.sync.consent import (
+        apply_connect,
+        apply_disconnect,
+        grant_install_sources,
+        plan_connect,
+        plan_disconnect,
+    )
+    from daecore.sync.discovery import persist_native_discovery
+    from tests._helpers.document_targets import document_target
+
+    root = tmp_path / 'codex' / 'memories'
+    root.mkdir(parents=True)
+    source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None, path=root,
+                             files=(), segment_key='', readable=True, scan_complete=True)
+    persist_native_discovery([source], complete_scan=True)
+    grant_install_sources([source])
+    assert record_import_complete([source], imported_count=0)
+    scope = consent_state()['imported:codex']['source_id']
+    text = '# Notes\n\nDeploys rebuild first.\n'
+
+    def mirror(present):
+        with closing(storage.open_db(indexed.index_path)) as conn:
+            if present:
+                write_document(conn, IndexedDocument(
+                    workspace_id=scope, source_path='notes.md', corpus_state='live', origin='imported',
+                    input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
+                ))
+            else:
+                delete_document(conn, scope, 'notes.md')
+                conn.execute('UPDATE citation_statuses SET stale_since=?', (int(time.time()) - 31 * 86_400,))
+            conn.commit()
+
+    with closing(MemoryStore(indexed)) as store:
+        record = store.remember(
+            'Deploys rebuild first, as the notes say.', citations=(CitationInput(document_id(scope, 'notes.md')),),
+            corpus_resolver=lambda reference: document_target(reference, text, scope=scope, path='notes.md'),
+        ).record
+        mirror(True)
+        with closing(storage.open_db(indexed.index_path)) as conn:
+            index_projection.project_record(conn, record, [0.25] * 3)
+            conn.commit()
+    assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 1}
+    with (patch('daecore.sync.consent._mirror_record_ids', return_value=()),
+          patch('daecore.sync.consent._delete_mirror')):
+        assert apply_disconnect(plan_disconnect('codex')).reconciled
+    present = surfaces()[0]['citations']
+    mirror(False)
+    assert present == surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 0}
+    with patch('daecore.sync.consent._live_sources', return_value=[source]):
+        apply_connect(plan_connect('codex'))
+    # Reconnected before its mirror is rebuilt: the citation is the reader's again, and gone.
+    assert surfaces()[0]['citations'] == {'stale_for_30_days': 1, 'checked': 1}
+    mirror(True)
+    assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 1}
+
+
+@pytest.mark.parametrize('access', ['disabled', 'unregistered'])
+def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(indexed, access):
+    import hashlib
+    import time
+
+    from daecore.documents import outline_document
+    from daecore.memory import index_projection
+    from daecore.memory.citations import CitationInput
+    from daecore.storage.documents import (
+        IndexedDocument,
+        delete_document,
+        document_id,
+        write_document,
+    )
+    from daecore.workspace.registry import load_registry, save_registry
+    from tests._helpers.document_targets import document_target
+
+    text = '# Guide\n\nVerify the deployment.\n'
+    target = document_id('ws-test', 'guide.md')
+    with closing(MemoryStore(indexed)) as store:
+        record = store.remember(
+            'Deployment needs verification.', citations=(CitationInput(target),),
+            corpus_resolver=lambda ref: document_target(ref, text, scope='ws-test', path='guide.md'),
+        ).record
+        with closing(storage.open_db(indexed.index_path)) as conn:
+            write_document(conn, IndexedDocument(
+                workspace_id='ws-test', source_path='guide.md', corpus_state='live',
+                input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
+            ))
+            index_projection.project_record(conn, record, [0.25] * 3)
+            conn.commit()
+        assert surfaces()[0]['citations'] == {'checked': 1, 'stale_for_30_days': 0}
+        registry = load_registry()
+        hidden = (tuple(replace(entry, disabled=True) for entry in registry.workspaces)
+                  if access == 'disabled' else ())
+        save_registry(replace(registry, workspaces=hidden))
+        assert surfaces()[0]['citations'] == {'checked': 0, 'stale_for_30_days': 0}
+        with closing(storage.open_db(indexed.index_path)) as conn:
+            delete_document(conn, 'ws-test', 'guide.md')
+            conn.execute('UPDATE citation_statuses SET stale_since=?', (int(time.time()) - 31 * 86_400,))
+            conn.commit()
+        assert surfaces()[0]['citations'] == {'checked': 0, 'stale_for_30_days': 0}
+        save_registry(registry)
+        assert surfaces()[0]['citations'] == {'checked': 1, 'stale_for_30_days': 1}
 
 
 def test_a_passive_citation_count_does_not_recreate_a_missing_index(indexed, monkeypatch):

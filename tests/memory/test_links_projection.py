@@ -19,7 +19,13 @@ from daecore.memory.citations import CitationInput, citations_revision_for
 from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.store import MemoryStore
-from daecore.storage.documents import IndexedDocument, document_id, links_revision, write_document
+from daecore.storage.documents import (
+    IndexedDocument,
+    IndexLinkView,
+    document_id,
+    links_revision,
+    write_document,
+)
 from tests._helpers.classification import complete_pending_classification
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_links import current_memory_links
@@ -76,13 +82,18 @@ def _remember(store, content):
     return store.get(record.id)
 
 
+def _revision(conn):
+    """The watermark a reader of the one workspace compares."""
+    return links_revision(conn, (WS,), IndexLinkView(conn, (WS,)).visibility)
+
+
 def _index_state(index, record_id):
     with closing(storage.open_db(index)) as conn:
         row = tuple(conn.execute('SELECT rowid, written_at FROM chunks WHERE memory_id = ?', (record_id,)).fetchone())
         statuses = [tuple(found) for found in conn.execute(
             'SELECT memory_id, status FROM citation_statuses WHERE history = 0 ORDER BY memory_id',
         )]
-        return row, statuses, links_revision(conn, (WS,))
+        return row, statuses, _revision(conn)
 
 
 def test_a_citation_change_refreshes_the_links_without_projecting_the_text_again(world):
@@ -115,7 +126,7 @@ def test_a_note_brings_its_links_and_a_memory_citation_moves_the_links_revision(
     current = store.get(record.id)
     with closing(storage.open_db(index)) as conn:
         links = current_memory_links(conn, current)
-        revision = links_revision(conn, (WS,))
+        revision = _revision(conn)
     assert all(found is not None for found in links.values()) and any(links.values())
     # A citation of another memory has no row of its own in the index.
     store.update_citations(
@@ -124,7 +135,7 @@ def test_a_note_brings_its_links_and_a_memory_citation_moves_the_links_revision(
     drainer.drain_once()
     assert calls['links'] == [record.id, record.id]
     with closing(storage.open_db(index)) as conn:
-        assert links_revision(conn, (WS,)) > revision
+        assert _revision(conn) > revision
 
 
 def test_a_links_refresh_never_drops_a_queued_publication(world):

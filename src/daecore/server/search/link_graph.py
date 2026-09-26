@@ -151,6 +151,7 @@ class IndexGraph:
         self._stored: dict[str, StoredDocument | None] = {}
         self._texts: dict[str, bytes | None] = {}
         self._passages: dict[str, tuple[str, str]] = {}
+        self._links_revision: int | None = None
 
     # -- what the reader may see -------------------------------------------
 
@@ -233,7 +234,14 @@ class IndexGraph:
         return 'memory' if item.startswith(('mem_', 'imp_')) else 'document'
 
     def links_revision(self) -> int:
-        return links_revision(self._conn, self._scopes) + self._store.backend.links_revision(self._scopes)
+        """The watermark of what this reader may walk, read once per snapshot:
+        a change the reader cannot see leaves it unchanged."""
+        if self._links_revision is None:
+            self._links_revision = (
+                links_revision(self._conn, self._scopes, self._view.visibility)
+                + self._store.backend.links_revision(self._scopes)
+            )
+        return self._links_revision
 
     def root(self, spec: str) -> tuple[str, str]:
         from daecore.evidence_identity import EvidenceKind, classify
@@ -267,7 +275,6 @@ class IndexGraph:
             raise WalkRootError('ambiguous_root', str(exc)) from exc
         except EvidenceIdentityError as exc:
             raise WalkRootError('not_available', f'{spec} is not available here') from exc
-
 
     def resolve_reference(self, reference: str, *, memory_available: bool, current: bool | None = None) -> str:
         """Expand an inspection abbreviation only within this reader's evidence.

@@ -552,7 +552,8 @@ def test_the_lasting_stale_count_keeps_first_observations_for_selected_memories(
     def count(since, sources=()):
         visible = [memory_id for memory_id, scope in holders.items() if scope is None or scope in sources]
         return lasting_stale_citations(index, since=since,
-                                      selection=('SELECT value AS id FROM json_each(?)', (json.dumps(visible),)))
+                                      selection=('SELECT value AS id FROM json_each(?)', (json.dumps(visible),)),
+                                      admits_scope=lambda _scope: True)
 
     judge(_citing('Deploys rebuild first.', (gone, QUOTE)), 1_000)
     judge(_citing('Deploys rebuild the index.', (gone, QUOTE)), 5_000)
@@ -566,3 +567,41 @@ def test_the_lasting_stale_count_keeps_first_observations_for_selected_memories(
     judge(stale, 1_000)
     judge(dataclasses.replace(stale, citations=[*stale.citations, _cite(stale, _target(), QUOTE)]), 8_000)
     assert count(2_000) == (2, 5)
+
+
+def test_a_citation_into_a_source_the_reader_may_not_see_is_neither_checked_nor_stale(index):
+    """A visible owned memory cites a mirrored note file of an import source
+    the reader's consent does not admit. Whether that file is present or long
+    gone must not change the counts; once the source is admitted again, the
+    same citation is checked and its stale observation counts."""
+    from daecore.storage.citation_reading import lasting_stale_citations, write_citation_statuses
+    from tests._helpers.records import source_id_fixture
+
+    source = source_id_fixture('imported:hidden')
+    path = 'notes/deploy.md'
+    note = CitationTarget(id=document_id(source, path), content='', document=DocumentTarget(
+        scope=source, path=path, outline=outline_document(NOTES, markdown=True),
+        input_digest=hashlib.sha256(NOTES.encode()).hexdigest(), entry=None,
+    ))
+    record = _citing('Deploys rebuild first.', (note, QUOTE))
+
+    def counts(*, admitted):
+        # Far in the future: every stale observation has aged past the window.
+        return lasting_stale_citations(
+            index, since=2**62, selection=('SELECT value AS id FROM json_each(?)', (json.dumps([record.id]),)),
+            admits_scope=lambda scope: scope != source or admitted,
+        )
+
+    write_document(index, IndexedDocument(
+        workspace_id=source, source_path=path, corpus_state='live', origin='imported',
+        input_sha256=hashlib.sha256(NOTES.encode()).hexdigest(), outline=outline_document(NOTES, markdown=True),
+    ))
+    write_citation_statuses(index, record.id, [('body', entry) for entry in record.citations],
+                            now=1_000, citing_scope=None)
+    index.commit()
+    present = (counts(admitted=False), counts(admitted=True))
+    delete_document(index, source, path)
+    index.commit()
+    gone = (counts(admitted=False), counts(admitted=True))
+    assert present[0] == gone[0] == (0, 0)
+    assert (present[1], gone[1]) == ((0, 1), (1, 1))

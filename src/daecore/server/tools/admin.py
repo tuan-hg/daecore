@@ -34,11 +34,15 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
 
     from daecore import storage
     from daecore.memory.native_import import consent_state
-    from daecore.memory.policy import indexed_memory_selection
+    from daecore.memory.policy import consented_source_ids, indexed_memory_selection
     from daecore.storage.citation_reading import lasting_stale_citations
     from daecore.workspace.registry import load_registry_cached
 
     try:
+        consent = consent_state()
+        registry = load_registry_cached()
+        admitted = frozenset((*consented_source_ids(consent),
+                              *(entry.workspace_id for entry in registry.workspaces if not entry.disabled)))
         with get_context().inspection_store() as store:
             if store is None:
                 return None
@@ -47,10 +51,13 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
                 try:
                     conn.execute('BEGIN')
                     reader.attach_query_snapshot(conn)
+                    # The citing memory must be visible, and so must the scope it
+                    # cites: a disconnected source's files are not this reader's.
                     lasting, checked = lasting_stale_citations(
                         conn, since=int(time.time()) - STALE_CITATION_DAYS * 86_400,
-                        selection=indexed_memory_selection(consent_state(), current=False),
-                        roots={entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path},
+                        selection=indexed_memory_selection(consent, current=False),
+                        admits_scope=admitted.__contains__,
+                        roots={entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path},
                     )
                 finally:
                     try:
