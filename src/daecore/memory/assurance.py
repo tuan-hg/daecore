@@ -99,12 +99,13 @@ def assurance_declarations() -> FeatureDeclarations:
                     "evidence behind it, and append notes to owned or imported memory."
                 ),
                 use_when=(
-                    "reusable knowledge changed, owned memory needs correction, or "
-                    "owned or imported memory needs additional context."
+                    "knowledge settled or the user asked to keep it, owned memory "
+                    "needs correction, or owned or imported memory needs additional "
+                    "context."
                 ),
                 avoid_when=(
-                    "nothing durable changed, the claim is unverified, or the target "
-                    "is corpus evidence."
+                    "nothing durable changed, a proposal is still being weighed, or "
+                    "the target is corpus evidence."
                 ),
             ),
         ),

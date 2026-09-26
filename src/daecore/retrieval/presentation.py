@@ -4,7 +4,8 @@ from typing import NotRequired, TypedDict
 
 # Focus is caller-declared PRESENTATION intent. It selects the reading guide and cue
 # emphasis only: it never changes the query, candidates, scores, order,
-# delivered identities, or evidence excerpts. Omitted focus becomes `general`.
+# delivered identities, or source wording. Packet sizing may shorten excerpts.
+# Omitted focus becomes `general`.
 class FocusProfile(TypedDict):
     guide: str
     roles: tuple[str, ...]

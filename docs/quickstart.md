@@ -216,20 +216,27 @@ surface is fixed and hand-built — workspace `[[sources]]` blocks in
 `~/.daecore/daecore.toml` control what gets indexed, not what tools exist.
 The agent sees:
 
-- `recall(query, focus=None, workspaces='current', as_of=None)` — the one
+- `recall(query, focus=None, workspaces='current', result_type=None, as_of=None)` — the one
   relevance operation. Source documents and generated memory are ranked
   together in a single pass and returned as one flat packet ordered by
-  relevance alone. Daecore selects one prefix shared across both channels;
+  relevance alone; `result_type` `memory` or `corpus` chooses which kind to
+  search. Daecore selects one prefix shared across the searched channels;
   neither channel reserves a slot. Each item carries one `id` (its prefix names
   the owner) and a short source label, with correction, low-confidence or shortening
-  warnings when needed. Full classifier scores, usage history and provenance
-  belong to `inspect(id)`.
-  `focus` adds one reading guide and a map of relevant passage labels. Focused
-  reads also distinguish strong labels, broader labels and unavailable classification
-  in the returned prefix and the original candidate set. This describes labels,
-  not whether the question was answered; it never searches again or changes
-  scores, order or evidence words. Choose `decision`, `constraint`, `mechanism`,
-  `procedure`, `trap`, or the default `general`; omitted, null or blank means `general`.
+  warnings when needed, and, only where they apply, notes, a `support` flag for
+  changed cited evidence, and links to investigate with `explore_link` or link inspection. Full
+  classifier scores, usage history and provenance belong to `inspect(id)`, which
+  the response points to only when something was shortened, omitted or replaced.
+  The whole MCP response stays within 40,000 UTF-8 bytes. CLI search returns
+  up to ten selected passages using the same relevance threshold, and each
+  selected passage and pending memory arrives in full.
+  `focus` adds one reading guide and a map of the returned ranks by the
+  classifier's labels: `possible` marks passages only its broader label names,
+  `unlabeled` those without a current classifier label, and `corrected` memories that replaced
+  others. Labels describe what a passage does, not whether the question was
+  answered; focus never searches again or changes scores, order or evidence words.
+  Choose `decision`, `constraint`, `mechanism`, `procedure`, `trap`, or the
+  default `general`; omitted, null or blank means `general`.
   Corpus selection is workspace-aware; the generated-memory channel is
   installation-global under every corpus workspace selection, and a record's
   `workspace_id` is provenance, not membership. If the default workspace
@@ -274,7 +281,8 @@ The relay never automatically replays an ambiguously delivered write.
   and a walk stops at explicit limits (`limit_reached`, never `complete`).
   Explore another item with a separate call when it matters.
 - `inspect(id)` — resolve one exact id a read tool
-  returned into its retained evidence: revision lineage, classifier
+  returned into its retained evidence (`inspect(id, links=true)` instead
+  lists every link around it, including those a walk does not follow): revision lineage, classifier
   posteriors with their producing identities, the derived lifecycle state
   together with the exact event its deadline runs from, and the typed events
   on that revision. An id the serving state no longer carries fails
@@ -311,9 +319,10 @@ The relay never automatically replays an ambiguously delivered write.
 - `annotate_memory(target_memory_id, content, model, operation?, annotation_event_id?, annotation_revision?, citations?)` — add, edit, or withdraw an attributed note when the original memory remains coherent. A note keeps the original body untouched and never changes lifecycle, tier, or ranking; it carries its own citations (same shape as `remember`) and is identified by its creation event and an opaque revision that edit and withdraw must present. Additions stop at four active notes. Larger existing sets stay readable, editable and withdrawable; make room below four before adding another. Recall shows a bounded preview (up to two whole notes per memory) with the exact active count and a `More notes; inspect.` hint whenever notes are omitted; `inspect` shows every active note with its pointer, revision, and citations, and the record's events keep every version and withdrawal.
 - `browse(filters?, workspaces?, order?, cursor?)` — list exact matching records by recorded time with no relevance pass: closed filters over id kind, state, creator and contributor attribution (client, model, action, dates; every field of one predicate matches the same retained event), source provider, recorded-time range, facet (strict contract cut by default, stored labels with `strict: false`), lifecycle, tier, origin workspace, `contains` (exact word sequence in canonical memory), and `scored` (whether the current classifier scored the record); twenty compact items per page with bounded excerpts and a cursor bound to the population snapshot.
 - `fetch_stats(filters?, workspaces?, group_by?)` — exact counts over the same population: totals by record type, creator attribution coverage, classification and citation coverage with their denominators, the snapshot read, and up to two closed grouping dimensions (contributor dimensions keep same-event correlation and may overlap). An aggregate that cannot finish is reported incomplete, never estimated.
-- `update_citations(id, citations_revision, model, add?, remove?)` — add or retract the evidence citations of one current owned memory without touching its body, notes, or lifecycle. A citation names an exact `mem_`, `imp_`, or `corp_` id a read tool returned, optionally with a quote that occurs once in the citing body or the cited record; it binds to the cited words, so it stays valid while they are unchanged. The token returned by the last write or by `inspect` must match: a stale token refuses unless the change is already applied. An identical retry within an hour returns its committed outcome.
+- `update_citations(id, citations_revision, model, add?, remove?)` — change the evidence citations attached directly to one current owned memory, leaving its body, notes and lifecycle unchanged. `add` lists citations to `mem_`, `imp_`, `corp_` or `doc_` evidence; `remove` lists existing `edge_` ids. Omitted, null or empty lists leave that side unchanged. A target quote narrows the cited support; without one, memory cites its body and document evidence cites its section, subtree or file. Use `annotate_memory` to change a note's citations. The token returned by the last write or by `inspect` must match: a stale token refuses unless that exact change is still applied. An identical retry within an hour returns its committed outcome.
 - `health()` and read-only `daecore://...` resources — status and
-  inventory checks. `daecore://capabilities` is the content-free map of
+  inventory checks. `health` also counts lasting stale citations the caller
+  may see and each workspace's archived source that current recall leaves out. `daecore://capabilities` is the content-free map of
   shipped capability families, positive and negative use boundaries, exact
   MCP delivery, operator-path presence, and explicit optional-feature
   availability. It does not duplicate CLI command spellings.
@@ -322,8 +331,9 @@ The relay never automatically replays an ambiguously delivered write.
 
 All write tools require `model` explicitly. Use the exact model name you know, or `null` when unknown; do not infer it from the client name. Names are trimmed, preserve their spelling, and must be nonblank, free of control characters, and at most 200 characters. Omission and invalid declarations fail before a write. Read tools and CLI writes have no such requirement.
 
-**Result depth.** Recall selects up to 20 results from one relevance order.
-When all 20 meet the 75% relevance threshold, a notice explains that the limit
+**Result depth.** MCP recall selects up to 20 results from one relevance order;
+CLI search uses the same selector with a maximum of 10.
+When every slot meets the 75% relevance threshold, a notice explains that the limit
 was reached. It confirms additional qualifying results only when the ranked
 candidate pool contains them; otherwise it says more context may exist.
 Narrow or rephrase the query if you need further coverage. The notice does not

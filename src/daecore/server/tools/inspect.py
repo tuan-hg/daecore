@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Annotated
 
 from mcp.server.mcpserver import Context
+from pydantic import Field
 
 from daecore.server.application import mcp
 
@@ -25,73 +27,59 @@ _AMBIGUOUS_ACTION = 'call inspect again with one of the ids the error names'
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('inspect', breach_check=True)
 def inspect(
-    id: str,
-    include_bodies: bool = False,
-    cursor: str | None = None,
-    links: bool = False,
-    workspaces: str | list[str] = 'current',
+    id: Annotated[str, Field(description=(
+        'An id a read tool returned: `mem_`, `imp_` or `corp_`, or with links also `doc_`. The short form shown '
+        'works, as does any unique prefix of at least 8 characters after the underscore.'
+    ))],
+    include_bodies: Annotated[bool, Field(description=(
+        "Also return the exact bodies of an owned memory's predecessors and successor; only when earlier or "
+        'replacement wording matters. The referenced body is always returned whole.'
+    ))] = False,
+    cursor: Annotated[str | None, Field(description=(
+        'The `events.continuation` (or, with links, `links.continuation`) a previous response returned; keep '
+        'the id and options unchanged. Omit to start.'
+    ))] = None,
+    links: Annotated[bool, Field(description=(
+        "List the item's connections instead of its evidence."
+    ))] = False,
+    workspaces: Annotated[str | list[str], Field(description=(
+        'With links only: whose documents count, `current` (default: the request\'s own workspace), `all`, or '
+        'a list of exact workspace names.'
+    ))] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:
-    """Read the full evidence or provenance behind one exact returned id.
+    """Read one returned item in full, or with `links` list every connection around it.
 
-    Use when a shortened passage is insufficient, earlier corrected claims
-    matter, or the source context or history needs checking. Skip when the
-    returned evidence already answers the question. A correction-history hint
-    offers detail; it does not mean the current claim is wrong.
+    Use when a shortened passage is not enough, earlier or corrected wording
+    matters, provenance or source context needs checking, or you need a
+    token a write tool asks for. Skip it when the returned evidence already
+    answers. It is exact lookup, never search: give an id a read tool
+    returned. A correction hint offers detail; it does not mean the current
+    claim is wrong.
 
-    **Not a search.** It performs exact identity lookup and expansion only.
-    Accepts the exact `mem_`, `imp_`, or `corp_` id a read tool returned.
-    Never invent an id or search phrase. The default already returns the full
-    referenced body.
+    Memory (`mem_`, `imp_`) returns its whole body and `annotations.active`;
+    each note's `event_id` and `revision` supply annotate_memory's
+    `annotation_event_id` and `annotation_revision`. It also returns
+    authors, classifier scores with their model identities, and events. Owned
+    memory adds its revision lineage (what it replaced or was replaced by,
+    merges), the `citations_revision` update_citations needs, its lifecycle
+    with exact deadlines, and its most recent deliveries. A source passage
+    (`corp_`) returns the indexed text with its full path, section,
+    workspace, hashes and surrounding indexed context: the snapshot recall
+    read, not the live file, so its dates and hashes prove neither currency
+    nor truth; check the source with host tools when that matters.
 
-    **Owned memory** returns exact revision lineage (predecessors, successor,
-    merges, annotations, authors), full posteriors with producing
-    model/threshold identities, the derived lifecycle block with its basis
-    event and exact deadlines in plain language, typed lifecycle events, and
-    the newest retained delivered-query occurrences with final visible rank,
-    exact total count, and explicit truncation disclosure.
+    With `links: true` it pages through up to 32 connections at a time: what
+    the item cites and what cites it, the links it writes and receives, each
+    with its direction, the item at the other end, a citation's status and
+    probable move, and why a link is not followed (stale, not available
+    here, ambiguous, a web address, or pending). `explore_link` follows them.
 
-    **Source projections** return the indexed chunk, its complete stored source
-    path and section, available workspace location, source/projection/content
-    identities, content hash, and surrounding indexed context. This reads the
-    same source snapshot as recall, not the actual current file. Its dates and
-    hashes establish neither current source equality nor truth. When currency
-    or a conflict matters, use the host's source-access tools. Correct `corp_`
-    claims at the source within existing authority; if blocked, report the
-    unresolved conflict. Daecore keeps no source revision chain.
-
-    Full and shortened source IDs obey the same workspace access rules.
-    If access cannot be checked, retry shortly. An ambiguous prefix names
-    the full matching IDs; choose one and call inspect again.
-
-    **Stale ids fail explicitly.** An id the current serving state no longer
-    carries returns a stale result asking for a fresh recall; similar content
-    is never substituted.
-
-    **Links** (`links: true`, also for a `doc_` file or heading id) list every
-    link around the item a page at a time, 32 at most: what it cites and what
-    cites it, the links it writes and receives, each with its direction, the
-    item at the other end, its owner, a citation's status and probable move, a
-    written link's form, words and match, and why a link is not followed:
-    stale, `not available here`, `ambiguous`, `web address` or pending. A
-    walk only counts these; `explore_link` follows the rest.
-
-    Read-only and bounded: inspection records no delivery, use, tier,
-    attention, or query credit, invokes no model, and generates no summary.
-
-    Args:
-        id: the exact memory or source evidence id a read tool returned.
-        include_bodies: expand exact predecessor/successor bodies for an
-            owned-memory chain; false by default. Set true only when earlier or
-            replacement wording matters, not just to read the referenced body.
-            Bodies are exact, never truncated.
-        cursor: opaque continuation token from a previous response's
-            `events.continuation`, or with links `links.continuation`. Omit
-            for the first page; continue with the same id and options only
-            when more matters. On an invalid continuation restart without it.
-        links: list the item's links instead of its evidence.
-        workspaces: with links, `current`, `all`, or exact public workspace
-            names: whose documents are visible.
+    `stale_id` means the id is no longer served: recall again for a current
+    one, since similar content is never substituted. `ambiguous_id` lists
+    the ids a prefix matches. `invalid_continuation` means start again
+    without the cursor; a retryable error means retry shortly. Read-only: no
+    lifecycle credit, no model and no generated summary.
     """
 
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError

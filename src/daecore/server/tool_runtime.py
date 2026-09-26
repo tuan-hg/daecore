@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import json
 import os
 import threading
@@ -192,7 +193,10 @@ class ToolRequestMiddleware:
 
 
 def harden_registered_tool_arguments(fastmcp: Any) -> None:
-    """Make every registered MCPServer argument model reject unknown fields."""
+    """Make every registered MCPServer argument model reject unknown fields,
+    and serve each description without its source indentation: hosts cut
+    long descriptions (Claude Code at 2,048 characters by default), and
+    leading spaces would spend that allowance on nothing."""
     manager = getattr(fastmcp, '_tool_manager', None)
     if manager is None:
         return
@@ -214,6 +218,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
                 f'MCPServer tool {name!r} did not reject unknown arguments'
             )
         tool.parameters = parameters
+        tool.description = inspect.cleandoc(tool.description or '')
         # Arm the pre-dispatch name screen from the schema clients are served,
         # so the accepted set can never drift from the published contract.
         argument_names[name] = frozenset(parameters.get('properties', {}))

@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Annotated
 
 from mcp.server.mcpserver import Context
+from pydantic import Field
 
 from daecore.server.application import mcp
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import ExplorePacket, PendingToolResult, explore_packet
 from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tools._arguments import Workspaces
 
 logger = logging.getLogger(__name__)
 _RESTART = 'call explore_link again without a cursor'
@@ -25,6 +28,7 @@ _ROOT_ACTIONS = {
     'ambiguous_root': 'name the file through one workspace, or give a longer id',
     'root_too_large': 'start from a narrower heading, or explore without structure',
 }
+
 
 def _lanes():
     """The serving index a walk reads, or a refusal, and the canonical store:
@@ -56,63 +60,66 @@ def _audit(*, items: int, started: float) -> None:
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('explore_link', breach_check=True)
 def explore_link(
-    root: str,
-    direction: str = 'both',
-    depth: int = 1,
-    mentions: bool = False,
-    history: bool = False,
-    structure: bool = False,
-    workspaces: str | list[str] = 'current',
-    cursor: str | None = None,
+    root: Annotated[str, Field(description=(
+        'Exactly one starting item: an id a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`; the short '
+        'form shown or any unique prefix of at least 8 characters after the underscore), or an indexed '
+        'workspace-relative file path, optionally `path#heading`.'
+    ))],
+    direction: Annotated[str, Field(description='`both` (default), `outgoing` or `incoming`.')] = 'both',
+    depth: Annotated[int, Field(description=(
+        'Hops from the root, 1 (default) to 3; more hops also follow the links of the items reached.'
+    ))] = 1,
+    mentions: Annotated[bool, Field(description=(
+        'Also follow file paths written in prose or code, which are otherwise only counted.'
+    ))] = False,
+    history: Annotated[bool, Field(description=(
+        'Also reach retired memories and archived documents, and follow corrections (`replaced_by`, labeled '
+        'replace or merge).'
+    ))] = False,
+    structure: Annotated[bool, Field(description=(
+        'Also follow child headings (`contains`), the enclosing heading or file (`part_of`) and adjacent '
+        'headings in file order (`next`, `previous`), with bounded outlines.'
+    ))] = False,
+    workspaces: Workspaces = 'current',
+    cursor: Annotated[str | None, Field(description=(
+        'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
+    ))] = None,
     ctx: Context | None = None,
 ) -> ExplorePacket:
-    """Follow the written links around one known item: what a memory cites, what cites it, and the links documents write.
+    """Follow the links around one known item to discover further evidence.
 
-    Use when a returned memory or passage needs its evidence trail, when the
-    memories relying on a file or section matter, or when recall flags a
-    memory's support. Start from one returned id (`mem_`, `imp_`, `corp_`,
-    `doc_`), a unique abbreviation, or an indexed workspace file path,
-    optionally `path#heading`. Use a separate call for another item.
-    Not a search: nothing is ranked, no model runs, nothing is
-    written, and a link is only ever something an agent or a document wrote.
+    Use when one returned memory or passage needs its evidence trail, when
+    the memories relying on a file or section matter, or when a `support`
+    flag says cited evidence changed. Start from one item; explore another
+    with a separate call only when it matters, never every recall result.
+    Not a search: nothing is ranked, no model runs, nothing is written, and a
+    link is only what an agent or a document wrote, never proof. `inspect`
+    reads one item in full; `inspect(id, links=true)` lists every link around
+    it, including those a walk does not follow.
 
-    The default walks one hop both ways over deliberate links: citations and
-    explicit links, plus, from a memory, other memories citing the same
-    passage or section (two links, labeled `shared`). Increasing depth also
-    follows the links of documents reached through memories. Stale citations,
-    links that do not resolve, mentions and links still waiting for the index
-    are counted in `skipped`, not followed; `inspect(id, links=true)` lists
-    them. An item whose excerpt and links cannot fit a page is skipped whole
-    as `oversized`. What you may not see is neither followed nor counted.
+    The default walks one hop both ways over deliberate links: citations,
+    explicit links, and from a memory the other memories citing the same
+    passage or section (labeled `shared`). Stale citations, mentions, and
+    links that do not resolve or await the index are counted in `skipped`,
+    not followed, as is an item too large for a page (`oversized`). What you
+    may not see is neither followed nor counted.
 
-    Each item appears once, on one shortest discovery path: an exact excerpt, `via` (the ids that reached it)
-    and its links, not every relationship among reached items.
-    JSON, JSON Lines, CSV and log files show their
-    path; a `corp_` root shows that exact indexed passage and its id instead
-    of inventing a file excerpt. A citation link carries its status (`current`,
-    `modified` or `stale`, of the cited words against the file as indexed,
-    never proof of truth) and `moved_to` when its file probably moved. A page
-    holds at most 20 items: `status` is `partial` with a `cursor`,
+    Each item appears once, on one shortest path: a short `id`, `kind`,
+    `depth`, an exact `excerpt`, `via` (the ids from the root) and the links
+    on that path: a discovery path, not every relationship among the items.
+    A file shows its `file` path and a `corp_` root its exact `passage`. A
+    citation carries its `status` (`current`, `modified` or `stale`, of the
+    cited words against the indexed file) and `moved_to` when its file
+    probably moved.
+
+    A page holds at most 20 items. `status` is `partial` with a `cursor`,
     `complete` when the depth is exhausted, or `limit_reached` when the walk's
-    allowance ran out, never complete. `links_changed` means links changed
-    during the walk, so some added behind the cursor may be missing.
-
-    Args:
-        root: one id or unique abbreviation, or an indexed workspace-relative
-            file path with an optional #heading.
-        direction: `both` (default), `outgoing` or `incoming`.
-        depth: hops, 1 (default) to 3.
-        mentions: also follow paths written in prose or code.
-        history: also reach retired memories and archived documents, and
-            follow corrections (`replaced_by`, labeled replace or merge).
-        structure: also follow direct child headings (`contains`), their
-            enclosing heading or file (`part_of`), and adjacent headings in
-            file order (`next`, `previous`); show bounded outlines.
-        workspaces: `current`, `all`, or exact public workspace names: whose
-            documents are visible. Memory is installation-global.
-        cursor: the continuation a page returned; a cursor that expired, or
-            whose scope or index changed, refuses, so restart without it.
-            Restart too if evidence used earlier in the walk becomes unavailable.
+    allowance ran out, never reported complete. `links_changed` means links
+    you can see changed during the walk. A refusal carries a `code`, and a
+    root or cursor refusal an `action` saying what to do: `not_available`,
+    `retired`, `ambiguous_root`, `root_too_large`, a cursor code (start again
+    without it); also `invalid_request`, or retryable `index_busy` or
+    `links_unavailable`.
     """
     from daecore.server.search.link_walks import WalkRequest, WalkRestart, WalkRootError
     from daecore.server.search.links import LinkReadError, explore_page, reader_access

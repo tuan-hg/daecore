@@ -63,7 +63,11 @@ whole longitudinal system.
   past decisions. Host-native notes can orient the task; they do not prove
   that relevant Daecore evidence was consulted or is absent.
 - When a durable decision or reusable finding is settled, store it in
-  Daecore with its reason, one entry per insight, while working. Correct
+  Daecore with its reason, one entry per insight, while working. Proposals
+  still being weighed stay in the conversation until they settle. An
+  explicit request to save, work another session must continue, and a
+  genuine correction are handled promptly; information being in the current
+  conversation does not make it unworthy of durable memory. Correct
   recalled evidence when needed: replace or retire wrong owned memory, merge
   true duplicates, annotate a still-correct memory, or repair its source
   within existing authority; never add a contradicting record. Do this

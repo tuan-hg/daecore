@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import functools
 from types import SimpleNamespace
+from typing import Annotated
 
 from mcp.server.mcpserver import Context
+from pydantic import Field
 
 from daecore.memory.access_lock import StoreAccessBusyError
 from daecore.memory.backend_errors import MemoryStoreWriteError, MemoryWriteTimeError
@@ -39,6 +41,7 @@ from daecore.server.packets import (
     correction_packet,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tools._arguments import Citations, Model
 from daecore.server.tools._evidence import (
     corpus_citation_resolver,
 )
@@ -120,61 +123,48 @@ def _check_replacement(factory, store, *, citations, source, reason_citations, r
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('supersede_memory')
 def supersede_memory(
-    target_memory_id: str,
-    correction_reason: str,
-    model: str | None,
-    new_content: str | None = None,
-    citations: list[dict] | None = None,
-    reason_citations: list[dict] | None = None,
+    target_memory_id: Annotated[str, Field(description=(
+        'The current owned `mem_` memory to correct; the short form shown or a unique prefix of at least 8 '
+        'characters works.'
+    ))],
+    correction_reason: Annotated[str, Field(description=(
+        'Why, in at most 256 characters: what is wrong and, ideally, what is true.'
+    ))],
+    model: Model,
+    new_content: Annotated[str | None, Field(description=(
+        'The corrected body. Give it to replace the memory; omit it to retire a claim that is simply wrong.'
+    ))] = None,
+    citations: Citations = None,
+    reason_citations: Annotated[list[dict] | None, Field(description=(
+        'Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must '
+        'occur once in the reason. Kept on the correction, never on the new body.'
+    ))] = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
-    """Correct a wrong, stale, or refuted memory by retiring or replacing it.
+    """Correct an owned memory whose core claim is wrong or stale, by retiring or replacing it.
 
-    **Intent it answers:** "a recalled memory was checked against current
-    reality, and it is wrong — fix it." Use verified evidence, not age, lack of
-    usage, or a hint alone. For a still-correct claim needing added context use
-    `annotate_memory`; for several duplicate owned memories use `merge_memories`.
-    The target is retired from default recall and retained for inspection and
-    correction history. `revert_correction` can undo a mistaken correction.
+    Use when checked evidence shows a stored claim is wrong, not because of
+    its age, low use or a hint alone, and not to revise a draft still being
+    discussed. For a claim that is still right but needs context use
+    `annotate_memory`; for several owned memories stating one fact use
+    `merge_memories`. Only owned `mem_` memory: imported `imp_` memory and
+    `corp_` passages change at their source.
 
-    **Two shapes:**
-      - **retire** — omit `new_content`: the memory is simply wrong and should
-        stop surfacing.
-      - **replace** — pass `new_content`: a corrected record is authored
-        (inheriting the target's authorship lineage) and the target is
-        superseded in its favour.
+    Omit `new_content` to retire the memory from recall; give it to author a
+    corrected record that replaces the target and carries on its authorship.
+    A new replacement starts with only the `citations` given, none inherited;
+    if existing memory is reused, its own citations remain too.
+    Nothing is erased: the target stays retained for inspection
+    and history, and only the user's terminal `daecore forget` removes
+    content. Every correction is audited with a correction id.
 
-    **Owned-memory only.** The target must be a current ``mem_`` reference.
-    Imported ``imp_`` memory and corpus ``corp_`` evidence remain source-owned;
-    change their source instead of superseding them here.
-
-    **Trust model — supersede, don't delete.** The target's validity interval
-    closes (hiding it from default recall) but it is never erased; only the
-    user's terminal `daecore forget` command removes content, permanently and
-    after a fixed delay. Every correction is audited (authorship chain + a
-    `superseded` event carrying the correction id). Correction does not erase
-    content; terminal erasure is a separate user-directed action.
-
-    Args:
-        target_memory_id: id of the memory to correct (e.g. `mem_abc123…`),
-            as returned by `recall`.
-        correction_reason: short (≤256 char) human-readable why — what is wrong
-            and, ideally, what the truth is. Required.
-        new_content: optional corrected memory body. Present → replace; absent →
-            pure retire.
-        citations: optional evidence the corrected body rests on, in the
-            same shape as `remember`; requires `new_content`. The replacement
-            starts with exactly these citations, inheriting none.
-        reason_citations: optional evidence for the correction reason itself,
-            same shape; a `source_quote` must occur once in the reason. They
-            are recorded on the correction event, never on the new body.
-            Cite only evidence a read tool returned; do not invent ids.
-        model: the exact name of the model making this change, as the caller
-            knows it, or null when unknown. Required; omission is an error.
-            Declared provenance only, never verified or guessed.
-
-    Returns: a confirmation with the correction id (needed to revert), the
-    mode (retire/replace), and the replacement id when one was authored.
+    Returns `outcome` `retired` or `replaced`, `correction_id` (the id
+    `revert_correction` needs to undo it), `retired` (the target) and, when
+    replaced, the new memory's short `id`. An identical retry within an hour
+    replays the committed result (`retry.replayed`);
+    `mutation_outcome_unconfirmed` or `mutation_in_progress` means retry the
+    identical call. Other refusals, such as a target that is not a current
+    owned memory, name what to fix.
     """
 
     from daecore.memory.action_preflight import (
@@ -383,61 +373,47 @@ def supersede_memory(
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('merge_memories')
 def merge_memories(
-    target_memory_ids: list[str],
-    new_content: str,
-    correction_reason: str,
-    model: str | None,
-    citations: list[dict] | None = None,
-    reason_citations: list[dict] | None = None,
+    target_memory_ids: Annotated[list[str], Field(description=(
+        'Two or more distinct current owned `mem_` memories (short forms or unique prefixes of at least 8 '
+        'characters). Attributed targets must share one workspace; unattributed ones may join it.'
+    ))],
+    new_content: Annotated[str, Field(description=(
+        'The one consolidated body that replaces them all; a merge always authors a replacement.'
+    ))],
+    correction_reason: Annotated[str, Field(description=(
+        'Why, in at most 256 characters: what is being consolidated, into what.'
+    ))],
+    model: Model,
+    citations: Citations = None,
+    reason_citations: Annotated[list[dict] | None, Field(description=(
+        'Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, '
+        'never on the new body.'
+    ))] = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
-    """Consolidate several memories into one — supersede ≥2 memories in favour of a
-    single corrected record, as one atomic, reversible correction.
+    """Consolidate owned memories that state one fact into a single corrected record.
 
-    **Intent it answers:** "these N memories are duplicates / fragments of one fact
-    — collapse them into a single consolidated memory." The N→1 sibling of
-    `supersede_memory`. Every target is retired from recall (lossless, preserved on
-    disk) and replaced by one new `new_content` record that records all of them as
-    merged.
+    Use when two or more owned memories are duplicates or fragments of the
+    same durable fact, after checking that they really say the same thing:
+    similar headings or neighboring passages do not make duplicates. Keep
+    independent decisions separate so each stays correctable on its own. Use
+    this rather than several `supersede_memory` calls: a merge is one
+    correction with one id, so one `revert_correction` undoes it whole and no
+    half-merged state can remain. Only owned `mem_` memory.
 
-    **Use this instead of calling `supersede_memory` N times.** A merge is ONE
-    correction with ONE id, so a single `revert_correction` undoes the whole
-    consolidation and brings every merged memory back. N separate supersedes would
-    need N separate reverts and could leave a torn half-merged state.
+    Every target is retired from recall, retained on disk and linked to the
+    replacement. A new record gets only the `citations` given; an existing
+    memory reused as the replacement keeps its own citations too. Nothing
+    is erased, and each target's retirement is audited under the shared
+    correction id.
 
-    Merge only after checking that the targets describe the same durable fact.
-    Similar headings or adjacent chunks alone do not establish duplicates.
-    Keep independent decisions separate so they remain independently correctable.
-
-    **Owned-memory only.** Every target must be a current ``mem_`` reference.
-    Imported ``imp_`` memory and corpus ``corp_`` evidence remain source-owned;
-    change their source instead of merging them here.
-
-    **Trust model — supersede, don't delete.** Each target's validity interval
-    closes but its row is never erased; the merge
-    is audited (one `superseded` event per target, all sharing the correction id)
-    and can be undone through `revert_correction` while retained.
-
-    Args:
-        target_memory_ids: ≥2 distinct memory ids to consolidate (e.g.
-            `[mem_abc…, mem_def…]`), as returned by the read tools. Attributed
-            targets must share one workspace; unattributed targets may join that group.
-        new_content: the consolidated memory body. Required — a merge always
-            authors a replacement (there is no retire-only merge).
-        correction_reason: short (≤256 char) why — what is being consolidated and
-            into what. Required.
-        citations: optional evidence the consolidated body rests on, in the
-            same shape as `remember`. The winner starts with exactly these
-            citations, inheriting none from the merged memories.
-        reason_citations: optional evidence for the correction reason itself,
-            same shape; recorded on the correction events, never on the body.
-            Omit when no such evidence was returned by a read tool.
-        model: the exact name of the model making this change, as the caller
-            knows it, or null when unknown. Required; omission is an error.
-            Declared provenance only, never verified or guessed.
-
-    Returns: a confirmation with the correction id (needed to revert), the new
-    consolidated memory id, and the merged target ids.
+    Returns `outcome` `merged`, `correction_id` (what `revert_correction`
+    needs), the new memory's short `id` and the `retired` targets. An
+    identical retry within an hour replays the committed result
+    (`retry.replayed`); `mutation_outcome_unconfirmed` or
+    `mutation_in_progress` means retry the identical call. Other refusals,
+    such as targets from different workspaces or a target that is not
+    current, name what to fix.
     """
 
     from daecore.memory.action_preflight import (
@@ -661,36 +637,31 @@ def merge_memories(
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('revert_correction')
 def revert_correction(
-    correction_id: str,
-    model: str | None,
-    reason: str | None = None,
+    correction_id: Annotated[str, Field(description=(
+        'The `corr_` id supersede_memory or merge_memories returned (short form or unique prefix of at least 8 '
+        "characters), not a memory id. If the result was lost, inspect a target's retained history for it."
+    ))],
+    model: Model,
+    reason: Annotated[str | None, Field(description='Optional note on why the correction is undone.')] = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
-    """Undo a mistaken supersede or merge using its correction id.
+    """Undo a mistaken supersede or merge, restoring what it retired.
 
-    **Intent it answers:** "that correction was a mistake — put the original
-    memory back." Restores the target from the pre-supersession snapshot taken
-    at correction time; if the correction authored a replacement, that
-    replacement is retired from recall. A merge revert restores all its targets.
-    Use the original correction id rather than writing the old content again.
-    An identical retry within an hour returns its committed outcome; any other
-    attempt to revert an already-reverted correction is refused. This cannot
-    undo erasure or remove an additive annotation. A replacement that collapsed
-    onto an existing memory survives the revert; only the citations that
-    correction alone introduced are removed, and a citation history that no
-    longer replays refuses the revert rather than guessing.
+    Use when a correction itself was wrong, rather than writing the old
+    content again. The targets return from their snapshot at correction time;
+    a replacement the correction authored is retired, and reverting a merge
+    restores every target. It cannot undo erasure or remove a note. A
+    replacement that coincided with an existing memory survives; only the
+    citations that correction alone introduced are removed, and a citation
+    history that no longer replays refuses the revert rather than guessing.
 
-    Args:
-        correction_id: the correction id returned by `supersede_memory` or
-            `merge_memories`, not a memory id. Inspect retained correction
-            history if the original result is no longer available.
-        reason: optional note on why the correction is being undone.
-        model: the exact name of the model making this change, as the caller
-            knows it, or null when unknown. Required; omission is an error.
-            Declared provenance only, never verified or guessed.
-
-    Returns: a confirmation with the restored target ids and whether a
-    replacement was retired.
+    Returns `outcome` `reverted`, the `restored` targets, the `retired`
+    replacement if there was one, and `citations_removed`. Reverting an
+    already reverted correction is refused, except that an identical retry
+    within an hour replays the committed result (`retry.replayed`);
+    `mutation_outcome_unconfirmed` or `mutation_in_progress` means retry the
+    identical call, and `action_preflight.correction_missing` means no such
+    accessible correction matches.
     """
 
     from daecore.memory.action_preflight import (
@@ -751,60 +722,58 @@ def revert_correction(
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('annotate_memory')
 def annotate_memory(
-    target_memory_id: str,
-    content: str | None,
-    model: str | None,
-    operation: str = 'add',
-    annotation_event_id: str | None = None,
-    annotation_revision: str | None = None,
-    citations: list[dict] | None = None,
+    target_memory_id: Annotated[str, Field(description=(
+        'The owned `mem_` or imported `imp_` memory the note belongs to; the short form shown or a unique '
+        'prefix of at least 8 characters works.'
+    ))],
+    content: Annotated[str | None, Field(description=(
+        'The note, at most 512 characters, for add/edit. For withdrawal, set operation="withdraw" and content=null.'
+    ))],
+    model: Model,
+    operation: Annotated[str, Field(description='`add` (default), `edit` or `withdraw`.')] = 'add',
+    annotation_event_id: Annotated[str | None, Field(description=(
+        "For edit and withdraw: the note's `event_id` in inspect's `annotations.active`, or "
+        "`annotation_event_id` from the note's last result."
+    ))] = None,
+    annotation_revision: Annotated[str | None, Field(description=(
+        "For edit and withdraw: the note's full `revision` in inspect's `annotations.active`, or "
+        "`annotation_revision` from its last result."
+    ))] = None,
+    citations: Citations = None,
     ctx: Context | None = None,
 ) -> AnnotationPacket:
-    """Add, edit, or withdraw a note on a coherent memory without rewriting it.
+    """Add, edit or withdraw a note on a memory whose core claim still holds.
 
-    **Intent it answers:** "the core claim is still coherent, but future users
-    need this additional context without changing the original text." A note
-    is its own attributable statement with its own citations. Add only new
-    reusable context; a recall or inspection alone does not justify a note.
-    Skip when the existing record already says it.
+    Use when future readers need context the memory does not state, such as
+    a scope, an exception or a later confirmation, without changing its
+    text. A note is its own attributed statement with its own citations. A
+    recall or inspection alone does not justify one, and a note that repeats
+    the record adds nothing. Correct a wrong or stale owned claim with
+    `supersede_memory`, or imported text at its source; a note must never
+    keep a wrong claim alive.
+    Owned `mem_` and imported `imp_` memory take notes; a note on `imp_` is
+    local context and never rewrites its source-owned text. `corp_` passages
+    take none; change their source.
 
-    **Additive only.** Content, lifecycle, tier, facet confidence, and ranking
-    are untouched. Active notes surface on future recalls (a bounded preview;
-    inspect shows every note). If the core durable claim itself is
-    wrong or stale, use ``supersede_memory`` instead.
+    Notes leave the memory's body, lifecycle, tier, classification and ranking
+    unchanged. Recall shows a bounded preview and inspect every note.
+    Additions require fewer than four active notes. At capacity, edit an
+    existing note to refine it, or withdraw one before adding. Editing uses
+    the same slot; withdrawal frees it. Existing larger sets stay editable.
+    Withdrawing removes the note and its citations from the active view;
+    every version stays retained in history.
 
-    **Operations:** ``add`` (default) needs `content`; an identical active
-    note is reported `unchanged`. Additions stop at four active notes; existing
-    larger sets stay editable. Edit or withdraw notes to make room.
-    ``edit`` needs the note's `annotation_event_id` and current
-    `annotation_revision` (from inspect or the note's last result) plus the
-    replacement `content`; omitted `citations` keep the note's citations only
-    if their quoted words still occur once in the new text, `[]` clears them,
-    a list replaces them. ``withdraw`` needs the pointer and revision only and
-    removes the note from the active view; every version stays retained.
+    An edit replaces the note text. Omitted or null `citations` keeps the
+    existing citations only if every `source_quote` still occurs once in the
+    edited note; `[]` clears its citations but keeps the note, and a list
+    replaces its citation set.
 
-    **Typed target boundary.** Owned ``mem_`` and imported ``imp_`` memory may
-    receive a note. A note on ``imp_`` is local context and never rewrites its
-    source-owned content. Corpus ``corp_`` evidence is not annotatable; update
-    its source instead. A note may cite memory or corpus evidence.
-
-    Args:
-        target_memory_id: exact retained owned or imported memory id returned
-            by the read tools (e.g. `mem_abc123…` or `imp_abc123…`).
-        content: ≤512-character note text; required for add and edit, null
-            for withdraw.
-        model: the exact name of the model making this change, as the caller
-            knows it, or null when unknown. Required; omission is an error.
-            Declared provenance only, never verified or guessed.
-        operation: `add`, `edit`, or `withdraw`.
-        annotation_event_id: the note's exact `evt_` pointer (edit/withdraw).
-        annotation_revision: the note's current revision token (edit/withdraw).
-        citations: optional evidence the note rests on, in the same shape as
-            `remember`; a `source_quote` must occur once in the note text.
-
-    Returns: a confirmation with the annotated id, the note's pointer, and
-    its new revision; a withdrawal returns no revision, because the note has
-    no current version left to name.
+    Returns `outcome` `annotated`, `edited`, `withdrawn` or `unchanged` (an
+    identical active note, or no change), the memory's short `id`, the
+    note's `annotation_event_id` and, unless withdrawn, its new
+    `annotation_revision`. `annotation_revision_stale` means the note moved
+    on: inspect for its current revision. An identical retry within an hour
+    replays the committed result (`retry.replayed`).
     """
 
     from daecore.memory.action_preflight import (

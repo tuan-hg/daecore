@@ -7,8 +7,10 @@ at import time using the `mcp` instance created early in daecore.server.
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 
 from mcp.server.mcpserver import Context
+from pydantic import Field
 
 from daecore.memory.backend_errors import MemoryWriteTimeError
 from daecore.server.application import mcp
@@ -31,6 +33,7 @@ from daecore.server.packets import (
     remember_packet,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tools._arguments import Citations, Model
 from daecore.server.tools._evidence import corpus_citation_resolver
 
 logger = logging.getLogger(__name__)
@@ -47,65 +50,47 @@ def _remember_failed(code: str, text: str, *, retryable: bool = False):
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('remember')
 def remember(
-    content: str,
-    model: str | None,
-    citations: list[dict] | None = None,
+    content: Annotated[str, Field(description=(
+        'The memory body: coherent free-form prose, leading with the claim, then its reason and any condition '
+        'that limits it; add a date only when the decision predates the write.'
+    ))],
+    model: Model,
+    citations: Citations = None,
     ctx: Context | None = None,
 ) -> RememberPacket:
     """Save a settled decision or verified finding that future work would reuse.
 
-    Use when the point is settled during work: what is true or decided, why,
-    and any condition that limits it. Skip transient progress, guesses, repeated
-    context, and session summaries. No compulsory recall is needed before a
-    write; the server checks duplicates. If known memory needs changing, use
-    annotate_memory for added context, supersede_memory for a wrong core claim,
-    or merge_memories for actual duplicates instead of writing a contradiction.
+    Save it once it settles: what is true or decided, why, and any condition
+    that limits it. Keep proposals and variants still being weighed in the
+    conversation, and save the conclusion, not each draft that would later
+    need correcting. Act in the same turn when the user asks to save
+    something, when work must be handed to a later session, or when a point
+    settles; a write deferred to the end of a session is the one that never
+    happens. Being in this conversation does not make information unworthy
+    of memory: the conversation ends. Skip transient progress, guesses, and
+    what memory or the cited sources already say.
 
-    Free-form prose is sufficient; the server classifies it and manages its
-    lifecycle. Do not add type tags or make calls to increase usage credit.
-    Dormant memory stays searchable. Only the user's terminal `daecore forget`
-    command erases owned memory; no MCP tool performs erasure.
+    No recall is required first; the server detects duplicates. To change
+    stored knowledge use `annotate_memory` (added context),
+    `supersede_memory` (a wrong core claim) or `merge_memories` (actual
+    duplicates) rather than writing a contradiction.
 
-    **Workspace attribution:** the server stamps the record's origin
-    workspace from the request's working directory, resolved against the
-    workspace registry. A cwd outside every registered workspace stores the
-    memory unattributed — visibly, never under an invented identity.
-    Attribution is provenance only; it never ranks the memory or hides it
-    from other workspaces.
+    One decision or finding per call: a bundle can only be corrected whole.
+    A handoff records what a later session must know to continue (state,
+    open decisions, next step), not a narrative of the session. Free-form
+    prose is sufficient: the server classifies it and manages its lifecycle,
+    so add no type tags and make no calls to earn usage credit. Recall
+    preserves selected passages; any cut to fit is marked. Cite what a point
+    rests on (files, headings, passages, memories) so a later change to it
+    reaches this memory, and store what those do not already say.
 
-    **Shape:** lead with the claim, then its reason; add a date only when the
-    decision predates the write. One decision or finding per call: a bundle
-    of several can only be corrected whole. Recall preserves selected passages
-    and marks any rare budget truncation. No session narrative, plan-phase codes, or session identifiers;
-    those describe the work, not what a future session must know. Store when
-    the point is settled, in the same turn; a write deferred to wrap-up is the
-    one that never happens.
-
-    **Sources:** cite the files, headings, passages or memories a point rests
-    on, so a later change to them reaches this memory. Store what they do not
-    already say (the decision, its reason, how things connect) instead of
-    copying a document; recall already returns document passages.
-
-    Args:
-        content: the memory body — coherent free-form prose in the shape
-            above.
-        model: the exact name of the model authoring this write, as the
-            caller knows it, or null when it cannot be determined. Required;
-            omission is an error. Declared provenance only, never verified
-            or guessed.
-        citations: optional evidence the body rests on, as objects with
-            `target_id` (an exact `mem_`, `imp_`, `corp_`, or `doc_` id; a
-            `doc_` id names a file or one heading) and optional
-            `source_quote` / `target_quote`. Source quotes occur once in this
-            body; document target quotes use the source's actual text, excluding
-            added display titles. Without a quote, a passage cites its containing
-            section, a heading its subtree, a file its whole contents, and owned
-            memory its whole body. Cite only evidence actually returned by a read
-            tool; a citation is a link, never proof. Up to 32 per memory.
-
-    Returns: the authoritative created, reaffirmed, or near-duplicate
-    outcome, exact memory reference, and any actionable notices. Full provenance
-    and lifecycle details are available through inspect.
+    Returns `outcome` `created`, `reaffirmed` (the same text was already
+    saved) or `near_duplicate` (a close existing memory was kept instead),
+    the memory's short `id`, its `citations_revision` for update_citations,
+    and `notices` for what is still pending. An identical retry within an
+    hour replays the committed result (`retry.replayed`);
+    `mutation_outcome_unconfirmed` or `mutation_in_progress` means retry the
+    identical call, and other refusals name what to fix.
     """
 
     from daecore.memory.action_preflight import (
@@ -235,39 +220,47 @@ def _citations_failed(code: str, message: str, *, memory_id: str | None = None, 
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('update_citations')
 def update_citations(
-    id: str,
-    citations_revision: str,
-    model: str | None,
-    add: list[dict] | None = None,
-    remove: list[str] | None = None,
+    id: Annotated[str, Field(description=(
+        'The current owned `mem_` memory to change; the short form shown or a unique prefix of at least 8 '
+        'characters works.'
+    ))],
+    citations_revision: Annotated[str, Field(description=(
+        "The full token inspect or the memory's last write returned for its current citation set."
+    ))],
+    model: Model,
+    add: Citations = None,
+    remove: Annotated[list[str] | None, Field(description=(
+        "`edge_` ids of this memory's citations to retract, as inspect shows them. Omitted, null or [] removes nothing."
+    ))] = None,
     ctx: Context | None = None,
 ) -> CitationsPacket:
-    """Add or remove the evidence citations of one current owned memory.
+    """Add, remove or renew selected citations on one current owned memory.
 
     Use when a memory's body is still right but the evidence behind it
-    changed: a source was found, corrected, or should no longer be cited.
-    It edits links only: the body, creator, classification, lifecycle and
-    notes stay untouched. To change the text use supersede_memory; to add
-    context use annotate_memory.
+    changed: a source was found or corrected, or should no longer be cited.
+    It edits links only; the body, creator, classification, lifecycle and
+    notes stay as they were. Change the text with `supersede_memory`; edit
+    a note's citations with `annotate_memory`. Imported and source evidence
+    cannot be edited here.
 
-    Args:
-        id: the current owned `mem_` id or a unique abbreviation.
-        citations_revision: the token inspect (or the last write) returned
-            for this memory's citation set. A stale token refuses with a
-            retry hint unless the requested change is already applied.
-            An identical retry within an hour returns its committed outcome.
-        model: the exact name of the model making this change, or null
-            when unknown. Required; omission is an error.
-        add: citation objects with `target_id` and optional `source_quote`
-            / `target_quote`, each an exact passage occurring once.
-        remove: active `edge_` ids of this memory's citations to retract,
-            or unique abbreviations. Ambiguous IDs return full candidates.
-        At least one of add/remove; at most 32 changes; the same edge
-        cannot be added and removed together.
+    `add` and `remove` are lists. Omitted, null or [] changes nothing on that
+    side; an empty request is refused. Citations you do not mention stay.
+    To replace evidence, remove its old `edge_` id and add the replacement
+    together: all changes succeed or none do. At most 32 changes per call
+    and 32 active citations; never add and remove the same citation at once.
+    Adding an existing citation renews its recorded support. Verify the
+    evidence first; corpus targets use indexed snapshots, not a live source
+    check. Renewal cannot prove the source's claims. Retracting removes only
+    the link.
 
-    Returns: the new citations_revision and the edge ids added, removed
-    and reasserted. Retracting a citation is an auditable change to a
-    link, not a statement about the memory's truth.
+    Returns `outcome` `updated` with the new full `citations_revision` and the
+    `edge_` ids `added`, `removed` and `reasserted`, or `already_applied`
+    when a lost response's change is still in force. `citations_revision_stale`
+    means another change came first: inspect the memory for the current token
+    and decide again. An identical retry within an hour replays the committed
+    result (`retry.replayed`); `mutation_outcome_unconfirmed` or
+    `mutation_in_progress` means retry the identical call. Other refusals,
+    such as a citation target that is not current, name what to fix.
     """
 
     from daecore.evidence_identity import (

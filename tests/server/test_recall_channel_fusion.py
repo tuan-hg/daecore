@@ -753,6 +753,38 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
     assert [r['rank'] for r in delivered] == list(range(1, len(delivered) + 1))
 
 
+@pytest.mark.parametrize(('result_type', 'kinds'), [('memory', ('mem_', 'imp_')), ('corpus', ('corp_',))])
+def test_recall_can_be_restricted_to_memory_or_sources(fused_recall, monkeypatch, result_type, kinds):
+    _srv, reranker = fused_recall()
+    logged: dict = {}
+    monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.update(kwargs))
+
+    # A controlled score puts one memory between the corpus passages.
+    def score(query, passages):
+        reranker.calls.append(list(passages))
+        return [56.5 if passage == _memory_text(0) else float(len(passage)) for passage in passages]
+    monkeypatch.setattr(reranker, 'rerank', score)
+    query = 'how does the deploy pipeline work?'
+    both = json.loads(_text(server_tools_recall.recall(query)))
+    assert {item['id'][:4] for item in both['items']} >= {'mem_', 'corp'}
+
+    restricted = json.loads(_text(server_tools_recall.recall(query, result_type=f' {result_type.title()} ')))
+    assert restricted['ok'] and restricted['items']
+    assert all(item['id'].startswith(kinds) for item in restricted['items'])
+    other = 'corpus' if result_type == 'memory' else 'memory'
+    assert logged['channel_status'][result_type]['attempted'] is True
+    assert logged['channel_status'][other]['attempted'] is False
+
+
+@pytest.mark.parametrize('arguments', [
+    {'result_type': 'documents'}, {'result_type': 7}, {'result_type': 'memory', 'workspaces': 'all'},
+])
+def test_recall_restriction_refuses_unknown_values_and_a_memory_only_scope(fused_recall, arguments):
+    fused_recall()
+    refused = json.loads(_text(server_tools_recall.recall('how does the deploy pipeline work?', **arguments)))
+    assert refused['ok'] is False and refused['code'] == 'invalid_request' and refused['items'] == []
+
+
 def test_recall_still_degrades_visibly_when_the_store_is_unavailable(
     fused_recall, monkeypatch,
 ):

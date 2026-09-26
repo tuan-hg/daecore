@@ -101,7 +101,15 @@ AGENT_USE_POLICY = AgentUsePolicy(
         ),
         PolicyClause(
             "AUP-5",
-            "Use memory actions only on proven durable need",
+            "Keep durable memory for settled, reusable knowledge",
+            "Save a decision or finding once it settles, not each proposal or variant "
+            "still being weighed: those stay in the conversation, and saving drafts only "
+            "creates corrections later. Act promptly on an explicit request to save, on "
+            "work another session must continue, and on a genuine correction of stored "
+            "knowledge. Information being present in the current conversation does not "
+            "make it unworthy of durable memory; the conversation does not last. The aim "
+            "is useful knowledge preserved and avoidable corrections avoided, not fewer "
+            "or more writes. "
             "Do nothing when no durable reusable information changed. Do not rewrite "
             "a correct memory when an additive note suffices, and never use a note "
             "to keep a wrong or stale core claim active. Imported memory may receive "

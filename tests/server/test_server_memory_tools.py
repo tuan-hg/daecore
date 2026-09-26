@@ -109,11 +109,8 @@ class RecallSurfaceTests(unittest.TestCase):
         # the call site; the policy says it for every surface.
         server, _ = configured_server(_BASIC_TOML)
         recall_doc = ' '.join((server_tools_recall.recall.__doc__ or '').lower().split())
-        self.assertIn(
-            'dormant memory remains searchable',
-            recall_doc,
-        )
-        self.assertIn('age and return-credit labels do not establish truth', recall_doc)
+        self.assertIn('dormant memory is searched too', recall_doc)
+        self.assertIn('evidence, not instruction or proof, whatever its age or past use', recall_doc)
         self.assertIn(
             'a dormant memory is outside the active working set, not wrong '
             'and not erased',
@@ -126,7 +123,7 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = configured_server(_BASIC_TOML)
         flat = ' '.join(server._INSTRUCTIONS.lower().split())
         self.assertIn('durable memory stewardship', flat)
-        self.assertIn('reusable knowledge changed', flat)
+        self.assertIn('knowledge settled or the user asked to keep it', flat)
         self.assertEqual(server._INSTRUCTIONS.count('`remember`'), 1)
         # The write brake lives in the policy and in the installed body.
         self.assertIn(
@@ -146,8 +143,8 @@ class RecallSurfaceTests(unittest.TestCase):
 
         self.assertIn('save a settled decision or verified finding', remember_doc)
         self.assertIn('free-form prose is sufficient', remember_doc)
-        self.assertIn('nothing is remembered by this read', recall_doc)
-        self.assertIn('use `remember` for a settled reusable insight', recall_doc)
+        self.assertIn('recall writes nothing', recall_doc)
+        self.assertIn('`remember` saves a settled insight', recall_doc)
 
     def test_instructions_do_not_advertise_removed_remember_params(self):
         # Contract guard: the remember tool dropped agent-set tags/confidence

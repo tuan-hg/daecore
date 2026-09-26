@@ -50,6 +50,55 @@ Notable changes to Daecore are recorded here. The format follows
   the retry can perform the write. A call still waiting at the limit receives
   a retryable refusal.
 
+- **Changed: link walks start from one item (2026-09-26).** `explore_links`
+  is replaced by `explore_link(root, ...)`, which starts from exactly one
+  returned id or indexed file path; another item takes its own call. Walks
+  from several roots omitted links between them while reporting complete, and
+  one busy root could spend the whole allowance. No alias remains. Hidden
+  changes no longer set `links_changed` on a visible walk; bookkeeping-only
+  index updates no longer retire browse, timeline or recent-activity cursors;
+  health counts lasting stale citations only where the reader sees both the
+  citing record and the cited scope.
+
+- **Changed: MCP recall responses use one byte budget (2026-09-26).** The whole
+  serialized response is bounded to 40,000 UTF-8 bytes, replacing the
+  63,000-character evidence allowance; longest passages are shortened first
+  and say so. Parser display headers are stripped by their stored length.
+  Responses show ids as 16 hexadecimal characters, and every id input accepts
+  a unique prefix of at least 8 characters among what the caller may see.
+  `result_type` restricts recall to memory or source passages. Items carry
+  `links` (memory) or `file_links` (a passage's file) only where
+  they apply. Focus maps mark `possible` and `unlabeled` passages instead of
+  the candidate coverage footer, and an unknown label no longer hides a known
+  one; the inspection hint appears only when something was shortened,
+  omitted or replaced. The per-recall `sealed_corpus_excluded` notice is
+  removed; health lists archived source per workspace. The context schema is
+  version 7. CLI search uses the same relevance threshold with a ten-result
+  maximum, and returns complete selected passages and pending memory without
+  the MCP excerpt limit. Its daemon response contract is version 5, with a
+  16 MiB search-reply limit so JSON escaping can carry ten large memories.
+
+- **Changed: declared types no longer skip classification (2026-09-26).**
+  Frontmatter types, facet source names and detected trap-log shapes used to
+  stamp sections without running the classifier. Every eligible section is now
+  classified, and a declaration is kept as provenance (`declared_types`,
+  `declared_by`); a source that opts out of classification keeps its
+  declaration only as provenance, so its sections read as unlabeled. The
+  facet contract is version 2, so the first full build after upgrading
+  reuses no facet stamps and classifies every eligible section once; until
+  then, unchanged declared sections keep their older stamps and read as
+  unlabeled in focus maps.
+
+- **Changed: tool contracts fit the selected host budgets (2026-09-26).** Claude Code
+  cuts MCP tool descriptions at 2,048 characters by default, which removed the
+  end of ten of the fourteen descriptions. Each description now fits, and each
+  argument's meaning moved into the input schema. Guidance for saving memory
+  is reconciled across the tool descriptions, agent policy, capability map and
+  continuity constitution: save settled conclusions, keep proposals still
+  being weighed in the conversation, and act promptly on explicit save
+  requests, work another session must continue, and genuine corrections. The
+  constitution's digest changes, so installed host renderings need a refresh.
+
 - **Added: safe retries for memory writes (2026-09-22).** Repeating an
   identical call to one of the six memory-writing MCP tools (same arguments,
   agent and workspace) within an hour returns the original committed outcome,

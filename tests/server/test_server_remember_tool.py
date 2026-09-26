@@ -35,8 +35,8 @@ def write(content, name='claude-code'):
 
 
 def test_remember_is_registered_and_describes_the_current_contract(server):
-    assert 'remember' in {tool.name for tool in asyncio.run(server.mcp.list_tools())}
-    description = memory.remember.__doc__
+    (served,) = [tool for tool in asyncio.run(server.mcp.list_tools()) if tool.name == 'remember']
+    description = ' '.join(served.description.split())
     assert 'Recall preserves selected passages' in description
     assert 'One decision or finding per call' in description
     assert '1,200' not in description
@@ -182,7 +182,6 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
     (item,) = [entry for entry in body['items'] if entry['id'] == packet['id']]
     assert body['focus_map'].get('unlabeled') == [item['rank']] and 'decision' not in body['focus_map']
     assert store.backend.has_pending_classification(record.id)
-
 
 
 @pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'supersede', 'merge', 'revert'])

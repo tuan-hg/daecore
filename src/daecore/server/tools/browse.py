@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Annotated
 
 from mcp.server.mcpserver import Context
+from pydantic import Field
 
 from daecore.server.application import mcp
 from daecore.server.attribution import request_cwd as extract_request_cwd
@@ -23,6 +25,7 @@ from daecore.server.packets import (
 )
 from daecore.server.scoping import resolve_workspace_selection
 from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tools._arguments import Workspaces
 
 _RETRYABLE_CODES = frozenset({'retrieval_busy', 'snapshot_changed', 'cursor_stale', 'links_unavailable'})
 logger = logging.getLogger(__name__)
@@ -92,84 +95,63 @@ def _audit(tool: str, *, records_read: int, started: float) -> None:
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('browse', breach_check=True)
 def browse(
-    filters: dict | None = None,
-    workspaces: str | list[str] = 'current',
-    order: str = 'recorded_desc',
-    cursor: str | None = None,
+    filters: Annotated[dict | None, Field(description=(
+        'Optional closed object; an omitted key restricts nothing. `id_prefix`: a nonempty subset of `mem_`, '
+        '`imp_`, `corp_`. `state`: `current` (default), `retired` or `all`. `created_by` and `contributed_by`: '
+        'objects with `client` and/or `model`, where null matches unknown attribution; `contributed_by` also '
+        'takes `action` (created, reaffirmed, reinforced, annotated, superseded, reverted, cited) and `from` / '
+        '`to` dates, all matching one and the same retained event. `source_provider`: an exact provider string '
+        'such as `codex`, for imported memory. `recorded_from` / '
+        "`recorded_to`: inclusive YYYY-MM-DD dates; for memory the day it was recorded, for a source passage its "
+        "document's own date (undated passages sort last). `facet`: trap, decision, constraint, mechanism, "
+        "procedure or observation, with `strict` (default true: the current classifier's contract cut over "
+        'stored scores, which only '
+        'records it scored can pass; false: the broader stored labels). `scored`: true for records the current '
+        'classifier scored, false for the rest, stamped by an older or foreign classifier or by none; with a '
+        '`facet`, false needs `strict: false`. `lifecycle` (`active`, `dormant`) and `tier` (`short`, `long`): '
+        'owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus '
+        'membership. `contains`: up to 200 characters; memory whose text holds those words in that order, '
+        'ignoring case, accents and the punctuation between them (source passages are not searched). `links` '
+        '(memory only): `type` cites, links_to, replaced_by or any (default); `direction` out (default), in or '
+        'both; for citations a memory makes (cites, out) `status` current, modified, stale or unresolved as '
+        'the index last judged it, or `moved: true`; `absent: true` lists memory without such a link.'
+    ))] = None,
+    workspaces: Workspaces = 'current',
+    order: Annotated[str, Field(description=(
+        '`recorded_desc` (default) or `recorded_asc`; ties go by id and undated records come last.'
+    ))] = 'recorded_desc',
+    cursor: Annotated[str | None, Field(description=(
+        'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
+    ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """List exact matching records by recorded time, without relevance.
+    """List records that exactly match metadata filters, by recorded time, without relevance.
 
     Use when the question is "what is there" rather than "what is relevant":
     which memories a client or model wrote, what was recorded in a period,
-    which imported memories came from one provider, or every current
-    decision. The default population is every current eligible record; the
-    page holds at most 20 compact items with bounded excerpts, and `cursor`
-    continues the same population. Use `inspect` for one record's detail.
+    what one import provider holds, which memories have stale citations,
+    every current decision. `recall` ranks by relevance, `fetch_stats`
+    counts the same populations, and `inspect` reads one record in full.
 
-    Args:
-        filters: optional closed object; missing fields are unrestricted.
-            `id_prefix` (nonempty subset of `mem_`, `imp_`, `corp_`),
-            `state` (`current`, `retired`, `all`), `created_by` and
-            `contributed_by` (objects with `client` and/or `model`; a null
-            value matches unknown attribution; `contributed_by` also takes
-            `action` from created, reaffirmed, reinforced, annotated,
-            superseded, reverted, cited, plus `from`/`to` dates, and every
-            field must match one and the same retained event),
-            `source_provider`, `recorded_from`/`recorded_to` (dates: for
-            memory the day Daecore recorded it, for a source passage the
-            document's own date, which is the useful answer to what a
-            period held; a passage without a date sorts last),
-            `facet` (one of trap, decision, constraint, mechanism,
-            procedure, observation) with `strict` (default true: the facet
-            is decided by the current classifier's contract thresholds
-            over each record's stored posteriors, the high-precision cut,
-            so only memory that classifier scored can match; false: the
-            stored labels, the recall-leaning cut every record carries),
-            `scored` (true: only memory and passages the classifier this
-            installation currently runs has scored, the records the
-            strict cut can label; false: everything else, whether an
-            older or foreign classifier stamped them or none did, the
-            `unscored` count `fetch_stats` reports; with a `facet`, false
-            needs `strict: false`),
-            `lifecycle` (`active` or `dormant`)
-            and `tier` (`short` or `long`, the durability the memory has
-            earned or been pinned to), both owned memory only,
-            `origin_workspace` (a public workspace name: memory
-            attribution, corpus membership),
-            `contains` (up to 200 characters: memory whose text carries
-            that exact sequence of words, in that order; case, accents and
-            the punctuation between words are ignored, and source passages
-            are not searched because their index keeps no word order),
-            `links` (memory only: `type` cites, links_to, replaced_by or
-            any, default any; `direction` out, in or both, default out;
-            for the citations a memory makes, type cites and direction
-            out, `status` current, modified, stale or unresolved as the
-            index last judged it, or `moved: true` for a cited file that
-            probably moved; `absent: true` lists memory with no such
-            link).
-            To discover which values a
-            population holds, call `fetch_stats` with `group_by`.
-        workspaces: `current`, `all`, or a nonempty list of exact public
-            workspace names; selects corpus membership only, memory stays
-            installation-global.
-        order: `recorded_desc` (default) or `recorded_asc`; ties by id and
-            missing recorded times last.
-        cursor: the continuation an earlier page returned; a stale one asks
-            for a fresh start rather than guessing.
+    By default the population is every current eligible record: memory
+    (installation-global) and the selected workspaces' source passages.
+    `population` names the lanes actually read; a filter only memory can
+    carry leaves passages out. Each item has a short `id`, `recorded_at`
+    (when memory was written, or a passage's own document date, so both order
+    together), `current`, `content_types`, a bounded `excerpt` (`shortened`
+    when cut), `workspace_id` and `created_by` (client and model, null when
+    unknown). Where they apply: `source_path` and `section_path` for a
+    passage, `source_provider` for imported memory, and for owned memory its
+    `classification` (`complete`, `pending` or `unavailable`), `citations`
+    count, `lifecycle` and `tier` at the time of the read. Nothing is ranked.
 
-    The population reports the lanes actually read: a filter only memory can
-    carry leaves source passages out, whatever `id_prefix` asked for.
-
-    Returns: exact items with their recorded time, state, type, facets,
-    attribution, a bounded excerpt and, for owned memory, the lifecycle
-    and tier at the time of the read. `recorded_at` is when memory was
-    written down and a source passage's own document date, so the two
-    lanes order together without either standing in for the other; the population read; and
-    a cursor when more remain. A record that cannot be read is omitted with
-    a notice but still holds its place, so a short or empty page can still
-    carry a cursor; continue it rather than reading an empty page as the
-    end. Nothing here is ranked or scored.
+    A page holds at most 20 items and a `cursor` when more may remain. An
+    unreadable record is omitted with a notice but keeps its place, so a
+    short or empty page can still carry a cursor; continue it rather than
+    reading the page as the end. `cursor_stale` or `snapshot_changed`
+    (retryable) means start again without the cursor; `invalid_filter` names
+    the filter to fix; `response_limit` means narrow the filters. To see which
+    values a population holds, use `fetch_stats` with `group_by`.
     """
     from daecore.server.search.browse import BrowseError, browse_page, compile_filters
 
@@ -199,48 +181,46 @@ def browse(
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('fetch_stats', breach_check=True)
 def fetch_stats(
-    filters: dict | None = None,
-    workspaces: str | list[str] = 'current',
-    group_by: list[str] | None = None,
+    filters: Annotated[dict | None, Field(description=(
+        "The closed filter object `browse` takes. Its `strict` decides which records a `facet` filter "
+        'selects; the report counts both cuts either way.'
+    ))] = None,
+    workspaces: Workspaces = 'current',
+    group_by: Annotated[list[str] | None, Field(description=(
+        'At most two of record_type, creator_client, creator_model, contributor_client, contributor_model, '
+        'contributor_action, source_provider, facet (stored labels), strict_facet (contract cut), lifecycle, '
+        'tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their '
+        'buckets need not sum to the total. Unknown attribution, or the strict facet of a record the current '
+        'classifier never scored, is an explicit null bucket; a value a record kind cannot carry is '
+        '`inapplicable`.'
+    ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:
-    """Count the eligible population exactly, with attribution coverage.
+    """Count a population exactly: totals, attribution, classification, citations, facets and links.
 
     Use for questions such as how many memories exist, how many a model
-    wrote, how many carry citations or a complete classification, or how the
+    wrote, how many carry citations or a complete classification, or how a
     population splits by provider, facet, lifecycle, tier or workspace.
-    Facets are always reported under both cuts: `facets.loose` counts the
-    stored labels, `facets.strict` the current classifier's contract cut
-    over the stored posteriors, with what it never scored as `unscored`
-    (`browse` with `scored: false` lists them). Counts
-    are exact for the named population and snapshot; an aggregate that
-    cannot finish, or a requested lane that cannot be opened, is reported
-    incomplete, never estimated.
+    `browse` lists the same populations item by item. This is not relevance
+    search and not a report on one query's retrieval.
 
-    Args:
-        filters: the same closed object `browse` accepts; `strict` there
-            selects the population a `facet` filter names, the report
-            covers both cuts regardless.
-        workspaces: `current`, `all`, or exact public workspace names.
-        group_by: at most two of record_type, creator_client, creator_model,
-            contributor_client, contributor_model, contributor_action,
-            source_provider, facet (stored labels), strict_facet (contract
-            cut), lifecycle, tier, origin_workspace. Contributor dimensions
-            keep same-event correlation and can overlap, so their bucket
-            sums need not equal the total; missing attribution, or a strict
-            facet of a record the current classifier never scored, is an
-            explicit null bucket and a value a record kind cannot carry is
-            `inapplicable`.
+    Returns `totals` by record type, `attribution` (creator coverage), and
+    `classification` and `citations` coverage, each naming the population it
+    counts: classification covers every owned revision the population holds,
+    citations only current bodies. `facets` gives both cuts, `loose` (stored
+    labels) and `strict` (the current classifier's contract cut, with
+    `unscored` for items without usable scores from that classifier; `scored: false` in browse lists
+    them). `links` counts citations by status and written links by what they
+    resolve to, as this reader may see them. `snapshot` names the state the
+    counts came from and `groups` holds the requested buckets. Counts are
+    exact for the named population and snapshot: an aggregate that could not
+    finish, or a lane that could not be opened, reports `complete: false`
+    with its `reason`, never an estimate.
 
-    Returns: totals by record type, creator attribution coverage,
-    classification and citation coverage, each naming the population it
-    counts over, because classification covers every owned revision the
-    population holds while citations cover current bodies only; `links`:
-    citations by status and written links by what they resolve to, both
-    for this reader; both facet cuts, the
-    snapshot the counts came from, and the requested buckets. An aggregate
-    that could not finish carries only the population, the snapshot, and
-    the reason it stopped.
+    `invalid_filter` or `invalid_group` names what to fix; `group_cardinality`
+    or `response_limit` means narrow the filters or grouping; `retrieval_busy`
+    or `snapshot_changed` (retryable) means ask again. Archived source per
+    workspace is counted by `health`.
     """
     from daecore.server.search.browse import BrowseError, compile_filters, compile_group_by
     from daecore.server.search.browse import fetch_stats as _fetch_stats
