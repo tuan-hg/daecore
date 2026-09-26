@@ -251,7 +251,7 @@ def update_citations(
     context use annotate_memory.
 
     Args:
-        id: the exact `mem_` id of the current owned memory.
+        id: the current owned `mem_` id or a unique abbreviation.
         citations_revision: the token inspect (or the last write) returned
             for this memory's citation set. A stale token refuses with a
             retry hint unless the requested change is already applied.
@@ -260,7 +260,8 @@ def update_citations(
             when unknown. Required; omission is an error.
         add: citation objects with `target_id` and optional `source_quote`
             / `target_quote`, each an exact passage occurring once.
-        remove: active `edge_` ids of this memory's citations to retract.
+        remove: active `edge_` ids of this memory's citations to retract,
+            or unique abbreviations. Ambiguous IDs return full candidates.
         At least one of add/remove; at most 32 changes; the same edge
         cannot be added and removed together.
 
@@ -272,7 +273,7 @@ def update_citations(
     from daecore.evidence_identity import (
         EvidenceIdentityError,
         EvidenceKind,
-        require_canonical_kind,
+        require_kind,
     )
     from daecore.memory.access_lock import StoreAccessBusyError
     from daecore.memory.citations import (
@@ -280,12 +281,16 @@ def update_citations(
         CitationError,
         normalize_citation_inputs,
     )
+    from daecore.memory.reference import resolve_record_reference
     from daecore.memory.store import MemoryStoreWriteError
 
     if not isinstance(id, str) or not id.strip():
         return _citations_failed('invalid_request', 'id must be a non-empty memory id.', refused=False)
     try:
-        memory_id = require_canonical_kind(id.strip(), EvidenceKind.MEMORY, operation='update_citations').text
+        parsed = require_kind(id.strip(), EvidenceKind.MEMORY, operation='update_citations')
+        memory_id = parsed.text if parsed.is_canonical else resolve_record_reference(
+            get_context().memory_store(), parsed.text, expected=EvidenceKind.MEMORY, operation='update_citations',
+        )
     except EvidenceIdentityError as exc:
         return _citations_failed('invalid_request', str(exc), refused=False)
     if not isinstance(citations_revision, str) or not citations_revision.strip():
@@ -301,7 +306,10 @@ def update_citations(
     removals: list[str] = []
     for edge in remove or []:
         try:
-            removals.append(require_canonical_kind(str(edge).strip(), EvidenceKind.EDGE, operation='update_citations').text)
+            parsed = require_kind(str(edge).strip(), EvidenceKind.EDGE, operation='update_citations')
+            # Resolve under the writer lock and revision check. A lost
+            # response may name a citation the proven earlier change removed.
+            removals.append(parsed.text)
         except EvidenceIdentityError as exc:
             return _citations_failed('invalid_citation', str(exc), memory_id=memory_id)
     if len(additions) + len(removals) > CITATION_DELTA_MAX:

@@ -1207,8 +1207,13 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     never saw. The annotation moves to the stale-archive key (auditable, no live reader)
     while the authorship chain — bound to record identity, not body —
     carries forward."""
-    from daecore.memory.annotations import active_annotations
-    from daecore.memory.correction import AUTHORS_KEY, annotate_record
+    from daecore.memory.annotations import AnnotationError, active_annotations
+    from daecore.memory.correction import (
+        AUTHORS_KEY,
+        annotate_record,
+        edit_annotation,
+        withdraw_annotation,
+    )
     from daecore.memory.schema import ANNOTATIONS_STALE_KEY
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -1242,6 +1247,14 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     stale = (rebuilt.metadata or {}).get(ANNOTATIONS_STALE_KEY) or []
     assert len(stale) == 1  # archived, not dropped
     assert stale[0]['content'] == 'operator verified this note'
+    before = rebuilt.to_dict(), store.backend.event_count()
+    for operation in (edit_annotation, withdraw_annotation):
+        arguments = {'content': 'Must remain historical.'} if operation is edit_annotation else {}
+        with pytest.raises(AnnotationError) as refused:
+            operation(store, rebuilt.id, annotation_event_id=stale[0]['event_id'][:20],
+                      annotation_revision=stale[0]['revision'], **arguments)
+        assert refused.value.code == 'annotation_stale'
+        assert (store.get(rebuilt.id).to_dict(), store.backend.event_count()) == before
     if had_authors:
         assert (rebuilt.metadata or {}).get(AUTHORS_KEY)  # lineage carried
 

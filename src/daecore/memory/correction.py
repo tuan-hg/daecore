@@ -1093,10 +1093,37 @@ def _annotation_target(get_record: Callable[[str], MemoryRecord | None], target_
     return target
 
 
+def _note_pointer(target: MemoryRecord, annotation_event_id: str) -> str:
+    """The canonical pointer of the note a possibly shortened id names on ``target``.
+
+    A shortened pointer resolves only among this record's own notes, active or
+    archived; anything it cannot name stays as given and is refused as unknown.
+    """
+    from daecore.evidence_identity import (
+        AmbiguousEvidenceReference,
+        EvidenceIdentityError,
+        EvidenceKind,
+        require_kind,
+        resolve,
+    )
+
+    try:
+        parsed = require_kind(annotation_event_id, EvidenceKind.EVENT, operation='annotation change')
+        if parsed.is_canonical:
+            return parsed.text
+        pointers = {str(entry['event_id']) for entry in (*active_annotations(target), *stale_annotations(target))}
+        return resolve(parsed.text, sorted(pointers), operation='annotation change')
+    except AmbiguousEvidenceReference as exc:
+        raise AnnotationError('annotation_ambiguous', str(exc)) from exc
+    except EvidenceIdentityError:
+        return annotation_event_id
+
+
 def _active_note(
     target: MemoryRecord, annotation_event_id: str, *, revision: str,
 ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
     """Locate one active note by its creation pointer and check its revision."""
+    annotation_event_id = _note_pointer(target, annotation_event_id)
     active = active_annotations(target)
     for index, entry in enumerate(active):
         if entry['event_id'] == annotation_event_id:
@@ -1248,18 +1275,19 @@ def edit_annotation(
     def _mutate(get_record, now):
         target = _annotation_target(get_record, target_id)
         active, index, current = _active_note(target, annotation_event_id, revision=annotation_revision)
+        pointer = current['event_id']
         agent_client = (runtime or '').strip() or None
         agent_session = (session or '').strip() or None
         event_id = memory_event_id()
         revision = annotation_revision_of(event_id)
         if citations is None:
             entries = rebind_note_citation_entries(
-                current['citations'], annotation_event_id=annotation_event_id,
+                current['citations'], annotation_event_id=pointer,
                 revision=revision, content=content,
             )
         else:
             entries = resolve_note_citation_entries(
-                citations, annotation_event_id=annotation_event_id, revision=revision,
+                citations, annotation_event_id=pointer, revision=revision,
                 content=content, store=store, corpus_resolver=corpus_resolver, now=now,
             )
         if current['content'] == content and citation_bindings(entries) == citation_bindings(current['citations']):
@@ -1271,7 +1299,7 @@ def edit_annotation(
             reason='annotation edited',
             event_id=event_id,
             metadata={
-                'annotation_event_id': annotation_event_id,
+                'annotation_event_id': pointer,
                 'revision': revision,
                 'previous_revision': current['revision'],
                 'content': content,
@@ -1282,7 +1310,7 @@ def edit_annotation(
             },
         )
         entry = build_note_entry(
-            event_id=annotation_event_id, revision=revision, content=content, citations=entries,
+            event_id=pointer, revision=revision, content=content, citations=entries,
             at=now, client=agent_client, model=model,
         )
         active[index] = entry
@@ -1308,6 +1336,7 @@ def withdraw_annotation(
     def _mutate(get_record, now):
         target = _annotation_target(get_record, target_id)
         active, index, current = _active_note(target, annotation_event_id, revision=annotation_revision)
+        pointer = current['event_id']
         event_id = memory_event_id()
         event = MemoryEvent(
             record_id=target.id,
@@ -1316,7 +1345,7 @@ def withdraw_annotation(
             reason='annotation withdrawn',
             event_id=event_id,
             metadata={
-                'annotation_event_id': annotation_event_id,
+                'annotation_event_id': pointer,
                 'revision': annotation_revision_of(event_id),
                 'previous_revision': current['revision'],
                 'client': (runtime or '').strip() or None,
@@ -1328,7 +1357,7 @@ def withdraw_annotation(
         _set_active_annotations(target, active)
         # A withdrawn note has no current version, so there is no revision to
         # hand back: edit and withdraw both need an active one.
-        withdrawn = {'event_id': annotation_event_id, 'revision': None}
+        withdrawn = {'event_id': pointer, 'revision': None}
         return [event], _note_result(target, 'withdrawn', withdrawn, len(active)), [target]
 
     return _commit_correction_under_lock(store, _mutate, now=now, enqueue_projection=False)

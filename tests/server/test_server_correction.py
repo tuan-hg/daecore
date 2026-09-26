@@ -386,6 +386,21 @@ class AnnotateToolTests(_CorrectionToolCase):
         # The typed reference is the whole reference: no wrapper, one edge.
         self.assertEqual([c['target_id'] for c in entry['citations']], [evidence.id])
 
+        edited = json.loads(_text(server_tools_correction.annotate_memory(
+            model='claude-test', target_memory_id=rec.id, operation='edit', content='checked in deployment again',
+            annotation_event_id=entry['event_id'][:20], annotation_revision=entry['revision'],
+        )))
+        current = self._fresh_store().get(rec.id).metadata['annotations'][0]
+        self.assertEqual(edited['outcome'], 'edited')
+        self.assertEqual(current['event_id'], entry['event_id'])
+        self.assertEqual([c['target_id'] for c in current['citations']], [evidence.id])
+        withdrawn = json.loads(_text(server_tools_correction.annotate_memory(
+            model='claude-test', target_memory_id=rec.id, operation='withdraw', content=None,
+            annotation_event_id=entry['event_id'][:20], annotation_revision=current['revision'],
+        )))
+        self.assertEqual(withdrawn['outcome'], 'withdrawn')
+        self.assertEqual(self._fresh_store().get(rec.id).metadata.get('annotations', []), [])
+
     def test_source_anchored_refused(self):
         result = _text(server_tools_correction.annotate_memory(model='claude-test',
             target_memory_id=corp_ref('canonical fact'),

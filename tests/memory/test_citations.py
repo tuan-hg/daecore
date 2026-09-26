@@ -235,6 +235,54 @@ def test_citation_limits_and_conflicts_are_refused_atomically(tmp_path) -> None:
     assert store.get(record.id).citations_revision == record.citations_revision
 
 
+@pytest.mark.parametrize('short', [False, True], ids=['full-id', 'short-id'])
+def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_updates(tmp_path, short) -> None:
+    store = MemoryStore(_config(tmp_path))
+    first, kept, replacement = [store.remember(text).record for text in
+                                ('The first measurement.', 'The second measurement.', 'The corrected measurement.')]
+    record = store.remember('The supported conclusion.',
+                            citations=(CitationInput(first.id), CitationInput(kept.id))).record
+    removed = record.citations[0]['edge_id']
+    reference = removed[:21] if short else removed
+    before = record.to_dict()
+    event_count = store.backend.event_count()
+    with pytest.raises(CitationError) as refused:
+        store.update_citations(
+            record.id, citations_revision=citations_revision_for(record), remove=(reference,),
+            add=(CitationInput(replacement.id), CitationInput(mem_ref('missing'))),
+        )
+    assert refused.value.code == 'citation_target_unavailable'
+    assert store.get(record.id).to_dict() == before
+    assert store.backend.event_count() == event_count
+    changed = store.update_citations(
+        record.id, citations_revision=citations_revision_for(record), remove=(reference,),
+        add=(CitationInput(replacement.id),),
+    )
+    assert changed['removed'] == [removed]
+    assert [entry['target_id'] for entry in store.get(record.id).citations] == [kept.id, replacement.id]
+
+
+def test_colliding_short_citation_ids_refuse_without_removing_either(tmp_path, monkeypatch):
+    store = MemoryStore(_config(tmp_path))
+    targets = [store.remember(text).record for text in ('First evidence.', 'Second evidence.')]
+    edges = ['edge_' + 'a' * 16 + f'{number:048x}' for number in range(2)]
+    by_target = dict(zip((target.id for target in targets), edges, strict=True))
+    monkeypatch.setattr(citations, 'edge_identity', lambda *, target, **kwargs: by_target[target.id])
+    record = store.remember('Supported by two facts.', citations=tuple(CitationInput(target.id) for target in targets)).record
+    revision = citations_revision_for(record)
+    before = record.to_dict(), store.backend.event_count()
+
+    with pytest.raises(CitationError) as ambiguous:
+        store.update_citations(record.id, citations_revision=revision, remove=(edges[0][:21],))
+    assert ambiguous.value.code == 'invalid_citation'
+    assert all(edge in str(ambiguous.value) for edge in edges)
+    assert (store.get(record.id).to_dict(), store.backend.event_count()) == before
+
+    changed = store.update_citations(record.id, citations_revision=revision, remove=(edges[1],))
+    assert changed['removed'] == [edges[1]]
+    assert [entry['edge_id'] for entry in store.get(record.id).citations] == [edges[0]]
+
+
 @pytest.mark.parametrize('target_quote', [None, 'index was stale'])
 def test_reciting_rechunked_corpus_refreshes_binding_and_replay_proof(tmp_path, target_quote) -> None:
     store = MemoryStore(_config(tmp_path))

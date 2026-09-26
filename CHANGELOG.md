@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: note and citation edits accept shortened IDs (2026-09-25).**
+  Annotation edits and withdrawals, and citation removals, accept a unique
+  shortened ID within the selected memory. Ambiguous IDs are refused with
+  full candidates. Saved notes, citations and events keep their full IDs.
+  Revision checks still protect newer edits; a citation-removal retry can
+  recognize the completed change even after the removed link is no longer
+  active.
+
 - **Changed: correction lookup reads only the matching history (2026-09-25).**
   Reverting a correction uses an indexed lookup instead of loading the whole
   event history. The MCP tool accepts a unique shortened correction ID;

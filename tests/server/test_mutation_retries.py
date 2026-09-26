@@ -81,6 +81,38 @@ def test_no_tool_asks_for_a_retry_key(harness):
     assert not [tool.name for tool in manager.list_tools() if 'idempotency_key' in tool.parameters['properties']]
 
 
+@pytest.mark.parametrize('short', [False, True], ids=['full-id', 'short-id'])
+def test_citation_removal_retry_after_response_cache_expires(harness, monkeypatch, short):
+    from daecore.memory.citations import CitationInput
+
+    manager, store = harness
+    evidence = store.remember('A measured latency bound.').record
+    record = store.remember('A supported claim.', citations=(CitationInput(evidence.id),)).record
+    edge = record.citations[0]['edge_id']
+    arguments = dict(id=record.id[:20], citations_revision=citations_revision_for(record),
+                     remove=[edge[:21] if short else edge], model=None)
+    changed = call(manager, 'update_citations', **arguments)
+    assert changed['ok'] and changed['removed'] == [edge], changed
+    before = counts(store)
+    monkeypatch.setattr('time.time_ns', lambda: (NOW_MS + RETRY_WINDOW_MS + 1) * 1_000_000)
+    replay = call(manager, 'update_citations', **arguments)
+    assert replay['outcome'] == 'already_applied' and not replay['retry']['replayed'], replay
+    assert replay['citations_revision'] == changed['citations_revision']
+    assert counts(store) == before
+
+    # Re-adding the citation is a later decision. The old removal must not
+    # undo it or claim that removal is still the current change.
+    restored = call(manager, 'update_citations', id=record.id[:20],
+                    citations_revision=changed['citations_revision'], add=[{'target_id': evidence.id[:20]}], model=None)
+    assert restored['ok'], restored
+    before = counts(store)
+    monkeypatch.setattr('time.time_ns', lambda: (NOW_MS + 2 * RETRY_WINDOW_MS + 2) * 1_000_000)
+    refused = call(manager, 'update_citations', **arguments)
+    assert (refused['outcome'], refused['code']) == ('refused', 'citations_revision_stale')
+    assert counts(store) == before
+    assert [entry['edge_id'] for entry in store.get(record.id).citations] == [edge]
+
+
 @pytest.mark.parametrize('content', ['\ud800', float('nan')])
 def test_invalid_json_values_refuse_without_reserving_a_request(harness, content):
     manager, store = harness

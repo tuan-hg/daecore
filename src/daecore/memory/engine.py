@@ -1288,6 +1288,12 @@ class Engine:
         body, creator, classifier stamp, ``updated_at`` and lifecycle stay
         untouched; only the citation set, its token and its event change.
         """
+        from daecore.evidence_identity import (
+            EvidenceIdentityError,
+            EvidenceKind,
+            require_kind,
+            resolve,
+        )
         from daecore.memory.citations import (
             CitationError,
             CitationRevisionConflict,
@@ -1321,6 +1327,24 @@ class Engine:
                       if stale else [])
             if stale and not deltas:
                 raise CitationRevisionConflict(stale_message)
+            # A fresh edit names active citations. A retry names the removals
+            # recorded for its old token, even though those edges are no longer
+            # active. The exact-delta proof below still requires the current
+            # head, so later edits cannot be overwritten or reported as applied.
+            candidates = ([edge for event in deltas for edge in (event.metadata or {}).get('removed', ())]
+                          if stale else [entry['edge_id'] for entry in record.citations])
+            resolved = []
+            for edge in removed:
+                try:
+                    parsed = require_kind(edge, EvidenceKind.EDGE, operation='update_citations')
+                    resolved.append(parsed.text if parsed.is_canonical else resolve(
+                        parsed.text, candidates, operation='update_citations',
+                    ))
+                except EvidenceIdentityError as exc:
+                    if stale:
+                        raise CitationRevisionConflict(stale_message) from exc
+                    raise CitationError('invalid_citation', str(exc)) from exc
+            removed = list(dict.fromkeys(resolved))
             entries = resolve_citation_entries(
                 add, source_record=record, store=self._store, corpus_resolver=corpus_resolver, now=at,
             )

@@ -254,7 +254,8 @@ def test_full_note_set_skips_unnecessary_corpus_reads_but_rechecks_possible_dupl
     assert len(_note_events(store, parent.id)) == ANNOTATIONS_ACTIVE_CAP
 
 
-def test_edit_authors_a_new_version_and_withdraw_retains_history(store) -> None:
+@pytest.mark.parametrize('short', [False, True], ids=['full-id', 'short-id'])
+def test_edit_authors_a_new_version_and_withdraw_retains_history(store, short) -> None:
     target = store.remember('the pool size is ten', now=NOW).record
     evidence = store.remember('measured at ten under load', now=NOW).record
     added = annotate_record(
@@ -262,9 +263,11 @@ def test_edit_authors_a_new_version_and_withdraw_retains_history(store) -> None:
         citations=(CitationInput(evidence.id, source_quote='load measurement'),), now=NOW + timedelta(seconds=1),
     )
     pointer, revision = added['annotation_event_id'], added['annotation_revision']
+    reference = pointer[:20] if short else pointer
+    original_edge = active_annotations(store.get(target.id))[0]['citations'][0]['edge_id']
 
     with pytest.raises(AnnotationError) as stale:
-        edit_annotation(store, target.id, annotation_event_id=pointer, annotation_revision='f' * 32,
+        edit_annotation(store, target.id, annotation_event_id=reference, annotation_revision='f' * 32,
                         content='x', now=NOW + timedelta(seconds=2))
     assert stale.value.code == 'annotation_revision_stale'
     with pytest.raises(AnnotationError) as unknown:
@@ -274,7 +277,7 @@ def test_edit_authors_a_new_version_and_withdraw_retains_history(store) -> None:
 
     # Omitted citations carry over only while their quoted words still occur once.
     edited = edit_annotation(
-        store, target.id, annotation_event_id=pointer, annotation_revision=revision,
+        store, target.id, annotation_event_id=reference, annotation_revision=revision,
         content='Confirmed twice by the load measurement.', runtime='gpt', model='gpt-test',
         now=NOW + timedelta(seconds=3),
     )
@@ -283,18 +286,18 @@ def test_edit_authors_a_new_version_and_withdraw_retains_history(store) -> None:
     (note,) = active_annotations(store.get(target.id))
     assert note['content'] == 'Confirmed twice by the load measurement.' and (note['client'], note['model']) == ('gpt', 'gpt-test')
     assert note['citations'][0]['source_span'] == [len('Confirmed twice by the '), len('Confirmed twice by the load measurement')]
-    assert note['citations'][0]['edge_id'] != added and note['revision'] == edited['annotation_revision']
+    assert note['citations'][0]['edge_id'] != original_edge and note['revision'] == edited['annotation_revision']
     with pytest.raises(CitationError) as gone:
-        edit_annotation(store, target.id, annotation_event_id=pointer, annotation_revision=note['revision'],
+        edit_annotation(store, target.id, annotation_event_id=reference, annotation_revision=note['revision'],
                         content='The quoted words are gone.', now=NOW + timedelta(seconds=4))
     assert gone.value.code == 'citation_quote_stale'
     cleared = edit_annotation(
-        store, target.id, annotation_event_id=pointer, annotation_revision=note['revision'],
+        store, target.id, annotation_event_id=reference, annotation_revision=note['revision'],
         content='The quoted words are gone.', citations=(), now=NOW + timedelta(seconds=5),
     )
     assert active_annotations(store.get(target.id))[0]['citations'] == []
     unchanged = edit_annotation(
-        store, target.id, annotation_event_id=pointer, annotation_revision=cleared['annotation_revision'],
+        store, target.id, annotation_event_id=reference, annotation_revision=cleared['annotation_revision'],
         content='The quoted words are gone.', now=NOW + timedelta(seconds=6),
     )
     assert unchanged['outcome'] == 'unchanged' and unchanged['annotation_revision'] == cleared['annotation_revision']
@@ -305,7 +308,7 @@ def test_edit_authors_a_new_version_and_withdraw_retains_history(store) -> None:
     assert creation.metadata['client'] == 'codex', 'the original creator stays on the creation event'
 
     withdrawn = withdraw_annotation(
-        store, target.id, annotation_event_id=pointer, annotation_revision=cleared['annotation_revision'],
+        store, target.id, annotation_event_id=reference, annotation_revision=cleared['annotation_revision'],
         model='claude-test', now=NOW + timedelta(seconds=7),
     )
     assert withdrawn['outcome'] == 'withdrawn' and withdrawn['annotation_count'] == 0
@@ -313,7 +316,7 @@ def test_edit_authors_a_new_version_and_withdraw_retains_history(store) -> None:
     events = _note_events(store, target.id)
     assert [event.event_type.value for event in events] == ['annotated', 'annotation_edited', 'annotation_edited', 'annotation_withdrawn']
     with pytest.raises(AnnotationError) as twice:
-        withdraw_annotation(store, target.id, annotation_event_id=pointer,
+        withdraw_annotation(store, target.id, annotation_event_id=reference,
                             annotation_revision=cleared['annotation_revision'], now=NOW + timedelta(seconds=8))
     assert twice.value.code == 'annotation_unknown'
     replayed, consistent = reduce_annotations(events)
@@ -335,6 +338,37 @@ def test_the_active_set_is_exactly_what_the_events_replay_to(store) -> None:
     assert [note['content'] for note in replayed] == ['first note, revised', 'second note']
     tampered = [dict(note, content='forged') for note in replayed]
     assert not annotations_match(tampered, replayed)
+
+
+def test_short_note_ids_match_only_the_selected_memory_and_refuse_collisions(store, monkeypatch):
+    parent = store.remember('A memory with notes.', now=NOW).record
+    other = store.remember('A different memory with notes.', now=NOW).record
+    pointers = ['evt_' + 'a' * 16 + f'{number:048x}' for number in range(3)]
+
+    def add_note(record, content, pointer):
+        with monkeypatch.context() as scoped:
+            scoped.setattr('daecore.memory.correction.memory_event_id', lambda: pointer)
+            return annotate_record(store, record.id, content=content, now=NOW)
+
+    first = add_note(parent, 'First note.', pointers[0])
+    add_note(other, 'Unrelated note.', pointers[1])
+    edited = edit_annotation(store, parent.id, annotation_event_id=pointers[0][:20],
+                             annotation_revision=first['annotation_revision'], content='First note, updated.', now=NOW)
+    assert edited['annotation_event_id'] == pointers[0]
+    assert active_annotations(store.get(other.id))[0]['content'] == 'Unrelated note.'
+    second = add_note(parent, 'Second note.', pointers[2])
+    before = store.get(parent.id).to_dict(), store.backend.event_count()
+    with pytest.raises(AnnotationError) as ambiguous:
+        edit_annotation(store, parent.id, annotation_event_id=pointers[0][:20],
+                        annotation_revision=edited['annotation_revision'], content='Must not be written.', now=NOW)
+    assert ambiguous.value.code == 'annotation_ambiguous'
+    assert pointers[0] in str(ambiguous.value) and pointers[2] in str(ambiguous.value)
+    assert pointers[1] not in str(ambiguous.value)
+    assert (store.get(parent.id).to_dict(), store.backend.event_count()) == before
+    withdrawn = withdraw_annotation(store, parent.id, annotation_event_id=pointers[2],
+                                    annotation_revision=second['annotation_revision'], now=NOW)
+    assert withdrawn['annotation_event_id'] == pointers[2]
+    assert [entry['event_id'] for entry in active_annotations(store.get(parent.id))] == [pointers[0]]
 
 
 def test_unusable_citations_and_ineligible_targets_refuse_before_any_effect(store) -> None:
