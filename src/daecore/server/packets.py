@@ -255,8 +255,7 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
         notices.append(tool_notice('source_index_building'))
     # Unreadable support flags leave the evidence itself whole: recall served.
     degraded = any(notice['code'] not in {
-                       'sealed_corpus_excluded', 'corpus_workspace_unresolved', 'recall_limit_reached',
-                       'link_support_unavailable',
+                       'corpus_workspace_unresolved', 'recall_limit_reached', 'link_support_unavailable',
                    }
                    for notice in notices)
     all_items = []
@@ -804,6 +803,14 @@ class CitationHealth(TypedDict):
     checked: int
 
 
+class ArchiveCounts(TypedDict):
+    # One workspace's archived (sealed) source: what current recall leaves out.
+    workspace: str
+    workspace_id: str
+    documents: int
+    passages: int
+
+
 class HealthPacket(ToolPacket):
     readiness: Readiness
     content: ContentCounts
@@ -816,6 +823,7 @@ class HealthPacket(ToolPacket):
     index: NotRequired[IndexHealth]
     capacity: NotRequired[Capacity]
     citations: NotRequired[CitationHealth]
+    archive: NotRequired[list[ArchiveCounts]]
     notices: NotRequired[list[Notice]]
 
 

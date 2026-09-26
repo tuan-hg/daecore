@@ -61,7 +61,6 @@ class RetrievalExecution:
     corpus_selection: object | None = None
     embedder_degradation: str | None = None
     rerank_degradation: object | None = None
-    sealed_excluded_count: int = 0
     elapsed_ms: float = 0.0
     stages: dict[str, Any] | None = None
 
@@ -268,7 +267,6 @@ def _ranking_identity(
 
 def _degradation_notices(
     *,
-    sealed_excluded_count: int,
     embedder_degradation: str | None,
     corpus_index_degradation: str | None,
     rerank_degradation,
@@ -277,8 +275,6 @@ def _degradation_notices(
     from daecore.server.notices import tool_notice
 
     notices: list[dict[str, Any]] = []
-    if sealed_excluded_count:
-        notices.append(tool_notice('sealed_corpus_excluded', count=sealed_excluded_count))
     if embedder_degradation:
         notices.append(tool_notice(embedder_degradation))
     if corpus_index_degradation:
@@ -412,9 +408,6 @@ def _execute_search(
         metadata.get('fused_rank') is not None
         for metadata in memory_rank_metadata.values()
     )
-    sealed_excluded_count = int(
-        getattr(corpus_results, 'sealed_excluded_count', 0),
-    )
     rerank_degradation = getattr(corpus_results, 'rerank_degradation', None)
     served_generation = getattr(corpus_results, 'served_generation', None)
     served_index_signature = getattr(
@@ -480,7 +473,6 @@ def _execute_search(
         )
     items = _public_items(bundle)
     notices = _degradation_notices(
-        sealed_excluded_count=sealed_excluded_count,
         embedder_degradation=embedder_degradation,
         corpus_index_degradation=corpus_index_degradation,
         rerank_degradation=rerank_degradation,
@@ -584,7 +576,6 @@ def _execute_search(
         corpus_selection=corpus_selection,
         embedder_degradation=embedder_degradation,
         rerank_degradation=rerank_degradation,
-        sealed_excluded_count=sealed_excluded_count,
         elapsed_ms=(time.perf_counter() - started) * 1000,
         stages=dict(getattr(corpus_results, 'stages', None) or {}),
     )

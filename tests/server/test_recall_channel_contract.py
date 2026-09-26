@@ -34,21 +34,3 @@ def test_the_index_membership_gate_is_structural_only(channel_boundary):
         'anything', [('anything', [0.1])],
     )
     assert next(c for c in stub.fused_kwargs['channels'] if c.name == 'memory').selection == ChunkSelection.memory()
-
-def test_scoped_sealed_chunks_are_counted_as_candidate_exclusions(
-    channel_boundary, monkeypatch,
-):
-    stub = channel_boundary(
-        sources=[_source('docs')],
-        corpus_rowids=frozenset({1, 2}),
-        sealed_rowids=frozenset({8, 9}),
-        ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []},
-    )
-    stub.conn.execute("UPDATE chunks SET workspace_id='other' WHERE id NOT IN ('1','8')")
-
-    corpus, _memory_hits, _metadata = server_search_recall.search_channels(
-        'anything', [('anything', [0.1])],
-    )
-
-    assert corpus == [{'chunk_id': 'c1'}]
-    assert corpus.sealed_excluded_count == 1

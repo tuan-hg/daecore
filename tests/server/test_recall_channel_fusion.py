@@ -66,21 +66,17 @@ class _StubSearcher:
         memory_rowids,
         ranked,
         source_rowids=None,
-        sealed_rowids=None,
     ):
         self._corpus = corpus_rowids
-        self._sealed = set(sealed_rowids or ())
         self._memory = memory_rowids
         self._source_rowids = source_rowids or {}
         self._ranked = ranked
-        self.conn = membership_connection(self._corpus, self._memory, getattr(self, "_sealed", ()))
+        self.conn = membership_connection(self._corpus, self._memory, ())
         self.fused_kwargs = None
         self.memory_kwargs = None
         self.sources_asked: list[str] = []
 
     def _rowids_for_facets(self, _facets, corpus_state=None):  # noqa: ARG002
-        if corpus_state == 'sealed':
-            return set(self._sealed)
         return set(self._corpus)
 
     def _rowids_for_source(self, source):
@@ -108,8 +104,7 @@ def channel_boundary(monkeypatch, request):
     """Install a stub searcher and neutralize everything outside the channels."""
 
     def _install(*, sources, memory_rowids=frozenset({7}), ranked=None,
-                 source_rowids=None, corpus_rowids=frozenset({1, 2}),
-                 sealed_rowids=frozenset()):
+                 source_rowids=None, corpus_rowids=frozenset({1, 2})):
         config = SimpleNamespace(
             sources=sources,
         )
@@ -122,7 +117,6 @@ def channel_boundary(monkeypatch, request):
             memory_rowids=set(memory_rowids),
             ranked=ranked if ranked is not None else {},
             source_rowids=source_rowids,
-            sealed_rowids=sealed_rowids,
         )
         monkeypatch.setattr(serving_context(), 'query_searcher', lambda: stub)
         request.addfinalizer(stub.conn.close)

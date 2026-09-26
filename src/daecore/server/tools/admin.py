@@ -70,18 +70,74 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
     return {'stale_for_30_days': lasting, 'checked': checked}
 
 
+def _archive_counts(resolved_index_path) -> list[dict] | None:
+    """Archived source per workspace: the files and passages current recall
+    leaves out and history reads keep. Only registered, enabled workspaces
+    holding any appear, as history reads see them; None when the index cannot
+    be read."""
+    from daecore import storage
+    from daecore.storage.documents import IndexLinkView
+    from daecore.workspace.registry import load_registry_cached
+
+    try:
+        registry = load_registry_cached()
+        names = {entry.workspace_id: entry.display_name for entry in registry.workspaces if not entry.disabled}
+        roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
+        conn = storage.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
+        try:
+            conn.execute('BEGIN')
+            visible, parameters = IndexLinkView(conn, names, roots=roots, history=True).document_selection()
+            documents = dict(conn.execute(
+                "SELECT workspace_id, count(*) FROM documents WHERE corpus_state = 'sealed' "
+                f'AND id IN ({visible}) GROUP BY workspace_id', parameters,
+            ).fetchall())
+            passages = dict(conn.execute(
+                'SELECT c.workspace_id, count(*) FROM search_occurrences o JOIN chunks c ON c.id = o.id JOIN documents d '
+                'ON d.workspace_id = c.workspace_id AND d.source_path = c.source_path '
+                "WHERE c.memory_id IS NULL AND c.invalid_at IS NULL AND c.corpus_state = 'sealed' "
+                f"AND d.corpus_state = 'sealed' AND d.id IN ({visible}) GROUP BY c.workspace_id", parameters,
+            ).fetchall())
+        finally:
+            try:
+                conn.rollback()
+            finally:
+                conn.close()
+    except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
+        logger.warning('archived source could not be counted', exc_info=True)
+        return None
+    return [
+        {'workspace': names[workspace], 'workspace_id': workspace,
+         'documents': int(documents.get(workspace, 0)), 'passages': int(passages.get(workspace, 0))}
+        for workspace in sorted((set(documents) | set(passages)) & set(names), key=str)
+    ]
+
+
 @mcp.tool(structured_output=False)
 @mcp_tool_guard('health')
 def health(ctx: Context | None = None) -> HealthPacket:
-    """Diagnose readiness, model routes, counts, backlog, latency and faults.
+    """Report Daecore's own operational state: readiness, counts, backlog, models, latency and faults.
 
-    Use when retrieval is unexpectedly empty, incomplete or slow. This is a
-    read-only serving snapshot, not a prerequisite for ordinary recall and
-    not proof that no relevant evidence exists. Configured model routes do
-    not claim a fresh inference test. Memory-search consistency is explicitly
-    unverified here; use daecore doctor --deep for integrity checks and
-    daecore reports stats for source breakdowns. `citations` counts document
-    citations stale or unresolved for 30 days, of those the index has judged.
+    Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
+    a write could not confirm its outcome. It is not a routine check or a
+    prerequisite for recall, and a healthy report does not prove that
+    relevant evidence exists. Read-only; no model runs.
+
+    `outcome` is `healthy` or `degraded`, with `notices` naming each problem.
+    `readiness` says whether memory and the source index can serve;
+    `content` counts current source passages and memories; `memory_search`
+    shows search updates still pending or failed, while its consistency is
+    not verified here; `models` names the configured routes, not a fresh
+    inference test; `performance` and `faults` summarize recent calls and
+    failures. `citations` counts document citations stale or unresolved for
+    30 days (`stale_for_30_days`) among those the index has judged
+    (`checked`), only as far as this reader may see them. `archive` lists,
+    per registered workspace, the archived documents and passages current
+    recall leaves out; an empty list means none. A block that could not be
+    read is left out rather than guessed, and a count that could not be read
+    is null.
+
+    `fetch_stats` counts the memory and source population; the operator's
+    `daecore doctor --deep` checks integrity.
     """
 
     from daecore import storage
@@ -185,6 +241,9 @@ def health(ctx: Context | None = None) -> HealthPacket:
         citations = _lasting_stale_citations(profile.resolved_index_path)
         if citations is not None:
             packet['citations'] = citations
+        archive = _archive_counts(profile.resolved_index_path)
+        if archive is not None:
+            packet['archive'] = archive
     if profile is not None and profile.exists:
         from daecore.retrieval.capacity import assess_capacity
 

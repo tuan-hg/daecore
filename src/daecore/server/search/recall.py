@@ -16,7 +16,6 @@ class RecallCorpusResults(list):
         self,
         rows=(),
         *,
-        sealed_excluded_count: int = 0,
         rerank_degradation=None,
         served_generation: int | None = None,
         served_index_signature: str | None = None,
@@ -25,7 +24,6 @@ class RecallCorpusResults(list):
         stages=None,
     ) -> None:
         super().__init__(rows)
-        self.sealed_excluded_count = max(0, int(sealed_excluded_count))
         self.rerank_degradation = rerank_degradation
         self.served_generation = served_generation
         self.served_index_signature = served_index_signature
@@ -75,9 +73,6 @@ def search_channels(
                 workspace_ids=resolved_scoping.workspace_ids if result_type != 'memory' else (),
                 include_memory=result_type != 'corpus',
             ):
-                sealed_excluded_count = (
-                    ChunkSelection.corpus(state='sealed') & workspace_scope
-                ).count(searcher.conn)
                 channels = []
                 if result_type != 'memory':
                     channels.append(RerankChannel(
@@ -115,7 +110,6 @@ def search_channels(
                         config,
                         pipeline=_RECALL_CORPUS_PIPELINE,
                     ),
-                    sealed_excluded_count=sealed_excluded_count,
                     calibration_binding=getattr(ranked, 'calibration_binding', None),
                     memory_degradation=getattr(ranked, 'memory_degradation', None),
                     stages=getattr(ranked, 'stages', None),

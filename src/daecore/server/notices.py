@@ -37,8 +37,6 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
         from daecore.workspace.scope import unresolved_notice
 
         message = unresolved_notice(reason, display_name)
-    elif code == 'sealed_corpus_excluded':
-        message = f'{count} sealed source chunk(s) were excluded from current-state retrieval.'
     elif code == 'recall_limit_reached':
         from daecore.retrieval.prefix_selection import MAX_SELECTED
 

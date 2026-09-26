@@ -380,6 +380,73 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
         assert surfaces()[0]['citations'] == {'checked': 1, 'stale_for_30_days': 1}
 
 
+def test_health_counts_archived_source_per_workspace(indexed):
+    """Archived files and passages are counted where they live, per workspace;
+    live source is not archive, a workspace holding none is not listed, and
+    neither is one a history read cannot reach."""
+    import hashlib
+    from dataclasses import replace
+
+    from daecore.storage.documents import IndexedDocument, write_document
+    from daecore.workspace.registry import load_registry, load_registry_cached, save_registry
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    assert surfaces()[0]['archive'] == []
+    with closing(storage.open_db(indexed.index_path)) as conn:
+        for workspace, path, state in (('ws-test', 'archive/a.md', 'sealed'), ('ws-test', 'archive/b.md', 'sealed'),
+                                       ('ws-test', 'docs/live.md', 'live'), ('ws-unregistered', 'archive/c.md', 'sealed')):
+            write_document(conn, IndexedDocument(
+                workspace_id=workspace, source_path=path, corpus_state=state,
+                input_sha256=hashlib.sha256(path.encode()).hexdigest(), outline=None,
+            ))
+        chunks = [
+            # A file under an archive folder is sealed as it is projected.
+            *project_chunks([make_chunk(f'Passage {number}.', source_path='archive/a.md') for number in range(3)]),
+            *project_chunks([make_chunk('A live passage.', source_path='docs/live.md')]),
+        ]
+        for chunk in chunks:
+            storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+        conn.commit()
+    name = next(entry.display_name for entry in load_registry_cached().workspaces if entry.workspace_id == 'ws-test')
+    assert surfaces()[0]['archive'] == [
+        {'workspace': name, 'workspace_id': 'ws-test', 'documents': 2, 'passages': 3},
+    ]
+    registry = load_registry()
+    save_registry(replace(registry, workspaces=tuple(replace(entry, disabled=True) for entry in registry.workspaces)))
+    assert surfaces()[0]['archive'] == []
+
+
+def test_health_archive_counts_do_not_include_shadowed_parent_copies(indexed):
+    import hashlib
+
+    from daecore.storage.documents import IndexedDocument, write_document
+    from daecore.workspace.identity import mint_workspace_source_ref
+    from daecore.workspace.registry import load_registry, save_registry
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    path = 'nested/archive/old.md'
+    with closing(storage.open_db(indexed.index_path)) as conn:
+        write_document(conn, IndexedDocument(
+            workspace_id='ws-test', source_path=path, corpus_state='sealed',
+            input_sha256=hashlib.sha256(b'Old reference.').hexdigest(), outline=None,
+        ))
+        (chunk,) = project_chunks([make_chunk('Old reference.', source_path=path, corpus_state='sealed')])
+        storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+        conn.commit()
+    registry = load_registry()
+    parent = registry.get('ws-test')
+    expected = [{'workspace': parent.display_name, 'workspace_id': 'ws-test', 'documents': 1, 'passages': 1}]
+    assert surfaces()[0]['archive'] == expected
+    nested = replace(parent, workspace_id='ws-nested', display_name='Nested', root_path=parent.root_path + '/nested',
+                     source_ref=mint_workspace_source_ref('Nested', 'ws-nested'))
+    save_registry(replace(registry, workspaces=(*registry.workspaces, nested)))
+    # The old parent rows may remain until projection catches up. Neither a
+    # history walk nor this count admits them after the nested registration.
+    assert surfaces()[0]['archive'] == []
+    save_registry(registry)
+    assert surfaces()[0]['archive'] == expected
+
+
 def test_a_passive_citation_count_does_not_recreate_a_missing_index(indexed, monkeypatch):
     read_profile = storage.read_index_profile
 

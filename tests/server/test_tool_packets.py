@@ -27,7 +27,7 @@ def test_notice_population_count_survives_typed_output_conversion():
 
     from daecore.server.packets import Notice
 
-    notice = {'code': 'sealed_corpus_excluded', 'message': 'Three sealed items excluded.', 'count': 3}
+    notice = {'code': 'recall_limit_reached', 'message': 'Three more results qualified.', 'count': 3}
     assert TypeAdapter(Notice).validate_python(notice) == notice
 
 
@@ -948,7 +948,7 @@ def test_history_never_advertises_credit_even_when_current_fallback_is_confident
 
     execution = SimpleNamespace(response=SimpleNamespace(notices=[], ranking={}),
                                 corpus_selection=CorpusWorkspaceSelection.pinned('test'), query='q',
-                                sealed_excluded_count=0, memory_context={})
+                                memory_context={})
     bundle = {'selection': {'status': 'confident'},
               'items': [{'kind': 'owned_memory', 'excerpt': 'Selected evidence.', 'selection_confident': True, 'memory_id': mem_ref('credit')}]}
     from daecore.retrieval.presentation import present_evidence
@@ -966,7 +966,7 @@ def test_probability_near_the_cutoff_is_not_rounded_across_it(probability):
 
     execution = SimpleNamespace(response=SimpleNamespace(notices=[], ranking={}),
                                 corpus_selection=CorpusWorkspaceSelection.pinned('test'), query='q',
-                                sealed_excluded_count=0, memory_context={})
+                                memory_context={})
     confident = probability >= 0.75
     bundle = {'selection': {'status': 'confident'}, 'items': [{
         'kind': 'owned_memory', 'excerpt': 'Selected evidence.', 'memory_id': mem_ref('cutoff'),
