@@ -10,6 +10,12 @@ class FocusProfile(TypedDict):
     roles: tuple[str, ...]
 
 
+# How a focused reading map's labels may be read, appended to each focused guide.
+_MAP_LABELS = (
+    ' Map roles are the classifier\'s labels; `possible` passages carry only its broader label, '
+    '`unlabeled` ones no current label.'
+)
+
 FOCUS_PROFILES: dict[str, FocusProfile] = {
     'general': {
         'roles': (),
@@ -18,27 +24,38 @@ FOCUS_PROFILES: dict[str, FocusProfile] = {
     'decision': {
         'roles': ('decision', 'constraint'),
         'guide': (
-            'Read for the choice, stated reasons and alternatives. Check correction history when an earlier decision matters.'
+            'Read for the choice, stated reasons and alternatives. `corrected` marks memories that replaced '
+            'earlier ones; their `correction` names what they replace and any recorded reason, and inspect shows '
+            'the history.' + _MAP_LABELS
         ),
     },
     'constraint': {
         'roles': ('constraint',),
-        'guide': 'Check what the requirement applies to, its source and exceptions before treating it as binding.',
+        'guide': (
+            'Check what the requirement applies to, its source and exceptions before treating it as binding.'
+            + _MAP_LABELS
+        ),
     },
     'mechanism': {
         'roles': ('mechanism', 'trap'),
-        'guide': 'Trace inputs, behavior and dependencies. Trap labels point to passages that may describe failure conditions.',
+        'guide': (
+            'Trace inputs, behavior and dependencies. Trap labels point to passages that may describe '
+            'failure conditions.' + _MAP_LABELS
+        ),
     },
     'procedure': {
         'roles': ('procedure', 'constraint', 'trap'),
         'guide': (
-            'Read prerequisites, steps, checks and recovery in the source order. Constraint and trap labels flag related conditions, not verified instructions.'
+            'Read prerequisites, steps, checks and recovery in each source\'s own order: a section path places '
+            'a passage in its file, and passages from different files form no sequence. Constraint and trap '
+            'labels flag related conditions, not verified instructions.' + _MAP_LABELS
         ),
     },
     'trap': {
         'roles': ('trap', 'mechanism', 'procedure'),
         'guide': (
-            'Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark related explanations or actions.'
+            'Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark '
+            'related explanations or actions, not a verified cause or fix.' + _MAP_LABELS
         ),
     },
 }
@@ -86,24 +103,6 @@ class PresentedEvidence(TypedDict):
     corroboration_count: NotRequired[int]
     # What happened to the memory's cited support: changed, gone or moved.
     support: NotRequired[str]
-
-
-class LabelCoverage(TypedDict):
-    total: int
-    classified: int
-    strong: int
-    broad: NotRequired[int]
-
-
-class FocusCoverage(TypedDict):
-    """Label coverage, not a judgment that the question has been answered.
-
-    Strong uses the contract thresholds. Broad uses the stored recall-leaning
-    stamp and includes strong matches; unavailable stamps are never zeroes.
-    """
-    state: str
-    returned: LabelCoverage
-    candidates: NotRequired[LabelCoverage]
 
 
 def evidence_reference(item: dict) -> str:
@@ -164,53 +163,6 @@ def strict_roles(item: dict) -> list[str]:
     values = _qualified_posteriors(item)
     return ([] if values is None else
             sorted(role for role, threshold in CLASSIFIER_BUNDLE.contract_tau.items() if values[role] >= threshold))
-
-
-def focus_coverage(items: list[dict], candidates: list[dict] | None, focus: str) -> FocusCoverage:
-    """Count already-hydrated labels once; never scan the corpus or run a model."""
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
-
-    def count(rows):
-        total = classified = strong = broad = 0
-        broad_available = True
-        for row in rows:
-            for item in row.get('historical_versions') or [row]:
-                total += 1
-                values = _qualified_posteriors(item)
-                if values is None:
-                    broad_available = False
-                    continue
-                classified += 1
-                matched = values[focus] >= CLASSIFIER_BUNDLE.contract_tau[focus]
-                strong += matched
-                stamped = item.get('content_types')
-                if (not isinstance(stamped, list | tuple) or not stamped
-                        or any(role not in (*FOCUS_VALUES[1:], 'observation') for role in stamped)
-                        or (matched and focus not in stamped)):
-                    broad_available = False
-                else:
-                    broad += focus in stamped
-        result: LabelCoverage = {'total': total, 'classified': classified, 'strong': strong}
-        if broad_available:
-            result['broad'] = broad
-        return result
-
-    returned = count(items)
-    pool = count(candidates) if candidates is not None else None
-    if returned['strong']:
-        state = 'identified'
-    elif returned.get('broad', 0):
-        state = 'possible'
-    elif pool and pool['strong']:
-        state = 'outside_returned'
-    elif returned['classified'] < returned['total'] or (pool and pool['classified'] < pool['total']):
-        state = 'unclassified'
-    else:
-        state = 'not_identified'
-    summary: FocusCoverage = {'state': state, 'returned': returned}
-    if pool is not None:
-        summary['candidates'] = pool
-    return summary
 
 
 def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEvidence:
@@ -288,9 +240,21 @@ NOTE_TEXT_PER_MEMORY_MAX = 512
 NOTE_PREVIEWS_CHARS_MAX = 2_048
 
 
+def _broadly(item: dict, role: str) -> bool:
+    """Whether the current classifier's broader, recall-leaning stored labels
+    name ``role`` for this passage."""
+    labels = item.get('content_types')
+    return (_qualified_posteriors(item) is not None and isinstance(labels, list | tuple)
+            and role in labels and all(label in (*FOCUS_VALUES[1:], 'observation') for label in labels))
+
+
 def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:
     """One reading map over the returned prefix; positions are never reranked.
 
+    A role lists the passages the classifier's strict cut labels with it. A
+    focused map also lists the `possible` passages, whose broader labels name
+    the focus but which the strict cut did not confirm, and the `unlabeled`
+    ones that carry no current labels, so an unknown never reads as absent.
     A role is evidence about the passage's type, not proof of an unstated
     prerequisite, cause, rationale or conflict. Historical slots use only the
     labels of their returned versions, never the current head's labels.
@@ -304,6 +268,11 @@ def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:
         for role in relevant:
             if role in roles:
                 result.setdefault(role, []).append(rank)
+        if focus != DEFAULT_FOCUS:
+            if focus not in roles and any(_broadly(passage, focus) for passage in passages):
+                result.setdefault('possible', []).append(rank)
+            if any(_qualified_posteriors(passage) is None for passage in passages):
+                result.setdefault('unlabeled', []).append(rank)
         if any(passage.get('correction') for passage in passages):
             result.setdefault('corrected', []).append(rank)
     return result

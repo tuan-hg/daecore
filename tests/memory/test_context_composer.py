@@ -28,7 +28,7 @@ from tests._helpers.records import make_record
 
 
 def test_context_schema_version_fences_class_free_annotations() -> None:
-    assert CONTEXT_SCHEMA_VERSION == 6
+    assert CONTEXT_SCHEMA_VERSION == 7
 
 
 def _config(root: Path):

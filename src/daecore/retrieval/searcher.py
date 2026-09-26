@@ -1030,6 +1030,10 @@ class SemanticSearcher:
             "content_types": decode_content_types(self._row_get(row, "content_types")),
             "facet_confidence": self._row_get(row, "facet_confidence"),
             "facet_posteriors": decode_posteriors(self._row_get(row, "facet_posteriors")),
+            # The scores' producing identity: presentation reads a label only
+            # from the classifier this installation runs.
+            "classifier_version": self._row_get(row, "classifier_version"),
+            "tau_version": self._row_get(row, "tau_version"),
             "memory_id": self._row_get(row, "memory_id"),
             "qrel_target_id": self._row_get(row, "qrel_target_id"),
             "source_uid": self._row_get(row, "source_uid"),

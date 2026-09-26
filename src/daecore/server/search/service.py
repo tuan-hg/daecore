@@ -461,7 +461,7 @@ def _execute_search(
     try:
         bundle = compose_context_bundle(
             query, prefix.items, selection=prefix.metadata(), memory_context=memory_context,
-            focus=focus or request.focus, candidates=candidates,
+            focus=focus or request.focus,
         )
     except CompositionBudgetExceeded:
         return RetrievalExecution(

@@ -11,7 +11,6 @@ from daecore.retrieval.context_composer import compose_context_bundle
 from daecore.retrieval.presentation import (
     FOCUS_VALUES,
     PresentedEvidence,
-    focus_coverage,
     focus_map,
     strict_roles,
 )
@@ -66,8 +65,9 @@ def test_incomplete_or_unqualified_classifier_evidence_never_becomes_a_label(dam
         item['facet_posteriors']['decision'] = float('nan') if damage == 'nan' else True
     assert strict_roles(item) == []
     packet = packaged(compose([item], 'constraint'))
-    assert packet['focus_coverage']['state'] == 'unclassified'
-    assert 'focus_map' not in packet
+    # Unknown labels are disclosed as unknown, never as an absent role.
+    assert packet['focus_map'] == {'unlabeled': [1]}
+    assert 'focus_coverage' not in packet
 
 
 def test_historical_focus_uses_returned_versions_not_the_current_head():
@@ -76,37 +76,34 @@ def test_historical_focus_uses_returned_versions_not_the_current_head():
     assert focus_map([current], 'procedure') == {'constraint': [1]}
 
 
-def test_candidate_coverage_does_not_promote_unreturned_evidence():
-    returned, omitted = atom(1, 'mechanism'), atom(2, 'procedure')
-    result = focus_coverage([returned], [returned, omitted], 'procedure')
-    assert result == {'state': 'outside_returned',
-                      'returned': {'total': 1, 'classified': 1, 'strong': 0, 'broad': 0},
-                      'candidates': {'total': 2, 'classified': 2, 'strong': 1, 'broad': 1}}
-    bundle = compose_context_bundle('q', [returned], selection={'status': 'confident', 'depth': 1},
-                                    focus='procedure', candidates=[returned, omitted])
-    assert [item['chunk_id'] for item in bundle['items']] == [returned['chunk_id']]
+def test_the_map_reads_only_returned_evidence_and_carries_no_label_accounting():
+    returned = atom(1, 'mechanism')
+    bundle = compose([returned], 'procedure')
     packet = packaged(bundle)
     assert [row['id'] for row in packet['items']] == [shown(returned['chunk_id'])]
-    assert packet['focus_coverage'] == result
+    assert 'focus_map' not in packet and 'focus_coverage' not in packet
 
 
-def test_broad_threshold_is_disclosed_and_unknown_candidate_coverage_is_omitted():
-    item = atom(1, 'procedure')
-    item['facet_posteriors']['procedure'] = .3
-    result = focus_coverage([item], None, 'procedure')
-    assert result['state'] == 'possible'
-    assert result['returned']['strong'] == 0 and result['returned']['broad'] == 1
-    assert 'candidates' not in result
+def test_a_broader_label_stays_possible_when_an_unlabeled_passage_joins_it():
+    broad = atom(1, 'procedure')
+    broad['facet_posteriors']['procedure'] = .3  # the stored label, not the strict cut
+    assert focus_map([broad], 'procedure') == {'possible': [1]}
+    unlabeled = atom(2)
+    unlabeled['facet_posteriors'] = None
+    # Unknown information never erases the known broader match.
+    assert focus_map([broad, unlabeled], 'procedure') == {'possible': [1], 'unlabeled': [2]}
+    strict = atom(3, 'procedure')
+    assert focus_map([broad, unlabeled, strict], 'procedure') == {
+        'possible': [1], 'unlabeled': [2], 'procedure': [3]}
+    # Ordinary recall keeps its map to strict roles and corrections.
+    assert focus_map([broad, unlabeled, strict], 'general') == {'procedure': [3]}
 
 
-def test_empty_candidate_labels_do_not_claim_an_empty_population():
-    item = atom(1)
-    result = focus_coverage([item], [item], 'trap')
-    assert result['state'] == 'not_identified' and 'population' not in result
-    item['facet_posteriors'] = None
-    result = focus_coverage([item], [item], 'trap')
-    assert result['state'] == 'unclassified' and result['returned']['classified'] == 0
-    assert 'broad' not in result['returned']
+def test_a_classified_passage_without_the_role_is_neither_possible_nor_unlabeled():
+    assert focus_map([atom(1)], 'trap') == {}
+    foreign = atom(2, 'trap')
+    foreign['classifier_version'] = 'a different model'
+    assert focus_map([foreign], 'trap') == {'unlabeled': [1]}
 
 
 def test_optional_fields_are_absent_in_the_published_schema_and_value():

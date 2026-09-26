@@ -154,6 +154,37 @@ def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatc
     )
 
 
+def test_recall_serves_a_memory_whose_classification_is_pending_without_running_it(monkeypatch):
+    """A fresh write is recalled at once, labelled as unknown rather than as
+    lacking the role; recall neither loads a classifier nor waits for one."""
+    from daecore.inference import classifier as classifier_module
+    from daecore.memory.index_projection import record_to_chunk
+
+    def no_model(*_args, **_kwargs):
+        raise AssertionError('recall must not load or run the classifier')
+
+    monkeypatch.setattr(classifier_module, 'load_default', no_model)
+    # Keep the background worker idle so the stage stays pending throughout.
+    monkeypatch.setattr(OutboxDrainer, 'notify', lambda _drainer: None)
+    serving = get_context()
+    store = serving.memory_store()
+    packet = write('We chose nightly cache rebuilds to bound restore time.', 'codex-cli')
+    record = store.get(stored(store, packet['id']))
+    assert store.backend.has_pending_classification(record.id) and record.classifier_version is None
+    base = serving.config().index_path
+    create_index(base)
+    with closing(storage.open_db(base)) as conn:
+        storage.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=[0.0] * 768, now_epoch=1)
+        conn.commit()
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    monkeypatch.setattr(serving, 'embed', lambda _query: (_ for _ in ()).throw(RuntimeError('no embedder')))
+    body = json.loads(text_of(recall.recall('nightly cache rebuilds', focus='decision', workspaces='all')))
+    (item,) = [entry for entry in body['items'] if entry['id'] == packet['id']]
+    assert body['focus_map'].get('unlabeled') == [item['rank']] and 'decision' not in body['focus_map']
+    assert store.backend.has_pending_classification(record.id)
+
+
+
 @pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'supersede', 'merge', 'revert'])
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(operation):

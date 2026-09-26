@@ -20,7 +20,6 @@ from daecore.retrieval.presentation import (
     NOTE_TEXT_PER_MEMORY_MAX,
     NOTES_PER_MEMORY_MAX,
     OPTIONAL_METADATA,
-    FocusCoverage,
     PresentedEvidence,
     evidence_kind,
 )
@@ -191,7 +190,6 @@ class RecallPacket(ToolPacket):
     items: list[EvidenceItem]
     notices: list[Notice]
     focus_map: NotRequired[dict[str, list[int]]]
-    focus_coverage: NotRequired[FocusCoverage]
     as_of: NotRequired[dict[str, Any]]
     pending: NotRequired[list[dict[str, str]]]
     historical_gaps: NotRequired[list[dict[str, str]]]
@@ -285,8 +283,6 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
         packet['as_of'] = dict(as_of_status)
     if bundle.get('focus_map'):
         packet['focus_map'] = bundle['focus_map']
-    if bundle.get('focus_coverage'):
-        packet['focus_coverage'] = bundle['focus_coverage']
     if bundle.get('pending'):
         packet['pending'] = [{'id': item['memory_id'], 'content': ''} for item in bundle['pending']]
     if bundle.get('historical_gaps'):

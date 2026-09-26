@@ -212,7 +212,7 @@ class ToResultContractTests(unittest.TestCase):
             'section_path', 'date', 'type', 'title', 'score',
             # Facet columns — nullable, surfaced for facet routing.
             'content_type', 'content_types', 'facet_confidence',
-            'facet_posteriors',
+            'facet_posteriors', 'classifier_version', 'tau_version',
             # Coordinate provenance — origin channel plus its derived
             # governance coordinate; read by the evidence contract.
             'origin', 'origin_subtype', 'governance',

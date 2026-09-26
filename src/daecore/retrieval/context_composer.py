@@ -19,12 +19,11 @@ from daecore.retrieval.presentation import (
     DEFAULT_FOCUS,
     FOCUS_PROFILES,
     FOCUS_VALUES,
-    focus_coverage,
     focus_map,
     present_evidence,
 )
 
-CONTEXT_SCHEMA_VERSION = 6
+CONTEXT_SCHEMA_VERSION = 7
 # Measured on the finalized selector's 970 candidate packets (complete
 # passages plus the former text framing): 63,000 characters is the smallest
 # thousand-rounded budget that keeps at least 99% of healthy recalls whole
@@ -339,7 +338,7 @@ def _pack_passages(items: list[dict], budget: int) -> list[dict]:
 def compose_context_bundle(
     query: str, selected: list[dict] | tuple[dict, ...], *,
     selection: dict, memory_context: dict | None = None,
-    focus: str = DEFAULT_FOCUS, candidates: list[dict] | None = None,
+    focus: str = DEFAULT_FOCUS,
 ) -> dict[str, Any]:
     """Render all selected identities in input order, without choosing evidence."""
     from daecore.retrieval.prefix_selection import MAX_SELECTED
@@ -365,7 +364,6 @@ def compose_context_bundle(
             version.pop('content', None)
             version['presentation'] = present_evidence(version, f'{atom["rank"]}.{index}', focus)
     reading_map = focus_map(delivered, focus)
-    coverage = focus_coverage(delivered, candidates, focus) if focus != DEFAULT_FOCUS else None
     context = memory_context or {}
     pending = []
     for item in list(context.get('pending') or ())[-1:]:
@@ -377,7 +375,6 @@ def compose_context_bundle(
         'focus': focus,
         'items': delivered, 'selection': dict(selection), 'pending': pending,
         'focus_map': reading_map,
-        'focus_coverage': coverage,
         'budget': {
             'policy_id': CONTEXT_BUDGET_POLICY_ID, 'context_chars': CONTEXT_BUDGET_CHARS,
             'evidence_chars_used': _evidence_size(delivered),
