@@ -14,6 +14,7 @@ from daecore.server.attribution import (
     declared_model,
 )
 from daecore.server.lifecycle import get_context as serving_context
+from tests._helpers.evidence_ids import stored
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 MUTATORS = ('remember', 'annotate_memory', 'supersede_memory', 'merge_memories', 'revert_correction',
@@ -40,7 +41,8 @@ def _packet(result) -> dict:
 
 
 def _events(store, record_id: str, event_type: str):
-    return [event for event in store.subject_events_for_record(record_id)
+    # Tool responses name records by their short form; storage keys them canonically.
+    return [event for event in store.subject_events_for_record(stored(store, record_id))
             if event.event_type.value == event_type]
 
 
@@ -126,7 +128,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     assert noted['ok'] and noted['id'] == record_id
     annotated = _events(store, record_id, 'annotated')[-1].metadata
     assert annotated['client'] is None and annotated['model'] is None
-    note = store.get(record_id).metadata['annotations'][-1]
+    note = store.get(stored(store, record_id)).metadata['annotations'][-1]
     assert set(note) == {'event_id', 'revision', 'content', 'citations', 'client', 'model', 'at'}
     assert note['client'] is None and note['model'] is None
     assert 'unknown' not in json.dumps(note) and 'host-agent' not in json.dumps(note)
@@ -138,12 +140,12 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     assert replaced['ok']
     superseded = _events(store, record_id, 'superseded')[-1].metadata
     assert superseded['client'] == 'codex' and superseded['model'] == 'claude-test'
-    winner = store.get(replaced['id'])
+    winner = store.get(stored(store, replaced['id']))
     assert _events(store, winner.id, 'created')[-1].metadata['model'] == 'claude-test'
     authored = winner.metadata['authors'][-1]
     assert authored['action'] == 'authored' and authored['client'] == 'codex' and authored['model'] == 'claude-test'
     assert 'runtime' not in authored
-    superseded_entry = store.get(record_id).metadata['authors'][-1]
+    superseded_entry = store.get(stored(store, record_id)).metadata['authors'][-1]
     assert superseded_entry['action'] == 'superseded' and superseded_entry['client'] == 'codex'
 
     reverted = _packet(tools['revert_correction'].fn(
@@ -152,7 +154,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     assert reverted['ok']
     undo = _events(store, record_id, 'correction_reverted')[-1].metadata
     assert undo['client'] is None and undo['model'] == 'claude-test'
-    assert store.get(record_id).metadata['authors'][-1]['client'] is None
+    assert store.get(stored(store, record_id)).metadata['authors'][-1]['client'] is None
 
 
 def test_non_mcp_writes_keep_unknown_attribution_null(tools) -> None:
@@ -166,12 +168,12 @@ def test_near_duplicate_records_the_contributor_on_the_retained_memory(tools) ->
     store = serving_context().memory_store()
     ctx = _codex_ctx()
     created = _packet(tools['remember'].fn(content='The connection pool has eight slots.', model='creator', ctx=ctx))
-    record_id = created['id']
+    record_id = stored(store, created['id'])
     store.configure_near_duplicate_probe(threshold=0.94, probe=lambda _content: (record_id, 0.99))
 
     repeated = _packet(tools['remember'].fn(content='Eight slots are available in the pool.', model='contributor', ctx=ctx))
 
-    assert repeated['outcome'] == 'near_duplicate' and repeated['id'] == record_id
+    assert repeated['outcome'] == 'near_duplicate' and repeated['id'] == created['id']
     event = _events(store, record_id, 'reinforced')[-1]
     assert event.metadata['client'] == 'codex' and event.metadata['model'] == 'contributor'
     assert event.metadata['lifecycle_credit'] is False
@@ -205,5 +207,5 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
     for record_id in ids:
         event = _events(store, record_id, 'correction_reverted')[-1]
         assert event.metadata['client'] is None and event.metadata['model'] == 'reviewer'
-        assert store.get(record_id).metadata['authors'][-1]['model'] == 'reviewer'
-    assert store.get(merged['id']).metadata['authors'][-1]['model'] == 'reviewer'
+        assert store.get(stored(store, record_id)).metadata['authors'][-1]['model'] == 'reviewer'
+    assert store.get(stored(store, merged['id'])).metadata['authors'][-1]['model'] == 'reviewer'

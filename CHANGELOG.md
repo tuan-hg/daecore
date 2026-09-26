@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: compact IDs in MCP responses (2026-09-26).**
+  Tools show 16 hexadecimal characters after each ID's prefix, extending
+  colliding IDs until the displayed choices differ. Evidence text, source
+  paths, headings, retained metadata and revision tokens stay exact.
+  Stored references and retry records keep full IDs; agents can use the
+  short form in later calls or choose a full ID when a lookup is ambiguous.
+
 - **Changed: explore links from one starting item (2026-09-26).**
   `explore_link(root)` replaces `explore_links(roots)`. Start from one memory,
   passage, file or heading, using an ID or indexed file path. Unique short

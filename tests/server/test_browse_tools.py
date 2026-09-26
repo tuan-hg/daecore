@@ -11,6 +11,7 @@ import pytest
 from daecore.memory.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.search.browse import PAGE_SIZE
+from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
@@ -57,8 +58,9 @@ def population(tmp_path):
                      citations=[{'target_id': a}], ctx=codex)
     assert replaced['outcome'] == 'replaced'
     d = replaced['id']
-    return SimpleNamespace(tools=tools, store=store, a=a, b=b, c=c, d=d, e=imported.id,
-                           codex_client=json.loads(json.dumps(_creator_client(store, a))))
+    # Tool responses name records by their short form; the store keys them canonically.
+    return SimpleNamespace(tools=tools, store=store, a=a, b=b, c=c, d=d, e=shown(imported.id),
+                           codex_client=json.loads(json.dumps(_creator_client(store, stored(store, a)))))
 
 
 def _creator_client(store, record_id: str):
@@ -222,7 +224,7 @@ def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(popu
 @pytest.mark.parametrize('tool_name', ['browse', 'fetch_stats'])
 def test_corrupt_stored_metadata_is_not_reported_as_an_invalid_request(population, tool_name, caplog):
     conn = population.store.backend._connection()
-    conn.execute('UPDATE records SET content_types=? WHERE id=?', ('not-json', population.a))
+    conn.execute('UPDATE records SET content_types=? WHERE id=?', ('not-json', stored(population.store, population.a)))
     conn.commit()
     packet = _call(population.tools[tool_name], filters=MEMORY_ONLY, workspaces='all')
     assert not packet['ok'] and packet['code'] == 'metadata_unavailable'
@@ -273,7 +275,8 @@ def test_stats_and_browse_agree_on_classification_completeness(population):
         'unit': 'owned records of any state carrying a complete stamp from any classifier'}, (
         'the two coverage blocks count over different populations and each names its own')
     by_id = {item['id']: item for item in _call(population.tools['browse'], workspaces='all')['items']}
-    assert (by_id[odd.id]['classification'], by_id[sound.id]['classification']) == ('unavailable', 'complete')
+    assert (by_id[shown(odd.id)]['classification'], by_id[shown(sound.id)]['classification']) == (
+        'unavailable', 'complete')
 
 
 @pytest.mark.parametrize('extra_filters', [{}, {'recorded_from': '2999-01-01'}])
@@ -433,7 +436,7 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
 def test_tier_is_a_filter_a_dimension_and_an_item_label(population):
     """Tier is derived like lifecycle: pinned long, or an automatic long period still running."""
     browse, stats = population.tools['browse'], population.tools['fetch_stats']
-    population.store.set_tier_mode(population.a, 'pinned_long')
+    population.store.set_tier_mode(stored(population.store, population.a), 'pinned_long')
     by_id = {item['id']: item for item in _call(browse, filters=MEMORY_ONLY, workspaces='all')['items']}
     assert (by_id[population.a]['tier'], by_id[population.b]['tier']) == ('long', 'short')
     assert by_id[population.a]['lifecycle'] == 'active' and 'tier' not in by_id[population.e]
@@ -481,10 +484,10 @@ def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(populat
         facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other',
     ).record
 
-    assert _ids(_call(browse, filters={'facet': 'decision'}, workspaces='all')) == {strong.id}
-    assert _ids(_call(browse, filters={'facet': 'observation'}, workspaces='all')) == {broad.id}
+    assert _ids(_call(browse, filters={'facet': 'decision'}, workspaces='all')) == {shown(strong.id)}
+    assert _ids(_call(browse, filters={'facet': 'observation'}, workspaces='all')) == {shown(broad.id)}
     loose = _call(browse, filters={'facet': 'decision', 'strict': False}, workspaces='all')
-    assert _ids(loose) == {strong.id, broad.id, foreign.id}
+    assert _ids(loose) == {shown(strong.id), shown(broad.id), shown(foreign.id)}
     assert loose['population']['filters'] == {'facet': 'decision', 'strict': False}
 
     report = _call(stats, filters=MEMORY_ONLY, workspaces='all')
@@ -521,20 +524,20 @@ def test_scored_filter_lists_exactly_what_stats_count_as_unscored(population):
         classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version=None,
     ).record
 
-    assert _ids(_call(browse, filters={'scored': True}, workspaces='all')) == {scored.id}
+    assert _ids(_call(browse, filters={'scored': True}, workspaces='all')) == {shown(scored.id)}
     listed = _call(browse, filters={'scored': False}, workspaces='all')
     assert listed['population']['filters'] == {'scored': False}
-    assert _ids(listed) == {foreign.id, partial.id, population.a, population.b, population.d, population.e}
+    assert _ids(listed) == {shown(foreign.id), shown(partial.id), population.a, population.b, population.d, population.e}
     # A complete stamp from another classifier is what fills the bucket in
     # practice, and the shape-only classification value cannot tell it apart.
     by_id = {item['id']: item for item in listed['items']}
-    assert by_id[foreign.id]['classification'] == 'complete'
+    assert by_id[shown(foreign.id)]['classification'] == 'complete'
     report = _call(stats, filters={**MEMORY_ONLY, 'scored': False}, workspaces='all')
     assert report['totals']['records'] == len(_ids(listed)) == report['facets']['unscored']
     assert report['facets']['strict'] == {}
     assert _call(stats, filters={**MEMORY_ONLY, 'scored': True}, workspaces='all')['facets']['unscored'] == 0
     loose = _call(browse, filters={'scored': False, 'facet': 'decision', 'strict': False}, workspaces='all')
-    assert _ids(loose) == {foreign.id, partial.id}
+    assert _ids(loose) == {shown(foreign.id), shown(partial.id)}
     contradiction = _call(browse, filters={'scored': False, 'facet': 'decision'}, workspaces='all')
     assert contradiction['code'] == 'invalid_filter' and 'strict: false' in contradiction['error']
 
@@ -554,7 +557,7 @@ def test_whole_second_record_times_are_inside_their_day_and_ordered(population):
     day = _call(browse, filters={'recorded_from': '2026-01-05', 'recorded_to': '2026-01-05'},
                 workspaces='all', order='recorded_asc')
 
-    assert [item['id'] for item in day['items']] == [whole.id, later.id]
+    assert [item['id'] for item in day['items']] == [shown(whole.id), shown(later.id)]
     assert day['items'][0]['recorded_at'] == '2026-01-05T23:59:59Z'
 
 
@@ -580,11 +583,11 @@ def test_a_deadline_on_a_whole_second_is_compared_as_a_time_not_as_text(monkeypa
     monkeypatch.setattr(schema, 'utc_now', lambda: deadline.replace(microsecond=500_000))
 
     (item,) = _call(tools['browse'], filters=MEMORY_ONLY, workspaces='all')['items']
-    assert item['id'] == record.id
+    assert item['id'] == shown(record.id)
     assert (item['lifecycle'], item['tier']) == ('dormant', 'short'), 'both deadlines have passed'
-    assert _ids(_call(tools['browse'], filters={'lifecycle': 'dormant'}, workspaces='all')) == {record.id}
+    assert _ids(_call(tools['browse'], filters={'lifecycle': 'dormant'}, workspaces='all')) == {shown(record.id)}
     assert _ids(_call(tools['browse'], filters={'lifecycle': 'active'}, workspaces='all')) == set()
-    assert _ids(_call(tools['browse'], filters={'tier': 'short'}, workspaces='all')) == {record.id}
+    assert _ids(_call(tools['browse'], filters={'tier': 'short'}, workspaces='all')) == {shown(record.id)}
     buckets = _call(tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',
                     group_by=['lifecycle'])['groups']['buckets']
     assert {bucket['key']['lifecycle']: bucket['records'] for bucket in buckets} == {'dormant': 1}
@@ -665,7 +668,7 @@ def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(mon
                    cursor=first['cursor'])
     assert second['ok'], second
     seen = _ids(first) | _ids(second)
-    assert seen == {record.id for record in records}, 'no record was skipped by the clock moving'
+    assert seen == {shown(record.id) for record in records}, 'no record was skipped by the clock moving'
     assert not (_ids(first) & _ids(second)), 'and none was reported twice'
 
 

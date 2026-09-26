@@ -49,6 +49,26 @@ def corr_ref(label: str = "default") -> str:
     return _labelled(EvidenceKind.CORRECTION, label)
 
 
+def shown(reference: str) -> str:
+    """How a tool response names ``reference`` when nothing it shows collides."""
+    from daecore.evidence_identity import DISPLAY_BODY_LENGTH, parse_canonical
+
+    parsed = parse_canonical(reference)
+    return f"{parsed.kind.prefix}{parsed.body[:DISPLAY_BODY_LENGTH]}"
+
+
+def stored(store, reference: str) -> str:
+    """The canonical memory or correction reference a tool response's
+    shortened ``reference`` names; refuses one that names none or several."""
+    from daecore.evidence_identity import parse_lookup
+    from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
+
+    if parse_lookup(reference).kind is EvidenceKind.CORRECTION:
+        return resolve_correction_reference(store, reference, operation="test lookup")
+    return resolve_record_reference(store, reference, expected=(EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
+                                    operation="test lookup")
+
+
 def colliding_refs(kind: EvidenceKind, shared_body: str, *suffixes: str) -> tuple[str, ...]:
     """Build references that deliberately share an abbreviated prefix.
 
@@ -74,4 +94,6 @@ __all__ = [
     "evt_ref",
     "imp_ref",
     "mem_ref",
+    "shown",
+    "stored",
 ]

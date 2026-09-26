@@ -16,7 +16,7 @@ import daecore.server.tools.correction as server_tools_correction
 import daecore.server.tools.recall as server_tools_recall
 from daecore.memory.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
-from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref
+from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref, shown
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -252,7 +252,7 @@ class RevertToolTests(_CorrectionToolCase):
         store = self._fresh_store()
         self.assertTrue(store.get(rec.id).is_current)
         self.assertFalse(store.get(winner_id).is_current)
-        self.assertEqual(json.loads(result)['retired'], [winner_id])
+        self.assertEqual(json.loads(result)['retired'], [shown(winner_id)])
 
     def test_revert_rejects_empty_id(self):
         result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=''))
@@ -1020,7 +1020,7 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         # mirrored content the external source governs. The exact reference
         # sits on the evidence fence, the coordinates on the label line.
         self.assertNotIn('kind', json.loads(result)['items'][0])
-        self.assertEqual(json.loads(result)['items'][0]['id'], old.id)
+        self.assertEqual(json.loads(result)['items'][0]['id'], shown(old.id))
         self.assertEqual(json.loads(result)['as_of']['requested'], '2026-02-01')
 
     def test_as_of_surfaces_dormant_record_without_reviving_it(self):
@@ -1056,7 +1056,7 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         ))
         result = self._recall(
             query='canaryword predword', as_of='2026-02-01')
-        self.assertNotIn(old.id, [item['id'] for item in json.loads(result)['items']])
+        self.assertNotIn(shown(old.id), [item['id'] for item in json.loads(result)['items']])
         self.assertNotIn('The cache layer uses predword.', result)
 
 

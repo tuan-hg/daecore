@@ -29,6 +29,7 @@ from daecore.storage.documents import IndexedDocument, delete_document, document
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.document_targets import document_target
+from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record, source_id_fixture
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -126,7 +127,7 @@ def _listed(served, links, *, workspaces='all', **filters):
     packet = _call(served.browse, filters={'links': links, **filters}, workspaces=workspaces)
     assert packet['ok'], packet
     assert packet['population']['id_prefix'] == ['mem_', 'imp_']
-    return {item['id'] for item in packet['items']}
+    return {stored(served.store, item['id']) for item in packet['items']}
 
 
 def test_a_links_page_does_not_materialize_all_matching_ids(served, monkeypatch):
@@ -152,7 +153,7 @@ def test_a_links_page_does_not_materialize_all_matching_ids(served, monkeypatch)
     second = _call(served.browse, filters={'links': {'type': 'links_to'}}, workspaces='all', cursor=first['cursor'])
     assert first['ok'] and second['ok']
     assert len(first['items']) == 20 and len(second['items']) == 5
-    assert {item['id'] for item in first['items'] + second['items']} == ids
+    assert {item['id'] for item in first['items'] + second['items']} == {shown(record_id) for record_id in ids}
     matches = [sql for sql in reads if 'FROM memory_links' in sql]
     assert len(matches) == 2 and all('LIMIT 21' in sql for sql in matches), matches
 
@@ -166,7 +167,7 @@ def test_link_filters_share_phrase_attribution_order_and_count_semantics(served)
                'contributed_by': {'action': 'created', 'client': None}}
     page = _call(served.browse, filters=filters, workspaces='all', order='recorded_asc')
     assert page['ok'], page
-    assert [item['id'] for item in page['items']] == [first, second]
+    assert [item['id'] for item in page['items']] == [shown(first), shown(second)]
     counted = _call(served.stats, filters=filters, workspaces='all')
     assert counted['ok'] and counted['complete'], counted
     assert counted['totals']['records'] == 2
@@ -217,7 +218,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     fresh = _call(tool, filters=filters, workspaces='all')
     assert fresh['ok'], fresh
     if surface == 'browse':
-        assert [item['id'] for item in fresh['items']] == [memory]
+        assert [item['id'] for item in fresh['items']] == [shown(memory)]
     else:
         assert fresh['complete'] and fresh['totals']['records'] == 1
 

@@ -17,6 +17,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.search.links import LINKS_HINT, SUPPORT_HINT
 from daecore.storage.documents import IndexedDocument, document_id, write_document
 from tests._helpers.document_targets import document_target
+from tests._helpers.evidence_ids import shown
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -105,6 +106,8 @@ def test_changed_and_gone_support_is_flagged_while_ranking_stays_as_it_was(serve
     whole = _remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID))
     plain = _remember(store, base, 'The installer has no flags of its own.')
     before = _recall(recall)
+    # Responses name each memory by its short form.
+    quoted, whole, plain = shown(quoted), shown(whole), shown(plain)
     assert {item['id'] for item in before['items']} == {quoted, whole, plain}
     assert not any('support' in item for item in before['items'])
     assert before['links_hint'] == LINKS_HINT
@@ -195,7 +198,7 @@ def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
 
     monkeypatch.setattr(links, 'link_snapshot', traced)
     packet = _recall(recall)
-    assert [(item['id'], item.get('support')) for item in packet['items']] == [(memory, 'gone')]
+    assert [(item['id'], item.get('support')) for item in packet['items']] == [(shown(memory), 'gone')]
     reads = [sql for sql in statements if 'FROM citation_statuses' in sql]
     assert len(reads) == 1, f'{len(reads)} status queries for one recalled memory with 32 citations'
 
@@ -341,7 +344,7 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
         conn.commit()
     write('docs/moved.md', 'live')
     before = visible()
-    assert before['recall'] == [(memory, 'moved')] and before['browse'] == [memory]
+    assert before['recall'] == [(shown(memory), 'moved')] and before['browse'] == [shown(memory)]
     assert before['counts']['current'] == before['counts']['moved'] == 1
     assert len(before['walk']['items']) == 2
     for path in ('archive/copy.md', 'docs/guide.md'):

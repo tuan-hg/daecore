@@ -16,7 +16,7 @@ from daecore.retrieval.context_composer import (
     prepare_memory_context,
 )
 from daecore.retrieval.prefix_selection import select_prefix
-from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.recall_packet import packaged
 
 
@@ -83,6 +83,6 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
         assert inspected['lifecycle']['credited_deliveries'] == 0
         assert inspected['lifecycle']['last_credited_at'] is None
         assert inspected['record']['created_at'].startswith('2026-09-05')
-        assert packet['items'][0]['id'] == item['memory_id']
+        assert packet['items'][0]['id'] == shown(item['memory_id'])
         assert not {'memory_id', 'reference', 'kind'} & packet['items'][0].keys()
         store.close()

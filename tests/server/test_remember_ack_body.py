@@ -9,7 +9,7 @@ from daecore.memory.remember import (
     RememberWriteResult,
 )
 from daecore.server.tools.memory import _remember_result
-from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.records import make_record
 
 
@@ -63,4 +63,4 @@ def test_the_acknowledgement_omits_lifecycle_timers_and_internal_durability() ->
     packet = json.loads(_body(complete=True, state=ClassificationState.COMPLETE))
     assert 'lifecycle' not in packet and 'classification' not in packet
     assert 'durability' not in packet
-    assert packet['id'] == mem_ref('abc') and packet['outcome'] == 'created'
+    assert packet['id'] == shown(mem_ref('abc')) and packet['outcome'] == 'created'

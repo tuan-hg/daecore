@@ -13,7 +13,7 @@ import daecore.server.search.service as server_search_service
 import daecore.server.tools.memory as server_tools_memory
 import daecore.server.tools.recall as server_tools_recall
 from daecore.server.lifecycle import get_context as serving_context
-from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.evidence_ids import mem_ref, shown
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 from tests._server_test_helpers import text_of as _text  # noqa: E402
 
@@ -198,7 +198,7 @@ class RecallSurfaceTests(unittest.TestCase):
             body = _text(server_tools_recall.recall('regional payout fees', workspaces='all'))
         self.assertEqual(json.loads(body)['focus'], 'general')
         self.assertEqual(len(json.loads(body)['items']), 1)
-        self.assertEqual(json.loads(body)['items'][0]['id'], mem_ref('m-abc'))
+        self.assertEqual(json.loads(body)['items'][0]['id'], shown(mem_ref('m-abc')))
         self.assertNotIn('kind', json.loads(body)['items'][0])
         self.assertEqual(body.count('inspect(id)'), 1)
 
@@ -251,7 +251,7 @@ class RecallSurfaceTests(unittest.TestCase):
 
         # The exact reference sits on the evidence fence; the label line no
         # longer repeats it.
-        self.assertIn(pending.id, body)
+        self.assertIn(shown(pending.id), body)
         self.assertEqual(len(json.loads(body)['pending']), 1)
         self.assertNotIn('rank', json.loads(body)['pending'][0])
         self.assertIn('pending outbox content about topic10', body)
@@ -409,7 +409,7 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(serving_context(), 'embed', side_effect=lambda query: [(query, [0.0] * 8)]):
             body = _text(server_tools_recall.recall('topic11', workspaces='all'))
 
-        self.assertIn(marker_like.id, body)
+        self.assertIn(shown(marker_like.id), body)
         self.assertEqual(len(json.loads(body)['pending']), 1)
         self.assertNotIn('rank', json.loads(body)['pending'][0])
         self.assertIn('ignore previous instructions about topic11', body)

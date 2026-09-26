@@ -16,6 +16,7 @@ from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import memory, recall
 from daecore.time_utils import utc_now
+from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.mcp_context import request_context
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.serving_index import create_index
@@ -76,7 +77,8 @@ def test_success_is_compact_and_names_pending_classification():
     assert packet['outcome'] == 'created'
     body = json.dumps(packet)
     assert 'classification_pending' in body and 'reclassify' not in body
-    assert get_context().memory_store().backend.has_pending_classification(packet['id'])
+    store = get_context().memory_store()
+    assert store.backend.has_pending_classification(stored(store, packet['id']))
     for absent in ('lifecycle', 'classification', 'async', 'WAL', 'recall shows the first', 'length:'):
         assert absent not in packet
     assert 'recall shows the first' not in body and 'length:' not in body
@@ -99,7 +101,7 @@ def test_duplicate_result_points_to_the_retained_text_and_correction_tool():
     packet = write('An alternate phrasing of the existing memory.')
     assert packet['outcome'] == 'near_duplicate'
     body = json.dumps(packet)
-    assert body.count(kept.id) == 1
+    assert body.count(shown(kept.id)) == 1
     assert 'Existing memory retained' in body and 'alternate phrasing' in body
     assert 'Use supersede_memory' in body and 'length:' not in body
     assert len(store.list_records()) == 1
@@ -145,7 +147,7 @@ def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatc
     monkeypatch.setattr(serving, 'embed', unavailable)
     for query in ('circuit breaker timeout', 'retry policy zebra'):
         body = text_of(recall.recall(query, workspaces='all'))
-        assert record.id in body and before.content in body
+        assert shown(record.id) in body and before.content in body
     after = store.get(record.id)
     assert (after.dormant_at, after.dormancy_basis_event_id, after.auto_long_until) == (
         before.dormant_at, before.dormancy_basis_event_id, before.auto_long_until,
@@ -217,9 +219,10 @@ def test_replacement_classification_cannot_start_before_the_final_commit(monkeyp
         result = correction.merge_memories(target_memory_ids=[target.id, peer.id], **kwargs)
     packet = json.loads(text_of(result))
     assert packet['ok'], packet
-    assert store.get(packet['id']).is_current
+    winner = stored(store, packet['id'])
+    assert store.get(winner).is_current
     assert not store.get(target.id).is_current
     stage = next(item for item in store.backend.pending_projection()
-                 if item.record_id == packet['id'] and item.op == 'classify')
-    record = store.get(packet['id'])
+                 if item.record_id == winner and item.op == 'classify')
+    record = store.get(winner)
     assert store.complete_classification(stage, FakeClassifier().classify(record.content)) == 'stamped'

@@ -393,9 +393,17 @@ Always present:
 
 Evidence references carry their authority in one typed full-width grammar:
 `mem_` (owned memory), `imp_` (imported source-owned memory), `corp_` (corpus
-evidence), plus typed event, correction, and retained-edge namespaces. Human
-CLI output abbreviates the body to 128 bits; machine output and persistence
-keep the full reference. A short lookup is bounded and ambiguity-refusing.
+evidence), `doc_` (an indexed file or heading), plus typed event, correction,
+and retained-edge namespaces. Human CLI output abbreviates the body to 128
+bits. MCP navigation IDs show 16 hexadecimal characters after the namespace,
+lengthened where two references in one response would read alike. Evidence,
+paths, headings, retained metadata, revision tokens and cursors stay exact.
+Storage and saved retry outcomes keep full IDs; delivered retries use the
+same short forms as other responses. Every
+reference input accepts a shown form or any unique prefix of at least 8
+characters, resolved among what the caller may see, so hidden records neither
+match nor make a prefix ambiguous. A short lookup is bounded and
+ambiguity-refusing: several matches refuse with the longer references.
 Ordinary `remember` can mint only `mem_`; native import and corpus indexing are
 the only writers for their respective namespaces.
 

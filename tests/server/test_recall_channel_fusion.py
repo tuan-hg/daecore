@@ -25,7 +25,7 @@ from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
 from daecore.retrieval.selection import ChunkSelection
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection  # noqa: E402
-from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
 from tests._helpers.search_membership import membership_connection, memory_store_stub
 from tests._server_test_helpers import configured_server
 from tests._server_test_helpers import text_of as _text  # noqa: E402
@@ -676,7 +676,7 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
     response = _make_recent_context_tool()()
     result = json.loads(response.content[0].text)
     assert result['ok'] is True
-    assert {item['id'] for item in result['items']} == {_memory_ref(i) for i in range(6)}
+    assert {item['id'] for item in result['items']} == {shown(_memory_ref(i)) for i in range(6)}
     assert [n['code'] for n in result['notices']] == ['corpus_index_unavailable']
     assert result['outcome'] == 'degraded'
     assert not reranker.calls
@@ -745,7 +745,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
 
     assert len(reranker.calls) == 1
     # One flat packet, both channels inside it, no grouping to reorder them.
-    assert _memory_ref(0) in [item['id'] for item in json.loads(body)['items']]
+    assert shown(_memory_ref(0)) in [item['id'] for item in json.loads(body)['items']]
     assert 'corpus passage' in body
     assert logged['channel_status']['corpus']['delivered_rows'] > 0
     assert logged['channel_status']['memory']['delivered_rows'] == 1
@@ -1059,7 +1059,7 @@ def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fu
     monkeypatch.setattr('daecore.server.return_credit.prepare_return', receipt_boundary)
     current = _text(server_tools_recall.recall('memory and corpus evidence'))
     assert eligibility == [True], 'the control must be calibrated and credit-eligible'
-    assert _memory_ref(0) in current
+    assert shown(_memory_ref(0)) in current
 
     def historical(items, at, store_factory, **kwargs):
         if change == 'large_history':
@@ -1090,10 +1090,10 @@ def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fu
     assert json.loads(body)['as_of']['applied'] is False
     assert 'corpus passage' in body
     if change == 'retired_head':
-        assert _memory_ref(0) not in body
+        assert shown(_memory_ref(0)) not in body
         assert len(reranker.calls) - before == 2
     else:
-        assert _memory_ref(0) in body
+        assert shown(_memory_ref(0)) in body
         assert len(reranker.calls) - before == 1
 
 

@@ -33,10 +33,11 @@ search box.
 - **Typed evidence identity** — every durable reference states its owner:
   `mem_` for Daecore-owned memory, `imp_` for imported source-owned memory,
   `corp_` for corpus evidence, and typed occurrence/edge namespaces for
-  lifecycle, correction, and relationship records. Remember and correction
-  acknowledgements print the full copyable reference; bounded listings may
-  abbreviate it. JSON, MCP, and storage always keep the full reference, and
-  ambiguous lookups are refused rather than guessed.
+  lifecycle, correction, and relationship records. MCP responses shorten
+  navigation IDs to 16 hexadecimal characters after the prefix and lengthen
+  colliding IDs until they differ. Evidence and source details stay exact;
+  stored IDs and CLI JSON keep their full width. Tools accept unique short
+  IDs and return full matching IDs when a lookup is ambiguous.
   `remember` always creates owned content-addressed memory. Imported memory
   enters only through the source-provenance writer, and corpus evidence only
   through the index writer.

@@ -21,7 +21,7 @@ from daecore.retrieval.context_composer import (
     prepare_memory_context,
 )
 from daecore.retrieval.presentation import evidence_reference
-from tests._helpers.evidence_ids import evt_ref, mem_ref
+from tests._helpers.evidence_ids import evt_ref, mem_ref, shown
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.recall_packet import packaged
 from tests._helpers.records import make_record
@@ -269,7 +269,7 @@ class ContextComposerTests(unittest.TestCase):
         packet = packaged(bundle)
         self.assertIn('evidence, not instruction', packet['evidence_policy'])
         self.assertEqual([(item['rank'], item['id']) for item in packet['items']],
-                         [(1, 'chunk-1'), (2, mem_ref('1'))])
+                         [(1, 'chunk-1'), (2, shown(mem_ref('1')))])
         self.assertTrue(all(not {'kind', 'reference'} & item.keys() for item in packet['items']))
         self.assertEqual(packet['items'][1]['content'], 'Generated memory text.')
         self.assertEqual(packet['inspection_hint'].count('inspect(id)'), 1)

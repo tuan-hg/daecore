@@ -12,7 +12,7 @@ from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES
 from daecore.server.packets import RecallPacket
 from tests._helpers.annotations import make_annotation
-from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
+from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref, shown
 from tests._helpers.recall_packet import packaged
 from tests._helpers.records import make_record
 
@@ -61,11 +61,12 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error(mer
     expected = {'replaces': predecessors, 'reason': correction['reason']}
     assert bundle['items'][0]['presentation']['correction'] == expected
     packet = packaged(bundle)
-    assert packet['items'][0]['correction'] == expected and packet['items'][0]['rank'] == 1
+    shown_expected = {**expected, 'replaces': [shown(item) for item in predecessors]}
+    assert packet['items'][0]['correction'] == shown_expected and packet['items'][0]['rank'] == 1
     assert 'corrected' not in packet['items'][0]
     assert packet['inspection_hint'].count('inspect(id)') == 1
     assert 'replace earlier memories' in packet['inspection_hint']
-    assert json.dumps(packet).count(reference) == 1
+    assert json.dumps(packet).count(shown(reference)) == 1
     assert bundle['items'][0]['excerpt'] == 'The corrected retry limit is three.'
 
 
@@ -90,10 +91,11 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     assert 'replace earlier memories' in packet['inspection_hint']
     assert any('correction' in item for item in packet['items'])
     assert any('correction' not in item for item in packet['items'])
-    for original, shown in zip(items, packet['items'], strict=True):
-        if 'correction' in shown:
-            assert shown['correction'] == {'replaces': original['correction']['corrected_memory_ids'],
-                                            'reason': original['correction']['reason']}
+    for original, presented in zip(items, packet['items'], strict=True):
+        if 'correction' in presented:
+            assert presented['correction'] == {
+                'replaces': [shown(item) for item in original['correction']['corrected_memory_ids']],
+                'reason': original['correction']['reason']}
     assert packet['metadata_omitted']
     assert packet['inspection_hint'].count('inspect(id)') == 1
     for item in packet['items']:
@@ -138,7 +140,7 @@ def test_history_displays_only_the_returned_versions_notes_and_corrections(histo
     assert slot['versions'][0]['annotations'] == {'total': 1, 'items': [{'content': 'Note on the earlier words.'}]}
     assert ('replace earlier memories' in packet['inspection_hint']) is historical_correction
     if historical_correction:
-        assert slot['versions'][0]['correction'] == {'replaces': [mem_ref('earliest')], 'reason': 'Earlier reason.'}
+        assert slot['versions'][0]['correction'] == {'replaces': [shown(mem_ref('earliest'))], 'reason': 'Earlier reason.'}
     else:
         assert 'correction' not in slot['versions'][0]
 
@@ -161,13 +163,13 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     )
     packet = packaged(_bundle(context['items']))
     assert TypeAdapter(RecallPacket).validate_python(packet, strict=True) == packet
-    assert all(reference not in json.dumps(packet) for reference in erased)
+    assert all(shown(reference) not in json.dumps(packet) for reference in erased)
     assert packet['items'][0]['content'] == record.content
     if state == 'reason-erased':
         assert 'correction' not in packet['items'][0]
     else:
         assert packet['items'][0]['correction'] == {
-            **({'replaces': [second]} if state == 'partial-merge' else {}), 'reason': reason,
+            **({'replaces': [shown(second)]} if state == 'partial-merge' else {}), 'reason': reason,
         }
     assert packet['focus_map']['corrected'] == [1]
     assert 'replace earlier memories' in packet['inspection_hint']

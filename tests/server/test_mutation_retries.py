@@ -10,6 +10,7 @@ from daecore.memory.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
 from daecore.storage.invocation_schema import MUTATION_TOOLS, RETRY_WINDOW_MS
+from tests._helpers.evidence_ids import shown, stored
 from tests._server_test_helpers import _BASIC_TOML, close_server, configured_server
 from tests.memory.test_mutation_invocations import BODY, NOW_MS
 
@@ -62,6 +63,18 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
     arguments = dict(parameters[operation], model=None)
     original = call(manager, operation, **arguments)
     assert original['ok'] and not original['retry']['replayed'], original
+    saved_rows = store.backend._connection().execute(
+        'SELECT result_json FROM mutation_invocations WHERE operation=?', (operation,)).fetchall()
+    (saved,) = [json.loads(row[0]) for row in saved_rows]
+    # The replay ledger keeps full identities; only the delivered response is compact.
+    reference_fields = ('id', 'correction_id', 'annotation_event_id', 'added', 'removed',
+                        'reasserted', 'retired', 'restored', 'citations_removed')
+    for field in reference_fields:
+        if field in saved:
+            references = saved[field] if isinstance(saved[field], list) else [saved[field]]
+            displayed = original[field] if isinstance(original[field], list) else [original[field]]
+            assert all(len(reference.rsplit('_', 1)[1]) == 64 for reference in references)
+            assert displayed == [shown(reference) for reference in references]
     before = counts(store)
 
     replay = call(manager, operation, **arguments)
@@ -81,7 +94,7 @@ def test_no_tool_asks_for_a_retry_key(harness):
     assert not [tool.name for tool in manager.list_tools() if 'idempotency_key' in tool.parameters['properties']]
 
 
-@pytest.mark.parametrize('short', [False, True], ids=['full-id', 'short-id'])
+@pytest.mark.parametrize('short', [False, True], ids=['full-id', 'displayed-id'])
 def test_citation_removal_retry_after_response_cache_expires(harness, monkeypatch, short):
     from daecore.memory.citations import CitationInput
 
@@ -89,10 +102,10 @@ def test_citation_removal_retry_after_response_cache_expires(harness, monkeypatc
     evidence = store.remember('A measured latency bound.').record
     record = store.remember('A supported claim.', citations=(CitationInput(evidence.id),)).record
     edge = record.citations[0]['edge_id']
-    arguments = dict(id=record.id[:20], citations_revision=citations_revision_for(record),
-                     remove=[edge[:21] if short else edge], model=None)
+    arguments = dict(id=shown(record.id), citations_revision=citations_revision_for(record),
+                     remove=[shown(edge) if short else edge], model=None)
     changed = call(manager, 'update_citations', **arguments)
-    assert changed['ok'] and changed['removed'] == [edge], changed
+    assert changed['ok'] and changed['removed'] == [shown(edge)], changed
     before = counts(store)
     monkeypatch.setattr('time.time_ns', lambda: (NOW_MS + RETRY_WINDOW_MS + 1) * 1_000_000)
     replay = call(manager, 'update_citations', **arguments)
@@ -102,8 +115,8 @@ def test_citation_removal_retry_after_response_cache_expires(harness, monkeypatc
 
     # Re-adding the citation is a later decision. The old removal must not
     # undo it or claim that removal is still the current change.
-    restored = call(manager, 'update_citations', id=record.id[:20],
-                    citations_revision=changed['citations_revision'], add=[{'target_id': evidence.id[:20]}], model=None)
+    restored = call(manager, 'update_citations', id=shown(record.id),
+                    citations_revision=changed['citations_revision'], add=[{'target_id': shown(evidence.id)}], model=None)
     assert restored['ok'], restored
     before = counts(store)
     monkeypatch.setattr('time.time_ns', lambda: (NOW_MS + 2 * RETRY_WINDOW_MS + 2) * 1_000_000)
@@ -140,15 +153,16 @@ def test_retry_matches_the_same_agent_across_sessions_and_nothing_else(harness, 
 
     workspace('first-origin')
     original = call(manager, 'remember', content=BODY, model='declared-model', ctx=first_session)
-    record_before = store.get(original['id']).to_dict()
-    events_before = [event.to_dict() for event in store.subject_events_for_record(original['id'])]
+    record_id = stored(store, original['id'])
+    record_before = store.get(record_id).to_dict()
+    events_before = [event.to_dict() for event in store.subject_events_for_record(record_id)]
     assert record_before['workspace_id'] == 'first-origin'
 
     replay = call(manager, 'remember', content=BODY, model='declared-model', ctx=reconnected)
 
     assert replay['retry']['replayed'] and replay['id'] == original['id']
-    assert store.get(original['id']).to_dict() == record_before
-    assert [event.to_dict() for event in store.subject_events_for_record(original['id'])] == events_before
+    assert store.get(record_id).to_dict() == record_before
+    assert [event.to_dict() for event in store.subject_events_for_record(record_id)] == events_before
     for changed in ({'ctx': other_agent}, {'model': 'a-different-declaration'}):
         arguments = {'content': BODY, 'model': 'declared-model', 'ctx': first_session, **changed}
         result = call(manager, 'remember', **arguments)
@@ -254,7 +268,7 @@ def test_a_call_still_running_when_its_hour_ends_is_refused_as_retryable(harness
 def test_erasure_cleans_saved_identifiers_and_recreation_cannot_revive_them(harness, canonical_store_authority):
     manager, store = harness
     original = call(manager, 'remember', content=BODY, model=None)
-    record = store.get(original['id'])
+    record = store.get(stored(store, original['id']))
     with store._locked():
         store.backend.commit_erasure({record.id: record.incarnation_id})
     saved = store.backend._connection().execute('SELECT result_json FROM mutation_invocations').fetchall()
@@ -268,5 +282,5 @@ def test_erasure_cleans_saved_identifiers_and_recreation_cannot_revive_them(harn
 
     assert replay['outcome'] == 'created' and replay['retry']['replayed']
     assert replay['retry']['result_availability'] == 'unavailable'
-    assert record.id not in json.dumps(replay) and 'id' not in replay
+    assert shown(record.id) not in json.dumps(replay) and 'id' not in replay
     assert counts(store) == before

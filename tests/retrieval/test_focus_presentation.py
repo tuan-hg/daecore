@@ -16,7 +16,7 @@ from daecore.retrieval.presentation import (
     strict_roles,
 )
 from daecore.server.packets import RECALL_PACKET_BUDGET_CHARS, recall_packet
-from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
 from tests._helpers.recall_packet import packaged
 
 
@@ -86,7 +86,7 @@ def test_candidate_coverage_does_not_promote_unreturned_evidence():
                                     focus='procedure', candidates=[returned, omitted])
     assert [item['chunk_id'] for item in bundle['items']] == [returned['chunk_id']]
     packet = packaged(bundle)
-    assert [row['id'] for row in packet['items']] == [returned['chunk_id']]
+    assert [row['id'] for row in packet['items']] == [shown(returned['chunk_id'])]
     assert packet['focus_coverage'] == result
 
 
@@ -143,11 +143,12 @@ def test_important_warnings_survive_optional_metadata_reduction():
                 correction={'corrected_memory_id': mem_ref('old'), 'reason': 'The limit changed.'},
                 selection_confident=False, usefulness_probability=.749999)
     bundle = compose([item], 'decision')
-    shown = bundle['items'][0]['presentation']
+    presented = bundle['items'][0]['presentation']
     expected = {'replaces': [mem_ref('old')], 'reason': 'The limit changed.'}
-    assert shown['correction'] == expected and shown['below_relevance_threshold']
+    assert presented['correction'] == expected and presented['below_relevance_threshold']
     packet = packaged(bundle)
-    assert packet['items'][0]['correction'] == expected and packet['items'][0]['below_relevance_threshold']
+    assert packet['items'][0]['correction'] == {**expected, 'replaces': [shown(mem_ref('old'))]}
+    assert packet['items'][0]['below_relevance_threshold']
     assert packet['inspection_hint'].count('inspect(id)') == 1
     assert 'usefulness_probability' not in packet['items'][0]
 

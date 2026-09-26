@@ -18,6 +18,7 @@ from daecore.memory.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.documents import IndexedDocument, document_id, heading_id, write_document
 from tests._helpers.document_targets import document_target
+from tests._helpers.evidence_ids import shown
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 WS = 'ws-test'
@@ -88,7 +89,8 @@ def _packet(tool, **arguments) -> dict:
 def test_a_walk_serves_its_page_in_one_validated_packet(tool):
     (memory,) = _citing(tool, 1)
     packet = _packet(tool, root=memory)
-    install = INSTALL
+    # Responses name items by their short form, and the root is echoed that way.
+    memory, install = shown(memory), shown(INSTALL)
     assert packet['ok'] and packet['root'] == memory
     assert (packet['status'], packet['cursor'], packet['links_changed']) == ('complete', None, False)
     items = {item['id']: item for item in packet['items']}
@@ -118,7 +120,7 @@ def test_record_files_return_a_path_and_passage_roots_return_the_named_content(t
     assert file['file'] == path and 'excerpt' not in file
     for passage, content in zip(passages, contents, strict=True):
         (named,) = _packet(tool, root=passage)['items']
-        assert (named['file'], named['passage'], named['excerpt']) == (path, passage, content)
+        assert (named['file'], named['passage'], named['excerpt']) == (path, shown(passage), content)
 
 
 def test_a_walk_continues_by_cursor_and_restarts_when_access_changes(tool):
@@ -130,7 +132,7 @@ def test_a_walk_continues_by_cursor_and_restarts_when_access_changes(tool):
     second = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
     assert second['status'] == 'complete' and second['cursor'] is None
     reached = [item['id'] for item in first['items'] + second['items']]
-    assert set(reached) == {GUIDE_ID, *citing} and len(reached) == len(set(reached))
+    assert set(reached) == {shown(GUIDE_ID), *map(shown, citing)} and len(reached) == len(set(reached))
     # The same cursor under other access starts over rather than guessing.
     again = _packet(tool, root='docs/guide.md', direction='incoming')
     grant_install_sources([SimpleNamespace(
@@ -183,7 +185,7 @@ def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, g
         last = page(last['cursor'])
         assert last['ok'] and last['status'] == 'complete'
         found.extend(item['id'] for item in last['items'])
-    assert set(found) == set(expected) and len(found) == len(expected)
+    assert set(found) == set(map(shown, expected)) and len(found) == len(expected)
 
 
 def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(tool):
@@ -231,12 +233,12 @@ def test_link_pages_continue_after_native_sync_bookkeeping(tool, surface):
             assert pages[-1]['ok'], pages[-1]
         assert pages[-1]['status'] == 'complete' and pages[-1]['cursor'] is None
         reached = [row['id'] for page in pages for row in page['items']]
-        assert set(reached) == {GUIDE_ID, *citing} and len(reached) == len(set(reached))
+        assert set(reached) == {shown(GUIDE_ID), *map(shown, citing)} and len(reached) == len(set(reached))
     else:
         second = _links(tool, INSTALL, cursor=cursor)
         assert second['ok'], second
         rows = first['inspection']['links']['items'] + second['inspection']['links']['items']
-        assert {row['item'] for row in rows} == set(citing)
+        assert {row['item'] for row in rows} == set(map(shown, citing))
         assert second['inspection']['links']['continuation'] is None
 
 
@@ -280,11 +282,11 @@ def test_link_reads_without_a_memory_store_still_serve_documents(tool, monkeypat
     monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: None)
     for root in ('docs/guide.md', GUIDE_ID, GUIDE_ID[:12]):
         walked = _packet(tool, root=root)
-        assert walked['ok'] and walked['items'][0]['id'] == GUIDE_ID
+        assert walked['ok'] and walked['items'][0]['id'] == shown(GUIDE_ID)
     missing_walk = _packet(tool, root='mem_12345678')
     assert (missing_walk['ok'], missing_walk['code']) == (False, 'not_available')
     inspected = _links(tool, GUIDE_ID[:12])
-    assert inspected['ok'] and inspected['inspection']['links']['of']['id'] == GUIDE_ID
+    assert inspected['ok'] and inspected['inspection']['links']['of']['id'] == shown(GUIDE_ID)
     missing = _links(tool, 'mem_12345678')
     assert (missing['ok'], missing['code'], missing['outcome']) == (False, 'stale_id', 'stale')
 
@@ -325,14 +327,14 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     packet = _links(tool, record.id)
     assert packet['ok'] and packet['inspection']['lane'] == 'links'
     page = packet['inspection']['links']
-    assert page['of'] == {'id': record.id, 'kind': 'memory'} and page['continuation'] is None
+    assert page['of'] == {'id': shown(record.id), 'kind': 'memory'} and page['continuation'] is None
     rows = {(row['type'], row.get('item'), row.get('status'), row.get('reason')) for row in page['items']}
-    assert ('cites', INSTALL, 'current', None) in rows
-    assert ('cites', gone_id, 'stale', None) in rows
+    assert ('cites', shown(INSTALL), 'current', None) in rows
+    assert ('cites', shown(gone_id), 'stale', None) in rows
     assert ('links_to', None, None, 'not available here') in rows
     assert all(row['direction'] == 'out' for row in page['items'])
     cited_back = _links(tool, INSTALL)['inspection']['links']['items']
-    assert [(row['type'], row['direction'], row['item']) for row in cited_back] == [('cites', 'in', record.id)]
+    assert [(row['type'], row['direction'], row['item']) for row in cited_back] == [('cites', 'in', shown(record.id))]
 
 
 def test_inspection_pages_the_links_of_a_heavily_cited_heading(tool):
@@ -342,7 +344,7 @@ def test_inspection_pages_the_links_of_a_heavily_cited_heading(tool):
     second = _links(tool, INSTALL, cursor=first['continuation'])['inspection']['links']
     assert second['continuation'] is None
     listed = [row['item'] for row in first['items'] + second['items']]
-    assert sorted(listed) == sorted(citing) and len(set(listed)) == 40
+    assert sorted(listed) == sorted(map(shown, citing)) and len(set(listed)) == 40
 
 
 def test_inspection_keeps_an_oversized_link_and_pages_after_its_bounded_preview(tool):
@@ -361,7 +363,7 @@ def test_inspection_keeps_an_oversized_link_and_pages_after_its_bounded_preview(
     assert len(json.dumps(first['items'], ensure_ascii=False)) <= INSPECTION_CHARS
     (row,) = first['items']
     assert (row['item'], row['type'], row['direction'], row['match']) == (
-        GUIDE_ID, 'links_to', 'out', 'exact',
+        shown(GUIDE_ID), 'links_to', 'out', 'exact',
     )
     assert row['written_truncated'] is True and row['written_length'] == len(written)
     assert written.startswith(row['written']) and 0 < len(row['written']) < len(written)
@@ -415,19 +417,19 @@ def test_source_abbreviations_match_only_the_readers_eligible_documents(tool, re
     if reader == 'links':
         result = _links(tool, visible[:12])
         assert result['ok'], result
-        assert result['inspection']['links']['of']['id'] == visible
+        assert result['inspection']['links']['of']['id'] == shown(visible)
     elif reader == 'walk':
         result = _packet(tool, root=visible[:12])
         assert result['ok'], result
-        assert result['root'] == result['items'][0]['id'] == visible
+        assert result['root'] == result['items'][0]['id'] == shown(visible)
     else:
         from daecore.server.tools._evidence import corpus_citation_resolver
 
         resolve = corpus_citation_resolver((CitationInput(visible[:12]),))
         result = resolve(visible[:12])
         assert result['id'] == visible
-    # Hidden sources cannot add a candidate to the visible result.
-    assert hidden not in repr(result)
+    # A shown reference is a prefix of its canonical form, so neither appears.
+    assert shown(hidden) not in repr(result)
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -437,14 +439,14 @@ def test_a_walk_resolves_short_ids_and_explains_retired_or_ambiguous_roots(tool)
     (memory,) = _citing(tool, 1)
     for root in (memory[:20], memory[:12]):
         packet = _packet(tool, root=root)
-        assert packet['ok'] and packet['root'] == memory, packet
+        assert packet['ok'] and packet['root'] == shown(memory), packet
     # A retired memory still resolves, so the refusal names the real remedy.
     retired = tool.store.remember('A claim that was later retired.').record
     supersede_record(tool.store, retired.id, reason='Retired for the test.')
     refused = _packet(tool, root=retired.id[:20])
     assert (refused['code'], refused['action']) == ('retired', 'call explore_link again with history=true')
     historical = _packet(tool, root=retired.id[:20], history=True)
-    assert historical['ok'] and historical['root'] == retired.id
+    assert historical['ok'] and historical['root'] == shown(retired.id)
     assert historical['items'][0]['retired'] is True
     # These two bodies share the first eight characters of their ids.
     first, second = (tool.store.remember(f'Walk evidence note {number}.').record.id for number in (47560, 90901))
@@ -452,7 +454,7 @@ def test_a_walk_resolves_short_ids_and_explains_retired_or_ambiguous_roots(tool)
     ambiguous = _packet(tool, root=first[:12])
     assert (ambiguous['ok'], ambiguous['code']) == (False, 'ambiguous_root')
     assert first in ambiguous['error'] and second in ambiguous['error']
-    assert _packet(tool, root=first[:14])['root'] == first
+    assert _packet(tool, root=first[:14])['root'] == shown(first)
     assert _packet(tool, root='mem_' + 'f' * 12)['code'] == 'not_available'
 
 
@@ -469,8 +471,41 @@ def test_file_names_starting_like_ids_remain_file_paths(tool, path):
                          (path + '#notes', heading_id(WS, path, ('Notes',), 0))):
         packet = _packet(tool, root=root)
         assert packet['ok'], packet
-        assert packet['root'] == target
+        assert packet['root'] == shown(target)
         assert packet['items'][0]['file'] == path
+
+
+def test_passage_ids_resolve_only_among_passages_a_reader_can_reach(tool):
+    from dataclasses import replace
+
+    from daecore.workspace.registry import WorkspaceEntry, load_registry, save_registry
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    registry = load_registry()
+    entry = registry.get(WS)
+    save_registry(replace(registry, workspaces=(
+        entry, WorkspaceEntry('ws-off', 'off', entry.root_path + '-off', disabled=True),
+    )))
+    ids = {}
+    with closing(storage.open_db(tool.base)) as conn:
+        for workspace in (WS, 'ws-off'):
+            (chunk,) = project_chunks([make_chunk(f'Words kept in {workspace}.', workspace_id=workspace)])
+            rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+            ids[workspace] = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
+        conn.commit()
+
+    def inspected(reference):
+        packet = json.loads(tool.inspect(id=reference).content[0].text)
+        assert TypeAdapter(get_type_hints(tool.inspect)['return']).validate_python(packet, strict=True) == packet
+        return packet
+
+    served = inspected(ids[WS][:14])
+    assert served['ok'] and served['inspection']['occurrence']['id'] == shown(ids[WS])
+    # Full and abbreviated ids obey the same workspace restriction.
+    hidden = inspected(ids['ws-off'][:14])
+    assert (hidden['ok'], hidden['outcome']) == (False, 'stale')
+    assert shown(ids['ws-off']) not in json.dumps(hidden)
+    assert inspected(ids['ws-off'])['code'] == 'stale_id'
 
 
 def test_a_walk_whose_links_changed_still_completes_and_says_so(tool):
@@ -517,7 +552,7 @@ def test_a_root_whose_outline_overflows_a_page_is_refused_before_a_walk_starts(t
             False, 'root_too_large', 'start from a narrower heading, or explore without structure',
         )
     served = _packet(tool, root=path)
-    assert served['ok'] and served['items'][0]['id'] == document_id(WS, path)
+    assert served['ok'] and served['items'][0]['id'] == shown(document_id(WS, path))
 
 
 def test_an_internal_failure_is_not_reported_as_the_callers_request(tool, monkeypatch):

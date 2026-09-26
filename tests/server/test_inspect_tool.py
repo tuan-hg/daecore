@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.evidence_ids import mem_ref, shown
 from tests.server.test_recall_support import served as served
 
 
@@ -37,7 +37,7 @@ def test_inspect_records_the_read_and_requester(monkeypatch) -> None:
     packet = json.loads(result.content[0].text)
     # The served record carries its own id; the envelope does not repeat it.
     assert packet['ok'] is True and 'requested_id' not in packet and 'id' not in packet
-    assert packet['inspection'] == {'record': {'id': identity}}
+    assert packet['inspection'] == {'record': {'id': shown(identity)}}
     assert len(result.content) == 1 and result.structured_content is None
     assert events[0][0] == ('read_audit', 'info')
     assert events[0][1]['tool'] == 'inspect'
@@ -122,7 +122,6 @@ def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):
         assert packet['ok'] and content in repr(packet)
 
 
-
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('links', [False, True])
 def test_ambiguous_inspection_names_full_candidates_for_an_exact_retry(served, links):  # noqa: F811
@@ -142,6 +141,6 @@ def test_ambiguous_inspection_names_full_candidates_for_an_exact_retry(served, l
         packet = json.loads(result.content[0].text)
         assert not result.is_error and packet['ok']
         if links:
-            assert packet['inspection']['links']['of']['id'] == reference
+            assert packet['inspection']['links']['of']['id'] == shown(reference)
         else:
             assert packet['inspection']['record']['content'] == record.content

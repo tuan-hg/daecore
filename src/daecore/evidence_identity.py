@@ -33,6 +33,10 @@ CANONICAL_BODY_LENGTH = 64
 ABBREVIATED_BODY_LENGTH = 32
 """Ordinary human width: 128 bits, lengthened only to break a collision."""
 
+DISPLAY_BODY_LENGTH = 16
+"""Width in an agent's tool responses: 64 bits, lengthened to stay unambiguous
+among the references one response shows. Any unique prefix resolves on input."""
+
 MINIMUM_LOOKUP_LENGTH = 8
 """Shortest body a caller may type; anything shorter is under-specified."""
 
@@ -390,12 +394,6 @@ def abbreviate(
     return abbreviate_many((parsed.text, *peers), minimum=minimum)[0]
 
 
-def _shares_prefix(left: str, right: str) -> bool:
-    """Return whether either body is a prefix of the other."""
-    shortest = min(len(left), len(right))
-    return left[:shortest] == right[:shortest]
-
-
 def resolve(
     reference: object,
     candidates: Iterable[object],
@@ -466,6 +464,7 @@ def sql_reference_check(
 __all__ = [
     "ABBREVIATED_BODY_LENGTH",
     "CANONICAL_BODY_LENGTH",
+    "DISPLAY_BODY_LENGTH",
     "MINIMUM_LOOKUP_LENGTH",
     "OWNED_MEMORY_KINDS",
     "AmbiguousEvidenceReference",

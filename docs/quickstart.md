@@ -247,11 +247,15 @@ The agent sees:
   Unchanged rebuilds and recall credit do not make old content appear new.
   Entries include bounded excerpts and exact ids.
 
-Returned ids are typed by owner (`mem_`, `imp_`, `corp_`,
+Returned ids are typed by owner (`mem_`, `imp_`, `corp_`, `doc_`,
 and the event/correction/edge namespaces). Human CLI output abbreviates the
-body to a copyable 128-bit form; MCP and JSON keep the full id. Every
-accepting surface resolves a printed abbreviation and refuses an ambiguity
-rather than choosing one. `remember` has no origin selector: it always writes
+body to a copyable 128-bit form; MCP responses show 16 hexadecimal characters,
+lengthened where two ids in one response would read alike. Evidence text,
+source paths, headings and retained metadata stay exact. Revision tokens,
+cursors and everything stored stay whole. Every accepting surface resolves a
+shown form or any unique prefix of at least 8 characters among what the caller
+may see, and refuses an ambiguity with the matching longer ids rather than
+choosing one. `remember` has no origin selector: it always writes
 owned content-addressed memory, while imported and corpus evidence enter only
 through their dedicated source writers.
 

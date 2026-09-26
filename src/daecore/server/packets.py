@@ -85,11 +85,85 @@ class PendingToolResult:
         from mcp.types import CallToolResult, TextContent
 
         self.packet['duration_ms'] = round((time.perf_counter() - started) * 1000, 1)
-        body = json.dumps(self.packet, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        body = json.dumps(shortened_references(self.packet), ensure_ascii=False, separators=(',', ':'),
+                          allow_nan=False)
         result = CallToolResult(content=[TextContent(type='text', text=body)], is_error=not self.packet['ok'], meta=self.meta)
         if self.on_serialized is not None:
             self.on_serialized(body)
         return result
+
+
+# Only fields that name Daecore items opt into shorter IDs. A path, heading,
+# excerpt or other string that looks like an ID is still the exact source data.
+_REFERENCE_FIELDS = frozenset({
+    'id', 'requested_id', 'reference', 'memory_id', 'record_id', 'event_id', 'edge_id',
+    'annotation_event_id', 'basis_event_id', 'correction_id', 'target_id', 'target_ids', 'parent_id',
+    'linked_memory_ids', 'chain_head', 'superseded_by', 'replacement_of', 'merge_of', 'replaces',
+    'targets', 'retired', 'restored', 'citations_removed', 'added', 'removed', 'reasserted',
+    'root', 'via', 'from', 'to', 'item', 'owner', 'passage',
+})
+# These are retained data, including arbitrary user metadata. Their keys and
+# values stay exact even when they reuse a navigation field's name.
+_RETAINED_FIELDS = frozenset({'metadata', 'provenance', 'target_binding', 'revision_identity'})
+
+
+@lru_cache(maxsize=1)
+def _canonical_reference():
+    import re
+
+    from daecore.evidence_identity import CANONICAL_BODY_LENGTH, EvidenceKind
+
+    kinds = '|'.join(kind.value for kind in EvidenceKind)
+    return re.compile(rf'(?:{kinds})_[0-9a-f]{{{CANONICAL_BODY_LENGTH}}}')
+
+
+def shortened_references(packet: dict) -> dict:
+    """``packet`` with its navigation references shortened for the caller.
+
+    References are 16 hexadecimal characters after the namespace, lengthened
+    where two in the same response would otherwise read alike; any unique
+    prefix resolves on input. Storage, cursors and replayed outcomes keep the
+    canonical references. Evidence, provenance and revision tokens stay whole.
+    """
+    from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
+
+    pattern = _canonical_reference()
+    found: set[str] = set()
+
+    def collect(value, field=None):
+        if field in _RETAINED_FIELDS:
+            return
+        if isinstance(value, str):
+            if field in _REFERENCE_FIELDS and pattern.fullmatch(value):
+                found.add(value)
+        elif isinstance(value, dict):
+            for key, child in value.items():
+                if field == 'expanded_bodies' and isinstance(key, str) and pattern.fullmatch(key):
+                    found.add(key)
+                collect(child, key)
+        elif isinstance(value, list | tuple):
+            for child in value:
+                collect(child, field)
+
+    collect(packet)
+    if not found:
+        return packet
+    ordered = sorted(found)
+    short = dict(zip(ordered, abbreviate_many(ordered, minimum=DISPLAY_BODY_LENGTH), strict=True))
+
+    def rewrite(value, field=None):
+        if field in _RETAINED_FIELDS:
+            return value
+        if isinstance(value, str):
+            return short.get(value, value) if field in _REFERENCE_FIELDS else value
+        if isinstance(value, dict):
+            return {short.get(key, key) if field == 'expanded_bodies' else key: rewrite(child, key)
+                    for key, child in value.items()}
+        if isinstance(value, list | tuple):
+            return [rewrite(child, field) for child in value]
+        return value
+
+    return rewrite(packet)
 
 
 # --------------------------------------------------------------------------- #

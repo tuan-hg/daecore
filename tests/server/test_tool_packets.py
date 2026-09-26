@@ -1,6 +1,7 @@
 """Public MCP responses keep validated metadata and exact evidence in one JSON block."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import tempfile
@@ -15,7 +16,7 @@ from pydantic import TypeAdapter
 import daecore.server.tools.admin as server_tools_admin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.packets import InspectionPacket, RememberPacket
-from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.evidence_ids import corp_ref, mem_ref, shown, stored
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 ENVELOPE = {'tool', 'duration_ms', 'outcome', 'ok'}
@@ -174,7 +175,7 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
     created = _checked(harness['remember'], harness['remember'](model='claude-test', content='the retry limit is three', ctx=None),
                        tool='remember')
     assert created['outcome'] == 'created' and created['id'].startswith('mem_')
-    record = serving_context().memory_store().get(created['id'])
+    record = serving_context().memory_store().get(stored(serving_context().memory_store(), created['id']))
     assert record.content == 'the retry limit is three' and record.is_current
     assert any(n['code'] == 'workspace_unattributed' for n in created['notices'])
     assert not {'memory_id', 'reference', 'committed', 'disposition', 'lifecycle', 'classification'} & created.keys()
@@ -216,8 +217,9 @@ def test_citation_packets_on_every_branch(harness):
         model='claude-test', content='deploys must rebuild the index first',
         citations=[{'target_id': evidence['id'], 'target_quote': 'eight minutes'}], ctx=None), tool='remember')
     assert cited['outcome'] == 'created' and cited['citations_revision']
-    record = store.get(cited['id'])
-    assert [c['target_id'] for c in record.citations] == [evidence['id']]
+    record = store.get(stored(store, cited['id']))
+    # Storage keeps the canonical reference the shortened one named.
+    assert [c['target_id'] for c in record.citations] == [stored(store, evidence['id'])]
     assert record.citations_revision == cited['citations_revision']
     inspected = _checked(harness['inspect'], harness['inspect'](id=cited['id']), tool='inspect')
     assert inspected['inspection']['record']['citations_revision'] == cited['citations_revision']
@@ -235,14 +237,14 @@ def test_citation_packets_on_every_branch(harness):
         assert refused['outcome'] == 'refused' and refused['code'] == code and 'id' not in refused
     assert len(store.list_records()) == population
 
-    edge = record.citations[0]['edge_id']
+    edge = inspected['inspection']['record']['citations'][0]['edge_id']
     change = dict(id=cited['id'], citations_revision=cited['citations_revision'], model='claude-test',
                   add=[{'target_id': other['id']}], remove=[edge], ctx=None)
     updated = _checked(harness['update_citations'], harness['update_citations'](**change), tool='update_citations')
     assert updated['outcome'] == 'updated' and updated['id'] == cited['id']
     assert updated['removed'] == [edge] and len(updated['added']) == 1 and updated['reasserted'] == []
     assert updated['citations_revision'] != cited['citations_revision']
-    assert [c['target_id'] for c in store.get(cited['id']).citations] == [other['id']]
+    assert [c['target_id'] for c in store.get(stored(store, cited['id'])).citations] == [stored(store, other['id'])]
 
     replay = _checked(harness['update_citations'], harness['update_citations'](**change), tool='update_citations')
     assert replay['retry']['replayed'] and replay['outcome'] == updated['outcome']
@@ -264,7 +266,38 @@ def test_citation_packets_on_every_branch(harness):
         packet = _checked(harness['update_citations'], harness['update_citations'](**kwargs), tool='update_citations')
         assert (packet['outcome'], packet['code']) == (outcome, code), packet
         assert 'citations_revision' not in packet
-    assert store.get(cited['id']).citations_revision == updated['citations_revision']
+    assert store.get(stored(store, cited['id'])).citations_revision == updated['citations_revision']
+
+
+def test_responses_name_references_by_short_forms_that_stay_unambiguous():
+    from daecore.evidence_identity import EvidenceKind
+    from daecore.server.packets import shortened_references
+    from tests._helpers.evidence_ids import colliding_refs, corr_ref
+
+    # Two memories that read alike for sixteen characters are lengthened until they differ.
+    first, second = colliding_refs(EvidenceKind.MEMORY, '0123456789abcdef', '1', '2')
+    solo, correction, token = mem_ref('solo'), corr_ref('operation'), 'a' * 64
+    packet = {
+        'id': solo, 'retired': [first, second], 'correction_id': correction, 'citations_revision': token,
+        'content': first, 'expanded_bodies': {solo: solo}, 'root': 'docs/guide.md',
+        'links': [{'from': first, 'to': solo, 'owner': correction, 'moved_to': solo, 'written': second}],
+        'source_path': solo, 'section_path': first, 'heading': [first, second], 'title': first,
+        'context': {'parent_excerpt': first},
+        'metadata': {'id': first, 'target_id': second, first: solo, 'expanded_bodies': {first: second}},
+        'provenance': {'id': first, 'source_path': solo},
+    }
+    before = copy.deepcopy(packet)
+    displayed = shortened_references(packet)
+    assert displayed['id'] == shown(solo) and displayed['correction_id'] == shown(correction)
+    assert displayed['retired'] == [first[:len('mem_') + 17], second[:len('mem_') + 17]]
+    # Evidence text and revision tokens are never rewritten; a body's key is a reference.
+    assert displayed['content'] == first and displayed['citations_revision'] == token
+    assert displayed['expanded_bodies'] == {shown(solo): solo} and displayed['root'] == 'docs/guide.md'
+    assert displayed['links'] == [{'from': first[:len('mem_') + 17], 'to': shown(solo),
+                                   'owner': shown(correction), 'moved_to': solo, 'written': second}]
+    for field in ('source_path', 'section_path', 'heading', 'title', 'context', 'metadata', 'provenance'):
+        assert displayed[field] == before[field], field
+    assert shortened_references(displayed) == displayed and packet == before
 
 
 def test_correction_citation_packets(harness):
@@ -286,7 +319,7 @@ def test_correction_citation_packets(harness):
         new_content='the pool size is ten', reason_citations=[{'target_id': mem_ref('phantom')}]), tool='supersede_memory')
     assert refused['outcome'] == 'refused' and refused['code'] == 'citation_target_unavailable'
     assert len(store.list_records(include_inactive=True)) == population, 'no hidden replacement was minted'
-    assert store.get(wrong['id']).is_current
+    assert store.get(stored(store, wrong['id'])).is_current
 
     replaced = _checked(harness['supersede_memory'], harness['supersede_memory'](
         model='claude-test', target_memory_id=wrong['id'], correction_reason='measured ten under load',
@@ -294,12 +327,13 @@ def test_correction_citation_packets(harness):
         citations=[{'target_id': evidence['id'], 'target_quote': 'ten under load'}],
         reason_citations=[{'target_id': evidence['id'], 'source_quote': 'measured'}]), tool='supersede_memory')
     assert replaced['outcome'] == 'replaced'
-    winner = store.get(replaced['id'])
-    assert winner.is_current and [c['target_id'] for c in winner.citations] == [evidence['id']]
+    winner = store.get(stored(store, replaced['id']))
+    assert winner.is_current and [c['target_id'] for c in winner.citations] == [stored(store, evidence['id'])]
     superseded = next(
         e for e in store.list_events()
-        if e.event_type is MemoryEventType.SUPERSEDED and e.metadata['correction_id'] == replaced['correction_id'])
-    assert [c['target_id'] for c in superseded.metadata['reason_citations']] == [evidence['id']]
+        if e.event_type is MemoryEventType.SUPERSEDED
+        and e.metadata['correction_id'] == stored(store, replaced['correction_id']))
+    assert [c['target_id'] for c in superseded.metadata['reason_citations']] == [stored(store, evidence['id'])]
 
     # A replacement that collapses onto an existing memory is cited only inside the
     # correction; reverting takes back exactly that and leaves the memory current.
@@ -311,13 +345,13 @@ def test_correction_citation_packets(harness):
         model='claude-test', target_memory_id=stale['id'], correction_reason='three now',
         new_content='the retry budget is three', citations=[{'target_id': evidence['id']}]), tool='supersede_memory')
     assert collapsed['outcome'] == 'replaced' and collapsed['id'] == other['id']
-    assert [c['target_id'] for c in store.get(other['id']).citations] == [evidence['id']]
+    assert [c['target_id'] for c in store.get(stored(store, other['id'])).citations] == [stored(store, evidence['id'])]
     reverted = _checked(harness['revert_correction'], harness['revert_correction'](
         model='claude-test', correction_id=collapsed['correction_id']), tool='revert_correction')
     assert reverted['outcome'] == 'reverted' and 'retired' not in reverted
     assert len(reverted['citations_removed']) == 1 and reverted['restored'] == [stale['id']]
-    assert store.get(other['id']).is_current and store.get(other['id']).citations == []
-    assert store.get(stale['id']).is_current
+    assert store.get(stored(store, other['id'])).is_current and store.get(stored(store, other['id'])).citations == []
+    assert store.get(stored(store, stale['id'])).is_current
 
 
 # --------------------------------------------------------------------------- #
@@ -338,17 +372,17 @@ def test_correction_packets_on_every_branch(harness):
     missing = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
         target_memory_id=mem_ref('phantom'), correction_reason='x'), tool='supersede_memory')
     assert missing['outcome'] == 'refused' and 'target_missing' in missing['code']
-    assert missing['targets'] == [mem_ref('phantom')]
+    assert missing['targets'] == [shown(mem_ref('phantom'))]
 
     identical = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
         target_memory_id=first.id, correction_reason='same words', new_content=first.content),
         tool='supersede_memory')
-    assert identical['ok'] is False and identical['targets'] == [first.id]
+    assert identical['ok'] is False and identical['targets'] == [shown(first.id)]
 
     retired = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
         target_memory_id=first.id, correction_reason='Staff portal is 3002, not 3001.'), tool='supersede_memory')
     assert retired['outcome'] == 'retired' and not store.get(first.id).is_current
-    assert retired['correction_id'].startswith('corr_') and retired['retired'] == [first.id]
+    assert retired['correction_id'].startswith('corr_') and retired['retired'] == [shown(first.id)]
     assert not {'id', 'reference', 'mode'} & retired.keys()
 
     again = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
@@ -357,7 +391,7 @@ def test_correction_packets_on_every_branch(harness):
 
     reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test', correction_id=retired['correction_id']),
                         tool='revert_correction')
-    assert reverted['outcome'] == 'reverted' and reverted['restored'] == [first.id]
+    assert reverted['outcome'] == 'reverted' and reverted['restored'] == [shown(first.id)]
     assert 'retired' not in reverted and store.get(first.id).is_current
     assert reverted['correction_id'] == retired['correction_id'] and 'target_ids' not in reverted
 
@@ -371,7 +405,7 @@ def test_correction_packets_on_every_branch(harness):
         target_memory_id=first.id, correction_reason='port moved', new_content='Staff portal is on port 3003.'),
         tool='supersede_memory')
     assert replaced['outcome'] == 'replaced' and replaced['id'].startswith('mem_')
-    assert replaced['id'] != first.id and replaced['retired'] == [first.id]
+    assert replaced['id'] != shown(first.id) and replaced['retired'] == [shown(first.id)]
 
     lonely = _checked(harness['merge_memories'], harness['merge_memories'](model='claude-test',
         target_memory_ids=[second.id], new_content='one', correction_reason='x'), tool='merge_memories')
@@ -381,12 +415,12 @@ def test_correction_packets_on_every_branch(harness):
     merged = _checked(harness['merge_memories'], harness['merge_memories'](model='claude-test',
         target_memory_ids=[third.id, second.id], new_content='Staff portal is on port 3004.',
         correction_reason='duplicates'), tool='merge_memories')
-    assert merged['outcome'] == 'merged' and merged['retired'] == sorted([second.id, third.id])
+    assert merged['outcome'] == 'merged' and merged['retired'] == sorted(map(shown, [second.id, third.id]))
     assert merged['id'].startswith('mem_') and merged['correction_id'].startswith('corr_')
 
     merge_reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test',
         correction_id=merged['correction_id']), tool='revert_correction')
-    assert merge_reverted['outcome'] == 'reverted' and set(merge_reverted['restored']) == {second.id, third.id}
+    assert merge_reverted['outcome'] == 'reverted' and set(merge_reverted['restored']) == {shown(second.id), shown(third.id)}
     assert merge_reverted['retired'] == [merged['id']]
 
 
@@ -396,11 +430,11 @@ def test_annotation_packets_on_every_branch(harness):
     record = serving_context().memory_store().remember('The staging cluster has no GPU.').record
     empty = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test', target_memory_id=record.id, content=''),
                      tool='annotate_memory')
-    assert empty['code'] == 'invalid_request' and empty['id'] == record.id
+    assert empty['code'] == 'invalid_request' and empty['id'] == shown(record.id)
 
     long_note = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
         target_memory_id=record.id, content='n' * (ANNOTATION_CONTENT_MAX + 1)), tool='annotate_memory')
-    assert long_note['outcome'] == 'refused' and long_note['id'] == record.id
+    assert long_note['outcome'] == 'refused' and long_note['id'] == shown(record.id)
 
     missing = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
         target_memory_id=mem_ref('phantom'), content='context'), tool='annotate_memory')
@@ -409,11 +443,11 @@ def test_annotation_packets_on_every_branch(harness):
     noted = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
         target_memory_id=record.id, content='Verified against the cluster inventory on 2026-09-09.'),
         tool='annotate_memory')
-    assert noted['outcome'] == 'annotated' and noted['id'] == record.id
+    assert noted['outcome'] == 'annotated' and noted['id'] == shown(record.id)
     assert set(noted) == ENVELOPE | {'id', 'annotation_event_id', 'annotation_revision', 'retry'}
     notes = serving_context().memory_store().get(record.id).metadata['annotations']
     assert len(notes) == 1 and notes[0]['content'] == 'Verified against the cluster inventory on 2026-09-09.'
-    assert (notes[0]['event_id'], notes[0]['revision']) == (noted['annotation_event_id'], noted['annotation_revision'])
+    assert (shown(notes[0]['event_id']), notes[0]['revision']) == (noted['annotation_event_id'], noted['annotation_revision'])
 
     again = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-other',
         target_memory_id=record.id, content='Verified against the cluster inventory on 2026-09-09.'),
@@ -533,15 +567,15 @@ def test_inspection_packets_on_every_branch(harness):
     assert not {'stale_id', 'invalid_id', 'invalid_continuation'} & served.keys()
     text = _text(result)
     assert text.count(record.content) == 1 and served['inspection']['record']['content'] == record.content
-    assert served['inspection']['record']['id'] == record.id
+    assert served['inspection']['record']['id'] == shown(record.id)
     assert 'Inspection metadata:' not in text
-    assert served['inspection']['lineage']['chain_head'] == record.id
+    assert served['inspection']['lineage']['chain_head'] == shown(record.id)
     assert not {'memory_id', 'reference', 'kind', 'evidence_refs'} & served['inspection']['record'].keys()
     assert served['inspection']['record']['provenance'] == {}
 
     stale = _checked(harness['inspect'], harness['inspect'](id=mem_ref('phantom')),
                      tool='inspect')
-    assert stale['outcome'] == 'stale' and stale['code'] == 'stale_id' and stale['requested_id'] == mem_ref('phantom')
+    assert stale['outcome'] == 'stale' and stale['code'] == 'stale_id' and stale['requested_id'] == shown(mem_ref('phantom'))
     assert 'inspection' not in stale and stale['action'] == 'run recall again for a current id'
 
     invalid = _checked(harness['inspect'], harness['inspect'](id=''), tool='inspect')
@@ -551,7 +585,7 @@ def test_inspection_packets_on_every_branch(harness):
     continuation = _checked(harness['inspect'], harness['inspect'](id=record.id, cursor='not-a-cursor'),
                             tool='inspect')
     assert continuation['outcome'] == 'invalid_continuation' and continuation['code'] == 'invalid_continuation'
-    assert 'invalid_continuation' not in continuation and continuation['requested_id'] == record.id
+    assert 'invalid_continuation' not in continuation and continuation['requested_id'] == shown(record.id)
 
 
 @pytest.mark.parametrize('field,lane', [('record', 'owned_memory'), ('occurrence', 'corpus')])
@@ -573,16 +607,22 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
     if field == 'occurrence':
         payload['source_note'] = 'An indexed snapshot; use host tools to check the actual source.'
         payload[field].update(source_path='docs/two  spaces.md', workspace_root='C:/work/one')
+    payload[field]['title'] = related
+    payload[field]['metadata'] = {'id': related, related: sibling}
+    payload['context']['source_path'] = related
     before = deepcopy(payload)
     result = inspection_result(outcome='served', duration_ms=0., inspection=payload).serialize(time.perf_counter())
     packet = _checked(harness['inspect'], result, tool='inspect')
     details = packet['inspection']
     schema = TypeAdapter(get_type_hints(harness['inspect'])['return']).json_schema()
     assert 'occurrence' in schema['$defs']['InspectionPayload']['properties']
-    assert 'requested_id' not in packet and 'id' not in details and details[field]['id'] == reference
-    assert details['expanded_bodies'][related] == bodies[1]
-    assert details['context']['siblings'][0]['id'] == sibling
+    assert 'requested_id' not in packet and 'id' not in details and details[field]['id'] == shown(reference)
+    assert details['expanded_bodies'][shown(related)] == bodies[1]
+    assert details['context']['siblings'][0]['id'] == shown(sibling)
     assert details[field]['content'] == bodies[0]
+    assert details[field]['title'] == related
+    assert details[field]['metadata'] == payload[field]['metadata']
+    assert details['context']['source_path'] == related
     if field == 'occurrence':
         assert details['source_note'] == payload['source_note']
         assert details[field]['source_path'] == 'docs/two  spaces.md'
@@ -630,7 +670,7 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     for record in [*originals, healthy]:
         project(record)
     initial = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
-    assert {item['id'] for item in initial['items']} == {record.id for record in [*originals, healthy]}
+    assert {item['id'] for item in initial['items']} == {shown(record.id) for record in [*originals, healthy]}
 
     reason = 'Retry behavior changed after deployment.'
     replacement = 'anchor retry interval is two seconds with three attempts.'
@@ -643,7 +683,7 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
                                           **({'new_content': replacement} if operation == 'replace' else {}))
         changed = _checked(harness['supersede_memory'], result, tool='supersede_memory')
     assert changed['ok']
-    winner = store.get(changed['id']) if operation != 'retire' else None
+    winner = store.get(stored(store, changed['id'])) if operation != 'retire' else None
     if winner is not None:
         project(winner)
         note = 'Applies from the next deployment.\nKeep the rollback setting until then.'
@@ -666,12 +706,12 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
                             lambda consent, **kwargs: original_predicate(consent, **{**kwargs, 'current': False}))
 
     packet = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
-    assert {item['id'] for item in packet['items']} == {healthy.id, *([winner.id] if winner else [])}
+    assert {item['id'] for item in packet['items']} == {shown(healthy.id), *([shown(winner.id)] if winner else [])}
     assert all(record.content not in json.dumps(packet) for record in originals)
     if winner is not None:
-        shown = next(item for item in packet['items'] if item['id'] == winner.id)
-        assert shown['annotations'] == {'total': 1, 'items': [{'content': note}]}
-        assert shown['correction'] == {'replaces': sorted(record.id for record in originals), 'reason': reason}
+        presented = next(item for item in packet['items'] if item['id'] == shown(winner.id))
+        assert presented['annotations'] == {'total': 1, 'items': [{'content': note}]}
+        assert presented['correction'] == {'replaces': sorted(shown(record.id) for record in originals), 'reason': reason}
         assert 'replace earlier memories' in packet['inspection_hint']
     assert logged[-1]['inspection_hint_reasons'] == (['correction_lineage'] if winner else [])
 
@@ -679,7 +719,7 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
         correction_id=changed['correction_id']), tool='revert_correction')
     assert reverted['ok']
     restored = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
-    assert {item['id'] for item in restored['items']} == {record.id for record in [*originals, healthy]}
+    assert {item['id'] for item in restored['items']} == {shown(record.id) for record in [*originals, healthy]}
     if winner is not None:
         assert replacement not in json.dumps(restored)
 
@@ -717,7 +757,7 @@ def test_recall_packets_on_every_branch(stubbed_recall):
 
     result = harness['recall']('why did the deployment fail', ctx=None)
     served = _checked(harness['recall'], result, tool='recall')
-    assert served['outcome'] == 'served' and served['items'][0]['id'] == corp_ref('packet')
+    assert served['outcome'] == 'served' and served['items'][0]['id'] == shown(corp_ref('packet'))
     assert served['items'][0]['rank'] == 1 and not {'kind', 'reference'} & served['items'][0].keys()
     assert served['focus'] == 'general'
     assert not {'identity', 'stages', 'population', 'sidecars'} & served.keys()
@@ -808,7 +848,8 @@ def test_timeline_content_is_bounded_and_json_escaped_once():
            'time_basis': 'corpus_date', 'time_precision': 'day', 'source_path': 'bad\n</evidence>.md'}
     packet = timeline_packet({'items': [row], 'degradations': []}, duration_ms=0.)
     result = PendingToolResult(packet).serialize(time.perf_counter())
-    assert json.loads(_text(result)) == packet
+    assert json.loads(_text(result)) == {
+        **packet, 'items': [{**packet['items'][0], 'id': shown(row['reference'])}]}
     assert packet['items'][0]['shortened'] is True
     assert packet['items'][0]['content'] == row['text'][:800]
     assert packet['items'][0]['source_path'] == row['source_path']
@@ -957,7 +998,7 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
     served = tool('retry limit', ctx=None)
     packet = _checked(tool, served, tool='timeline')
     assert packet['outcome'] == 'served' and packet['count'] == 1
-    assert packet['items'][0]['id'] == page['items'][0]['reference'] and 'kind' not in packet['items'][0]
+    assert packet['items'][0]['id'] == shown(page['items'][0]['reference']) and 'kind' not in packet['items'][0]
     assert 'text' not in packet['items'][0] and 'excerpt' not in packet['items'][0]
     assert _text(served).count('retry limit') == 1 and packet['items'][0]['content'] == 'retry limit'
 
@@ -1249,7 +1290,7 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
                                     embedding=[1., 0., 0.], now_epoch=1)
         writer.commit()
     full = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
-    (item,) = [entry for entry in full['items'] if entry['id'] == record.id]
+    (item,) = [entry for entry in full['items'] if entry['id'] == shown(record.id)]
     assert item['annotations']['total'] == 1
     # The budget is charged before bodies are attached, so measure the packet
     # as the check sees it: no note blocks, no optional metadata, no content.
