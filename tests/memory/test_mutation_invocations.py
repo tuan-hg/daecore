@@ -1,7 +1,10 @@
 """Durable retry tests at the real encrypted store and transaction boundary."""
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event
 
 import pytest
 
@@ -120,7 +123,50 @@ def test_preparation_does_not_hold_the_writer_and_staged_rows_are_private(store)
     assert store.get(result.record.id) is not None
 
 
-def test_identical_concurrent_requests_have_one_executor(store):
+@pytest.fixture
+def blocked_slot(monkeypatch):
+    """Observe a real denied lease attempt before letting its holder finish."""
+    from daecore.memory import invocations
+
+    blocked = Event()
+    acquire = invocations.acquire_lease
+
+    @contextmanager
+    def observed(*args, **kwargs):
+        try:
+            with acquire(*args, **kwargs):
+                yield
+        except invocations.LockHeldError:
+            blocked.set()
+            raise
+
+    monkeypatch.setattr(invocations, 'acquire_lease', observed)
+    return blocked
+
+
+@pytest.mark.parametrize('commit', [True, False], ids=['committed', 'rolled-back'])
+def test_waiting_request_replays_a_commit_or_retries_a_rollback(store, blocked_slot, commit):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with MutationInvocation(store, 'remember', {'content': BODY}, agent='claude-code') as running:
+            waiting = pool.submit(admitted, remember, store)
+            assert blocked_slot.wait(5), 'the second request never reached the held slot'
+            assert not waiting.done()
+            record = store.remember(BODY).record
+            original = {'tool': 'remember', 'ok': True, 'outcome': 'created', 'duration_ms': 0.0, 'id': record.id}
+            if commit:
+                running.complete(original, [record.id])
+        packet, replayed, _ = waiting.result(timeout=5)
+    assert replayed is commit
+    if commit:
+        assert packet == original
+    else:
+        assert packet['outcome'] == 'created'
+        assert store.get(packet['id']).content == BODY
+    assert census(store) == (1, 1, 1)
+
+
+def test_a_slot_still_held_after_the_wait_is_refused_as_retryable(store, monkeypatch):
+    monkeypatch.setattr('daecore.memory.invocations.RETRY_SLOT_WAIT_SECONDS', 0.2)
     with MutationInvocation(store, 'remember', {'content': BODY}, agent='claude-code'):
         with ThreadPoolExecutor(max_workers=1) as pool:
             attempted = pool.submit(admitted, remember, store)
@@ -128,6 +174,25 @@ def test_identical_concurrent_requests_have_one_executor(store):
                 attempted.result(timeout=5)
     assert refused.value.code == 'mutation_in_progress' and refused.value.retryable
     assert census(store) == (0, 0, 0)
+
+
+@pytest.mark.parametrize(('deadline_seconds', 'minimum_wait'), [(8.0, 0.0), (10.2, 0.15)])
+def test_the_wait_leaves_time_for_execution_and_the_response(store, deadline_seconds, minimum_wait):
+    """Use only the time beyond the execution reserve, including no wait
+    when the request already has less time than that reserve."""
+    from daecore.inference.execution import inference_request
+
+    def remember_by(deadline_seconds):
+        with inference_request(deadline=time.perf_counter() + deadline_seconds):
+            return admitted(remember, store)
+
+    with MutationInvocation(store, 'remember', {'content': BODY}, agent='claude-code'):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            started = time.perf_counter()
+            with pytest.raises(MutationRetryError) as refused:
+                pool.submit(remember_by, deadline_seconds).result(timeout=5)
+            assert minimum_wait <= time.perf_counter() - started < 1.0
+    assert refused.value.code == 'mutation_in_progress'
 
 
 def remember_elsewhere(store):
@@ -275,7 +340,7 @@ def test_abrupt_process_exit_preserves_one_atomic_outcome(store, phase):
     assert census(store) == (1, 1, 1)
 
 
-def test_identical_request_in_another_process_cannot_execute_twice(store):
+def test_identical_request_in_another_process_cannot_execute_twice(store, blocked_slot):
     process = subprocess.Popen(
         [sys.executable, '-c', _PROCESS_WRITER, str(store.repo_root), str(NOW_MS), 'hold', BODY],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -289,12 +354,15 @@ def test_identical_request_in_another_process_cannot_execute_twice(store):
             except BaseException:
                 process.kill()
                 raise
-        with pytest.raises(MutationRetryError) as competing:
-            remember(store)
-        assert competing.value.code == 'mutation_in_progress'
-        _, error = process.communicate('complete\n', timeout=15)
-        assert process.returncode == 86, error
-        packet, replayed, _ = remember(store)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # The identical request waits for the other process's attempt,
+            # then replays what it committed instead of writing again.
+            competing = pool.submit(admitted, remember, store)
+            assert blocked_slot.wait(5), 'the second process never reached the held slot'
+            assert not competing.done()
+            _, error = process.communicate('complete\n', timeout=15)
+            assert process.returncode == 86, error
+            packet, replayed, _ = competing.result(timeout=10)
         assert replayed and packet['outcome'] == 'created'
         assert census(store) == (1, 1, 1)
     finally:

@@ -10,6 +10,12 @@ the canonical writer lock. The first domain write opens one private transaction
 and retains the writer lock until the validated outcome is saved. Staged
 corrections therefore commit with their outcome or roll back together; other
 readers cannot observe their uncommitted rows through a shared connection.
+
+A retry that finds its bounded retry slot held -- usually by the attempt it
+repeats, still writing -- waits up to five seconds for it, within the request's
+own deadline less the time the write itself may need, and then replays that
+attempt's committed outcome. A slot still held after the wait is refused as
+retryable.
 """
 from __future__ import annotations
 
@@ -29,6 +35,12 @@ from daecore.storage.invocation_schema import MUTATION_TOOLS, RETRY_WINDOW_MS
 _ACTIVE: ContextVar[MutationInvocation | None] = ContextVar('memory_mutation_invocation', default=None)
 _LEASE_STRIPES = 64
 _PRUNE_BATCH = 256
+RETRY_SLOT_WAIT_SECONDS = 5.0
+"""The longest a request waits for another holder of its retry slot."""
+_EXECUTION_RESERVE_SECONDS = 10.0
+"""What the rest of the request may still need after the wait: the write it
+may run itself, and its response."""
+_WAIT_POLL_SECONDS = 0.05
 
 
 class MutationRetryError(ValueError):
@@ -49,6 +61,37 @@ def _delete_invocations(connection, selection: str, parameters=()) -> None:
     """Delete the selected invocations; the store does not cascade to references."""
     connection.execute(f'DELETE FROM mutation_invocation_references WHERE request_digest IN ({selection})', parameters)
     connection.execute(f'DELETE FROM mutation_invocations WHERE request_digest IN ({selection})', parameters)
+
+
+def _slot_wait_seconds() -> float:
+    """How long this request may wait for its retry slot: never past the
+    request's deadline less the execution reserve."""
+    from daecore.inference.execution import request_budget
+
+    budget = request_budget()
+    if budget is None or budget.deadline is None:
+        return RETRY_SLOT_WAIT_SECONDS
+    remaining = budget.deadline - time.perf_counter() - _EXECUTION_RESERVE_SECONDS
+    return max(0.0, min(RETRY_SLOT_WAIT_SECONDS, remaining))
+
+
+def _enter_slot(resources: ExitStack, path) -> None:
+    """Hold the retry slot's lease in ``resources``, waiting a bounded time for
+    its holder; an identical request's holder commits or rolls back first."""
+    deadline = time.monotonic() + _slot_wait_seconds()
+    while True:
+        try:
+            resources.enter_context(acquire_lease(path, exclusive=True))
+            return
+        except LockHeldError as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MutationRetryError(
+                    'mutation_in_progress',
+                    'A mutation holds this bounded retry slot. Retry the identical call later.',
+                    retryable=True,
+                ) from exc
+        time.sleep(min(_WAIT_POLL_SECONDS, remaining))
 
 
 def current_invocation(backend=None):
@@ -114,14 +157,7 @@ class MutationInvocation:
             directory = (self.store._access_home or self.store.memory_dir) / '.mutation-requests'
             directory.mkdir(parents=True, exist_ok=True)
             stripe = int(self.request_digest[:2], 16) % _LEASE_STRIPES
-            try:
-                self._resources.enter_context(acquire_lease(directory / f'{stripe:02x}.lock', exclusive=True))
-            except LockHeldError as exc:
-                raise MutationRetryError(
-                    'mutation_in_progress',
-                    'A mutation holds this bounded retry slot. Retry the identical call later.',
-                    retryable=True,
-                ) from exc
+            _enter_slot(self._resources, directory / f'{stripe:02x}.lock')
             self.connection = open_encrypted_db(self.backend.store_path, self.backend._key, durability='full')
             self._resources.callback(self.connection.close)
             token = _ACTIVE.set(self)

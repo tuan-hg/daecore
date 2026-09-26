@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: overlapping memory-write retries wait briefly (2026-09-25).**
+  A retry can wait up to five seconds for the running call, shortened when
+  needed to leave time for execution and the response. If that call commits,
+  the retry returns its saved result without writing again; if it rolls back,
+  the retry can perform the write. A call still waiting at the limit receives
+  a retryable refusal.
+
 - **Added: safe retries for memory writes (2026-09-22).** Repeating an
   identical call to one of the six memory-writing MCP tools (same arguments,
   agent and workspace) within an hour returns the original committed outcome,
