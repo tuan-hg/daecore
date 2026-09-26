@@ -24,6 +24,27 @@ def digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def access_binding(policy) -> list:
+    """What a paged read binds of the registry and consent it ran under.
+
+    A reader sees a workspace's documents through its registration and root,
+    and imported memory while its source stays eligible under the same source
+    identity. Sync bookkeeping (when a source was last mirrored, how many
+    records it holds, update stamps) and root availability observations change
+    none of that, so they do not retire a cursor. Callers compare the resolved
+    workspace selection separately.
+    """
+    from daecore.sync.consent import eligible_consent_keys
+
+    registry = policy.get('registry') or {}
+    consent = policy.get('consent') or {}
+    return [
+        sorted([str(entry['workspace_id']), str(entry.get('root_path') or ''), bool(entry.get('disabled'))]
+               for entry in registry.get('workspaces') or ()),
+        sorted([key, consent[key].get('source_id')] for key in eligible_consent_keys(consent)),
+    ]
+
+
 def date_bound(value: str | None, *, upper=False) -> str | None:
     if value is None:
         return None

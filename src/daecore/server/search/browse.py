@@ -16,6 +16,7 @@ from typing import Any
 
 from daecore.server.search.pagination import (
     PageError,
+    access_binding,
     date_bound,
     decode_cursor,
     digest,
@@ -753,7 +754,7 @@ class _Snapshot:
         # Facets, citation counts and attribution can change without changing
         # relevance eligibility. Metadata pages bind the full record revision.
         self.memory_revision = self.reader.record_revision() if self.reader else None
-        self.state = digest([index_state, self.memory_revision, self.policy])
+        self.state = digest([index_state, self.memory_revision, access_binding(self.policy)])
         # The served search revision names the generation read; the index's
         # location is host state and stays out of every packet.
         self.index_revision = index_state[2] if index_state else None
@@ -785,7 +786,7 @@ class _Snapshot:
                 if entry.get('root_path')}
 
     def recheck(self) -> None:
-        if self._policy_snapshot() != self.policy or (
+        if access_binding(self._policy_snapshot()) != access_binding(self.policy) or (
             (self._memory_backend is not None and self._memory_backend.store_path.exists()) != self._present
         ):
             raise BrowseError('cursor_stale', 'metadata or access changed; restart without a cursor')

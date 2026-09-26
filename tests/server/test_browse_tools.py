@@ -189,6 +189,36 @@ def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
     assert stale['retryable'] is True
 
 
+@pytest.mark.parametrize('tool_name', ['browse', 'timeline'])
+def test_continuations_survive_sync_bookkeeping_but_restart_when_access_changes(population, tmp_path, tool_name):
+    """A completed native sync rewrites only when it ran and how much it
+    mirrored; what the reader may see is unchanged, so a continuation still
+    serves. Moving a workspace root changes access and restarts it."""
+    from dataclasses import replace
+
+    from daecore.memory.native_import.consent import record_import_complete
+    from daecore.workspace.registry import load_registry, save_registry
+
+    source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                             path=Path(tmp_path) / 'native-memory', segment_key='', files=())
+    for index in range(PAGE_SIZE + 1):
+        _call(population.tools['remember'], content=f'filler record number {index}', model='claude-test', ctx=None)
+    tool = population.tools[tool_name]
+    arguments = {'workspaces': 'all'} if tool_name == 'browse' else {'query': 'filler record', 'workspaces': 'all'}
+    first = _call(tool, **arguments)
+    assert first['ok'] and first['cursor']
+    assert record_import_complete([source], imported_count=3)
+    assert record_import_complete([source], imported_count=5)
+    second = _call(tool, **arguments, cursor=first['cursor'])
+    assert second['ok'], second
+    assert not {item['id'] for item in first['items']} & {item['id'] for item in second['items']}
+    registry = load_registry()
+    save_registry(replace(registry, workspaces=tuple(
+        replace(entry, root_path=entry.root_path + '-moved') for entry in registry.workspaces)))
+    stale = _call(tool, **arguments, cursor=first['cursor'])
+    assert (stale['ok'], stale['code']) == (False, 'cursor_stale')
+
+
 @pytest.mark.parametrize('contains', [None, 'retry budget'])
 def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(population, monkeypatch, contains):
     statements = []

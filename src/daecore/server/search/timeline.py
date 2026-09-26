@@ -15,6 +15,7 @@ from contextlib import ExitStack
 from daecore.retrieval.selection import ChunkSelection
 from daecore.server.search.pagination import (
     PageError,
+    access_binding,
     date_bound,
     decode_cursor,
     digest,
@@ -230,7 +231,7 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
             reader = stack.enter_context(memory_backend.query_snapshot()) if present else None
             conn = searcher.conn if searcher is not None else reader._connection() if reader else None
             words = _words(query, conn) if conn is not None else []
-            state = digest([index_state, reader.query_revision() if reader else None, policy])
+            state = digest([index_state, reader.query_revision() if reader else None, access_binding(policy)])
             if page and page['state'] != state:
                 raise PageError('cursor_stale', 'timeline data or access changed; restart without a cursor')
             after = page['after'] if page else None
@@ -252,7 +253,8 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
                     return key <= bound if direction == 'oldest_first' else key >= bound
 
                 ordered = [item for item in ordered if within(item)]
-            if policy_snapshot() != policy or (memory_backend is not None and memory_backend.store_path.exists()) != present:
+            if (access_binding(policy_snapshot()) != access_binding(policy)
+                    or (memory_backend is not None and memory_backend.store_path.exists()) != present):
                 raise PageError('cursor_stale', 'timeline data or access changed; restart without a cursor')
         positions = ordered[:PAGE_SIZE]
         # A full page continues from its last position. A page the source

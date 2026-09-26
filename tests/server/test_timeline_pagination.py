@@ -191,7 +191,7 @@ def test_unrelated_workspace_writes_and_vector_work_do_not_stale_timeline(timeli
     assert page(cursor=first['cursor']) == continuation
 
 
-@pytest.mark.parametrize('mutation', ['date', 'memory', 'policy'])
+@pytest.mark.parametrize('mutation', ['date', 'memory', 'access'])
 def test_same_generation_changes_invalidate_continuation(timeline, mutation):
     searcher, backend, policy, page = timeline
     for i in range(22):
@@ -203,7 +203,8 @@ def test_same_generation_changes_invalidate_continuation(timeline, mutation):
     elif mutation == 'memory':
         commit_test_records(backend, [make_record('anchor new canonical record')])
     else:
-        policy['workspaces'] = ['b']
+        # A newly eligible import source changes what the reader may see.
+        policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': 'src_' + '1' * 32}}
     with pytest.raises(PageError) as exc:
         page(cursor=cursor)
     assert exc.value.code == 'cursor_stale'

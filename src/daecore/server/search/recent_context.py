@@ -11,7 +11,13 @@ from daecore.memory.policy import canonical_selection_sql, memory_context_filter
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
 from daecore.retrieval.selection import ChunkSelection
-from daecore.server.search.pagination import PageError, decode_cursor, digest, encode_cursor
+from daecore.server.search.pagination import (
+    PageError,
+    access_binding,
+    decode_cursor,
+    digest,
+    encode_cursor,
+)
 from daecore.storage.query_projection import padded_time_sql
 
 ACTIVITY_LIMIT = 10
@@ -217,10 +223,11 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
                     degradations.append('memory_record_unreadable')
                 if stale:
                     degradations.append('memory_activity_stale')
-            state = digest([index_state, memory_state, policy])
+            state = digest([index_state, memory_state, access_binding(policy)])
             if page and page['state'] != state:
                 raise PageError('cursor_stale', 'recent activity changed; restart without the continuation')
-            if policy_snapshot() != policy or (memory_backend is not None and memory_backend.store_path.exists()) != present:
+            if (access_binding(policy_snapshot()) != access_binding(policy)
+                    or (memory_backend is not None and memory_backend.store_path.exists()) != present):
                 raise ActivityChanged('activity access changed; retry the request')
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise ActivityChanged('activity changed; retry the request') from exc
@@ -230,7 +237,8 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
     continuation = (encode_cursor(request, state, (positions[-1]['activity_at'], positions[-1]['reference']), kind="recent_context")
                     if len(ordered) > ACTIVITY_LIMIT else None)
     items = [item for item in positions if not item.get('_omitted')]
-    identity = json.dumps([index_state, memory_state, policy, items, degradations], sort_keys=True, separators=(',', ':'))
+    identity = json.dumps([index_state, memory_state, access_binding(policy), items, degradations],
+                          sort_keys=True, separators=(',', ':'))
     return {'items': items, 'cursor': continuation,
             'activity_snapshot_id': hashlib.sha256(identity.encode()).hexdigest(),
             'degradations': degradations}

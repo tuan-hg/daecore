@@ -278,17 +278,27 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
         assert not any('TEMP B-TREE' in step for step in plan), plan
 
 
-@pytest.mark.parametrize('change', ['content_event', 'maintenance', 'policy'])
+@pytest.mark.parametrize('change', ['content_event', 'maintenance', 'access', 'sync_bookkeeping'])
 def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(recent, monkeypatch, change):
     _, backend, policy, snapshot = recent
     record = _record('activity remains exact', BASE)
     commit_test_records(backend, [record])
+    source = {'enabled': True, 'lifecycle': 'current', 'source_id': source_id_fixture(),
+              'last_indexed_at': '2026-09-01T00:00:00Z', 'updated_at': '2026-09-01T00:00:00Z', 'imported_count': 1}
+    policy['consent'] = {'imported:codex': dict(source)}
     original = activity._memory_activity
 
     def mutate(reader, consent, after):
         result = original(reader, consent, after)
-        if change == 'policy':
-            policy['workspaces'] = ['disabled']
+        if change == 'access':
+            policy['consent'] = {'imported:codex': {**source, 'enabled': False, 'lifecycle': 'disconnected'}}
+        elif change == 'sync_bookkeeping':
+            # A completed sync restamps when it ran and what it mirrored; no
+            # reader's access changes.
+            policy['consent'] = {'imported:codex': {
+                **source, 'last_indexed_at': '2026-09-02T00:00:00Z', 'updated_at': '2026-09-02T00:00:00Z',
+                'imported_count': 7,
+            }}
         else:
             event_type = MemoryEventType.CORRECTION_REVERTED if change == 'content_event' else MemoryEventType.RESTAMPED
             backend.commit_correction([], [MemoryEvent(record_id=record.id, event_type=event_type,
@@ -296,7 +306,7 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
         return result
 
     monkeypatch.setattr(activity, '_memory_activity', mutate)
-    if change == 'maintenance':
+    if change in ('maintenance', 'sync_bookkeeping'):
         assert snapshot()['items'][0]['reference'] == record.id
     else:
         with pytest.raises(activity.ActivityChanged):
