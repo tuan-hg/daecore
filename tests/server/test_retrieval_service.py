@@ -180,6 +180,47 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
         store.close()
 
 
+def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsys):
+    import time
+
+    from daecore.cli.retrieval_commands.search import cmd_search
+    from daecore.retrieval.contracts import RetrievalResponse
+    from daecore.server.packets import PendingToolResult, recall_packet
+    from daecore.server.search import service
+    from daecore.server.search.recall import RecallCorpusResults
+    from tests._helpers.evidence_ids import mem_ref
+
+    text = 'Useful source words with exact spacing.\n' * 2_000
+    pending = 'A pending memory with its final qualification.\n' * 100
+    results = RecallCorpusResults([{'chunk_id': corp_ref('whole-cli'), 'text': text, 'fused_rank': None}])
+    monkeypatch.setattr(get_context(), 'config', _config)
+    monkeypatch.setattr(service, 'resolve_workspace_selection',
+                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    monkeypatch.setattr(service, 'search_channels', lambda *_a, **_kw: (results, [], {}))
+    monkeypatch.setattr(service, '_embed_query_or_degrade', lambda query, **_kw: ([(query, [.1])], None))
+    monkeypatch.setattr(service, '_memory_context', lambda *_a, **_kw: {
+        'items': [], 'pending': [{'memory_id': mem_ref('pending-cli'), 'text': pending}],
+        'attempted': True, 'ranking_pipeline': 'memory_hybrid', 'degraded': False, 'degradation_reason': None,
+    })
+    request = RetrievalRequest.search('query')
+    response = RetrievalResponse.from_payload(service.execute_retrieval(request).response.to_payload())
+    assert response.items[0]['excerpt'] == text and response.items[0]['truncated'] is False
+    assert response.pending[0]['excerpt'] == pending
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', lambda _request: response)
+    assert cmd_search(SimpleNamespace(query='query', inspect=None, focus='general', workspace=None,
+                                     all_workspaces=False, result_type=None, verbose=False, json=False,
+                                     include_bodies=False, cursor=None)) == 0
+    rendered = capsys.readouterr().out
+    assert text in rendered and pending in rendered and 'Shortened' not in rendered
+
+    mcp = service.execute_search(request)
+    packet = recall_packet(response=mcp.response, bundle=mcp.bundle, as_of_status=None, duration_ms=0)
+    rendered_packet = PendingToolResult(packet).serialize(time.perf_counter()).content[0].text
+    assert len(rendered_packet.encode('utf-8')) <= 40_000
+    assert packet['items'][0]['shortened'] and text.startswith(packet['items'][0]['content'])
+    assert packet['pending'][0]['shortened'] and pending.startswith(packet['pending'][0]['content'])
+
+
 
 
 def test_corpus_search_returns_an_empty_degraded_lane_without_an_index(
@@ -334,9 +375,10 @@ def test_reranker_failure_marks_each_attempted_ranking_channel(monkeypatch) -> N
     assert response.channels['memory']['reason'] == 'rerank-failed'
 
 
-@pytest.mark.parametrize('qualified,total', [(19, 50), (20, 20), (20, 50), (21, 50)])
+@pytest.mark.parametrize('surface,limit', [('mcp', 20), ('cli', 10)])
+@pytest.mark.parametrize('offset,total', [(-1, 50), (0, None), (0, 50), (1, 50)])
 def test_recall_limit_notice_survives_service_wire_and_packet_without_degradation(
-    monkeypatch, qualified, total,
+    monkeypatch, surface, limit, offset, total,
 ):
     from daecore.retrieval.contracts import RetrievalResponse
     from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
@@ -344,6 +386,7 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
     from daecore.server.search import service
     from daecore.server.search.recall import RecallCorpusResults
 
+    qualified, total = limit + offset, total if total is not None else limit
     binding = CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64)
     calibration = Calibration(binding=binding, data_sha256='d' * 64, coefficients=(1., 0.))
     results = RecallCorpusResults([
@@ -357,22 +400,24 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
     monkeypatch.setattr(service, 'search_channels', lambda *_a, **_kw: (results, None, {}))
     monkeypatch.setattr(service, '_embed_query_or_degrade', lambda query, **_kw: ([(query, [.1])], None))
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
-    execution = service.execute_search(RetrievalRequest.search('query', result_type='corpus'))
+    execute = service.execute_retrieval if surface == 'cli' else service.execute_search
+    execution = execute(RetrievalRequest.search('query', result_type='corpus'))
     response = execution.response
-    assert response.ok and len(response.items) == min(qualified, 20)
+    assert response.ok and len(response.items) == min(qualified, limit)
     assert not response.channels['corpus']['degraded']
     assert RetrievalResponse.from_payload(response.to_payload()).notices == response.notices
     notices = [notice for notice in response.notices if notice['code'] == 'recall_limit_reached']
-    assert bool(notices) is (qualified >= 20)
+    assert bool(notices) is (qualified >= limit)
     if notices:
-        assert notices[0]['count'] == max(0, qualified - 20)
-        assert ('were omitted' in notices[0]['message']) is (qualified > 20)
-        assert ('may exist' in notices[0]['message']) is (qualified == 20)
+        assert notices[0]['count'] == max(0, qualified - limit)
+        assert f'{limit}-result limit' in notices[0]['message']
+        assert ('were omitted' in notices[0]['message']) is (qualified > limit)
+        assert ('may exist' in notices[0]['message']) is (qualified == limit)
     for history in (None, {'applied': True}):
         packet = recall_packet(response=response, bundle=execution.bundle,
                                as_of_status=history, duration_ms=0)
         assert packet['outcome'] == 'served' and packet['notices'] == list(response.notices)
-        assert [item['id'] for item in packet['items']] == [corp_ref(str(i)) for i in range(min(qualified, 20))]
+        assert [item['id'] for item in packet['items']] == [corp_ref(str(i)) for i in range(min(qualified, limit))]
 
 
 @pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_execution_timeout'])

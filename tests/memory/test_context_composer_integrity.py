@@ -10,7 +10,7 @@ from daecore.memory.reference_cleanup import scrub_record_fields
 from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES
-from daecore.server.packets import RecallPacket
+from daecore.server.packets import RecallPacket, serialized_size
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref, shown
 from tests._helpers.recall_packet import packaged
@@ -31,7 +31,7 @@ def _bundle(items, focus='general'):
     {'lifecycle': {'attention': 'dormant', 'dormant_at': '2020-01-01T00:00:00Z',
                    'credited_deliveries': 0}},
 ], ids=['empty', 'complete', 'additive-note', 'long-dormant-unused'])
-def test_inspection_hint_is_once_without_spurious_correction_labels(metadata):
+def test_whole_evidence_carries_no_inspection_pointer_or_correction_label(metadata):
     items = [] if metadata is None else [{
         'memory_id': mem_ref('ordinary'), 'kind': 'owned_memory',
         'text': 'The retry limit is three because requests have a short deadline.',
@@ -39,9 +39,8 @@ def test_inspection_hint_is_once_without_spurious_correction_labels(metadata):
     }]
     bundle = _bundle(items)
     assert all('correction' not in item['presentation'] for item in bundle['items'])
-    hint = packaged(bundle)['inspection_hint']
-    assert hint.count('inspect(id)') == 1
-    assert 'replace earlier memories' not in hint
+    packet = json.dumps(packaged(bundle))
+    assert 'inspection_hint' not in packet and 'replace earlier memories' not in packet
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
 
 
@@ -71,7 +70,7 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error(mer
 
 
 def test_optional_presentation_overflow_preserves_every_selected_passage(monkeypatch):
-    monkeypatch.setattr('daecore.server.packets.RECALL_PACKET_BUDGET_CHARS', 5000)
+    monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_BUDGET_BYTES', 5000)
     items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'origin': 'authored',
               'channel': 'generated_memory', 'text': f'exact evidence {i}',
               'usefulness_probability': .8, 'selection_confident': True,
@@ -100,7 +99,7 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     assert packet['inspection_hint'].count('inspect(id)') == 1
     for item in packet['items']:
         item['content'] = ''
-    assert len(json.dumps(packet, ensure_ascii=False)) <= 5000
+    assert serialized_size(packet) <= 5000
 
 
 def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
@@ -138,7 +137,8 @@ def test_history_displays_only_the_returned_versions_notes_and_corrections(histo
     slot = packet['items'][0]
     assert 'annotations' not in slot and 'correction' not in slot
     assert slot['versions'][0]['annotations'] == {'total': 1, 'items': [{'content': 'Note on the earlier words.'}]}
-    assert ('replace earlier memories' in packet['inspection_hint']) is historical_correction
+    assert ('replace earlier memories' in packet.get('inspection_hint', '')) is historical_correction
+    assert ('inspection_hint' in packet) is historical_correction
     if historical_correction:
         assert slot['versions'][0]['correction'] == {'replaces': [shown(mem_ref('earliest'))], 'reason': 'Earlier reason.'}
     else:
@@ -163,6 +163,7 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     )
     packet = packaged(_bundle(context['items']))
     assert TypeAdapter(RecallPacket).validate_python(packet, strict=True) == packet
+    # A shown reference is a prefix of its canonical form, so neither appears.
     assert all(shown(reference) not in json.dumps(packet) for reference in erased)
     assert packet['items'][0]['content'] == record.content
     if state == 'reason-erased':

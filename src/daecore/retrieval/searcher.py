@@ -1017,6 +1017,9 @@ class SemanticSearcher:
             'provenance_count': self._row_get(row, 'provenance_count') or 1,
             'text': row['content'],
             'content': row['content'],
+            # The leading title and heading frame the parser prepended, which
+            # recall shows as metadata rather than inside the excerpt.
+            'header_length': self._row_get(row, 'header_length') or 0,
             # Descriptive columns degrade to None under a partial schema
             # (an interrupted migration): one missing column must not crash
             # result formatting after the query itself already degraded.

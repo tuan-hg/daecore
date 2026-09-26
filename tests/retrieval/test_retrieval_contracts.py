@@ -497,3 +497,22 @@ def test_selection_status_and_pending_objects_have_closed_types(tmp_path):
     payload['pending'] = [None]
     with pytest.raises(RetrievalContractError):
         RetrievalResponse.from_payload(payload)
+
+
+@pytest.mark.parametrize('version', [4, 6])
+def test_retrieval_refuses_other_response_versions(tmp_path, version):
+    payload = _valid_search_payload(tmp_path)
+    payload['schema_version'] = version
+    with pytest.raises(RetrievalContractError):
+        RetrievalResponse.from_payload(payload)
+
+
+@pytest.mark.parametrize('reference, text', [
+    ('doc_' + 'a' * 64, 'not a pending memory'),
+    ('mem_' + 'a' * 64, '界' * (200 * 1024 // 3 + 1)),
+], ids=['wrong-kind', 'oversize-utf8'])
+def test_pending_memory_retains_its_identity_and_content_bounds(tmp_path, reference, text):
+    payload = _valid_search_payload(tmp_path)
+    payload['pending'] = [{'reference': reference, 'excerpt': text}]
+    with pytest.raises(RetrievalContractError):
+        RetrievalResponse.from_payload(payload)

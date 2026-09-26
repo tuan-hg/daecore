@@ -1,7 +1,8 @@
 """Normalize evidence and faithfully package the selector's unchanged prefix.
 
 Composition performs no retrieval, deduplication, stitching, ranking or item
-selection. Mandatory evidence and optional presentation use separate budgets.
+selection. Evidence is packed into the whole response bound; the packet caps
+its presentation metadata inside that bound and gives evidence the rest.
 """
 from __future__ import annotations
 
@@ -10,7 +11,12 @@ from collections import Counter
 from typing import Any
 
 from daecore.memory.annotations import annotation_previews
-from daecore.memory.coordinates import governance
+from daecore.memory.coordinate_runtime import (
+    PARSER_SECTION_PATH_KEY,
+    mirrored_file,
+    mirrored_header_length,
+)
+from daecore.memory.coordinates import Origin, governance
 from daecore.memory.correction import correction_summary
 from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.search import MemorySearchHit, score_memory
@@ -24,16 +30,20 @@ from daecore.retrieval.presentation import (
 )
 
 CONTEXT_SCHEMA_VERSION = 7
-# Measured on the finalized selector's 970 candidate packets (complete
-# passages plus the former text framing): 63,000 characters is the smallest
-# thousand-rounded budget that keeps at least 99% of healthy recalls whole
-# (p50 9,035; p99 62,866; maximum 73,750). Overflow beyond it shortens every
-# selected passage deterministically and never drops an identity. The same
-# ceiling now charges JSON-encoded evidence; packet metadata has its own budget.
-CONTEXT_BUDGET_POLICY_ID = 'whole-passage-equal-overflow'
-CONTEXT_BUDGET_CHARS = 63_000
-PENDING_BUDGET_CHARS = 800
-INSPECTION_HINT = 'Use inspect(id) for full text, metadata, and available history.'
+# This response bound targets the hosts' documented tool-result budgets;
+# host versions and model settings still need separate qualification.
+# Codex's bundled models keep 10,000 tokens of a tool
+# result plus a 20% serialization allowance, counted at 4 bytes per token:
+# 48,000 bytes before it cuts the middle out of the JSON. Claude Code warns
+# above 10,000 tokens and limits results to 25,000 by default.
+# The bound covers the complete serialized response in UTF-8 bytes: evidence
+# is packed to it here, and the packet packs it again into what its own
+# metadata leaves. Passages stay whole when they fit; otherwise the longest
+# are shortened to one fair share and no identity is dropped.
+CONTEXT_BUDGET_POLICY_ID = 'whole-passage-fair-overflow'
+RESPONSE_BUDGET_BYTES = 40_000
+PENDING_BUDGET_BYTES = 800
+INSPECTION_HINT = 'inspect(id) returns a shortened passage whole, with its metadata and any retained history.'
 
 
 class CompositionBudgetExceeded(ValueError):
@@ -105,7 +115,7 @@ def _memory_item(
     record = hit.record
     score_kind = _hit_score_kind(hit)
     lifecycle = _lifecycle_payload(record, now=now)
-    return {
+    item = {
         'channel': 'generated_memory',
         'kind': 'owned_memory' if record.is_owned else 'source_projection',
         'memory_id': record.id,
@@ -115,6 +125,7 @@ def _memory_item(
             record.created_at.isoformat() if record.created_at else None
         ),
         'text': record.content,
+        'header_length': mirrored_header_length(record),
         'source': 'generated_memory',
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
@@ -141,6 +152,15 @@ def _memory_item(
             'reasons': list(hit.reasons),
         },
     }
+    # A mirrored passage names its file and section here, as a source passage
+    # does, because its excerpt no longer repeats the parser's frame.
+    mirrored = mirrored_file(record.metadata) if record.origin is Origin.IMPORTED else None
+    if mirrored is not None:
+        item['source_path'] = mirrored[1]
+        section = record.metadata.get(PARSER_SECTION_PATH_KEY)
+        if isinstance(section, str) and section:
+            item['section_path'] = section
+    return item
 
 
 def prepare_memory_context(
@@ -239,6 +259,7 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'corpus_state': result.get('corpus_state'),
         'corpus_date': result.get('corpus_date'),
         'text': exact_text,
+        'header_length': result.get('header_length') or 0,
         'source': result.get('source'),
         'source_path': result.get('source_path'),
         'section_path': result.get('section_path'),
@@ -275,8 +296,8 @@ def context_items(corpus_results: list[dict], memory_context: dict) -> list[dict
 
 
 def _content_size(text: str) -> int:
-    """Characters occupied by evidence inside the actual JSON string value."""
-    return len(json.dumps(text, ensure_ascii=False)) - 2
+    """UTF-8 bytes evidence occupies inside the actual JSON string value."""
+    return len(json.dumps(text, ensure_ascii=False).encode('utf-8')) - 2
 
 
 def _bounded_prefix(text: str, allowance: int) -> str:
@@ -299,48 +320,97 @@ def _bounded_prefix(text: str, allowance: int) -> str:
     return text[:end].rstrip() or text[:low]
 
 
-def _evidence_size(items: list[dict]) -> int:
-    return sum(_content_size(passage['excerpt']) for item in items
-               for passage in (item, *(item.get('historical_versions') or ())))
+def _passages(item: dict) -> list[dict]:
+    return [item, *(item.get('historical_versions') or ())]
 
 
-def _pack_passages(items: list[dict], budget: int) -> list[dict]:
+def evidence_size(items: list[dict]) -> int:
+    return sum(_content_size(passage['excerpt']) for item in items for passage in _passages(item))
+
+
+def _fair_share(sizes: list[int], budget: int) -> int | None:
+    """The largest equal cap under which ``sizes`` fit ``budget``; None when all fit whole.
+
+    Passages smaller than the cap stay whole and leave their unused share to
+    the longer ones, so no allowance is wasted on evidence that already fits.
+    """
+    if sum(sizes) <= budget:
+        return None
+    remaining, count = max(0, budget), len(sizes)
+    for size in sorted(sizes):
+        share = remaining // count
+        if size > share:
+            return share
+        remaining -= size
+        count -= 1
+    raise AssertionError('sizes over budget always leave one share')
+
+
+def fit_excerpts(items: list[dict], budget: int) -> None:
+    """Shorten excerpts in place to ``budget``, slot by slot, then within each slot.
+
+    Every excerpt stays an exact prefix of its passage; ``excerpt_exact`` and
+    the passage's original length remain the disclosure of any shortening.
+    """
+    slot_cap = _fair_share([sum(_content_size(p['excerpt']) for p in _passages(item)) for item in items], budget)
+    if slot_cap is None:
+        return
+    for item in items:
+        passages = [passage for passage in _passages(item) if passage['excerpt']]
+        sizes = [_content_size(passage['excerpt']) for passage in passages]
+        cap = _fair_share(sizes, slot_cap)
+        if cap is None:
+            continue
+        for passage, size in zip(passages, sizes, strict=True):
+            if size <= cap:
+                continue
+            excerpt = _bounded_prefix(passage['excerpt'], cap)
+            if passage['excerpt'].strip() and not excerpt.strip():
+                raise CompositionBudgetExceeded('selected evidence text cannot fit the context budget')
+            passage.update(excerpt=excerpt, excerpt_exact=False)
+
+
+def _body(passage: dict) -> str:
+    """The passage without the title and heading frame its parser prepended.
+
+    Recall names the file and section once in each item's metadata instead of
+    repeating the frame inside every excerpt. Inspection keeps the full text.
+    """
+    text = passage.get('text')
+    if not isinstance(text, str):
+        raise ValueError('selected evidence requires its exact text')
+    from daecore.chunking.structural import validate_header_length
+
+    return text[validate_header_length(text, passage.get('header_length') or 0):]
+
+
+def _pack_passages(items: list[dict], budget: int | None) -> list[dict]:
     prepared = []
     for item in items:
-        text = item.get('text')
-        if not isinstance(text, str):
-            raise ValueError('selected evidence requires its exact text')
-        atom = {**item, 'excerpt': text, 'original_length': len(text),
-                'excerpt_exact': True}
+        body = _body(item)
+        atom = {**item, 'excerpt': body, 'original_length': len(body), 'excerpt_exact': True}
         if atom.get('historical_versions'):
             atom['historical_versions'] = [
-                {**version, 'excerpt': version['text'], 'original_length': len(version['text']),
+                {**version, 'excerpt': (text := _body(version)), 'original_length': len(text),
                  'excerpt_exact': True}
                 for version in atom['historical_versions']
             ]
         prepared.append(atom)
-    if _evidence_size(prepared) <= budget:
-        return prepared
-    # Evidence and serialized metadata have separate budgets. Divide overflow
-    # equally across selected slots, then across the versions inside each slot.
-    allowance = budget // max(1, len(prepared))
-    for item in prepared:
-        passages = [p for p in (item, *(item.get('historical_versions') or ())) if p['text']]
-        part_allowance = allowance // max(1, len(passages))
-        for passage in passages:
-            excerpt = _bounded_prefix(passage['text'], part_allowance)
-            if passage['text'].strip() and not excerpt.strip():
-                raise CompositionBudgetExceeded('selected evidence text cannot fit the context budget')
-            passage.update(excerpt=excerpt, excerpt_exact=excerpt == passage['text'])
+    if budget is not None:
+        fit_excerpts(prepared, budget)
     return prepared
 
 
 def compose_context_bundle(
     query: str, selected: list[dict] | tuple[dict, ...], *,
     selection: dict, memory_context: dict | None = None,
-    focus: str = DEFAULT_FOCUS,
+    focus: str = DEFAULT_FOCUS, bounded: bool = True,
 ) -> dict[str, Any]:
-    """Render all selected identities in input order, without choosing evidence."""
+    """Render all selected identities in input order, without choosing evidence.
+
+    MCP bounds excerpts to its response allowance. The CLI requests complete
+    passages, with the same identities, order and presentation metadata.
+    """
     from daecore.retrieval.prefix_selection import MAX_SELECTED
 
     if focus not in FOCUS_PROFILES:
@@ -350,25 +420,30 @@ def compose_context_bundle(
     identities = [item.get('ranked_text_id') or item.get('search_text_id') or item.get('memory_id') or item.get('chunk_id') for item in selected]
     if any(not identity for identity in identities) or len(set(identities)) != len(identities):
         raise ValueError('selected evidence identities must be present and unique')
-    delivered = _pack_passages(list(selected), CONTEXT_BUDGET_CHARS)
+    budget = RESPONSE_BUDGET_BYTES if bounded else None
+    delivered = _pack_passages(list(selected), budget)
     if identities != [item.get('ranked_text_id') or item.get('search_text_id') or item.get('memory_id')
                       or item.get('chunk_id') for item in delivered]:
         raise RuntimeError('composition changed selected evidence identities or order')
     for rank, atom in enumerate(delivered, 1):
         atom['rank'] = atom.get('rank', rank) if atom.get('rank_inherited') else rank
-        atom.pop('text', None)
-        atom.pop('content', None)
+        for passage in _passages(atom):
+            for key in ('text', 'content', 'header_length'):
+                passage.pop(key, None)
         atom['presentation'] = present_evidence(atom, atom['rank'], focus)
         for index, version in enumerate(atom.get('historical_versions') or (), 1):
-            version.pop('text', None)
-            version.pop('content', None)
             version['presentation'] = present_evidence(version, f'{atom["rank"]}.{index}', focus)
     reading_map = focus_map(delivered, focus)
     context = memory_context or {}
     pending = []
     for item in list(context.get('pending') or ())[-1:]:
         sidecar = {**item, 'rank': None, 'usefulness_probability': None, 'selection_confident': False}
-        sidecar['excerpt'] = _bounded_prefix(str(sidecar.pop('text', '')), PENDING_BUDGET_CHARS)
+        body = _body(sidecar)
+        sidecar['excerpt'] = _bounded_prefix(body, PENDING_BUDGET_BYTES) if bounded else body
+        sidecar['original_length'] = len(body)
+        sidecar['excerpt_exact'] = sidecar['excerpt'] == body
+        for key in ('text', 'content', 'header_length'):
+            sidecar.pop(key, None)
         pending.append(sidecar)
     return {
         'schema_version': CONTEXT_SCHEMA_VERSION, 'query': query,
@@ -376,8 +451,8 @@ def compose_context_bundle(
         'items': delivered, 'selection': dict(selection), 'pending': pending,
         'focus_map': reading_map,
         'budget': {
-            'policy_id': CONTEXT_BUDGET_POLICY_ID, 'context_chars': CONTEXT_BUDGET_CHARS,
-            'evidence_chars_used': _evidence_size(delivered),
+            'policy_id': CONTEXT_BUDGET_POLICY_ID if bounded else 'whole-passages', 'response_bytes': budget,
+            'evidence_bytes_used': evidence_size(delivered),
             'shortened_atoms': sum(not item['excerpt_exact'] for item in delivered),
         },
         'guardrails': {

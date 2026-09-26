@@ -210,8 +210,15 @@ def prefix_depth(probabilities: list[float]) -> int:
 def select_prefix(
     ranked: list[dict], *, calibration: Calibration | None,
     binding: CalibrationBinding | None, healthy: bool, calibration_error: str | None = None,
+    limit: int = MAX_SELECTED,
 ) -> SelectedPrefix:
-    """Select without sorting, mutating inputs or trusting partial rerank scores."""
+    """Select without sorting, mutating inputs or trusting partial rerank scores.
+
+    A reader may request a lower delivery ceiling within the qualified policy;
+    this changes neither the score mapping nor the relevance threshold.
+    """
+    if type(limit) is not int or not FALLBACK_RESULTS <= limit <= MAX_SELECTED:
+        raise ValueError(f'selection limit must be between {FALLBACK_RESULTS} and {MAX_SELECTED}')
     if not ranked:
         return SelectedPrefix((), 'no_candidates')
     status = None
@@ -232,7 +239,7 @@ def select_prefix(
     if status is not None:
         return SelectedPrefix(tuple({**item, 'usefulness_probability': None,
                                      'selection_confident': False} for item in ranked[:FALLBACK_RESULTS]), status)
-    probabilities = [calibration.probability(score) for score in scores[:MAX_SELECTED]]
+    probabilities = [calibration.probability(score) for score in scores[:limit]]
     selected = prefix_depth(probabilities)
     confident = selected > 0
     depth = min(len(ranked), max(FALLBACK_RESULTS, selected))
@@ -242,5 +249,5 @@ def select_prefix(
         'confident' if confident else 'low_confidence_best_available',
         calibration.identity, math.fsum(probabilities[:depth]) / depth,
         (sum(calibration.probability(score) >= MIN_RESULT_USEFULNESS
-             for score in scores[MAX_SELECTED:]) if selected == MAX_SELECTED else None),
+             for score in scores[limit:]) if selected == limit else None),
     )

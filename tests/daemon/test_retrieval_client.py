@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import io
+import json
+
 import pytest
 
 from daecore.daemon import retrieval_client
@@ -55,6 +58,79 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
             },
         },
     )
+
+
+@pytest.fixture
+def wire_response(monkeypatch):
+    """Supply HTTP bytes while retaining the client's read, decode and lease paths."""
+    from daecore.daemon import process_control as control
+
+    monkeypatch.setattr(control, 'ensure_daemon_for_demand',
+                        lambda **_: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False))
+    monkeypatch.setattr(retrieval_client, '_credentials',
+                        lambda *_, **__: ('127.0.0.1', 7424, 'token'))
+    monkeypatch.setattr(retrieval_client, 'credential_header', lambda *_, **__: {'X-Test': 'ticket'})
+
+    def supply(raw):
+        paths = []
+
+        def open_response(request, **_kwargs):
+            path = request.full_url.removeprefix('http://127.0.0.1:7424')
+            paths.append(path)
+            body = {'/attach': b'{"attachment_id":"lease"}',
+                    '/retrieval': raw, '/attach/release': b'{"released":true}'}[path]
+            response = io.BytesIO(body)
+            response.status = 200
+            return response
+
+        monkeypatch.setattr(retrieval_client, 'urlopen', open_response)
+        return paths
+
+    return supply
+
+
+def test_search_delivers_ten_whole_memories_even_when_json_escaping_exceeds_eight_mib(wire_response):
+    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES, validate_memory_content
+
+    request = RetrievalRequest.search('query')
+    payload = _response(request).to_payload()
+    template = payload['items'][0]
+    texts = [str(index) + '\x00' * (MAX_MEMORY_CONTENT_BYTES - 1) for index in range(10)]
+    for text in texts:
+        validate_memory_content(text)
+    payload['items'] = [
+        {**template, 'reference': f'mem_{index:064x}', 'kind': 'owned_memory', 'channel': 'memory',
+         'rank': index + 1, 'excerpt': text, 'original_length': len(text)}
+        for index, text in enumerate(texts)
+    ]
+    payload['selection']['depth'] = 10
+    payload['channels']['corpus']['delivered'] = 0
+    payload['channels']['memory']['delivered'] = 10
+    # Confirm this is an admitted response, not just a large arbitrary JSON object.
+    expected = RetrievalResponse.from_payload(payload)
+    raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    assert 8 * 1024 * 1024 < len(raw) < 16 * 1024 * 1024
+    paths = wire_response(raw)
+
+    result = retrieval_client.execute_daemon_retrieval(request, deadline_sec=30)
+
+    assert result == expected
+    assert [item['excerpt'] for item in result.items] == texts
+    assert paths == ['/attach', '/retrieval', '/attach/release']
+
+
+@pytest.mark.parametrize('mode, limit', [('search', 16 * 1024 * 1024), ('inspect', 8 * 1024 * 1024)])
+def test_oversized_response_is_refused_and_releases_lease(wire_response, mode, limit):
+    request = (RetrievalRequest.search('query') if mode == 'search'
+               else RetrievalRequest.inspect('mem_' + 'a' * 64))
+    paths = wire_response(b' ' * (limit + 1))
+
+    with pytest.raises(retrieval_client.DaemonRetrievalError) as raised:
+        retrieval_client.execute_daemon_retrieval(request, deadline_sec=30)
+
+    assert raised.value.code == 'response_too_large'
+    assert raised.value.retryable is False
+    assert paths == ['/attach', '/retrieval', '/attach/release']
 
 
 def test_one_shot_search_acquires_and_releases_one_operation_lease(

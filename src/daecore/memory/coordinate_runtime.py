@@ -30,6 +30,9 @@ HEADER_LENGTH_KEY = '_daecore_header_length'
 """Metadata key carrying the length of the title and heading frame the parser
 prepended to a mirrored passage; absent when there is none."""
 
+PARSER_SECTION_PATH_KEY = '_daecore_parser_section_path'
+"""Metadata key carrying the heading path the parser gave a mirrored passage."""
+
 SOURCE_PATH_KEY = '_daecore_source_path'
 """Metadata key carrying the host path of the file a mirrored record came from."""
 
@@ -100,6 +103,7 @@ __all__ = [
     "CONTENT_HASH_KEY",
     "HEADER_LENGTH_KEY",
     "IMPORTED_SOURCE_UID_KEY",
+    "PARSER_SECTION_PATH_KEY",
     "SOURCE_ID_KEY",
     "SOURCE_PATH_KEY",
     "SOURCE_RELATIVE_PATH_KEY",

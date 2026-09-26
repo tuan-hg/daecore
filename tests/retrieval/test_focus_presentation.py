@@ -7,14 +7,14 @@ import pytest
 from pydantic import TypeAdapter
 
 from daecore.inference.classifier import CLASSIFIER_BUNDLE
-from daecore.retrieval.context_composer import compose_context_bundle
+from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES, compose_context_bundle
 from daecore.retrieval.presentation import (
     FOCUS_VALUES,
     PresentedEvidence,
     focus_map,
     strict_roles,
 )
-from daecore.server.packets import RECALL_PACKET_BUDGET_CHARS, recall_packet
+from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES, recall_packet, serialized_size
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
 from tests._helpers.recall_packet import packaged
 
@@ -124,7 +124,8 @@ def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_pa
     packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None, duration_ms=1.)
     encoded = json.dumps(packet, ensure_ascii=False)
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
-    assert len(json.dumps(metadata, ensure_ascii=False)) <= RECALL_PACKET_BUDGET_CHARS
+    assert serialized_size(metadata) <= RECALL_METADATA_BUDGET_BYTES
+    assert serialized_size(packet) <= RESPONSE_BUDGET_BYTES
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
     assert packaged(bundle)['inspection_hint'].count('inspect(id)') == 1
@@ -214,4 +215,4 @@ def test_metadata_budget_counts_the_serialized_package_for_every_focus(focus):
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     for item in packet['items']:
         item['content'] = ''
-    assert len(json.dumps(packet, ensure_ascii=False)) <= RECALL_PACKET_BUDGET_CHARS
+    assert serialized_size(packet) <= RECALL_METADATA_BUDGET_BYTES

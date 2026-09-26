@@ -82,6 +82,29 @@ def test_healthy_selection_stops_at_twenty():
     assert result.omitted_qualifying == 30
 
 
+@pytest.mark.parametrize('calibrated', [True, False])
+def test_a_lower_ceiling_keeps_the_threshold_and_fallback(calibrated):
+    calibration = _calibration() if calibrated else None
+    for probabilities, expected_depth, omitted in (
+        ([.7] * 30, 3, None),
+        ([.9] * 9 + [.7] * 21, 9, None),
+        ([.9] * 10 + [.8] * 12 + [.7] * 8, 10, 12),
+    ):
+        result = select_prefix(_rows(probabilities), calibration=calibration, binding=BINDING, healthy=True, limit=10)
+        assert [item['id'] for item in result.items] == list(range(expected_depth if calibrated else 3))
+        assert result.omitted_qualifying == (omitted if calibrated else None)
+        assert result.estimated_precision == (pytest.approx(probabilities[0]) if calibrated else None)
+        assert sum(item['selection_confident'] for item in result.items) == (
+            expected_depth if calibrated and probabilities[0] >= .75 else 0
+        )
+
+
+@pytest.mark.parametrize('limit', [True, 2, 21])
+def test_a_delivery_ceiling_cannot_leave_the_qualified_policy(limit):
+    with pytest.raises(ValueError, match='selection limit'):
+        select_prefix([], calibration=None, binding=None, healthy=True, limit=limit)
+
+
 @pytest.mark.parametrize('qualified,total,omitted', [
     (0, 50, None), (19, 50, None), (20, 20, 0), (20, 50, 0), (21, 50, 1),
 ])

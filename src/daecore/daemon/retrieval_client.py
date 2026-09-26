@@ -25,10 +25,11 @@ from daecore.retrieval.contracts import (
 _DEFAULT_DEADLINE_SEC = 30.0
 _MAX_DEADLINE_SEC = 300.0
 _CONTROL_RESPONSE_BYTES = 65_536
-# Exact inspection may carry the current body plus a bounded 32-predecessor
-# chain and one successor. Memory bodies are capped at 200 KiB, so 8 MiB is the
-# smallest round ceiling that admits the complete contract with JSON overhead.
-_RETRIEVAL_RESPONSE_BYTES = 8 * 1024 * 1024
+# Search returns up to ten whole 200 KiB memories, plus pending memory and
+# metadata. JSON escaping can expand each source byte to six response bytes.
+_SEARCH_RESPONSE_BYTES = 16 * 1024 * 1024
+# Inspection retains its separate transport allowance.
+_INSPECTION_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,7 +219,8 @@ def execute_daemon_retrieval(
             token,
             request.to_payload(),
             timeout=deadline.require(),
-            byte_limit=_RETRIEVAL_RESPONSE_BYTES,
+            byte_limit=(_SEARCH_RESPONSE_BYTES if request.mode == 'search'
+                        else _INSPECTION_RESPONSE_BYTES),
         )
         if payload.get('kind') == UNAUTHENTICATED_KIND:
             # The gate refused before the route ran; its body is the typed

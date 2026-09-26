@@ -9,7 +9,7 @@ from pathlib import Path
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
-    CONTEXT_BUDGET_CHARS,
+    RESPONSE_BUDGET_BYTES,
     _pack_passages,
     compose_context_bundle,
     context_items,
@@ -41,7 +41,7 @@ def test_owned_imported_and_corpus_passages_share_one_whole_text_policy():
     atoms = [_atom('owned_memory', text, 'a'),
              _atom('source_projection', text, 'b', channel='generated_memory'),
              _atom('source_projection', text, 'c')]
-    packed = _pack_passages(atoms, CONTEXT_BUDGET_CHARS)
+    packed = _pack_passages(atoms, RESPONSE_BUDGET_BYTES)
     assert [atom['excerpt'] for atom in packed] == [text, text, text]
     assert all(atom['excerpt_exact'] for atom in packed)
 

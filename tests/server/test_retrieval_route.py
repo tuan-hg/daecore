@@ -236,7 +236,7 @@ def test_route_returns_a_versioned_usage_refusal(monkeypatch, registry) -> None:
     status, payload = _drive(app, {'schema_version': 999, 'mode': 'search'})
 
     assert status == 400
-    assert payload['schema_version'] == 4
+    assert payload['schema_version'] == 5
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 

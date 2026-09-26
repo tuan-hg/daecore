@@ -208,7 +208,7 @@ class ToResultContractTests(unittest.TestCase):
         result = s._to_result(self._row(), score=0.75)
         expected_keys = {
             "search_text_id", "provenance", "provenance_count",
-            'chunk_id', 'text', 'content', 'source', 'source_path',
+            'chunk_id', 'text', 'content', 'header_length', 'source', 'source_path',
             'section_path', 'date', 'type', 'title', 'score',
             # Facet columns — nullable, surfaced for facet routing.
             'content_type', 'content_types', 'facet_confidence',

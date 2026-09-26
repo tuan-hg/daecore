@@ -1,6 +1,8 @@
 """Packaged generated-memory excerpts must disclose their own shortening."""
 from __future__ import annotations
 
+import json
+
 from daecore.retrieval.context_composer import (
     compose_context_bundle,
     context_items,
@@ -34,7 +36,7 @@ def _packet(text: str) -> dict:
 
 
 def test_a_body_longer_than_the_excerpt_budget_is_marked_as_a_prefix(monkeypatch) -> None:
-    monkeypatch.setattr("daecore.retrieval.context_composer.CONTEXT_BUDGET_CHARS", 1500)
+    monkeypatch.setattr("daecore.retrieval.context_composer.RESPONSE_BUDGET_BYTES", 1500)
     # The excerpt is capped far below the accepted content ceiling, so an agent
     # reading a package must be able to tell that the record continues.
     packet = _packet('sustained ' * 900)
@@ -52,4 +54,5 @@ def test_a_body_within_the_excerpt_budget_is_rendered_whole_and_unmarked() -> No
 
     assert packet['items'][0]['content'] == body
     assert 'shortened' not in packet['items'][0] and 'original_chars' not in packet['items'][0]
-    assert packet['inspection_hint'].count('inspect(id)') == 1
+    # Whole evidence carries no pointer to a call it does not need.
+    assert 'inspection_hint' not in packet and 'inspect(id)' not in json.dumps(packet)

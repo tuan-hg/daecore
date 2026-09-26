@@ -766,14 +766,15 @@ def test_recall_packets_on_every_branch(stubbed_recall):
     assert served['returned'] == len(served['items'])
     assert list(served).index('returned') < list(served).index('items')
     assert _text(result).count(channels['rows'][0]['text']) == 1
-    assert _text(result).count('Use inspect(id) for full text, metadata, and available history.') == 1
+    # The passage arrived whole: no pointer suggests a call it does not need.
+    assert 'inspect(id)' not in _text(result) and 'inspection_hint' not in served
 
     channels['rows'] = []
     result = harness['recall']('nothing here', ctx=None)
     empty = _checked(harness['recall'], result, tool='recall')
     assert empty['outcome'] == 'empty' and empty['items'] == [] and empty['ok'] is True
     assert empty['returned'] == 0 and 'selection' not in empty
-    assert _text(result).count('inspect(id)') == 1
+    assert 'inspect(id)' not in _text(result)
 
     for blank in (None, '', '   ', 'General'):
         resolved = _checked(harness['recall'], harness['recall']('why did the deployment fail', focus=blank, ctx=None),
@@ -798,7 +799,7 @@ def test_empty_recall_discloses_an_ongoing_source_build(stubbed_recall, monkeypa
     _checked(harness['recall'], result, tool='recall')
     assert ('The source index is being built; source coverage is incomplete.' in _text(result)) is building
     assert 'corpus_size_in_zone' not in _text(result)
-    assert _text(result).count('inspect(id)') == 1
+    assert 'inspect(id)' not in _text(result)
 
 
 def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeypatch):
@@ -908,11 +909,16 @@ def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypa
     ordinary = packets.recall_packet(**kwargs)
     building = packets.recall_packet(**kwargs, index_building=True)
     assert building['outcome'] == 'degraded' and building['notices'][0]['code'] == 'source_index_building'
-    limit = len(json.dumps(ordinary, ensure_ascii=False))
-    monkeypatch.setattr(packets, 'RECALL_PACKET_BUDGET_CHARS', limit)
+    # Leave the same timing headroom the final serializer requires; no room
+    # remains for the build notice itself.
+    limit = packets.serialized_size(ordinary) + packets._DURATION_RESERVE_BYTES
+    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', limit)
     assert packets.recall_packet(**kwargs) == ordinary
     with pytest.raises(CompositionBudgetExceeded, match='required recall metadata'):
         packets.recall_packet(**kwargs, index_building=True)
+    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', limit - 1)
+    with pytest.raises(CompositionBudgetExceeded, match='required recall metadata'):
+        packets.recall_packet(**kwargs)
 
 
 @pytest.mark.parametrize('status', [
@@ -1301,7 +1307,7 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
         for field in packets.OPTIONAL_METADATA:
             entry.pop(field, None)
     stripped['metadata_omitted'] = True
-    monkeypatch.setattr(packets, 'RECALL_PACKET_BUDGET_CHARS', len(json.dumps(stripped, ensure_ascii=False)) + 20)
+    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', packets.serialized_size(stripped) + 20)
 
     trimmed = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
 

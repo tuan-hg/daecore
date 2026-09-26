@@ -76,7 +76,7 @@ def _render_search(response, *, verbose: bool) -> None:
     if status == 'low_confidence_best_available':
         term.step('warn', 'low confidence: showing the best available matches', stream=sys.stdout)
     elif items and status != 'confident':
-        term.step('warn', 'confidence unavailable: showing up to five matches', stream=sys.stdout)
+        term.step('warn', 'confidence unavailable: showing best-available matches', stream=sys.stdout)
     if not items:
         term.step('info', 'no relevant evidence found', stream=sys.stdout)
     else:

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
+from daecore.retrieval.prefix_selection import MAX_SELECTED
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
 from daecore.server.lifecycle import ServingWarming, get_context
 from daecore.server.scoping import _load_registry_or_none, resolve_workspace_selection
@@ -32,6 +33,8 @@ from daecore.server.search.degradation import (
     embed_query_or_degrade as _embed_query_or_degrade,
 )
 from daecore.server.search.recall import search_channels
+
+CLI_RESULT_LIMIT = 10
 
 
 class InspectionUnavailable(RuntimeError):
@@ -175,7 +178,7 @@ def _memory_context(
 
 
 def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
-    """Project bounded Composer atoms into the stable CLI result shape."""
+    """Project composed passages into the CLI result shape."""
     output: list[dict[str, Any]] = []
     for rank, atom in enumerate(bundle.get('items') or (), start=1):
         reference = evidence_reference(atom)
@@ -291,19 +294,22 @@ def _degradation_notices(
 
 
 def execute_search(
-    request: RetrievalRequest, *, focus: str | None = None,
+    request: RetrievalRequest, *, focus: str | None = None, bounded: bool = True,
+    result_limit: int = MAX_SELECTED,
 ) -> RetrievalExecution:
     from daecore.inference.execution import inference_request
     # MCP supplies its dispatch deadline. Direct CLI/HTTP callers receive the
     # same availability allowance without importing a transport's timeout policy.
     with inference_request(deadline=None):
-        return _execute_search(request, focus=focus)
+        return _execute_search(request, focus=focus, bounded=bounded, result_limit=result_limit)
 
 
 def _execute_search(
     request: RetrievalRequest,
     *,
     focus: str | None = None,
+    bounded: bool = True,
+    result_limit: int = MAX_SELECTED,
 ) -> RetrievalExecution:
     """Run one current-state relevance request through the fused authority."""
     if request.mode != 'search':
@@ -452,6 +458,7 @@ def _execute_search(
         candidates,
         calibration=calibration, calibration_error=calibration_error,
         binding=calibration_binding,
+        limit=result_limit,
         healthy=bool(rerank_served and rerank_degradation is None
                      and embedder_degradation is None
                      and corpus_index_degradation is None and memory_index_degradation is None),
@@ -461,7 +468,7 @@ def _execute_search(
     try:
         bundle = compose_context_bundle(
             query, prefix.items, selection=prefix.metadata(), memory_context=memory_context,
-            focus=focus or request.focus,
+            focus=focus or request.focus, bounded=bounded,
         )
     except CompositionBudgetExceeded:
         return RetrievalExecution(
@@ -482,7 +489,7 @@ def _execute_search(
     from daecore.server.notices import tool_notice
 
     if prefix.omitted_qualifying is not None:
-        notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying))
+        notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying, limit=result_limit))
     from daecore.inference.execution import request_budget
 
     budget = request_budget()
@@ -681,7 +688,9 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
 
 def execute_retrieval(request: RetrievalRequest) -> RetrievalExecution:
     if request.mode == 'search':
-        return execute_search(request)
+        # The CLI receives whole selected passages, including pending memory.
+        # Only the MCP adapter packs evidence into a host context allowance.
+        return execute_search(request, bounded=False, result_limit=CLI_RESULT_LIMIT)
     return execute_inspection(request)
 
 

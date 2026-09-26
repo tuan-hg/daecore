@@ -54,13 +54,13 @@ def test_source_and_provenance_cannot_create_packet_fields():
     assert 'provenance' not in packet['items'][0], 'extra provenance belongs to inspection'
 
 
-def test_overflow_preserves_every_identity_with_equal_word_allowance(monkeypatch):
-    monkeypatch.setattr(composer, 'CONTEXT_BUDGET_CHARS', 3000)
+def test_overflow_preserves_every_identity_with_fair_word_allowance(monkeypatch):
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 3000)
     items = [_item(index, f'passage{index} ' + 'alpha beta & <gamma>\n' * 500) for index in range(5)]
     first = _compose(items)
     assert first == _compose(items)
     assert len(first['items']) == len(items)
-    assert first['budget']['evidence_chars_used'] <= 3000
+    assert first['budget']['evidence_bytes_used'] <= 3000
     for original, packed in zip(items, first['items'], strict=True):
         assert evidence_reference(packed) == evidence_reference(original)
         assert original['text'].startswith(packed['excerpt'])
@@ -69,7 +69,10 @@ def test_overflow_preserves_every_identity_with_equal_word_allowance(monkeypatch
         assert not packed['excerpt_exact']
     packet = packaged(first)
     assert [row['id'] for row in packet['items']] == [shown(evidence_reference(item)) for item in items]
-    assert [row['content'] for row in packet['items']] == [row['excerpt'] for row in first['items']]
+    # The whole response shares the bound, so its metadata takes some bytes back.
+    for row, packed in zip(packet['items'], first['items'], strict=True):
+        assert row['content'] and packed['excerpt'].startswith(row['content'])
+        assert row['shortened'] and row['original_chars'] == packed['original_length']
     assert packet['inspection_hint'].count('inspect(id)') == 1
 
 
@@ -81,13 +84,17 @@ def test_default_budget_preserves_twenty_long_passages_and_their_framing(focus):
         item['provenance'] = [{'id': corp_ref(f'other-{index}'), 'source_path': 'notes/source.md'}]
     bundle = _compose(items, focus=focus)
     assert bundle == _compose(items, focus=focus)
-    assert bundle['budget']['evidence_chars_used'] <= composer.CONTEXT_BUDGET_CHARS
+    assert bundle['budget']['evidence_bytes_used'] <= composer.RESPONSE_BUDGET_BYTES
     assert bundle['budget']['shortened_atoms'] > 0
     assert [evidence_reference(item) for item in bundle['items']] == [evidence_reference(item) for item in items]
     for source, packed in zip(items, bundle['items'], strict=True):
         assert packed['excerpt'] and source['text'].startswith(packed['excerpt'])
         assert packed['provenance'] == source['provenance']
-    assert len(packaged(bundle)['items']) == 20
+    packet = packaged(bundle)
+    assert len(packet['items']) == 20
+    for source, presented in zip(items, packet['items'], strict=True):
+        assert presented['content'] and source['text'].startswith(presented['content'])
+        assert presented['shortened'] and presented['original_chars'] == len(source['text'])
 
 
 def test_focus_only_changes_cues_and_every_selected_identity_remains():
@@ -105,10 +112,10 @@ def test_focus_only_changes_cues_and_every_selected_identity_remains():
 @pytest.mark.parametrize('text', ['identifier' * 1000, '\u8fd9\u662f\u4e00\u6bb5\u6ca1\u6709\u7a7a\u683c\u7684\u8bc1\u636e' * 1000, '<&>' * 1000],
                          ids=['identifier', 'unspaced-writing', 'escaped-symbols'])
 def test_unbroken_passages_keep_nonempty_exact_prefixes_within_the_budget(monkeypatch, text):
-    monkeypatch.setattr(composer, 'CONTEXT_BUDGET_CHARS', 3000)
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 3000)
     items = [_item(index, str(index) + text) for index in range(5)]
     bundle = _compose(items)
-    assert bundle['budget']['evidence_chars_used'] <= 3000
+    assert bundle['budget']['evidence_bytes_used'] <= 3000
     for source, packed in zip(items, bundle['items'], strict=True):
         assert packed['excerpt'] and source['text'].startswith(packed['excerpt'])
         assert not packed['excerpt_exact']
@@ -125,14 +132,78 @@ def test_pending_write_is_one_unranked_sidecar_and_cannot_evict_evidence():
     assert sidecar['memory_id'] == pending[-1]['memory_id']
     assert sidecar['rank'] is None and not sidecar['selection_confident']
     assert sidecar['usefulness_probability'] is None
-    assert len(sidecar['excerpt']) <= composer.PENDING_BUDGET_CHARS
+    assert len(sidecar['excerpt']) <= composer.PENDING_BUDGET_BYTES
+
+
+@pytest.mark.parametrize('text', ['A whole pending memory.', 'A pending memory needs its full qualification. ' * 100])
+def test_pending_previews_disclose_only_actual_shortening(text):
+    from pydantic import TypeAdapter
+
+    from daecore.server.packets import RecallPacket
+
+    pending = {'memory_id': mem_ref('pending'), 'kind': 'owned_memory', 'text': text}
+    bundle = _compose([], memory_context={'pending': [pending]})
+    before = copy.deepcopy(bundle)
+    packet = packaged(bundle)
+    assert TypeAdapter(RecallPacket).validate_python(packet, strict=True) == packet
+    assert bundle == before
+    (preview,) = packet['pending']
+    assert preview['id'] == shown(pending['memory_id'])
+    assert preview['content'] and text.startswith(preview['content'])
+    if preview['content'] != text:
+        assert preview['shortened'] is True and preview['original_chars'] == len(text)
+        assert 'inspect(id)' in packet['inspection_hint']
+    else:
+        assert not {'shortened', 'original_chars'} & preview.keys()
+        assert 'inspection_hint' not in packet
+
+
+def test_final_shortening_disclosures_fit_the_metadata_budget():
+    from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES, serialized_size
+
+    items = [_item(number, str(number) + ' evidence ' * 170) for number in range(20)]
+    for number, item in enumerate(items):
+        item.update(source_path='docs/' + 'x' * 140 + f'/{number}.md', section_path='# ' + 'y' * 116,
+                    recorded_at='2026-09-26T00:00:00Z', revised_at='2026-09-26T00:00:00Z')
+    bundle = _compose(items)
+    assert all(item['excerpt_exact'] for item in bundle['items']), 'only the packet needs to shorten these passages'
+    before = copy.deepcopy(bundle)
+    packet = packaged(bundle)
+    metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
+    assert serialized_size(metadata) <= RECALL_METADATA_BUDGET_BYTES
+    assert serialized_size(packet) <= composer.RESPONSE_BUDGET_BYTES
+    assert packet['metadata_omitted'] and 'inspect(id)' in packet['inspection_hint']
+    assert [item['id'] for item in packet['items']] == [shown(item['chunk_id']) for item in items]
+    for original, presented in zip(items, packet['items'], strict=True):
+        assert presented['content'] and original['text'].startswith(presented['content'])
+        assert presented.get('shortened', False) == (presented['content'] != original['text'])
+        if presented.get('shortened'):
+            assert presented['original_chars'] == len(original['text'])
+    assert bundle == before
+
+
+def test_metadata_removal_can_restore_a_whole_passage_without_a_false_cut_marker(monkeypatch):
+    from daecore.server import packets
+
+    item = _item(0, 'A complete piece of evidence. ' * 30)
+    item.update(source_path='docs/' + 'x' * 140 + '.md', section_path='# ' + 'y' * 116)
+    bundle = _compose([item])
+    whole = packaged(bundle)
+    metadata = {**whole, 'items': [{**row, 'content': ''} for row in whole['items']]}
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.serialized_size(whole) - 50)
+    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES',
+                        packets.serialized_size(metadata) + packets._DURATION_RESERVE_BYTES)
+    result = packaged(bundle)
+    assert result['metadata_omitted'] and 'inspection_hint' in result
+    assert result['items'][0]['content'] == item['text']
+    assert not {'shortened', 'original_chars'} & result['items'][0].keys()
 
 
 def test_duplicate_identity_or_impossible_text_budget_refuses_the_packet(monkeypatch):
     item = _item(0, 'exact passage')
     with pytest.raises(ValueError, match='unique'):
         _compose([item, item])
-    monkeypatch.setattr(composer, 'CONTEXT_BUDGET_CHARS', 0)
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 0)
     with pytest.raises(ValueError, match='selected evidence text cannot fit'):
         _compose([item])
 
@@ -147,14 +218,14 @@ def test_twenty_shared_passages_keep_text_and_citations_within_the_packet_budget
     bundle = _compose(items)
     assert len(bundle['items']) == 20
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
-    assert bundle['budget']['evidence_chars_used'] <= composer.CONTEXT_BUDGET_CHARS
+    assert bundle['budget']['evidence_bytes_used'] <= composer.RESPONSE_BUDGET_BYTES
     packet = packaged(bundle)
     assert [item['source_path'] for item in packet['items']] == [f'docs/file-{i}.md' for i in range(20)]
 
 
 def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatch):
     # Force text overflow while keeping correction facts and inspection references.
-    monkeypatch.setattr(composer, 'CONTEXT_BUDGET_CHARS', 12_000)
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 12_000)
     items = [_item(i, f'Useful evidence {i}. ' * 40) for i in range(20)]
     for i, item in enumerate(items):
         item.update(memory_id=mem_ref(f'primary-{i}'), chunk_id=None, channel='generated_memory',
@@ -171,7 +242,7 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
         item['provenance_count'] = 100
     bundle = _compose(items)
     assert [evidence_reference(item) for item in bundle['items']] == [evidence_reference(item) for item in items]
-    assert bundle['budget']['evidence_chars_used'] <= composer.CONTEXT_BUDGET_CHARS
+    assert bundle['budget']['evidence_bytes_used'] <= composer.RESPONSE_BUDGET_BYTES
     for i, (source, packed) in enumerate(zip(items, bundle['items'], strict=True)):
         assert f'Useful evidence {i}.' in packed['excerpt']
         assert source['text'].startswith(packed['excerpt'])
@@ -202,12 +273,76 @@ def test_shared_display_prefix_does_not_merge_distinct_passages():
 
 
 def test_evidence_budget_charges_json_escapes_and_historical_versions(monkeypatch):
-    monkeypatch.setattr(composer, 'CONTEXT_BUDGET_CHARS', 3000)
-    items = [_item(0, 'current \"\n\\' * 800)]
-    items[0]['historical_versions'] = [_item(1, 'earlier \"\n\\' * 800)]
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 3000)
+    items = [_item(0, 'current \"\n\\ é' * 800)]
+    items[0]['historical_versions'] = [_item(1, 'earlier \"\n\\ é' * 800)]
     bundle = _compose(items)
+    parts = [bundle['items'][0], *bundle['items'][0]['historical_versions']]
+    actual = sum(len(json.dumps(part['excerpt'], ensure_ascii=False).encode('utf-8')) - 2 for part in parts)
+    assert actual == bundle['budget']['evidence_bytes_used'] <= 3000
+    # The packet gives back to its metadata what the whole bound needs.
     packet = packaged(bundle)
-    parts = [packet['items'][0], *packet['items'][0]['versions']]
-    actual = sum(len(json.dumps(part['content'], ensure_ascii=False)) - 2 for part in parts)
-    assert actual == bundle['budget']['evidence_chars_used'] <= 3000
-    assert all(part['content'] and part['shortened'] for part in parts)
+    shown = [packet['items'][0], *packet['items'][0]['versions']]
+    assert all(part['content'] and part['shortened'] for part in shown)
+    assert all(source['excerpt'].startswith(part['content']) for source, part in zip(parts, shown, strict=True))
+    assert [part['original_chars'] for part in shown] == [len(item['text']) for item in (items[0], *items[0]['historical_versions'])]
+
+
+def test_excerpts_start_at_the_passage_words_and_name_the_parser_frame_once():
+    from daecore.memory.coordinate_runtime import (
+        HEADER_LENGTH_KEY,
+        PARSER_SECTION_PATH_KEY,
+        SOURCE_RELATIVE_PATH_KEY,
+    )
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.search import MemorySearchHit
+    from daecore.time_utils import utc_now
+    from tests._helpers.records import make_record
+
+    frame, body = 'Deploy Guide\n\n## Rollback\n\n', 'Restore the last generation when a deploy fails.'
+    source = _item(0, frame + body)
+    source.update(header_length=len(frame), section_path='## Rollback')
+    record = make_record(frame + body, origin=Origin.IMPORTED, origin_subtype='codex', metadata={
+        HEADER_LENGTH_KEY: len(frame), SOURCE_RELATIVE_PATH_KEY: 'notes/deploy.md',
+        PARSER_SECTION_PATH_KEY: '## Rollback',
+    })
+    hit = MemorySearchHit(record=record, score=.5, reasons=['hybrid=0.5000'])
+    mirrored = composer._memory_item(hit, pipeline='memory_hybrid', now=utc_now())
+    owned = composer._memory_item(MemorySearchHit(record=make_record(frame + body), score=.4, reasons=['hybrid=0.4000']),
+                                  pipeline='memory_hybrid', now=utc_now())
+    bundle = _compose([source, mirrored, owned])
+    # Owned memory has no parser frame: all of its words are its own.
+    assert [item['excerpt'] for item in bundle['items']] == [body, body, frame + body]
+    assert [item['original_length'] for item in bundle['items']] == [len(body), len(body), len(frame + body)]
+    assert all(item['excerpt_exact'] and 'header_length' not in item for item in bundle['items'])
+    packet = packaged(bundle)
+    assert [item['content'] for item in packet['items']] == [body, body, frame + body]
+    assert [(item.get('source_path'), item.get('section_path')) for item in packet['items']] == [
+        ('docs/source.md', '## Rollback'), ('notes/deploy.md', '## Rollback'), (None, None)]
+
+
+def test_short_passages_stay_whole_while_the_longest_share_the_overflow(monkeypatch):
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 6000)
+    items = [_item(0, 'long ' * 2000), _item(1, 'short passage one'), _item(2, 'longer ' * 1000),
+             _item(3, 'short passage two')]
+    bundle = _compose(items)
+    exact = [item['excerpt_exact'] for item in bundle['items']]
+    assert exact == [False, True, False, True]
+    assert bundle['budget']['evidence_bytes_used'] <= 6000
+    # The two long passages split what the short ones leave, not an equal quarter each.
+    long_sizes = [len(item['excerpt'].encode()) for item in bundle['items'] if not item['excerpt_exact']]
+    assert min(long_sizes) > 6000 // 4 and max(long_sizes) - min(long_sizes) <= 8
+    packet = packaged(bundle)
+    assert [item['content'] for item in packet['items']][1::2] == ['short passage one', 'short passage two']
+
+
+def test_the_response_bound_counts_utf8_bytes_not_characters():
+    text = '这是一段没有空格的证据' * 400
+    items = [_item(index, f'{index}{text}') for index in range(20)]
+    bundle = _compose(items)
+    assert bundle['budget']['evidence_bytes_used'] <= composer.RESPONSE_BUDGET_BYTES
+    assert sum(len(item['excerpt']) for item in bundle['items']) < composer.RESPONSE_BUDGET_BYTES // 2
+    packet = packaged(bundle)
+    for source, presented in zip(items, packet['items'], strict=True):
+        assert presented['content'] and source['text'].startswith(presented['content'])
+        assert presented['shortened'] and presented['original_chars'] == len(source['text'])

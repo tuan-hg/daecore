@@ -200,7 +200,8 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertEqual(len(json.loads(body)['items']), 1)
         self.assertEqual(json.loads(body)['items'][0]['id'], shown(mem_ref('m-abc')))
         self.assertNotIn('kind', json.loads(body)['items'][0])
-        self.assertEqual(body.count('inspect(id)'), 1)
+        # The one passage arrived whole: nothing points at another call.
+        self.assertNotIn('inspect(id)', body)
 
     def test_recall_zero_result_states_the_absence_it_actually_proves(self):
         from unittest.mock import patch
@@ -220,7 +221,7 @@ class RecallSurfaceTests(unittest.TestCase):
         # Empty relevance is not evidence that the underlying corpus is empty.
         self.assertNotIn('corpus_size_in_zone', body)
         self.assertNotIn('metadata: ', body)
-        self.assertEqual(body.count('inspect(id)'), 1)
+        self.assertNotIn('inspect(id)', body)
         self.assertNotIn('recall_<source>', body)
         self.assertNotIn('recall_risks', body)
 

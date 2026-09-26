@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 RETRIEVAL_REQUEST_SCHEMA_VERSION = 2
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 4
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 5
 
 RetrievalMode = Literal['search', 'inspect']
 RetrievalType = Literal['memory', 'corpus']
@@ -151,6 +151,7 @@ def _validate_selection(selection: object, items: tuple[dict, ...]) -> None:
 
 def _validate_pending(pending: tuple[dict, ...]) -> None:
     from daecore.evidence_identity import EvidenceKind, parse_canonical
+    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
 
     if len(pending) > 1:
         raise RetrievalContractError('only one pending write may accompany recall')
@@ -160,7 +161,9 @@ def _validate_pending(pending: tuple[dict, ...]) -> None:
             identity = parse_canonical(item['reference'])
         except ValueError as exc:
             raise RetrievalContractError('pending write requires an exact memory reference') from exc
-        if identity.kind is EvidenceKind.CORPUS or not isinstance(item['excerpt'], str) or len(item['excerpt']) > 800:
+        if (identity.kind not in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED)
+                or not isinstance(item['excerpt'], str) or len(item['excerpt']) > MAX_MEMORY_CONTENT_BYTES
+                or len(item['excerpt'].encode('utf-8')) > MAX_MEMORY_CONTENT_BYTES):
             raise RetrievalContractError('pending write requires bounded memory evidence')
 
 

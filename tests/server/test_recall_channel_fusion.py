@@ -1113,9 +1113,8 @@ def test_composer_budget_refusal_is_a_typed_service_failure(fused_recall, monkey
     from daecore.server.search.service import execute_search
 
     srv, _ = fused_recall()
-    # Refuse when even one evidence character cannot fit. Metadata now has
-    # its own packet budget, so a ten-character text allowance is valid.
-    monkeypatch.setattr('daecore.retrieval.context_composer.CONTEXT_BUDGET_CHARS', 0)
+    # Refuse when even one byte of evidence cannot fit the response bound.
+    monkeypatch.setattr('daecore.retrieval.context_composer.RESPONSE_BUDGET_BYTES', 0)
     result = execute_search(RetrievalRequest.search('evidence', cwd=server_tools_recall.extract_request_cwd(None))).response
     assert not result.ok and result.code == 'composition_failed'
     assert not result.items

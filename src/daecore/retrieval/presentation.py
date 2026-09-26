@@ -200,9 +200,9 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
             result[flag] = True
     if result.get('shortened'):
         result['original_chars'] = item['original_length']
+    # The excerpt starts at the passage's own words, so the file and heading
+    # path the parser framed it with are named here once.
     for field, limit in (('source_path', 160), ('section_path', 120)):
-        if field == 'section_path' and focus == DEFAULT_FOCUS:
-            continue
         value = item.get(field)
         if value:
             # A path is a locator: collapsing whitespace or adding an ellipsis

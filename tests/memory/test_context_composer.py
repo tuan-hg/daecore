@@ -272,7 +272,8 @@ class ContextComposerTests(unittest.TestCase):
                          [(1, 'chunk-1'), (2, shown(mem_ref('1')))])
         self.assertTrue(all(not {'kind', 'reference'} & item.keys() for item in packet['items']))
         self.assertEqual(packet['items'][1]['content'], 'Generated memory text.')
-        self.assertEqual(packet['inspection_hint'].count('inspect(id)'), 1)
+        # Both passages arrived whole, so nothing points at inspection.
+        self.assertNotIn('inspection_hint', packet)
 
     def test_package_preserves_marker_like_excerpt_bodies_as_data(self):
         bundle = _compose_fixture(

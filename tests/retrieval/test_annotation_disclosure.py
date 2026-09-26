@@ -12,7 +12,7 @@ from daecore.retrieval.presentation import (
     NOTE_TEXT_PER_MEMORY_MAX,
     NOTES_PER_MEMORY_MAX,
 )
-from daecore.server.packets import RECALL_PACKET_BUDGET_CHARS
+from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES, serialized_size
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.recall_packet import packaged
 
@@ -85,7 +85,7 @@ def test_packet_budget_trims_note_text_before_labels_and_never_the_disclosure():
         assert item['annotations']['total'] == 4 and item['annotations']['hint'] == MORE_NOTES_HINT
     for item in packet['items']:
         item['content'] = ''
-    assert len(json.dumps(packet, ensure_ascii=False)) <= RECALL_PACKET_BUDGET_CHARS
+    assert serialized_size(packet) <= RECALL_METADATA_BUDGET_BYTES
 
 
 def test_required_note_headers_survive_an_exhausted_preview_budget(monkeypatch):
@@ -95,6 +95,6 @@ def test_required_note_headers_survive_an_exhausted_preview_budget(monkeypatch):
     assert packet['items'][0]['content'] == 'Exact body 1.'
 
     # Only the overall metadata limit may refuse mandatory disclosure.
-    monkeypatch.setattr('daecore.server.packets.RECALL_PACKET_BUDGET_CHARS', 20)
+    monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_BUDGET_BYTES', 20)
     with pytest.raises(composer.CompositionBudgetExceeded, match='required recall metadata'):
         packaged(_bundle([_item(1, ['retained note'])]))
