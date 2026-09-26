@@ -210,7 +210,8 @@ class ToResultContractTests(unittest.TestCase):
             "search_text_id", "provenance", "provenance_count",
             'chunk_id', 'text', 'content', 'header_length', 'source', 'source_path',
             'section_path', 'date', 'type', 'title', 'score',
-            # Facet columns — nullable, surfaced for facet routing.
+            # Facet columns — nullable, surfaced for facet routing, with the
+            # identity of the classifier whose scores they are.
             'content_type', 'content_types', 'facet_confidence',
             'facet_posteriors', 'classifier_version', 'tau_version',
             # Coordinate provenance — origin channel plus its derived
@@ -219,7 +220,7 @@ class ToResultContractTests(unittest.TestCase):
             # No 'attention': it is derived from the owned record's dormancy
             # deadline, so it is not a chunk column and a retrieval result
             # cannot carry it. Composition reads it off the hydrated record.
-            'corpus_state', 'overload',
+            'corpus_state',
             # Identity columns — nullable, projected by the current schema.
             'memory_id', 'qrel_target_id', 'source_uid', 'revision_occurrence_id', 'content_revision_id',
             'content_blob_id', 'atom_identity', 'passage_content_hash',
@@ -242,7 +243,6 @@ class ToResultContractTests(unittest.TestCase):
         self.assertIsNone(bare['content_type'])
         self.assertIsNone(bare['origin'])
         self.assertIsNone(bare['governance'])
-        self.assertFalse(bare['overload'])
         # When the row carries facets, they pass through (and governance
         # derives from the origin provenance).
         full = s._to_result(

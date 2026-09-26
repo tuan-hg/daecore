@@ -99,6 +99,10 @@ Notable changes to Daecore are recorded here. The format follows
   requests, work another session must continue, and genuine corrections. The
   constitution's digest changes, so installed host renderings need a refresh.
 
+- **Removed: unused intake-pressure overload marking (2026-09-26).** New writes
+  and creation events no longer carry overload metadata. Existing stored
+  overload metadata remains until the planned external conversion removes it.
+
 - **Added: safe retries for memory writes (2026-09-22).** Repeating an
   identical call to one of the six memory-writing MCP tools (same arguments,
   agent and workspace) within an hour returns the original committed outcome,

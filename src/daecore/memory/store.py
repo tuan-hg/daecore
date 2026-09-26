@@ -20,8 +20,6 @@ from daecore.memory.backend_errors import (
 )
 from daecore.memory.engine import (
     _PRODUCER_HISTORY_CAP,
-    DEFAULT_OVERLOAD_THRESHOLD,
-    DEFAULT_OVERLOAD_WINDOW_HOURS,
     Engine,
 )
 from daecore.memory.lifecycle import TierMode
@@ -71,8 +69,6 @@ __all__ = [
     'MemoryStoreWriteError',
     'EcsRequiredButUnavailableError',
     '_PRODUCER_HISTORY_CAP',
-    'DEFAULT_OVERLOAD_THRESHOLD',
-    'DEFAULT_OVERLOAD_WINDOW_HOURS',
     'GLOBAL_MEMORY_STORE_ID',
     '_resolve_memory_store_key',
 ]
@@ -484,17 +480,6 @@ class MemoryStore:
             batch_size=batch_size,
         )
 
-    def intake_pressure(
-        self,
-        *,
-        now=None,
-        threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
-        window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
-    ) -> dict[str, Any]:
-        return self._engine.intake_pressure(
-            now=now, threshold=threshold, window_hours=window_hours,
-        )
-
     @_canonical_store_mutation
     def remember(
         self,
@@ -507,8 +492,6 @@ class MemoryStore:
         linked_memory_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         content_byte_limit: int | None = None,
-        overload_threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
-        overload_window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
         content_type: str | None = None,
         facet_posteriors: dict[str, float] | None = None,
         classifier_version: str | None = None,
@@ -529,8 +512,6 @@ class MemoryStore:
             now=now,
             linked_memory_ids=linked_memory_ids,
             metadata=metadata, content_byte_limit=content_byte_limit,
-            overload_threshold=overload_threshold,
-            overload_window_hours=overload_window_hours,
             content_type=content_type,
             facet_posteriors=facet_posteriors,
             classifier_version=classifier_version,

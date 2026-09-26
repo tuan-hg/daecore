@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from daecore.memory.backend_errors import MemoryStoreLockTimeout, MemoryStoreWriteError
+from daecore.memory.backend_errors import MemoryStoreWriteError
 from daecore.memory.coordinate_runtime import authored_origin
 from daecore.memory.coordinates import (
     primary_content_type as _primary_content_type,
@@ -153,9 +153,6 @@ if TYPE_CHECKING:
     from daecore.memory.facet_restamp import FacetRestamp
     from daecore.memory.store import MemoryStore
 
-DEFAULT_OVERLOAD_THRESHOLD = 25
-DEFAULT_OVERLOAD_WINDOW_HOURS = 1.0
-
 # Soft caps so re-assertion loops cannot bloat per-record metadata: producer
 # history is durable but bounded.
 _PRODUCER_HISTORY_CAP = 32
@@ -272,34 +269,6 @@ class Engine:
                 batch = [record for record in batch if record.is_current]
             if batch:
                 yield batch
-
-    def intake_pressure(
-        self,
-        *,
-        now=None,
-        threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
-        window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
-    ) -> dict[str, Any]:
-        at = now or utc_now()
-        if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
-            raise ValueError('intake-pressure time must be timezone-aware')
-        at = at.astimezone(UTC)
-        threshold = max(1, int(threshold))
-        window_hours = max(0.01, float(window_hours))
-        recent_created = self._b.created_event_count_between(
-            at - timedelta(hours=window_hours),
-            at,
-        )
-        projected_count = recent_created + 1
-        pressure = max(0.0, (projected_count - threshold) / threshold)
-        return {
-            'overloaded': pressure > 0,
-            'pressure': round(min(1.0, pressure), 4),
-            'recent_created': recent_created,
-            'projected_created': projected_count,
-            'threshold': threshold,
-            'window_hours': window_hours,
-        }
 
     # ------------------------------------------------------------------
     # Lifecycle derivation
@@ -533,67 +502,16 @@ class Engine:
         return str(matched_id), None
 
     @contextmanager
-    def _remember_write_state(
-        self,
-        record_id: str,
-        candidate_id: str | None,
-        *,
-        created_at: datetime,
-        overload_threshold: int,
-        overload_window_hours: float,
-    ):
-        """Hold the writer lock with one stable creation observation.
+    def _remember_write_state(self, record_id: str, candidate_id: str | None):
+        """Hold the writer lock and read the exact and near-duplicate targets.
 
-        Exact and near-duplicate writes need only point lookups. A genuinely new
-        record also needs intake-pressure telemetry, read before the lock.
-        The record-only revision token
-        ignores projection, delivery, and other unrelated commits. If records
-        change between observation and admission, release the lock and retry a
-        bounded number of times.
+        Both are read under the lock, so an insert, forget, or correction that
+        landed after the unlocked preflight decides this write.
         """
-        for _attempt in range(3):
-            preflight_existing = self._b.get_record(record_id)
-            preflight_matched = (
-                self._b.get_record(candidate_id)
-                if candidate_id is not None
-                else None
-            )
-            preflight_match_eligible = (
-                preflight_matched is not None
-                and may_earn_lifecycle_events(preflight_matched)
-            )
-            creation_token = None
-            intake_pressure = None
-            if preflight_existing is None and not preflight_match_eligible:
-                creation_token = self._b.record_revision()
-                intake_pressure = self.intake_pressure(
-                    now=created_at,
-                    threshold=overload_threshold,
-                    window_hours=overload_window_hours,
-                )
-
-            with self._store._locked():
-                existing = self._b.get_record(record_id)
-                matched = (
-                    self._b.get_record(candidate_id)
-                    if candidate_id is not None
-                    else None
-                )
-                match_eligible = (
-                    matched is not None
-                    and may_earn_lifecycle_events(matched)
-                )
-                creation_needed = existing is None and not match_eligible
-                if creation_needed and (
-                    creation_token is None
-                    or creation_token != self._b.record_revision()
-                ):
-                    continue
-                yield existing, matched, intake_pressure
-                return
-        raise MemoryStoreLockTimeout(
-            'memory records changed continuously while preparing a write; retry'
-        )
+        with self._store._locked():
+            existing = self._b.get_record(record_id)
+            matched = self._b.get_record(candidate_id) if candidate_id is not None else None
+            yield existing, matched
 
     def remember(
         self,
@@ -606,8 +524,6 @@ class Engine:
         linked_memory_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         content_byte_limit: int | None = None,
-        overload_threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
-        overload_window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
         content_type: str | None = None,
         # Classifier stamp provenance. Callers that already classified the
         # content (restoration/import and the index projector round-trip)
@@ -695,7 +611,7 @@ class Engine:
         candidate_id: str | None = None
         warnings: list[str] = []
 
-        # Keep inference and bounded telemetry reads outside the writer lock.
+        # Keep inference outside the writer lock.
         # An indexed exact-id read avoids paying near-duplicate inference for a
         # normal reaffirmation. Every decision is revalidated after the lock is
         # acquired, so a concurrent insert, forget, or correction cannot make
@@ -712,13 +628,7 @@ class Engine:
                 if degradation is not None:
                     warnings.append(degradation)
 
-        with self._remember_write_state(
-            record_id,
-            candidate_id,
-            created_at=created_at,
-            overload_threshold=overload_threshold,
-            overload_window_hours=overload_window_hours,
-        ) as (existing, matched, overload):
+        with self._remember_write_state(record_id, candidate_id) as (existing, matched):
             # Admission, inference and lock waits can span another write. Use
             # the actual commit clock, while preserving an explicit test/import
             # timestamp verbatim for the chronological refusal below.
@@ -805,15 +715,6 @@ class Engine:
                     classification=self._classification_state(reinforced),
                     warnings=tuple(warnings),
                 )
-            if overload is None:
-                raise RuntimeError(
-                    'new memory admission has no intake-pressure observation'
-                )
-            # Intake pressure is observational telemetry on the record and its
-            # creation event. Storage pressure cannot change tier or attention
-            # and cannot hide or delete memory.
-            if overload['overloaded']:
-                metadata['overload'] = overload
             resolved_content_type = (
                 content_type or _primary_content_type(resolved_content_types)
             )
@@ -834,7 +735,6 @@ class Engine:
                     'client': client,
                     'model': model,
                     'session': session,
-                    **({'overload': overload} if overload['overloaded'] else {}),
                     # This birth fact survives cancellation. The mutable owner
                     # belongs only on the record; creation did not publish it.
                     **({'created_pending_correction': True} if _pending_winner_for is not None else {}),

@@ -137,32 +137,6 @@ def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
         assert store.backend.pending_projection() == pending_before
 
 
-def test_overload_governor_records_pressure_without_penalising_lifecycle(
-    tmp_path,
-) -> None:
-    # Write pressure is an operator signal, not a lifecycle verdict. The
-    # deadline derives from events alone, so a burst write is a normal active
-    # record that carries the pressure evidence in its metadata.
-    now = datetime(2026, 5, 7, tzinfo=UTC)
-    with _store(tmp_path) as store:
-        for index in range(3):
-            store.remember(
-                f"Burst memory {index}",
-                now=now + timedelta(minutes=index),
-                overload_threshold=3,
-            )
-        overloaded = store.remember(
-            "Burst memory that should be recorded under pressure.",
-            now=now + timedelta(minutes=4),
-            overload_threshold=3,
-        ).record
-
-        at = now + timedelta(minutes=4)
-        assert overloaded.metadata["overload"]["pressure"] > 0
-        assert overloaded.attention_state(at) is Attention.ACTIVE
-        assert overloaded.dormant_at == at + SHORT_DORMANCY
-
-
 def test_content_limit_refuses_without_mutating_or_rewriting(tmp_path) -> None:
     content = "Important context. " + ("noisy detail " * 100)
     with _store(tmp_path) as store:
@@ -199,67 +173,6 @@ def test_content_within_limit_is_preserved_exactly(tmp_path) -> None:
         assert record.content == content
         assert record.id == memory_id(content)
         assert "content_budget" not in record.metadata
-
-
-def test_intake_pressure_counts_mixed_precision_boundaries_exactly(tmp_path) -> None:
-    start_second = datetime(2026, 8, 1, 10, 0, 0, tzinfo=UTC)
-    end_second = datetime(2026, 8, 1, 11, 0, 0, tzinfo=UTC)
-    with _store(tmp_path) as store:
-        store.remember('before fractional lower bound', now=start_second)
-        store.remember(
-            'inside fractional lower bound',
-            now=start_second + timedelta(microseconds=500_000),
-        )
-        store.remember('inside zero-microsecond upper bound', now=end_second)
-        store.remember(
-            'after fractional upper bound',
-            now=end_second + timedelta(microseconds=500_000),
-        )
-
-        pressure = store.intake_pressure(
-            now=end_second + timedelta(microseconds=250_000),
-            window_hours=1,
-            threshold=99,
-        )
-
-    assert pressure['recent_created'] == 2
-
-
-def test_intake_pressure_refuses_a_naive_clock(tmp_path) -> None:
-    with _store(tmp_path) as store, pytest.raises(
-        ValueError, match='timezone-aware'
-    ):
-        store.intake_pressure(now=datetime(2026, 8, 1, 11, 0, 0))
-
-
-def test_remember_observes_intake_pressure_before_the_writer_lock(
-    tmp_path, monkeypatch,
-) -> None:
-    with _store(tmp_path) as store:
-        held = False
-        original_locked = store._locked
-        original_pressure = store._engine.intake_pressure
-
-        @contextmanager
-        def tracked_lock():
-            nonlocal held
-            with original_locked():
-                held = True
-                try:
-                    yield
-                finally:
-                    held = False
-
-        def tracked_pressure(**kwargs):
-            assert not held, 'intake-pressure query ran under the writer lock'
-            return original_pressure(**kwargs)
-
-        monkeypatch.setattr(store, '_locked', tracked_lock)
-        monkeypatch.setattr(store._engine, 'intake_pressure', tracked_pressure)
-
-        result = store.remember('Intake pressure stays outside admission.')
-
-    assert result.record.content == 'Intake pressure stays outside admission.'
 
 
 def test_remember_refuses_an_exact_inactive_revision(tmp_path) -> None:

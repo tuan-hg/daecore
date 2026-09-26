@@ -41,7 +41,7 @@ import threading
 from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -2721,69 +2721,6 @@ class SqlcipherBackend:
         # Restore append order after the newest-first bounded scan.
         out.reverse()
         return out
-
-    def created_event_count_between(
-        self,
-        start: datetime,
-        end: datetime,
-    ) -> int:
-        """Count created events in one indexed closed time window.
-
-        Stored UTC strings legitimately use either second or microsecond ISO
-        precision. Those encodings are not lexically ordered within one
-        second (``.`` sorts before ``Z``), so the two boundary seconds are
-        compared as datetimes while the interior remains an indexed range
-        count. Ordinary remember work never scans unrelated event history.
-        """
-        for label, value in (('start', start), ('end', end)):
-            if value.tzinfo is None or value.utcoffset() is None:
-                raise ValueError(f'{label} must be timezone-aware')
-        start_utc = start.astimezone(UTC)
-        end_utc = end.astimezone(UTC)
-        if end_utc < start_utc:
-            raise ValueError('event count window end precedes start')
-
-        def _second_prefix(value: datetime) -> str:
-            return value.replace(microsecond=0).isoformat(timespec='seconds').replace(
-                '+00:00', ''
-            )
-
-        conn = self._connection()
-        event_type = MemoryEventType.CREATED.value
-        start_prefix = _second_prefix(start_utc)
-        end_prefix = _second_prefix(end_utc)
-
-        def _boundary(prefix: str) -> list[datetime]:
-            rows = conn.execute(
-                'SELECT created_at FROM events '
-                'WHERE created_at > ? AND created_at < ? AND event_type = ?',
-                (prefix, prefix + '[', event_type),
-            ).fetchall()
-            parsed: list[datetime] = []
-            for row in rows:
-                try:
-                    parsed.append(parse_time(str(row['created_at'])).astimezone(UTC))
-                except (TypeError, ValueError):
-                    continue
-            return parsed
-
-        if start_prefix == end_prefix:
-            return sum(
-                1 for observed in _boundary(start_prefix)
-                if start_utc <= observed <= end_utc
-            )
-
-        boundary_count = sum(
-            1 for observed in _boundary(start_prefix) if observed >= start_utc
-        ) + sum(
-            1 for observed in _boundary(end_prefix) if observed <= end_utc
-        )
-        interior = conn.execute(
-            'SELECT COUNT(*) FROM events '
-            'WHERE created_at > ? AND created_at < ? AND event_type = ?',
-            (start_prefix + '[', end_prefix, event_type),
-        ).fetchone()
-        return boundary_count + (int(interior[0]) if interior is not None else 0)
 
     # ------------------------------------------------------------------
     # Continuity transfer: one coherent read-only snapshot, one empty-store publication.

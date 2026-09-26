@@ -994,13 +994,6 @@ class SemanticSearcher:
     def _to_result(self, row, score=None):
         origin = self._row_get(row, 'origin')
         origin_subtype = self._row_get(row, 'origin_subtype')
-        raw_metadata = self._row_get(row, 'metadata')
-        try:
-            metadata = json.loads(raw_metadata) if isinstance(raw_metadata, str) else raw_metadata
-        except (TypeError, json.JSONDecodeError):
-            metadata = None
-        if not isinstance(metadata, dict):
-            metadata = {}
         # Minimal synthetic rows (and pre-facet callers) omit the origin
         # column entirely — degrade governance to None like any other
         # nullable facet instead of raising out of the whole search. Chunk
@@ -1056,7 +1049,6 @@ class SemanticSearcher:
             "origin_subtype": origin_subtype,
             "governance": row_governance,
             "corpus_state": self._row_get(row, "corpus_state"),
-            "overload": metadata.get("overload") is True,
             "invalid_at": self._row_get(row, "invalid_at"),
             "corpus_date": self._row_get(row, "corpus_date"),
             "score": float(score) if score is not None else None,
