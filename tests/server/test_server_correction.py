@@ -208,7 +208,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
 
 
 class RevertToolTests(_CorrectionToolCase):
-    def test_revert_restores_target(self):
+    def test_revert_resolves_a_short_correction_id_and_restores_target(self):
         rec = self._fresh_store().remember('Reversible fact.').record
         _text(server_tools_correction.supersede_memory(model='claude-test',
             target_memory_id=rec.id,
@@ -217,7 +217,7 @@ class RevertToolTests(_CorrectionToolCase):
         ))
         cid = self._correction_id()
 
-        result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=f'  {cid}  '))
+        result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=f'  {cid[:21]}  '))
 
         self.assertTrue(self._fresh_store().get(rec.id).is_current)
         self.assertEqual(json.loads(result)['outcome'], 'reverted')
@@ -257,6 +257,36 @@ class RevertToolTests(_CorrectionToolCase):
     def test_revert_rejects_empty_id(self):
         result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=''))
         self.assertEqual(json.loads(result)['error'], 'correction_id must be a non-empty string.')
+
+    def test_colliding_short_correction_id_returns_full_choices_without_reverting_either(self):
+        from unittest.mock import patch
+
+        store = self._fresh_store()
+        targets = [store.remember(text).record for text in ('The first old rule.', 'The second old rule.')]
+        correction_ids = ['corr_' + 'a' * 16 + f'{number:048x}' for number in range(2)]
+        for target, correction_id in zip(targets, correction_ids, strict=True):
+            with patch('daecore.memory.correction.new_correction_id', return_value=correction_id):
+                result = json.loads(_text(server_tools_correction.supersede_memory(
+                    model='claude-test', target_memory_id=target.id, correction_reason='Retire this rule.',
+                )))
+            self.assertEqual(result['outcome'], 'retired')
+        before = [store.get(target.id).to_dict() for target in targets], store.backend.event_count()
+
+        refused = json.loads(_text(server_tools_correction.revert_correction(
+            model='claude-test', correction_id=correction_ids[0][:21],
+        )))
+
+        self.assertEqual(refused['outcome'], 'refused')
+        for correction_id in correction_ids:
+            self.assertIn(correction_id, refused['error'])
+        self.assertEqual(([store.get(target.id).to_dict() for target in targets], store.backend.event_count()), before)
+
+        restored = json.loads(_text(server_tools_correction.revert_correction(
+            model='claude-test', correction_id=correction_ids[1],
+        )))
+        self.assertEqual(restored['outcome'], 'reverted')
+        self.assertFalse(store.get(targets[0].id).is_current)
+        self.assertTrue(store.get(targets[1].id).is_current)
 
     def test_revert_unknown_correction_errors(self):
         result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=corr_ref('nope')))

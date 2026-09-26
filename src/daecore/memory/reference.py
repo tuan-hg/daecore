@@ -81,6 +81,19 @@ def resolve_record_reference(
     )
 
 
+def resolve_correction_reference(store: Any, reference: object, *, operation: str) -> str:
+    """Return the one canonical correction id ``reference`` names.
+
+    A correction id lives on its supersession events. An abbreviation
+    resolves among corrections whose owned subjects are visible to the reader.
+    """
+    parsed = require_kind(reference, EvidenceKind.CORRECTION, operation=operation)
+    if parsed.is_canonical:
+        return parsed.text
+    return resolve(parsed.text, store.backend.matching_correction_ids(parsed.text, limit=_MATCH_LIMIT),
+                   operation=operation)
+
+
 def resolve_evidence_reference(
     reference: object,
     *,
@@ -136,6 +149,7 @@ def resolve_evidence_reference(
 
 
 __all__ = [
+    "resolve_correction_reference",
     "resolve_evidence_reference",
     "resolve_record_reference",
 ]

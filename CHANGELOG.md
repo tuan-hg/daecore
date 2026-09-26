@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: correction lookup reads only the matching history (2026-09-25).**
+  Reverting a correction uses an indexed lookup instead of loading the whole
+  event history. The MCP tool accepts a unique shortened correction ID;
+  hidden records cannot create false matches or ambiguity. A colliding short
+  ID is refused with full matching IDs so the caller can choose explicitly.
+  Undo still checks every participant in a merge and refuses the whole
+  operation if any target cannot be restored.
+
 - **Changed: overlapping memory-write retries wait briefly (2026-09-25).**
   A retry can wait up to five seconds for the running call, shortened when
   needed to leave time for execution and the response. If that call commits,

@@ -104,7 +104,7 @@ def test_fresh_schema_writes_current_versions_and_disabled_future_seams() -> Non
     assert runtime == {}
 
 
-@pytest.mark.parametrize("damage", ["old_version", "missing_table", "wrong_records", "retired_table"])
+@pytest.mark.parametrize("damage", ["old_version", "missing_table", "wrong_records", "retired_table", "missing_correction_index"])
 def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str) -> None:
     conn = _connection()
     init_encrypted_schema(conn)
@@ -116,6 +116,8 @@ def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str
         conn.execute("DROP TABLE conversations")
     elif damage == "retired_table":
         conn.execute("CREATE TABLE coactivation_edges (edge_id TEXT PRIMARY KEY)")
+    elif damage == "missing_correction_index":
+        conn.execute("DROP INDEX idx_events_correction")
     else:
         conn.execute("ALTER TABLE records RENAME TO records_current")
         conn.execute("CREATE TABLE records (id TEXT PRIMARY KEY)")

@@ -479,6 +479,8 @@ INDEX_DDL = (
     "record_id, event_type, json_extract(payload, '$.metadata.correction_id'))",
     "CREATE INDEX IF NOT EXISTS idx_events_winner ON events("
     "event_type, json_extract(payload, '$.metadata.winner_id'), record_id)",
+    "CREATE INDEX IF NOT EXISTS idx_events_correction ON events("
+    "json_extract(payload, '$.metadata.correction_id'), event_type, record_id)",
     "CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)",
     f"CREATE INDEX IF NOT EXISTS idx_events_record_time ON events(record_id, {padded_time_sql('created_at')} DESC)",
     "CREATE INDEX IF NOT EXISTS idx_bindings_record_id ON memory_source_bindings(record_id)",

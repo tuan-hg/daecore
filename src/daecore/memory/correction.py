@@ -178,8 +178,8 @@ def new_correction_id() -> str:
     content-addressed id (corrections are never deduped by id, unlike `mem_`).
     Identity is entropy rather than a digest over the target, timestamp, and
     reason: those three can repeat exactly, and a supersede→revert→re-supersede
-    with an identical injected ``now`` would then reuse the id and
-    ``_already_reverted`` would refuse the second revert."""
+    with an identical injected ``now`` would then reuse the id and make the
+    second correction appear already reverted."""
     return mint(EvidenceKind.CORRECTION)
 
 
@@ -716,26 +716,6 @@ def merge_records(
 # Revert (reversibility primitive)
 # --------------------------------------------------------------------------
 
-def _find_supersession_events(store: Any, correction_id: str) -> list[MemoryEvent]:
-    """Every SUPERSEDED event bearing this correction_id — exactly one for a 1→1
-    supersede, one per merged target for an N→1 merge (all share the id). Correction
-    ids are unique and content-migration SUPERSEDED events carry no correction_id,
-    so this never collides with a non-SAC supersession."""
-    return [
-        event for event in store.list_events()
-        if event.event_type == MemoryEventType.SUPERSEDED
-        and (event.metadata or {}).get('correction_id') == correction_id
-    ]
-
-
-def _already_reverted(store: Any, correction_id: str) -> bool:
-    return any(
-        event.event_type == MemoryEventType.CORRECTION_REVERTED
-        and (event.metadata or {}).get('correction_id') == correction_id
-        for event in store.list_events()
-    )
-
-
 def revert_correction(
     store: Any,
     correction_id: str,
@@ -764,10 +744,11 @@ def revert_correction(
     acceptable because ``linked_memory_ids`` is not a recall filter and a
     cycled-back replacement is itself retired."""
 
-    events = _find_supersession_events(store, correction_id)
+    history = store.backend.correction_events(correction_id)
+    events = [event for event in history if event.event_type == MemoryEventType.SUPERSEDED]
     if not events:
         raise CorrectionError(f'no supersession found for correction {correction_id!r}')
-    if _already_reverted(store, correction_id):
+    if any(event.event_type == MemoryEventType.CORRECTION_REVERTED for event in history):
         raise CorrectionError(f'correction {correction_id!r} has already been reverted')
 
     # An N→1 merge wrote one SUPERSEDED event per target (all carrying merge=True);

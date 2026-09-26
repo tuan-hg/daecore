@@ -16,11 +16,12 @@ from daecore.evidence_identity import (
     OWNED_MEMORY_KINDS,
     EvidenceIdentityError,
     EvidenceKind,
-    require_canonical_kind,
+    UnknownEvidenceReference,
 )
-from daecore.memory.reference import resolve_record_reference
+from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
 from daecore.memory.schema import (
     ANNOTATION_CONTENT_MAX,
+    MemoryEventType,
     MemoryRecord,
 )
 
@@ -235,30 +236,26 @@ def prepare_memory_action(
                 "correction_id must be a non-empty string.",
             )
         try:
-            normalized_correction_id = require_canonical_kind(
-                correction_id.strip(),
-                EvidenceKind.CORRECTION,
-                operation='correction reversion',
-            ).text
+            normalized_correction_id = resolve_correction_reference(
+                store, correction_id.strip(), operation='correction reversion',
+            )
+        except UnknownEvidenceReference as exc:
+            return _refuse(intent, 'action_preflight.correction_missing', str(exc))
         except EvidenceIdentityError as exc:
             return _refuse(
                 intent,
                 'action_preflight.invalid_correction',
                 str(exc),
             )
-        from daecore.memory.correction import (
-            _already_reverted,
-            _find_supersession_events,
-        )
-
-        events = _find_supersession_events(store, normalized_correction_id)
+        history = store.backend.correction_events(normalized_correction_id)
+        events = [event for event in history if event.event_type == MemoryEventType.SUPERSEDED]
         if not events:
             return _refuse(
                 intent,
                 "action_preflight.correction_missing",
                 f"no supersession found for correction {normalized_correction_id!r}.",
             )
-        if _already_reverted(store, normalized_correction_id):
+        if any(event.event_type == MemoryEventType.CORRECTION_REVERTED for event in history):
             return _refuse(
                 intent,
                 "action_preflight.correction_inactive",

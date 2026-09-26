@@ -174,6 +174,48 @@ def test_revert_is_idempotently_refused(store) -> None:
         revert_correction(store, result["correction_id"], now=NOW + timedelta(seconds=2))
 
 
+def test_resolving_and_reverting_one_correction_does_not_scan_or_decode_unrelated_history(store, monkeypatch):
+    from daecore.memory.reference import resolve_correction_reference
+    from daecore.memory.schema import MemoryEvent
+
+    target = _remember(store, 'The old deployment rule.')
+    correction_id = supersede_record(store, target.id, reason='No longer applicable.', now=NOW)['correction_id']
+    conn = store.backend._connection()
+
+    def lookup_steps():
+        steps = 0
+
+        def progressed():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        conn.set_progress_handler(progressed, 1)
+        try:
+            assert resolve_correction_reference(store, correction_id[:21], operation='revert') == correction_id
+        finally:
+            conn.set_progress_handler(None, 0)
+        return steps
+
+    small_lookup = lookup_steps()
+    for number in range(80):
+        unrelated = _remember(store, f'Independent durable fact number {number}.')
+        supersede_record(store, unrelated.id, reason='An unrelated correction.', now=NOW)
+    decoded = []
+    decode = MemoryEvent.from_dict
+
+    def tracked(payload):
+        decoded.append(payload['record_id'])
+        return decode(payload)
+
+    monkeypatch.setattr(MemoryEvent, 'from_dict', tracked)
+    assert lookup_steps() <= small_lookup * 2
+    assert decoded == []
+    reverted = revert_correction(store, correction_id, now=NOW + timedelta(seconds=1))
+    assert reverted['target_id'] == target.id and store.get(target.id).is_current
+    assert decoded and set(decoded) == {target.id}
+
+
 def test_revert_refuses_to_overwrite_a_later_revision(store) -> None:
     target = _remember(store, "First revision.")
     first = supersede_record(store, target.id, reason="First correction.", now=NOW)
@@ -214,6 +256,44 @@ def test_merge_is_all_or_nothing_and_revert_restores_every_target(store) -> None
     assert store.get(second.id).is_current
     assert not store.get(winner.id).is_current
     assert store.get(winner.id).superseded_by is None
+
+
+@pytest.mark.parametrize('held_index', [0, 1])
+def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, held_index):
+    from daecore.memory.record_holds import (
+        PayloadFailure,
+        create_hold,
+        payload_sha256,
+        release_hold,
+    )
+    from daecore.memory.reference import resolve_correction_reference
+
+    targets = [_remember(store, text) for text in ('The first fragment.', 'The second fragment.')]
+    winner = _hidden_winner(store, 'Consolidated fact.', targets[0].id)
+    correction_id = merge_records(
+        store, [record.id for record in targets], winner=winner, winner_created=True, activate_winner=True,
+        reason='Consolidate duplicates.', now=NOW,
+    )['correction_id']
+    held = targets[held_index]
+    conn = store.backend._connection()
+    raw = conn.execute('SELECT payload FROM records WHERE id=?', (held.id,)).fetchone()[0]
+    create_hold(conn, record_id=held.id, raw_payload=raw,
+                failure=PayloadFailure('payload_schema_invalid', held.schema_version),
+                current_runtime_identity='correction-revert-test')
+    conn.commit()
+    # The visible participant still names this operation. Undo must retain
+    # all of its targets and refuse rather than restoring only that participant.
+    assert resolve_correction_reference(store, correction_id[:21], operation='revert') == correction_id
+    before = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.backend.event_count()
+    with pytest.raises(CorrectionError, match='not found'):
+        revert_correction(store, correction_id, now=NOW + timedelta(seconds=1))
+    after = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.backend.event_count()
+    assert after == before
+    release_hold(conn, record_id=held.id, raw_hash=payload_sha256(raw), current_runtime_identity='correction-revert-test')
+    conn.commit()
+    revert_correction(store, correction_id)
+    assert all(store.get(record.id).is_current for record in targets)
+    assert not store.get(winner.id).is_current
 
 
 @pytest.mark.parametrize(

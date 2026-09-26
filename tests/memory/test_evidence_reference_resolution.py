@@ -89,3 +89,43 @@ def test_memory_abbreviations_ignore_holds_and_reconsider_released_records(store
     with pytest.raises(AmbiguousEvidenceReference) as ambiguous:
         resolve_evidence_reference(prefix, store=store)
     assert set(ambiguous.value.matches) == {visible.id, hidden.id}
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_correction_prefixes_filter_holds_before_ambiguity_and_the_match_limit(store, monkeypatch):
+    from daecore.evidence_identity import AmbiguousEvidenceReference
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.record_holds import (
+        PayloadFailure,
+        create_hold,
+        payload_sha256,
+        release_hold,
+    )
+    from daecore.memory.reference import resolve_correction_reference
+
+    # Seven hidden matches precede the visible one. Cutting the page first
+    # would miss it; reading hidden events first would report false ambiguity.
+    ids = ['corr_' + 'a' * 16 + f'{number:048x}' for number in range(8)]
+    held = []
+    for number, correction_id in enumerate(ids):
+        target = store.remember(f'Correction prefix example {number}.').record
+        monkeypatch.setattr('daecore.memory.correction.new_correction_id', lambda value=correction_id: value)
+        supersede_record(store, target.id, reason='The source changed.')
+        if number < 7:
+            conn = store.backend._connection()
+            raw = conn.execute('SELECT payload FROM records WHERE id=?', (target.id,)).fetchone()[0]
+            create_hold(conn, record_id=target.id, raw_payload=raw,
+                        failure=PayloadFailure('payload_schema_invalid', target.schema_version),
+                        current_runtime_identity='correction-reference-test')
+            conn.commit()
+            held.append((target.id, raw))
+    prefix = ids[0][:21]
+    assert resolve_correction_reference(store, prefix, operation='revert') == ids[-1]
+
+    record_id, raw = held[0]
+    release_hold(conn, record_id=record_id, raw_hash=payload_sha256(raw),
+                 current_runtime_identity='correction-reference-test')
+    conn.commit()
+    with pytest.raises(AmbiguousEvidenceReference) as ambiguous:
+        resolve_correction_reference(store, prefix, operation='revert')
+    assert set(ambiguous.value.matches) == {ids[0], ids[-1]}

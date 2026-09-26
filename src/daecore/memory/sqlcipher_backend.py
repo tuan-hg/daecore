@@ -2541,6 +2541,42 @@ class SqlcipherBackend:
         row = self._connection().execute('SELECT COUNT(*) FROM events').fetchone()
         return int(row[0])
 
+    def matching_correction_ids(self, prefix: str, *, limit: int) -> list[str]:
+        """Correction ids matching a prefix among visible owned history.
+
+        Match in the event index, excluding held or erased subjects before
+        deduplication and the limit. A merge's events name one correction.
+        No event bodies need decoding to resolve a reference.
+        """
+        from daecore.memory.policy import canonical_selection_sql
+
+        eligible, parameters = canonical_selection_sql({})
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+        # Keep this a correction-id range lookup. An event-type index would
+        # scan unrelated corrections before applying the prefix and limit.
+        return [str(row[0]) for row in self._connection().execute(
+            "SELECT DISTINCT json_extract(payload, '$.metadata.correction_id') AS correction_id "
+            "FROM events INDEXED BY idx_events_correction "
+            "WHERE json_extract(payload, '$.metadata.correction_id') >= ? "
+            "AND json_extract(payload, '$.metadata.correction_id') < ? AND event_type = ? "
+            f'AND EXISTS (SELECT 1 FROM record_queries r WHERE r.id = events.record_id AND {eligible}) '
+            'ORDER BY correction_id LIMIT ?',
+            (prefix, upper, MemoryEventType.SUPERSEDED.value, *parameters, limit),
+        )]
+
+    def correction_events(self, correction_id: str) -> list[MemoryEvent]:
+        """The exact operation's supersession and revert events, in append order.
+
+        Keep every participant here, including a held merge target: the undo
+        must refuse the whole operation if any target cannot be restored.
+        """
+        rows = self._connection().execute(
+            "SELECT payload FROM events WHERE json_extract(payload, '$.metadata.correction_id') = ? "
+            'AND event_type IN (?, ?) ORDER BY rowid',
+            (correction_id, MemoryEventType.SUPERSEDED.value, MemoryEventType.CORRECTION_REVERTED.value),
+        )
+        return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
+
     def subject_events_for_records(
         self, record_ids: Iterable[str],
     ) -> dict[str, list[MemoryEvent]]:
