@@ -327,7 +327,7 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
             conn.commit()
 
     def visible():
-        walk = call('explore_links', roots=[memory])
+        walk = call('explore_link', root=memory)
         return {
             'recall': [(item['id'], item.get('support')) for item in _recall(recall)['items']],
             'browse': [item['id'] for item in call('browse', filters={'links': {'type': 'cites', 'moved': True}})['items']],
@@ -351,15 +351,15 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
     # even when its contents no longer contain the quoted support.
     write('docs/guide.md', 'sealed', GUIDE.replace('Run the installer twice.', 'Run it once.'))
     assert visible() == before
-    history = call('explore_links', roots=[memory], history=True)
+    history = call('explore_link', root=memory, history=True)
     assert len(history['items']) == 1 and history['skipped']['stale'] == 1
     with closing(storage.open_db(base)) as conn:
         delete_document(conn, WS, 'docs/guide.md')
         conn.commit()
-    history = call('explore_links', roots=[memory], history=True)
+    history = call('explore_link', root=memory, history=True)
     assert len(history['items']) == 1 and history['skipped']['stale'] == 1
     with closing(storage.open_db(base)) as conn:
         delete_document(conn, WS, 'archive/copy.md')
         conn.commit()
     assert visible() == before
-    assert len(call('explore_links', roots=[memory], history=True)['items']) == 2
+    assert len(call('explore_link', root=memory, history=True)['items']) == 2

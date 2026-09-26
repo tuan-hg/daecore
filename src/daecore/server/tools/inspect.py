@@ -74,7 +74,7 @@ def inspect(
     item at the other end, its owner, a citation's status and probable move, a
     written link's form, words and match, and why a link is not followed:
     stale, `not available here`, `ambiguous`, `web address` or pending. A
-    walk only counts these; `explore_links` follows the rest.
+    walk only counts these; `explore_link` follows the rest.
 
     Read-only and bounded: inspection records no delivery, use, tier,
     attention, or query credit, invokes no model, and generates no summary.

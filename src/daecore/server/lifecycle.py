@@ -173,7 +173,7 @@ class ServingContext:
         self.tool_limits = MCPRateLimiter()
         from daecore.server.search.link_walks import ContinuationCache
 
-        # The walks explore_links can continue, owned by this serving lifetime.
+        # The walks explore_link can continue, owned by this serving lifetime.
         self.link_walks = ContinuationCache()
         self._watchers = WatcherService(self)
         self._readiness = ReadinessCoordinator(self)

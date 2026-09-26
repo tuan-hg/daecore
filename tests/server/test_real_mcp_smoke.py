@@ -282,7 +282,7 @@ async def main():
                 assert set(names) == {{
                     "annotate_memory",
                     "browse",
-                    "explore_links",
+                    "explore_link",
                     "fetch_stats",
                     "health",
                     "inspect",
@@ -302,12 +302,12 @@ async def main():
                 capability_payload = json.loads(capability_result.contents[0].text)
                 assert capability_payload["catalog_digest"][:16] in initialized.instructions
                 assert capability_payload["intent_resolved"] is True
-                invalid_walk = await session.call_tool("explore_links", {{"roots": []}})
+                invalid_walk = await session.call_tool("explore_link", {{"root": ""}})
                 assert invalid_walk.is_error, invalid_walk
                 assert len(invalid_walk.content) == 1 and invalid_walk.structured_content is None
                 refused_walk = json.loads(invalid_walk.content[0].text)
                 assert (refused_walk['tool'], refused_walk['code'], refused_walk['ok']) == (
-                    'explore_links', 'invalid_request', False,
+                    'explore_link', 'invalid_request', False,
                 ), refused_walk
                 health = await session.call_tool("health", {{}})
                 assert not health.is_error, health

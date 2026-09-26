@@ -38,7 +38,7 @@ _ROW_DETAIL = ('owner', 'status', 'moved_to', 'archived', 'path', 'form', 'writt
 # Recall's support flags, worst first.
 SUPPORT = ('gone', 'changed', 'moved')
 # Recall's one hint line: returned items have links, and what a flag asks for.
-LINKS_HINT = 'Returned items have written links: explore_links(roots=[id]) follows what they cite and what cites them.'
+LINKS_HINT = 'Returned items have written links: explore_link(root=id) follows what they cite and what cites them.'
 SUPPORT_HINT = (
     ' A `support` flag means cited evidence changed since it was cited (`changed`: recheck before relying), is'
     ' gone (`gone`), or probably moved, unconfirmed (`moved`): check the source, then re-cite (update_citations),'
@@ -184,10 +184,11 @@ def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAcc
         conn=conn, store=snapshot, request=request, roots=access.roots, scopes=access.scopes, consent=access.consent,
         memory_selection=(('SELECT NULL AS id WHERE 0', ()) if isinstance(snapshot, _NoMemory) else
                           indexed_memory_selection(dict(access.consent), current=not request.history)),
+        memory_available=not isinstance(snapshot, _NoMemory),
     )
 
 
-# -- explore_links -----------------------------------------------------------
+# -- explore_link -----------------------------------------------------------
 
 
 def explore_page(
@@ -237,7 +238,7 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
     for attempt in range(2):
         try:
             with link_snapshot(searcher, store, access) as (conn, snapshot):
-                request = WalkRequest((reference,), workspaces=access.workspaces)
+                request = WalkRequest(reference, workspaces=access.workspaces)
                 graph = _graph(conn, snapshot, request, access)
                 exact = graph.resolve_reference(reference, memory_available=store is not None)
                 request_key = digest(['inspect_links', exact, list(access.workspaces)])

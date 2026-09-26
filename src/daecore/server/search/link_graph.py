@@ -134,8 +134,10 @@ class IndexGraph:
         scopes: Collection[str],
         consent: Mapping[str, Any],
         memory_selection: tuple[str, tuple],
+        memory_available: bool = True,
     ) -> None:
         self._conn, self._store, self._request = conn, store, request
+        self._memory_available = memory_available
         self._consent = dict(consent)
         self._scopes = tuple(scopes)
         imports = [scope for scope in self._scopes if scope not in request.workspaces]
@@ -234,6 +236,12 @@ class IndexGraph:
         return links_revision(self._conn, self._scopes) + self._store.backend.links_revision(self._scopes)
 
     def root(self, spec: str) -> tuple[str, str]:
+        from daecore.evidence_identity import EvidenceKind, classify
+
+        if classify(spec) not in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED,
+                                  EvidenceKind.DOCUMENT, EvidenceKind.CORPUS):
+            return self._path(spec), 'document'
+        spec = self._exact_root(spec)
         if spec.startswith(('mem_', 'imp_')):
             record = self._visible(spec)
             if record is None or record.pending_winner_for is not None:
@@ -245,17 +253,33 @@ class IndexGraph:
             if self._document(spec) is None:
                 raise WalkRootError('not_available', f'{spec} is not available here')
             return spec, 'document'
-        if spec.startswith('corp_'):
-            return self._passage(spec), 'document'
-        return self._path(spec), 'document'
+        return self._passage(spec), 'document'
 
-    def resolve_reference(self, reference: str, *, memory_available: bool) -> str:
-        """Expand an inspection abbreviation only within this reader's evidence."""
+    def _exact_root(self, spec: str) -> str:
+        """The one id a shown or prefix id names among what this reader may
+        see. A retired memory still resolves, so the refusal can say to walk
+        with history rather than that nothing is there."""
+        from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
+
+        try:
+            return self.resolve_reference(spec, memory_available=self._memory_available, current=False)
+        except AmbiguousEvidenceReference as exc:
+            raise WalkRootError('ambiguous_root', str(exc)) from exc
+        except EvidenceIdentityError as exc:
+            raise WalkRootError('not_available', f'{spec} is not available here') from exc
+
+
+    def resolve_reference(self, reference: str, *, memory_available: bool, current: bool | None = None) -> str:
+        """Expand an inspection abbreviation only within this reader's evidence.
+        Memory is matched among current records unless the walk reaches
+        history, or ``current`` says otherwise."""
         from daecore.evidence_identity import EvidenceKind
         from daecore.memory.policy import canonical_selection_sql
         from daecore.memory.reference import resolve_evidence_reference
 
-        eligible, parameters = canonical_selection_sql(self._consent, current=not self._request.history)
+        if current is None:
+            current = not self._request.history
+        eligible, parameters = canonical_selection_sql(self._consent, current=current)
         documents, document_params = self._view.document_selection()
         memory = f'SELECT r.id FROM record_queries r WHERE {eligible}', parameters
         passages = (

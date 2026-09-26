@@ -102,7 +102,7 @@ CLI_ENTRYPOINT_OPERATION_TYPES: Mapping[str, tuple[str, ...]] = {
 MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     name: _op("mcp", name)
     for name in (
-        "annotate_memory", "browse", "explore_links", "fetch_stats", "health", "inspect",
+        "annotate_memory", "browse", "explore_link", "fetch_stats", "health", "inspect",
         "merge_memories", "recall", "recent_context", "timeline",
         "remember", "revert_correction",
         "supersede_memory", "update_citations",
@@ -701,7 +701,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             # Exact metadata reads and link walks observe the store and index
             # and mutate nothing; they earn no delivery credit either.
             "browse",
-            "explore_links",
+            "explore_link",
             "fetch_stats",
             # The relevance and continuity reads observe the store and index;
             # they mutate nothing. Delivery evidence is committed only at the
@@ -720,7 +720,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             safe=safe,
             idempotency=(
                 Idempotency.READ_ONLY
-                if name in {"health", "inspect", "browse", "explore_links", "fetch_stats"}
+                if name in {"health", "inspect", "browse", "explore_link", "fetch_stats"}
                 # Memory mutations recognize an identical retry themselves; the
                 # relay never replays an ambiguous tools/call delivery. Recall
                 # also records completed response occurrences.

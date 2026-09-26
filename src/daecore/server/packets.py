@@ -436,7 +436,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
 
 
 # --------------------------------------------------------------------------- #
-# explore_links
+# explore_link
 # --------------------------------------------------------------------------- #
 
 
@@ -485,7 +485,7 @@ class ExploreItem(TypedDict):
 
 
 class ExplorePacket(ToolPacket):
-    roots: NotRequired[list[str]]
+    root: NotRequired[str]
     items: NotRequired[list[ExploreItem]]
     skipped: NotRequired[dict[str, int]]
     status: NotRequired[str]
@@ -503,21 +503,21 @@ def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = 
                    retryable: bool = False, action: str | None = None, notices=()) -> ExplorePacket:
     """One walk page, or the refusal that replaced it."""
     if page is None:
-        packet: ExplorePacket = envelope('explore_links', outcome='error', ok=False, code=code, error=error,
+        packet: ExplorePacket = envelope('explore_link', outcome='error', ok=False, code=code, error=error,
                                          retryable=retryable, duration_ms=duration_ms)
         if action is not None:
             packet['action'] = action
         return packet
     packet = {
-        **envelope('explore_links', outcome='served', duration_ms=duration_ms),
-        'roots': list(page['roots']), 'items': list(page['items']), 'skipped': dict(page['skipped']),
+        **envelope('explore_link', outcome='served', duration_ms=duration_ms),
+        'root': page['root'], 'items': list(page['items']), 'skipped': dict(page['skipped']),
         'status': page['status'], 'cursor': page['cursor'], 'links_changed': page['links_changed'],
     }
     if notices:
         packet['notices'] = [dict(notice) for notice in notices]
     if not _metadata_packet_fits(packet, EXPLORE_PACKET_BUDGET_CHARS):
         return {
-            **envelope('explore_links', outcome='refused', ok=False, code='response_limit',
+            **envelope('explore_link', outcome='refused', ok=False, code='response_limit',
                        error='The walk page exceeds its response budget.', duration_ms=duration_ms),
         }
     return packet

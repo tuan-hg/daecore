@@ -56,7 +56,7 @@ def compile_links(raw: Any) -> dict[str, Any]:
     if (status is not None or moved) and (kind != 'cites' or direction != 'out'):
         raise ValueError(
             'status and moved describe a citation a memory makes: use type cites with direction out; '
-            'a written link has no status until it is read, and inspect or explore_links show why one '
+            'a written link has no status until it is read, and inspect or explore_link show why one '
             'does not resolve',
         )
     if (status is not None or moved) and absent:
@@ -65,7 +65,7 @@ def compile_links(raw: Any) -> dict[str, Any]:
         raise ValueError('an unresolved citation has no location to have moved to')
     if kind == 'links_to' and direction == 'in':
         raise ValueError('written links land on files and headings, never on memories; '
-                         'explore_links follows the links into a file')
+                         'explore_link follows the links into a file')
     compiled: dict[str, Any] = {'type': kind, 'direction': direction}
     if status is not None:
         compiled['status'] = status

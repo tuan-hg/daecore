@@ -1578,7 +1578,7 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
             flags, linked = recall_support([citing_id], searcher=searcher, get_store=lambda: store, access=access)
             assert flags == {} and linked is True
             page = explore_page(
-                WalkRequest((citing_id,), direction='outgoing'), cursor=None, searcher=searcher,
+                WalkRequest(citing_id, direction='outgoing'), cursor=None, searcher=searcher,
                 store=store, access=access, cache=ContinuationCache(),
             )
             assert page.status == 'complete' and page.cursor is None

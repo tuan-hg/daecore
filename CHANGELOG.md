@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: explore links from one starting item (2026-09-26).**
+  `explore_link(root)` replaces `explore_links(roots)`. Start from one memory,
+  passage, file or heading, using an ID or indexed file path. Unique short
+  IDs resolve to the same evidence; ambiguous IDs return full candidates.
+  Each item appears once along one shortest path. Existing depth, page and
+  total-work limits still bound the walk; use a separate call for another
+  starting item. File names such as `mem_notes.md` remain usable as paths.
+
 - **Fixed: inspection checks access for full and shortened IDs (2026-09-25).**
   Source passages from disabled or removed workspaces cannot be inspected
   using either form of ID. An unreadable workspace registry produces a

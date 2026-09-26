@@ -1,11 +1,12 @@
 """Link walks: pages over citations and written links, breadth first, resumable by cursor.
 
-A walk starts from up to eight roots and follows links outgoing, incoming or
-both, to the requested depth. Each page reads what is committed when it runs,
-through a graph opened for that page alone; no read transaction is held between
-pages. An item appears at most once per walk, reached by one shortest path:
-items of one depth are expanded in the order of their roots, then of their ids,
-so a tie goes to the earlier root and then the lower id.
+A walk starts from one root and follows links outgoing, incoming or both, to
+the requested depth. Each page reads what is committed when it runs, through a
+graph opened for that page alone; no read transaction is held between pages.
+An item appears at most once per walk, reached by one shortest path: items of
+one depth are expanded in the order of their ids, so a tie goes to the lower
+id. A walk presents one discovery path to each item; it does not claim to list
+every relationship among the items it returns.
 
 The walk's state -- the expansions still pending and every item reached --
 stays in a continuation cache owned by the serving process; the cursor names
@@ -34,9 +35,8 @@ from typing import Any, Literal, Protocol
 
 from daecore.server.search.pagination import PageError, decode_cursor, digest, encode_cursor
 
-ROOTS_MAX = 8
 DEPTH_MAX = 3
-CURSOR_KIND = 'explore_links'
+CURSOR_KIND = 'explore_link'
 Direction = Literal['outgoing', 'incoming', 'both']
 Status = Literal['partial', 'complete', 'limit_reached']
 
@@ -67,9 +67,9 @@ WALK_LIMITS = WalkLimits()
 
 @dataclass(frozen=True, slots=True)
 class WalkRequest:
-    """One normalized walk request: roots as the caller named them, in order."""
+    """One normalized walk request: the root as the caller named it."""
 
-    roots: tuple[str, ...]
+    root: str
     direction: Direction = 'both'
     depth: int = 1
     mentions: bool = False
@@ -78,8 +78,8 @@ class WalkRequest:
     workspaces: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not 1 <= len(self.roots) <= ROOTS_MAX or len(set(self.roots)) != len(self.roots):
-            raise ValueError(f'a walk starts from 1 to {ROOTS_MAX} distinct roots')
+        if not isinstance(self.root, str) or not self.root.strip():
+            raise ValueError('a walk starts from one id or workspace path')
         if self.direction not in ('outgoing', 'incoming', 'both'):
             raise ValueError('direction must be outgoing, incoming or both')
         if type(self.depth) is not int or not 1 <= self.depth <= DEPTH_MAX:
@@ -88,7 +88,7 @@ class WalkRequest:
     @property
     def digest(self) -> str:
         return digest([
-            'walk', list(self.roots), self.direction, self.depth, self.mentions, self.history,
+            'walk', self.root, self.direction, self.depth, self.mentions, self.history,
             self.structure, list(self.workspaces),
         ])
 
@@ -143,10 +143,6 @@ class Reached:
     path: tuple[str, ...]
     presentation: Mapping[str, Any] = field(default_factory=dict)
 
-    @property
-    def root(self) -> str:
-        return self.path[0]
-
 
 class WalkGraph(Protocol):
     """One page's reading of the graph, over one committed snapshot.
@@ -200,7 +196,6 @@ class _Expansion:
     item: str
     kind: str
     depth: int
-    root: int
     path: tuple[str, ...]
     phases: list[str]
     witnesses: tuple[str, ...] = ()
@@ -214,7 +209,7 @@ class _Walk:
     generation: str
     started: str
     first_links: int
-    roots: tuple[str, ...] = ()
+    root: str = ''
     frontier: list[_Expansion] = field(default_factory=list)
     later: list[_Expansion] = field(default_factory=list)
     reached: set[str] = field(default_factory=set)
@@ -337,9 +332,9 @@ class ContinuationCache:
 
 @dataclass(frozen=True, slots=True)
 class WalkPage:
-    """One page of a walk: on the first page the roots come first."""
+    """One page of a walk: on the first page the root comes first."""
 
-    roots: tuple[str, ...]
+    root: str
     items: tuple[Reached, ...]
     skipped: Mapping[str, int]
     status: Status
@@ -438,20 +433,13 @@ def _resume(request: WalkRequest, cursor: str | None, *, cache, epoch: str, gene
 
 
 def _begin(request: WalkRequest, graph: WalkGraph, *, epoch: str, generation: str) -> _Walk:
+    item, kind = graph.root(request.root)
     walk = _Walk(
         id=secrets.token_hex(16), epoch=epoch, generation=generation,
-        started=read_instant(), first_links=graph.links_revision(),
+        started=read_instant(), first_links=graph.links_revision(), root=item,
     )
-    roots = []
-    for index, spec in enumerate(request.roots):
-        item, kind = graph.root(spec)
-        if item in walk.reached:
-            continue
-        walk.reached.add(item)
-        roots.append(item)
-        phases = graph.phases(item, kind)
-        walk.frontier.append(_Expansion(item, kind, 0, index, (item,), list(phases)))
-    walk.roots = tuple(roots)
+    walk.reached.add(item)
+    walk.frontier.append(_Expansion(item, kind, 0, (item,), list(graph.phases(item, kind))))
     return walk
 
 
@@ -473,22 +461,20 @@ class _Page:
         if self.graph.links_revision() != walk.first_links:
             walk.links_changed = True
         if walk.page > 1:
-            self._available(walk.roots)
+            self._available((walk.root,))
         if walk.page == 1:
-            if len(walk.roots) > min(self.limits.visited, self.ceilings.visited, self.limits.items):
-                raise WalkRootError('roots_too_large', 'these roots exceed one page; walk fewer at once')
-            for expansion in walk.frontier:
-                root, size = self._presented(Reached(expansion.item, expansion.kind, 0, (), expansion.path))
-                self.chars += size + (2 if self.items else 0)
-                self.items.append(root)
-                self._visit(expansion.item)
+            (expansion,) = walk.frontier
+            root, size = self._presented(Reached(expansion.item, expansion.kind, 0, (), expansion.path))
+            self.chars += size
+            self.items.append(root)
+            self._visit(expansion.item)
             if self.chars > self.limits.chars:
                 raise WalkRootError(
-                    'roots_too_large', 'these roots and their outlines do not fit one page; walk fewer at once',
+                    'root_too_large', 'the starting item and its outline do not fit one page',
                 )
         status = self._walk(started)
         return WalkPage(
-            roots=walk.roots, items=tuple(self.items), skipped=dict(self.skipped), status=status,
+            root=walk.root, items=tuple(self.items), skipped=dict(self.skipped), status=status,
             cursor=None, links_changed=walk.links_changed, page=walk.page,
         )
 
@@ -527,8 +513,8 @@ class _Page:
             if not walk.frontier:
                 if not walk.later:
                     return 'complete'
-                # The next depth expands in the order of its roots, then its ids.
-                walk.frontier = sorted(walk.later, key=lambda expansion: (expansion.root, expansion.item))
+                # The next depth expands in the order of its ids.
+                walk.frontier = sorted(walk.later, key=lambda expansion: expansion.item)
                 walk.later = []
                 continue
             expansion = walk.frontier[0]
@@ -612,14 +598,14 @@ class _Page:
             phases = self.graph.phases(target, kind)
             if phases:
                 self.walk.later.append(_Expansion(
-                    target, kind, reached.depth, expansion.root, reached.path, list(phases),
+                    target, kind, reached.depth, reached.path, list(phases),
                     witnesses=tuple(dict.fromkeys((*expansion.witnesses,
                                                    *(item for link in links for item in (link.source, link.target))))),
                 ))
         return True
 
     def _visit(self, item: str) -> None:
-        """Charge a distinct item once, including roots and skipped oversize items.
+        """Charge a distinct item once, including the root and skipped oversize items.
 
         A temporarily deferred item is charged on the page that accepts it.
         Oversize items remain eligible through another route whose links fit.
@@ -637,7 +623,6 @@ __all__ = [
     'CURSOR_KIND',
     'DEPTH_MAX',
     'PAGE_LIMITS',
-    'ROOTS_MAX',
     'WALK_LIMITS',
     'ContinuationCache',
     'Expanded',

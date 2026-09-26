@@ -262,6 +262,13 @@ result availability, without a second write. After the hour an identical call
 is a new action. Erased or inaccessible identifiers are withheld on replay.
 The relay never automatically replays an ambiguously delivered write.
 
+- `explore_link(root, direction?, depth?, mentions?, history?, structure?, workspaces?, cursor?)`
+  — follow the citations and written links around one returned item or
+  indexed file path, one hop both ways by default and at most three. Each
+  reached item appears once with the path that reached it; this is a
+  discovery path, not every relationship among the items. Pages hold 20 items
+  and a walk stops at explicit limits (`limit_reached`, never `complete`).
+  Explore another item with a separate call when it matters.
 - `inspect(id)` — resolve one exact id a read tool
   returned into its retained evidence: revision lineage, classifier
   posteriors with their producing identities, the derived lifecycle state

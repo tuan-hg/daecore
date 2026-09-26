@@ -132,7 +132,7 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
         'inspect': harness['inspect'], 'supersede_memory': harness['supersede_memory'],
         'update_citations': harness['update_citations'],
         'browse': harness['browse'], 'fetch_stats': harness['fetch_stats'],
-        'explore_links': harness['explore_links'],
+        'explore_link': harness['explore_link'],
         'merge_memories': harness['merge_memories'], 'revert_correction': harness['revert_correction'],
         'annotate_memory': harness['annotate_memory'],
         'timeline': recall_tools._make_timeline_recall_tool(),
