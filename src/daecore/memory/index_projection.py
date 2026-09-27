@@ -450,6 +450,9 @@ def converge_projection(
         store.backend.enqueue_projection(record_id, 'delete')
 
     def project(record):
+        if not record.is_current or not imported_record_is_eligible(record, consent):
+            remove(record.id)
+            return
         from daecore.storage.vector_encoding import encoded_vector_size
 
         prior = indexed.get(record.id)
