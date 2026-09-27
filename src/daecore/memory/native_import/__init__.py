@@ -299,7 +299,8 @@ def import_native_memory_sources(
     ``complete_source_set=False`` marks a watcher-sized refresh containing
     only the changed physical directory. Its successful receipt merges that
     route into the saved consent inventory instead of replacing unscanned
-    sibling directories. Full discovery and catch-up keep the default.
+    sibling directories. A pending source stays pending until a full-source
+    reconciliation completes. Full discovery and catch-up keep the default.
 
     Classify-only: `classifier` defaults to the resolved comprehension
     classifier (``load_default()``), threaded down so every imported record's
@@ -350,6 +351,7 @@ def import_native_memory_sources(
                         f'{consent_key}: native source is not connected'
                     )
                     continue
+                reproject_unchanged = current_consent.get('lifecycle') == 'pending'
                 changed_before = report.changed_records
                 errors_before = len(report.errors)
                 oversize_before = report.skipped_oversize
@@ -388,6 +390,7 @@ def import_native_memory_sources(
                             try:
                                 imported, file_complete = _import_file(
                                     store, source, item, report, classifier, source_id=source_id,
+                                    reproject_unchanged=reproject_unchanged,
                                 )
                                 seen_record_ids.update(imported)
                                 if not file_complete:
@@ -414,6 +417,7 @@ def import_native_memory_sources(
                         report,
                         reconciliation=reconciliation,
                         source_id=source_id,
+                        reproject_unchanged=reproject_unchanged,
                     )
                     prior_receipt = current_consent
                     complete = (
@@ -423,6 +427,7 @@ def import_native_memory_sources(
                     )
                     if complete and (
                         touch_unchanged
+                        or (complete_source_set and reproject_unchanged)
                         or report.changed_records > changed_before
                         or not prior_receipt.get('last_indexed_at')
                         or type(prior_receipt.get('imported_count')) is not int

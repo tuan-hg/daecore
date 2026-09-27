@@ -62,8 +62,11 @@ def _serving_embeddings(serving, records) -> dict[str, tuple[str, bytes]]:
         raise
 
 
-def _projectable(records):
-    return [record for record in records if record.is_current]
+def _projectable(records, *, consent):
+    from daecore.sync.consent import imported_record_is_eligible
+
+    return [record for record in records
+            if record.is_current and imported_record_is_eligible(record, consent)]
 
 
 def _next_projected_memory_window(conn, *, batch_size: int):
@@ -136,6 +139,9 @@ def project_memory_records(
 
     conn.execute("BEGIN")
     try:
+        from daecore.memory.native_import import consent_state
+
+        consent = consent_state()
         _delete_projected_memory_rows(conn, batch_size=delete_batch_size)
         # The statuses go first, so removing the documents judges none again.
         clear_citation_statuses(conn)
@@ -144,7 +150,7 @@ def project_memory_records(
         mirrored = MirroredDocumentPass()
 
         for batch in record_batches:
-            live = _projectable(batch)
+            live = _projectable(batch, consent=consent)
             if not live:
                 continue
             cached = _serving_embeddings(serving, live)

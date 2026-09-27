@@ -293,7 +293,9 @@ def record_import_complete(
             return False
         entry['last_indexed_at'] = _utc_now()
         entry['updated_at'] = entry['last_indexed_at']
-        entry['lifecycle'] = 'current'
+        # One watcher route cannot complete a pending whole-source replay.
+        if complete_source_set or entry.get('lifecycle') != 'pending':
+            entry['lifecycle'] = 'current'
         entry['imported_count'] = imported_count
         refreshed_segments = {
             str(item.path): item.segment_key

@@ -44,6 +44,7 @@ def _reconcile_native_records(
     *,
     reconciliation: NativeReconciliation,
     source_id: str,
+    reproject_unchanged: bool,
 ) -> int:
     """Apply fail-open per-record mirror evidence in one store transaction."""
 
@@ -127,6 +128,10 @@ def _reconcile_native_records(
                 and not present
             ):
                 report.records_pending_removal += 1
+                if reproject_unchanged:
+                    # Reconnect must also restore records retained by the
+                    # missing-file grace period, which parsing never visits.
+                    store._backend.enqueue_projection(record.id)
             if not should_withdraw or not record.is_current:
                 continue
             record.invalid_at = reconciliation.observed_at

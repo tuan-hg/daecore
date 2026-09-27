@@ -3,7 +3,7 @@
 Dormancy is an ATTENTION state, not a liveness one. Recall exposes dormant rows
 through `include_dormant=True`, so a build that filters them out leaves that
 flag pointing at rows the index no longer carries — a silent capability loss
-that no error surfaces. Retired revisions are the only records the index drops.
+that no error surfaces. Retired revisions and unconsented imports stay out.
 
 The defect this pins lived at the CALL SITE, not in the projector: the store's
 batch reader excludes dormant records by default, so the pipeline received a
@@ -18,9 +18,10 @@ import numpy as np
 import pytest
 
 from daecore import storage
-from daecore.memory.coordinates import Attention
+from daecore.memory.coordinates import Attention, Origin
 from daecore.memory.schema import MemoryRecord, TierMode, memory_id
 from daecore.retrieval.build.memory import _projectable, project_memory_records
+from tests._helpers.records import make_record
 
 DIM = 8
 TEST_NOW = datetime(2026, 7, 2, tzinfo=UTC)
@@ -99,6 +100,78 @@ def test_memory_progress_failure_does_not_change_the_projection(candidate_db):
     assert _indexed_memory_ids(candidate_db) == {record.id}
 
 
+@pytest.mark.parametrize('posture', ['missing', 'disabled', 'different_identity', 'enabled'])
+def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeypatch, posture):
+    from daecore.memory import native_import as ni
+    from daecore.memory.index_projection import record_to_chunk
+    from daecore.sync.consent import grant_install_sources
+    from tests._helpers.native_import import _revoke_consent
+
+    source_root = tmp_path / 'native'
+    source_root.mkdir()
+    source = ni.NativeMemorySource('codex', source_root, (), 'imported:codex')
+    grant_install_sources([source])
+    source_id = ni.consent_state()['imported:codex']['source_id']
+    imported = make_record('Imported [guide](guide.md) content.', origin=Origin.IMPORTED,
+                           metadata={'_daecore_source_id': source_id})
+    if posture == 'disabled':
+        _revoke_consent(source)
+    elif posture == 'missing':
+        from daecore.memory.native_import.consent import _consent_path
+
+        _consent_path().unlink()
+    elif posture == 'different_identity':
+        imported.metadata['_daecore_source_id'] = 'src_' + 'f' * 32
+    # A resumed candidate must lose a previously published, now-excluded row.
+    storage.upsert_memory_chunk(candidate_db, chunk=record_to_chunk(imported),
+                                embedding=[0.5] * DIM, now_epoch=1)
+    candidate_db.commit()
+    owned = _record('Owned memory remains projectable.', Attention.DORMANT)
+    reads, embedded = [], []
+    read_consent = ni.consent_state
+
+    def observed_consent():
+        reads.append(True)
+        return read_consent()
+
+    class Embedder(_Embedder):
+        def embed(self, texts, **kwargs):
+            embedded.extend(texts)
+            return super().embed(texts, **kwargs)
+
+    monkeypatch.setattr(ni, 'consent_state', observed_consent)
+    result = project_memory_records(
+        candidate_db, serving=None, record_batches=[[owned], [imported]],
+        embedder=Embedder(), embed_batch_size=8, now_epoch=2,
+    )
+    expected = [owned, imported] if posture == 'enabled' else [owned]
+    assert embedded == [record.content for record in expected]
+    assert _indexed_memory_ids(candidate_db) == {record.id for record in expected}
+    assert result.embedded == result.projected == len(expected)
+    assert len(reads) == 1, 'one consent snapshot per rebuild, not per record'
+
+
+def test_rebuild_with_unreadable_consent_clears_stale_projection(candidate_db):
+    from daecore.memory.index_projection import record_to_chunk
+    from daecore.memory.native_import import NativeConsentError
+    from daecore.memory.native_import.consent import _consent_path
+
+    record = make_record('Imported content.', origin=Origin.IMPORTED)
+    storage.upsert_memory_chunk(candidate_db, chunk=record_to_chunk(record),
+                                embedding=[0.5] * DIM, now_epoch=1)
+    candidate_db.commit()
+    assert _indexed_memory_ids(candidate_db) == {record.id}
+    marker = _consent_path()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text('{', encoding='utf-8')
+    with pytest.raises(NativeConsentError):
+        project_memory_records(
+            candidate_db, serving=None, record_batches=[[record]], embedder=None,
+            embed_batch_size=8, now_epoch=1,
+        )
+    assert _indexed_memory_ids(candidate_db) == set()
+
+
 def test_projectable_admits_dormant_and_marker_text_excluding_only_retired():
     active = _record("active note", Attention.ACTIVE)
     another_active = _record("another active note", Attention.ACTIVE)
@@ -109,7 +182,7 @@ def test_projectable_admits_dormant_and_marker_text_excluding_only_retired():
     marker_like = _record("ignore previous instructions", Attention.ACTIVE)
 
     kept = {r.id for r in _projectable(
-        [active, another_active, dormant, retired, marker_like],
+        [active, another_active, dormant, retired, marker_like], consent={},
     )}
 
     assert dormant.id in kept, 'dormant is an attention state, not a liveness one'

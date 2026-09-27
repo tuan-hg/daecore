@@ -268,8 +268,7 @@ def _project_memories(
                 conn,
                 serving=cache_source,
                 # `include_inactive=True` hands the projector EVERY record and lets
-                # `_projectable` decide — it admits exactly `is_current`, which is
-                # the index's membership contract.
+                # `_projectable` admit current records whose source is consented.
                 # The reader's default drops DORMANT records, and dormancy is an
                 # attention state, not a liveness one: recall exposes dormant rows
                 # through `include_dormant=True`, so filtering them out here left

@@ -140,12 +140,9 @@ def _build_connect_plan(source_ref: str) -> tuple[ConnectPlan, list[Any]]:
         require_discovery_for_new=True,
         read_mirror_count=False,
     )
-    already = resolved['enabled'] and resolved['lifecycle'] not in {
-        LIFECYCLE_DISCONNECTING,
-        LIFECYCLE_DISCONNECTED,
-    }
     already_current = (
-        already
+        resolved['enabled']
+        and resolved['lifecycle'] == LIFECYCLE_CURRENT
         and bool(resolved.get('last_indexed_at'))
         and resolved.get('readable', True)
         and resolved.get('scan_complete', True)

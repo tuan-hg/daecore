@@ -80,6 +80,7 @@ def _import_file(
     classifier: FacetClassifier | None,
     *,
     source_id: str,
+    reproject_unchanged: bool,
 ) -> tuple[set[str], bool]:
     import daecore.memory.native_import as _pkg
     t_read = time.perf_counter()
@@ -150,6 +151,7 @@ def _import_file(
             record_id=record_id,
             source_uid=source_uid,
             source_id=source_id,
+            reproject_unchanged=reproject_unchanged,
             source_words=partial(_source_passage, source_outline, chunk),
         )
         if accepted:
@@ -289,6 +291,7 @@ def _import_chunk(
     record_id: str,
     source_uid: str,
     source_id: str,
+    reproject_unchanged: bool,
     source_words: Callable[[], tuple[str, ...]],
 ) -> bool:
     # Classify-only: the classifier is the sole source of an
@@ -336,6 +339,11 @@ def _import_chunk(
         and existing.metadata.get(HEADER_LENGTH_KEY, 0) == chunk.header_length
         and existing.workspace_id == source.workspace_id
     ):
+        if reproject_unchanged:
+            # Pending consent carries unfinished publication as well as import.
+            # Requeue the same bytes without rewriting history or classification.
+            with store._locked():
+                store.backend.enqueue_projection(record_id)
         report.skipped_unchanged += 1
         report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
         return True
