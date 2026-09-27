@@ -3,12 +3,38 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from hashlib import sha256
 from typing import Any
 
 
 class DatabaseIntegrityError(RuntimeError):
     """SQLite reported structural corruption during identity capture."""
+
+
+@contextmanager
+def read_snapshot(conn: Any):
+    """Keep related reads together without ending a caller's transaction.
+
+    The caller owns the connection and any thread lock it needs. A nested
+    inspection joins its existing snapshot; only this scope's transaction is
+    rolled back on exit. No read scope commits pending caller writes.
+    """
+    owned = not conn.in_transaction
+    if owned:
+        conn.execute('BEGIN')
+    try:
+        yield conn
+    except BaseException as exc:
+        if owned:
+            try:
+                conn.rollback()
+            except Exception as cleanup:
+                exc.add_note(f'Read snapshot cleanup also failed: {cleanup}')
+        raise
+    else:
+        if owned:
+            conn.rollback()
 
 
 _SQL_TOKEN = re.compile(
@@ -60,11 +86,56 @@ def sql_contract_tokens(sql: str) -> tuple[str, ...]:
 
 
 def require_database_integrity(conn: Any) -> None:
-    """Require a complete successful ``PRAGMA quick_check`` result."""
-    rows = tuple(tuple(row) for row in conn.execute("PRAGMA quick_check"))
-    if rows != (("ok",),):
-        detail = "; ".join(str(tuple(row)[0]) for row in rows[:8]) or "no result"
-        raise DatabaseIntegrityError(f"SQLite quick_check failed: {detail}")
+    """Verify structure and row checks, including on a read-only connection."""
+    with read_snapshot(conn):
+        rows = tuple(tuple(row) for row in conn.execute("PRAGMA quick_check"))
+        if rows != (("ok",),):
+            detail = "; ".join(str(tuple(row)[0]) for row in rows[:8]) or "no result"
+            raise DatabaseIntegrityError(f"SQLite quick_check failed: {detail}")
+        # The bundled engine omits CHECK expressions when loading a read-only
+        # database. Its quick_check/integrity_check then silently skip those rules.
+        # Evaluate the saved expressions explicitly, with SQLite's own semantics:
+        # zero fails; NULL passes. One query per checked table, no payload hydration.
+        for table, sql in conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL",
+        ).fetchall():
+            checks = _check_expressions(sql)
+            if not checks:
+                continue
+            name = '"' + table.replace('"', '""') + '"'
+            predicate = ' OR '.join(f'NOT ({expression})' for expression in checks)
+            if conn.execute(f'SELECT 1 FROM {name} WHERE {predicate} LIMIT 1').fetchone() is not None:
+                raise DatabaseIntegrityError(f'SQLite CHECK constraint failed in {table}')
+
+
+def _check_expressions(sql: str) -> tuple[str, ...]:
+    """Extract balanced CHECK bodies without interpreting their SQL expressions."""
+    tokens = [match for match in _SQL_TOKEN.finditer(sql)
+              if match.lastgroup not in {'space', 'line_comment', 'block_comment'}]
+    expressions = []
+    cursor = 0
+    while cursor < len(tokens):
+        token = tokens[cursor]
+        cursor += 1
+        if token.lastgroup != 'word' or token.group().casefold() != 'check':
+            continue
+        # A non-ASCII identifier may precede the ASCII suffix matched above.
+        if token.start() and (sql[token.start() - 1].isalnum() or sql[token.start() - 1] in '_$'):
+            continue
+        if cursor == len(tokens) or tokens[cursor].group() != '(':
+            continue
+        start = tokens[cursor].end()
+        depth = 1
+        cursor += 1
+        while cursor < len(tokens) and depth:
+            token = tokens[cursor]
+            if token.lastgroup == 'operator':
+                depth += (token.group() == '(') - (token.group() == ')')
+            cursor += 1
+        if depth:
+            raise DatabaseIntegrityError('unclosed CHECK expression in the stored schema')
+        expressions.append(sql[start:token.start()])
+    return tuple(expressions)
 
 
 def _framed(value: bytes) -> bytes:
@@ -120,6 +191,7 @@ def semantic_database_digest(conn: Any, *, exclude_tables=()) -> str:
 __all__ = [
     "DatabaseIntegrityError",
     "require_database_integrity",
+    "read_snapshot",
     "semantic_database_digest",
     "sql_contract_tokens",
 ]
