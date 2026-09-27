@@ -26,11 +26,11 @@ A_README = (
 )
 CORPUS = {
     ('ws-a', 'README.md'): A_README,
-    ('ws-a', 'x.md'): '# Root x\n',
+    ('ws-a', 'x.md'): '# Root x\n\n## 1 Root\n',
     ('ws-a', 'docs/guide.md'): '---\nname: guide-note\n---\n# Guide\n\n## Install Steps\n\nRun it.\n',
     ('ws-a', 'docs/README.md'): '# Docs\n',
     ('ws-a', 'docs/index.md'): '# Docs index\n',
-    ('ws-a', 'docs/x.md'): '# Docs x\n',
+    ('ws-a', 'docs/x.md'): '# Docs x\n\n## 1 Local\n',
     ('ws-a', 'docs/twin.md'): '# Twin\n',
     ('ws-a', 'docs/twin.txt'): 'Twin text.\n',
     ('ws-a', 'docs/data.json'): None,
@@ -278,13 +278,50 @@ def test_a_wiki_name_matches_a_declared_name_then_a_file_name_in_its_own_folder(
 
 @pytest.mark.parametrize(('written', 'expected'), [
     ('`specs/storage.md`', ('ws-a', 'specs/storage.md', None, 'exact')),
-    ('`x.md`', (True, 'ambiguous')),
+    ('`x.md`', ('ws-a', 'docs/x.md', None, 'exact')),
     ('`twin.txt`', ('ws-a', 'docs/twin.txt', None, 'exact')),
     ('`nothing/here.md`', (False, None)),
     ('`src/daecore/module.py`', (False, None)),
 ])
 def test_a_path_mention_counts_only_when_it_names_a_visible_document(index, written, expected):
     assert _where(_resolve(index, written, GUIDE)) == expected
+
+
+@pytest.mark.parametrize(('source', 'written', 'expected'), [
+    (LinkSource('ws-a', '.claude/README.md'), '`README.md`', (False, None)),
+    (GUIDE, '`README.MD`', ('ws-a', 'docs/README.md', None, 'exact')),
+    (MEMORY, '`README.md`', (False, None)),
+    (MEMORY, '`README.md#foo/bar.md`', (False, None)),
+    (MEMORY, '`README.md#foo%2Fbar.md`', (False, None)),
+    (MEMORY, r'`README.md#foo\bar.md`', (False, None)),
+    (GUIDE, '`x.md#foo/bar.md`', ('ws-a', 'docs/x.md', None, 'exact')),
+    (MEMORY, '`./README.md`', ('ws-a', 'README.md', None, 'exact')),
+    (MEMORY, '`folder/../README.md`', ('ws-a', 'README.md', None, 'exact')),
+    (MEMORY, r'`.\README.md:12`', ('ws-a', 'README.md', None, 'exact')),
+    (MEMORY, '`.%2FREADME.md#L12`', ('ws-a', 'README.md', None, 'exact')),
+    (MEMORY, '`/README.md`', ('ws-a', 'README.md', None, 'exact')),
+    (MEMORY, '[readme](README.md)', ('ws-a', 'README.md', None, 'exact')),
+])
+def test_bare_code_filenames_need_a_source_folder(index, source, written, expected):
+    from daecore.documents import link_keys
+
+    link, = written_links(written, markdown_text=True)
+    assert _where(resolve_link(link, source, _view(index, ('ws-a',)))) == expected
+    if source == MEMORY and expected == (False, None):
+        assert link_keys(link, source) == ()
+    elif source == MEMORY:
+        assert link_keys(link, source) == ('any\treadme.md',)
+    if source.path == '.claude/README.md':
+        assert link_keys(link, source) == ('rel\tws-a\t.claude/readme.md',)
+
+
+def test_section_after_explicit_link_keeps_that_links_folder(index):
+    from daecore.documents import link_keys
+
+    file_link, section = written_links('[local](x.md) §1', markdown_text=True)
+    assert _where(resolve_link(file_link, GUIDE, _view(index))) == ('ws-a', 'docs/x.md', None, 'exact')
+    assert _where(resolve_link(section, GUIDE, _view(index))) == ('ws-a', 'docs/x.md', '1 Local', 'exact')
+    assert link_keys(section, GUIDE) == link_keys(file_link, GUIDE) == ('rel\tws-a\tdocs/x.md',)
 
 
 def test_prose_paths_wait_for_their_audit(index):
@@ -348,7 +385,7 @@ def test_stored_links_resolve_like_freshly_extracted_ones(index):
         ('ws-a', 'specs/storage.md', None, 'exact'),
         ('ws-a', 'specs/storage.md', '7. Engine', 'exact'),
         ('ws-a', 'docs/guide.md', 'Install Steps', 'exact'),
-        (True, 'ambiguous'),
+        ('ws-a', 'docs/x.md', None, 'exact'),
         (True, 'not available here'),
         (True, 'web address'),
     ]

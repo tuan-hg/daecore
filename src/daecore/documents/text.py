@@ -17,7 +17,7 @@ import hashlib
 import re
 from bisect import bisect_right
 
-RESOLVER_CONTRACT_VERSION = 3
+RESOLVER_CONTRACT_VERSION = 4
 """Version of the document rules: text normalization, byte positions, outline,
 slug and anchor rules, fingerprints, written-link extraction and link
 resolution. A change rebuilds derived document data; stored citations are never

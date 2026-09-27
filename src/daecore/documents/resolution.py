@@ -18,7 +18,9 @@ Targets:
   only if that workspace is selected.
 - A path mention (inline code or prose) may be relative to the document's folder
   or to its workspace root; it names a file only when exactly one of those is a
-  visible document.
+  visible document. A bare inline-code filename stays in the document's folder;
+  without a source folder it names nothing. A section number after an explicit
+  link keeps that link's path base.
 - Memory and note text has no folder: a path resolves only when exactly one
   selected workspace holds a visible document at that workspace-relative path.
 - A folder resolves to its README, else its index file, preferring Markdown.
@@ -47,6 +49,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal, Protocol
+from urllib.parse import unquote
 
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
 from daecore.documents.links import (
@@ -190,6 +193,25 @@ def _wiki(name: str, source: LinkSource, view: LinkView) -> tuple[VisibleDocumen
     return _unique(view.find_documents(source.workspace_id, source.folder, 'stem', (wanted,)))
 
 
+def _path_candidates(link: WrittenLink, source: LinkSource) -> tuple[str, ...]:
+    """Use the same path bases for forward resolution and incoming lookup keys."""
+    # Normalization removes ./ and name/.., but those were explicit paths.
+    local_filename = (
+        link.kind == 'code' and link.target_kind == 'path' and '/' not in link.target
+        and '/' not in unquote(link.written.partition('#')[0]).replace('\\', '/')
+    )
+    if source.workspace_id is None or source.path is None:
+        if local_filename or link.target.startswith('../') or link.target == '..':
+            return ()
+        return (link.target,)
+    if link.target_kind == 'rooted':
+        return (link.target,)
+    joined = join_path(source.folder, link.target)
+    if link.form == 'explicit' or link.kind == 'section' or local_filename:
+        return (joined,)
+    return tuple(dict.fromkeys((joined, join_path('', link.target))))
+
+
 def _documents(
     link: WrittenLink, source: LinkSource, view: LinkView, *, case_insensitive: bool = False,
 ) -> tuple[VisibleDocument, ...]:
@@ -204,22 +226,17 @@ def _documents(
     if kind == 'absolute':
         located = view.locate(None, link.target)
         return _at(view, *located, case_insensitive=case_insensitive) if located is not None else ()
+    paths = _path_candidates(link, source)
     if source.workspace_id is None or source.path is None:
-        if link.target.startswith('../') or link.target == '..':
-            return ()
         return _unique(
             document
             for workspace_id in view.selected()
-            for document in _at(view, workspace_id, link.target, case_insensitive=case_insensitive)
+            for path in paths
+            for document in _at(view, workspace_id, path, case_insensitive=case_insensitive)
         )
-    if kind == 'rooted':
-        return _at(view, source.workspace_id, link.target, case_insensitive=case_insensitive)
-    joined = join_path(source.folder, link.target)
-    if link.form == 'explicit':
-        return _at(view, source.workspace_id, joined, case_insensitive=case_insensitive)
     return _unique(
         document
-        for path in dict.fromkeys((joined, join_path('', link.target)))
+        for path in paths
         for document in _at(view, source.workspace_id, path, case_insensitive=case_insensitive)
     )
 
@@ -342,9 +359,9 @@ def link_keys(link: WrittenLink, source: LinkSource) -> tuple[str, ...]:
     if kind == 'absolute':
         return (f'abs\t{fold_path(_key_path(link.target))}',)
     if source.workspace_id is None or source.path is None:
-        if kind in ('self', 'name') or link.target == '..' or link.target.startswith('../'):
+        if kind in ('self', 'name'):
             return ()
-        return (f'any\t{fold_path(_key_path(link.target))}',)
+        return tuple(f'any\t{fold_path(_key_path(path))}' for path in _path_candidates(link, source))
     workspace = source.workspace_id
     if kind == 'self':
         return (f'rel\t{workspace}\t{fold_path(source.path)}',)
@@ -352,12 +369,9 @@ def link_keys(link: WrittenLink, source: LinkSource) -> tuple[str, ...]:
         if '/' in link.target:
             return ()
         return (f'name\t{workspace}\t{fold_path(source.folder)}\t{link.target.casefold()}',)
-    if kind == 'rooted':
-        paths = [link.target]
-    else:
-        joined = join_path(source.folder, link.target)
-        paths = [joined] if link.form == 'explicit' else [joined, join_path('', link.target)]
-    return tuple(dict.fromkeys(f'rel\t{workspace}\t{fold_path(_key_path(path))}' for path in paths))
+    return tuple(dict.fromkeys(
+        f'rel\t{workspace}\t{fold_path(_key_path(path))}' for path in _path_candidates(link, source)
+    ))
 
 
 def _segments_of(path: str) -> list[str]:
