@@ -185,6 +185,7 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
 
     from daecore.cli.retrieval_commands.search import cmd_search
     from daecore.retrieval.contracts import RetrievalResponse
+    from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
     from daecore.server.packets import PendingToolResult, recall_packet
     from daecore.server.search import service
     from daecore.server.search.recall import RecallCorpusResults
@@ -192,7 +193,13 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
 
     text = 'Useful source words with exact spacing.\n' * 2_000
     pending = 'A pending memory with its final qualification.\n' * 100
-    results = RecallCorpusResults([{'chunk_id': corp_ref('whole-cli'), 'text': text, 'fused_rank': None}])
+    binding = CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64)
+    calibration = Calibration(binding=binding, data_sha256='d' * 64, coefficients=(1., 0.))
+    results = RecallCorpusResults([
+        {'chunk_id': corp_ref(f'whole-cli-{i}'), 'text': f'Passage {i}.\n' + text,
+         'score': 2., 'rerank_score': 2., 'fused_rank': i + 1} for i in range(12)
+    ], calibration_binding=binding)
+    monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(service, 'resolve_workspace_selection',
                         lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
@@ -204,7 +211,9 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     })
     request = RetrievalRequest.search('query')
     response = RetrievalResponse.from_payload(service.execute_retrieval(request).response.to_payload())
-    assert response.items[0]['excerpt'] == text and response.items[0]['truncated'] is False
+    assert len(response.items) == 10
+    assert [row['excerpt'] for row in response.items] == [row['text'] for row in results[:10]]
+    assert all(row['truncated'] is False for row in response.items)
     assert response.pending[0]['excerpt'] == pending
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', lambda _request: response)
     assert cmd_search(SimpleNamespace(query='query', inspect=None, focus='general', workspace=None,
@@ -215,9 +224,10 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
 
     mcp = service.execute_search(request)
     packet = recall_packet(response=mcp.response, bundle=mcp.bundle, as_of_status=None, duration_ms=0)
-    rendered_packet = PendingToolResult(packet).serialize(time.perf_counter()).content[0].text
-    assert len(rendered_packet.encode('utf-8')) <= 40_000
-    assert packet['items'][0]['shortened'] and text.startswith(packet['items'][0]['content'])
+    result = PendingToolResult(packet).serialize(time.perf_counter())
+    assert len(result.model_dump_json(by_alias=True, exclude_none=True).encode('utf-8')) <= 40_000
+    assert len(packet['items']) == 12
+    assert packet['items'][0]['shortened'] and results[0]['text'].startswith(packet['items'][0]['content'])
     assert packet['pending'][0]['shortened'] and pending.startswith(packet['pending'][0]['content'])
 
 

@@ -190,7 +190,7 @@ def test_metadata_removal_can_restore_a_whole_passage_without_a_false_cut_marker
     bundle = _compose([item])
     whole = packaged(bundle)
     metadata = {**whole, 'items': [{**row, 'content': ''} for row in whole['items']]}
-    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.serialized_size(whole) - 50)
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.recall_delivery_size(whole) - 50)
     monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES',
                         packets.serialized_size(metadata) + packets._DURATION_RESERVE_BYTES)
     result = packaged(bundle)

@@ -81,12 +81,9 @@ class PendingToolResult:
 
     def serialize(self, started: float):
         """Stamp processing time immediately before producing the single JSON body."""
-        from mcp.types import CallToolResult, TextContent
-
         self.packet['duration_ms'] = round((time.perf_counter() - started) * 1000, 1)
-        body = json.dumps(shortened_references(self.packet), ensure_ascii=False, separators=(',', ':'),
-                          allow_nan=False)
-        result = CallToolResult(content=[TextContent(type='text', text=body)], is_error=not self.packet['ok'], meta=self.meta)
+        body = _packet_body(self.packet)
+        result = _text_tool_result(body, ok=self.packet['ok'], meta=self.meta)
         if self.on_serialized is not None:
             self.on_serialized(body)
         return result
@@ -215,10 +212,45 @@ RECALL_METADATA_BUDGET_BYTES = 8_000
 _DURATION_RESERVE_BYTES = 16
 
 
+def _packet_body(packet: dict) -> str:
+    return json.dumps(shortened_references(packet), ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+
+
+def _text_tool_result(body: str, *, ok: bool, meta: dict | None = None):
+    from mcp.types import CallToolResult, TextContent
+
+    return CallToolResult(content=[TextContent(type='text', text=body)], is_error=not ok, meta=meta)
+
+
 def serialized_size(packet: dict) -> int:
     """UTF-8 bytes of the exact JSON body the tool guard sends, references shortened."""
-    return len(json.dumps(shortened_references(packet), ensure_ascii=False, separators=(',', ':'),
-                          allow_nan=False).encode('utf-8'))
+    return len(_packet_body(packet).encode('utf-8'))
+
+
+@lru_cache(maxsize=2)
+def _text_result_overhead(ok: bool) -> int:
+    # Derive fixed framing from the real SDK once per outcome; the two quotes
+    # around its empty text value are charged with the body below instead.
+    result = _text_tool_result('', ok=ok)
+    return len(result.model_dump_json(by_alias=True, exclude_none=True).encode('utf-8')) - 2
+
+
+def recall_delivery_size(packet: dict) -> int:
+    """Charge the single-text MCP envelope, including its escaping of the JSON body.
+
+    Code-mode hosts stringify this result before applying their output limit.
+    Charge the complete SDK result, including fields a host may omit. Recall
+    has no transport metadata. The retrieval text fitter stays SDK-independent.
+    """
+    escaped_body = json.dumps(_packet_body(packet), ensure_ascii=False).encode('utf-8')
+    return _text_result_overhead(packet['ok']) + len(escaped_body)
+
+
+def _delivery_content_size(text: str) -> int:
+    # A passage is a JSON string within a JSON string. Subtract the six bytes
+    # occupied by the empty inner string's escaped quotes and outer quotes.
+    inner = json.dumps(text, ensure_ascii=False)
+    return len(json.dumps(inner, ensure_ascii=False).encode('utf-8')) - 6
 
 
 def _recall_metadata_size(packet: dict) -> int:
@@ -409,14 +441,14 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]]) -> None:
     while True:
         for passage, (_atom, item) in zip(passages, delivered, strict=True):
             with_content(passage, item)
-        excess = serialized_size(packet) + _DURATION_RESERVE_BYTES - RESPONSE_BUDGET_BYTES
+        excess = recall_delivery_size(packet) + _DURATION_RESERVE_BYTES - RESPONSE_BUDGET_BYTES
         if excess <= 0:
             return
-        evidence = evidence_size(passages)
+        evidence = evidence_size(passages, content_size=_delivery_content_size)
         if evidence <= 0:
             raise CompositionBudgetExceeded('required recall metadata exceeds the response budget')
         # Each pass strictly shrinks the evidence, so the loop ends.
-        fit_excerpts(passages, evidence - excess)
+        fit_excerpts(passages, evidence - excess, content_size=_delivery_content_size)
 
 
 def _note_preview_chars(item: dict) -> int:

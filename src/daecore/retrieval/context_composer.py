@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Callable
 from typing import Any
 
 from daecore.memory.annotations import annotation_previews
@@ -30,16 +31,12 @@ from daecore.retrieval.presentation import (
 )
 
 CONTEXT_SCHEMA_VERSION = 7
-# This response bound targets the hosts' documented tool-result budgets;
-# host versions and model settings still need separate qualification.
-# Codex's bundled models keep 10,000 tokens of a tool
-# result plus a 20% serialization allowance, counted at 4 bytes per token:
-# 48,000 bytes before it cuts the middle out of the JSON. Claude Code warns
-# above 10,000 tokens and limits results to 25,000 by default.
-# The bound covers the complete serialized response in UTF-8 bytes: evidence
-# is packed to it here, and the packet packs it again into what its own
-# metadata leaves. Passages stay whole when they fit; otherwise the longest
-# are shortened to one fair share and no identity is dropped.
+# The MCP adapter owns the final 40,000-byte delivery bound, including the
+# escaped JSON text inside the tool-result envelope used by code-mode hosts.
+# The composer first caps evidence alone; the adapter accounts for metadata
+# and the wrapper using the same prefix fitter. Hosts still require separate
+# qualification. The CLI requests whole passages. Overflow uses a fair share;
+# no selected identity is dropped.
 CONTEXT_BUDGET_POLICY_ID = 'whole-passage-fair-overflow'
 RESPONSE_BUDGET_BYTES = 40_000
 PENDING_BUDGET_BYTES = 800
@@ -300,14 +297,14 @@ def _content_size(text: str) -> int:
     return len(json.dumps(text, ensure_ascii=False).encode('utf-8')) - 2
 
 
-def _bounded_prefix(text: str, allowance: int) -> str:
+def _bounded_prefix(text: str, allowance: int, *, content_size: Callable[[str], int] = _content_size) -> str:
     """A JSON-size-bounded prefix, preferring complete whitespace-delimited words."""
-    if _content_size(text) <= allowance:
+    if content_size(text) <= allowance:
         return text
     low, high = 0, min(len(text), max(0, allowance))
     while low < high:
         middle = (low + high + 1) // 2
-        if _content_size(text[:middle]) <= allowance:
+        if content_size(text[:middle]) <= allowance:
             low = middle
         else:
             high = middle - 1
@@ -324,8 +321,8 @@ def _passages(item: dict) -> list[dict]:
     return [item, *(item.get('historical_versions') or ())]
 
 
-def evidence_size(items: list[dict]) -> int:
-    return sum(_content_size(passage['excerpt']) for item in items for passage in _passages(item))
+def evidence_size(items: list[dict], *, content_size: Callable[[str], int] = _content_size) -> int:
+    return sum(content_size(passage['excerpt']) for item in items for passage in _passages(item))
 
 
 def _fair_share(sizes: list[int], budget: int) -> int | None:
@@ -346,25 +343,25 @@ def _fair_share(sizes: list[int], budget: int) -> int | None:
     raise AssertionError('sizes over budget always leave one share')
 
 
-def fit_excerpts(items: list[dict], budget: int) -> None:
+def fit_excerpts(items: list[dict], budget: int, *, content_size: Callable[[str], int] = _content_size) -> None:
     """Shorten excerpts in place to ``budget``, slot by slot, then within each slot.
 
     Every excerpt stays an exact prefix of its passage; ``excerpt_exact`` and
     the passage's original length remain the disclosure of any shortening.
     """
-    slot_cap = _fair_share([sum(_content_size(p['excerpt']) for p in _passages(item)) for item in items], budget)
+    slot_cap = _fair_share([sum(content_size(p['excerpt']) for p in _passages(item)) for item in items], budget)
     if slot_cap is None:
         return
     for item in items:
         passages = [passage for passage in _passages(item) if passage['excerpt']]
-        sizes = [_content_size(passage['excerpt']) for passage in passages]
+        sizes = [content_size(passage['excerpt']) for passage in passages]
         cap = _fair_share(sizes, slot_cap)
         if cap is None:
             continue
         for passage, size in zip(passages, sizes, strict=True):
             if size <= cap:
                 continue
-            excerpt = _bounded_prefix(passage['excerpt'], cap)
+            excerpt = _bounded_prefix(passage['excerpt'], cap, content_size=content_size)
             if passage['excerpt'].strip() and not excerpt.strip():
                 raise CompositionBudgetExceeded('selected evidence text cannot fit the context budget')
             passage.update(excerpt=excerpt, excerpt_exact=False)

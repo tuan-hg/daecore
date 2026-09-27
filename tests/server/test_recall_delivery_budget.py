@@ -1,0 +1,68 @@
+"""The actual single-text SDK result fits a code-mode host's JSON output bound."""
+import copy
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES, compose_context_bundle
+from daecore.server.packets import PendingToolResult, recall_delivery_size, recall_packet
+from tests._helpers.evidence_ids import corp_ref, shown
+
+
+@pytest.mark.parametrize('unit', [
+    'host delivery proof: exact indexed evidence. ',
+    '"line"\n\\structured\tvalue ',
+    '\u5f15\u7528\u306e\u4f4d\u7f6e \u2014 gi\u1eef nguy\u00ean kho\u1ea3ng tr\u1eafng. ',
+])
+def test_twenty_selected_passages_fit_the_actual_escaped_sdk_envelope(unit):
+    atoms = [dict(chunk_id=corp_ref(str(i)), text=f'BEGIN_{i:02d} ' + unit * 300,
+                  source_path=f'fixture/file {i:02d}.md', section_path='Evidence', selection_confident=True)
+             for i in range(20)]
+    atoms[0]['text'] = 'Short evidence stays complete.\n'
+    originals = copy.deepcopy(atoms)
+    bundle = compose_context_bundle('query', atoms, selection={'status': 'confident', 'depth': 20})
+    before = copy.deepcopy(bundle)
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None, duration_ms=0)
+    result = PendingToolResult(packet)
+    result.validate(recall_packet)
+    sdk_result = result.serialize(time.perf_counter() - 12345.678)
+    # The captured host calls text(await tool(...)): JSON.stringify of the MCP
+    # result charges escaping of its text body again. Use the real SDK object,
+    # not the production estimator, to establish this boundary independently.
+    wire = json.dumps(sdk_result.model_dump(by_alias=True, exclude_none=True),
+                      ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    assert 39_000 <= len(wire) <= RESPONSE_BUDGET_BYTES
+    assert len(wire) == recall_delivery_size(packet)
+    # The captured code-mode wrapper drops resultType; including the SDK's
+    # complete form is conservative and does not assume that host omission.
+    assert set(json.loads(wire)) == {'content', 'isError', 'resultType'}
+    body = json.loads(sdk_result.content[0].text)
+    assert body['returned'] == len(body['items']) == 20
+    assert [row['id'] for row in body['items']] == [shown(row['chunk_id']) for row in atoms]
+    assert [row['rank'] for row in body['items']] == list(range(1, 21))
+    assert body['items'][0]['content'] == atoms[0]['text']
+    assert not {'shortened', 'original_chars'} & body['items'][0].keys()
+    for original, row in zip(atoms[1:], body['items'][1:], strict=True):
+        assert row['content'] and original['text'].startswith(row['content'])
+        assert row['shortened'] and row['original_chars'] == len(original['text'])
+        assert row['source_path'] == original['source_path'] and row['section_path'] == 'Evidence'
+    assert 'inspect(id)' in body['inspection_hint']
+    assert atoms == originals and bundle == before
+
+
+def test_whole_evidence_near_inner_limit_is_shortened_for_the_outer_envelope():
+    # A body below the old ceiling can exceed the host limit after its quotes
+    # and backslashes are escaped. No character/token multiplier is involved.
+    text = '"qualified" \\exact\tline\n' * 1100
+    atom = dict(chunk_id=corp_ref('escaped'), text=text, selection_confident=True)
+    bundle = compose_context_bundle('q', [atom], selection={'status': 'confident', 'depth': 1}, bounded=False)
+    assert bundle['items'][0]['excerpt'] == text
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None, duration_ms=0)
+    result = PendingToolResult(packet).serialize(time.perf_counter())
+    assert len(result.model_dump_json(by_alias=True, exclude_none=True).encode()) <= RESPONSE_BUDGET_BYTES
+    row = json.loads(result.content[0].text)['items'][0]
+    assert row['content'] and text.startswith(row['content']) and row['content'] != text
+    assert row['shortened'] and row['original_chars'] == len(text)
+    assert bundle['items'][0]['excerpt'] == text
