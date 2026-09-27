@@ -237,6 +237,9 @@ def score_shapes(path: Path, content: str) -> tuple[dict[Shape, float], tuple[st
     n_lesson = len(_LESSON_BULLET.findall(head))
     n_dated_label = len(_DATED_LABEL_BULLET.findall(head))
     n_date_only = len(_DATE_ONLY_HEADER.findall(head))
+    # Match the entry extractor's stripped-line grammar. A date heading with
+    # prose alone is a section; routing it to the bullet extractor loses it.
+    has_entry_bullet = any(line.strip().startswith('- ') for line in head.splitlines())
     n_h2 = len(_H2.findall(head))
     has_fm = bool(_FRONTMATTER.match(content))
     fn_date = bool(_FILENAME_DATE.match(path.name))
@@ -259,13 +262,13 @@ def score_shapes(path: Path, content: str) -> tuple[dict[Shape, float], tuple[st
     is_incident = bold_under_header >= 1
     # `## ` headers that belong to dated/lesson structure are not generic
     # sections; only the remainder counts toward `sections` / `titled_sections`.
-    structural_h2 = n_group + n_date_only + (n_incident_hdr if is_incident else 0)
+    structural_h2 = n_group + (n_date_only if has_entry_bullet else 0) + (n_incident_hdr if is_incident else 0)
     n_generic_h2 = max(0, n_h2 - structural_h2)
     titled = has_fm or fn_date
 
     scores: dict[Shape, float] = {
         'dated_incidents': (2.0 * n_bold + 3.0 * n_incident_hdr + 3.0 * n_group) if is_incident else 0.0,
-        'dated_entries': 2.0 * n_lesson + 2.0 * n_dated_label + 1.0 * n_date_only,
+        'dated_entries': (2.0 * n_lesson + 2.0 * n_dated_label + 1.0 * n_date_only) if has_entry_bullet else 0.0,
         'titled_sections': (n_generic_h2 + 5.0 * has_fm + 3.0 * fn_date) if titled else 0.0,
         'sections': n_generic_h2 if not titled else 0.0,
     }

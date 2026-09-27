@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 from daecore import parsers
 from daecore.parsers import auto, builtin
 
@@ -35,6 +37,47 @@ def _strip_parser_trace(chunks: list) -> list:
                 c2.pop('metadata', None)
         out.append(c2)
     return out
+
+
+@pytest.mark.parametrize('filename,prefix,body_prefix,shape', [
+    ('notes.md', '', '', 'sections'),
+    ('notes.md', '## Context\n\nKeep the release history.\n\n', '', 'sections'),
+    ('notes.md', '', '* ', 'sections'),
+    ('notes.md', '', '1. ', 'sections'),
+    ('notes.md', '- \n\n', '', 'sections'),
+    ('2026-09-27-notes.md', '', '', 'titled_sections'),
+    ('notes.md', '---\ntitle: Release history\n---\n\n', '', 'titled_sections'),
+    ('notes.txt', '', '', 'plaintext_blocks'),
+])
+def test_date_heading_prose_survives_auto_dispatch(tmp_path, filename, prefix, body_prefix, shape):
+    first = 'The backup completed before the first deployment began.'
+    second = 'The follow-up deployment waits for its recovery drill.'
+    path = tmp_path / filename
+    path.write_text(prefix + f'## 2026-09-20\n\n{body_prefix}{first}\n\n'
+                    f'## 2026-09-27\n\n{body_prefix}{second}\n', encoding='utf-8')
+
+    outcome = parsers.get_outcome('auto')(path, 'notes', {}, tmp_path)
+
+    assert outcome.verdict.shape == shape
+    assert outcome.disposition == 'parsed'
+    bodies = '\n'.join(chunk['content'] for chunk in outcome.chunks)
+    assert first in bodies and second in bodies
+    extractor = getattr(builtin, f'parse_{shape}')
+    assert _strip_parser_trace(outcome.chunks) == extractor(path, 'notes', {}, tmp_path)
+
+
+@pytest.mark.parametrize('indent', ['', '  ', '\t'])
+def test_date_heading_dash_entries_keep_existing_bullet_dispatch(tmp_path, indent):
+    path = tmp_path / 'notes.md'
+    path.write_text('Introductory prose does not replace the dominant bullet shape.\n\n'
+                    f'## 2026-09-20\n\n{indent}- The first deployment completed.\n\n'
+                    f'## 2026-09-27\n\n{indent}- The next deployment awaits review.\n', encoding='utf-8')
+
+    outcome = parsers.get_outcome('auto')(path, 'notes', {}, tmp_path)
+
+    assert outcome.verdict.shape == 'dated_entries'
+    assert [chunk['date'] for chunk in outcome.chunks] == ['2026-09-20', '2026-09-27']
+    assert _strip_parser_trace(outcome.chunks) == builtin.parse_dated_entries(path, 'notes', {}, tmp_path)
 
 
 class ShapeDetectorTests(unittest.TestCase):
