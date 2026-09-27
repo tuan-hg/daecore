@@ -11,7 +11,6 @@ import stat
 import tempfile
 import threading
 import time
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -50,16 +49,14 @@ class CheckpointInUse(CheckpointError):
 def checkpoint_access(checkpoint: Path | str, *, removing: bool = False):
     """Pin immutable checkpoint bytes through reads, approval, and restore.
 
-    Reader bookkeeping uses the independent verification area. Removing also
-    joins the old verifier's lock until pre-adoption verifiers are retired.
+    Reader bookkeeping uses the independent verification area. A removal must
+    acquire the checkpoint's exclusive pin before changing its bytes.
     """
     key = os.path.normcase(str(Path(checkpoint).resolve()))
     identity = hashlib.sha256(key.encode('utf-8')).hexdigest()
     with contextlib.ExitStack() as stack:
         try:
             area = WorkArea(_scratch_parent(None, create=True))
-            if removing:
-                stack.enter_context(acquire_exclusive(area.home / '.verify.lock'))
             stack.enter_context(area.pin(
                 'checkpoint-read', identity, exclusive=removing,
                 reason='checkpoint access finished',
@@ -72,9 +69,6 @@ def checkpoint_access(checkpoint: Path | str, *, removing: bool = False):
 
 
 _VERIFY_OPERATION = INTERNAL_OPERATION_TYPES["recovery-checkpoint-verify"]
-_SCRATCH_PREFIX = ".checkpoint-scratch-"
-_SCRATCH_MARKER = ".daecore-checkpoint-scratch.json"
-_DEFAULT_STALE_AFTER = timedelta(hours=24)
 _META_GOVERNANCE_TABLES = (
     "checkpoints",
     "merkle_roots",
@@ -481,14 +475,9 @@ def _canonical_project_row_count(conn: Any) -> int:
 def _scratch_parent(scratch_root: Path | str | None, *, create: bool = False) -> Path:
     if scratch_root is not None:
         return Path(scratch_root)
-    legacy = Path(tempfile.gettempdir()) / 'daecore-checkpoint-verification'
+    base = Path(tempfile.gettempdir()) / 'daecore-checkpoint-verification'
     uid = os.getuid() if hasattr(os, 'getuid') else None
-    parent = legacy if uid is None else legacy.with_name(f'{legacy.name}-{uid}')
-    if uid is not None and not os.path.lexists(parent) and os.path.lexists(legacy):
-        # Keep an existing same-user reader's lock location during adoption.
-        # A different user's legacy directory is never adopted or inspected.
-        if legacy.lstat().st_uid == uid:
-            parent = legacy
+    parent = base if uid is None else base.with_name(f'{base.name}-{uid}')
     if create:
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
@@ -499,8 +488,8 @@ def _scratch_parent(scratch_root: Path | str | None, *, create: bool = False) ->
             or uid is not None and (info.st_uid != uid or info.st_mode & 0o022)):
         raise CheckpointError('checkpoint verification directory is not owned and protected')
     if uid is not None and info.st_mode & 0o077:
-        # Older same-user roots inherited the umask. Tighten the actual owned
-        # directory without following a replacement link or moving live locks.
+        # Tighten an owned root without following a replacement link or
+        # moving live locks.
         descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             current = os.fstat(descriptor)
@@ -639,11 +628,9 @@ def verify_checkpoint(
 def reap_stale_checkpoint_scratch(
     *,
     scratch_root: Path | str | None = None,
-    now: datetime | None = None,
-    stale_after: timedelta = _DEFAULT_STALE_AFTER,
 ) -> int:
     """Run the scheduler's scratch sweep and return its removed-group count."""
-    results = collect_verification_scratch(scratch_root=scratch_root, now=now, stale_after=stale_after)
+    results = collect_verification_scratch(scratch_root=scratch_root)
     failures = [item for item in results if item.status == 'failed']
     if failures:
         raise CheckpointError('; '.join(item.reason for item in failures))
@@ -651,72 +638,13 @@ def reap_stale_checkpoint_scratch(
 
 
 def collect_verification_scratch(
-    *, scratch_root: Path | str | None = None, now: datetime | None = None,
-    stale_after: timedelta = _DEFAULT_STALE_AFTER,
+    *, scratch_root: Path | str | None = None,
 ) -> tuple[WorkResult, ...]:
-    """Collect new released work and precisely marked pre-adoption scratch."""
-    if stale_after <= timedelta(0):
-        raise ValueError('stale_after must be positive')
+    """Collect only work admitted by the current ownership mechanism."""
     parent = _scratch_parent(scratch_root)
     if not parent.exists():
         return ()
-    area = WorkArea(parent)
-    results = list(area.collect())
-    current = (now or datetime.now(UTC)).astimezone(UTC)
-    deadline = time.monotonic() + 2.0
-    attempted = 0
-    try:
-        with acquire_exclusive(parent / '.verify.lock'):
-            with os.scandir(parent) as children:
-                for child in children:
-                    if attempted >= 128 or time.monotonic() >= deadline:
-                        results.append(WorkResult(parent, 'deferred', 'legacy verification census budget exhausted'))
-                        break
-                    if not child.name.startswith(_SCRATCH_PREFIX):
-                        continue
-                    attempted += 1
-                    candidate = parent / child.name
-                    try:
-                        info = candidate.lstat()
-                    except FileNotFoundError:
-                        results.append(WorkResult(candidate, 'absent', 'verification scratch was already removed'))
-                        continue
-                    if candidate.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not candidate.is_dir():
-                        results.append(WorkResult(candidate, 'retained', 'legacy scratch ownership is ambiguous'))
-                        continue
-                    try:
-                        marker_path = candidate / _SCRATCH_MARKER
-                        marker_info = marker_path.lstat()
-                        if (not stat.S_ISREG(marker_info.st_mode) or marker_info.st_nlink != 1
-                                or getattr(marker_info, 'st_file_attributes', 0) & 0x400
-                                or marker_info.st_size > 8192):
-                            raise CheckpointError('legacy scratch marker ownership is ambiguous')
-                        marker = _read_json_object(marker_path)
-                        if marker.get('kind') != 'daecore_checkpoint_scratch':
-                            raise CheckpointError('legacy scratch marker has an unknown owner')
-                        created_at = parse_timestamp(marker.get('created_at'), field='scratch created_at')
-                    except (OSError, CheckpointError) as exc:
-                        results.append(WorkResult(candidate, 'retained', str(exc)))
-                        continue
-                    if current - created_at < stale_after:
-                        results.append(WorkResult(candidate, 'retained', 'legacy scratch retention has not elapsed'))
-                        continue
-                    try:
-                        with area.allocate('checkpoint-verify', reason='expired legacy verification scratch') as work:
-                            os.replace(candidate, work.payload)
-                        if work.cleanup is not None:
-                            results.append(work.cleanup)
-                    except FileNotFoundError:
-                        results.append(WorkResult(candidate, 'absent', 'verification scratch was already removed'))
-                    except LockHeldError:
-                        results.append(WorkResult(candidate, 'deferred', 'verification work allocation is busy'))
-                    except (OSError, WorkError) as exc:
-                        results.append(WorkResult(candidate, 'failed', str(exc)))
-    except LockHeldError:
-        results.append(WorkResult(parent, 'deferred', 'a legacy verifier is active'))
-    except (OSError, WorkError) as exc:
-        results.append(WorkResult(parent, 'failed', str(exc)))
-    return tuple(results)
+    return WorkArea(parent).collect()
 
 
 __all__ = [

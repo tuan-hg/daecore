@@ -251,36 +251,10 @@ def verify_page_integrity(conn: Any) -> bool:
     return True
 
 
-def rekey(conn: Any, old_key: bytes, new_key: bytes) -> None:
-    """Rotate the SQLCipher key on an open encrypted connection.
-
-    ``old_key`` is verified by issuing a SELECT before the rekey runs so
-    a caller that supplies the wrong current key receives
-    :class:`EncryptedDbUnavailable` instead of corrupting the database.
-
-    Master-key rotation is out of scope for the current release — this
-    primitive ships so the future ``daecore master rotate-key`` verb
-    can compose it.
-    """
-    _ensure_driver_loaded()
-    # Sanity: callers must already have opened with old_key. Re-verify so
-    # an accidental rekey() on a wrong-keyed connection cannot mutate
-    # database pages with an unrelated cipher state.
-    _verify_key_works(conn)
-    _ = _format_key_pragma(old_key)  # type/length validation only
-    new_pragma = _format_key_pragma(new_key)
-    try:
-        conn.execute(f'PRAGMA rekey = "{new_pragma}"')
-    except _sqlcipher.DatabaseError as exc:
-        raise EncryptedDbUnavailable(
-            f'PRAGMA rekey failed: {exc}'
-        ) from exc
-
 
 __all__ = [
     'EncryptedDbUnavailable',
     'open_encrypted_db',
-    'rekey',
     'store_home_for_db',
     'verify_page_integrity',
 ]

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -369,26 +368,7 @@ class _StoreRestoreRecoveryAdapter:
 
     @staticmethod
     def release_verified_work(home: Path, journal_id: str):
-        from daecore._exclusive_lock import LockHeldError
-        from daecore.work import WorkArea, WorkResult
-
-        root = Path(home)
-        results = [_RESTORE_ROLLBACK_FAMILY.release(root, journal_id)]
-        legacy = root / 'recovery' / f'.restore-stage-{journal_id}'
-        try:
-            if os.path.lexists(legacy):
-                if (legacy.parent.is_symlink() or getattr(legacy.parent.lstat(), 'st_file_attributes', 0) & 0x400
-                        or legacy.is_symlink() or getattr(legacy.lstat(), 'st_file_attributes', 0) & 0x400):
-                    raise BackupRestoreError('legacy restore stage was replaced or linked')
-                with WorkArea(root).allocate('restore-stage', reason='verified legacy restore released', reference=journal_id) as work:
-                    os.replace(legacy, work.payload)
-                if work.cleanup is not None:
-                    results.append(work.cleanup)
-        except LockHeldError:
-            results.append(WorkResult(legacy, 'deferred', 'restore stage allocation is busy'))
-        except Exception as exc:
-            results.append(WorkResult(legacy, 'failed', str(exc)))
-        return tuple(results)
+        return (_RESTORE_ROLLBACK_FAMILY.release(Path(home), journal_id),)
 
 
 STORE_RESTORE_RECOVERY_ADAPTER = _StoreRestoreRecoveryAdapter()

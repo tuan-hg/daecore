@@ -6,7 +6,6 @@ import hashlib
 import hmac
 import json
 import os
-import re
 import threading
 import time
 from collections.abc import Callable
@@ -67,18 +66,8 @@ _PROJECT_CHANGE_EXCLUSIONS = frozenset(
 _MAX_ENVELOPE_BYTES = 4 * 1024 * 1024
 _MAX_CHECKPOINT_CENSUS = 4096
 _CLEANUP_SECONDS = 2.0
-_LEGACY_MANAGED_SCRATCH = re.compile(
-    r'^\.cp-\d{8}T\d{12}Z-[0-9a-f]{12}-m\.(?:stage|prune)-[0-9a-f]{32}$'
-)
-
-
 def collect_checkpoint_artifacts(home: Path) -> tuple[WorkResult, ...]:
-    """Key-free cleanup of the managed ring and its former staging names.
-
-    Former creators used the canonical home lease before creating their exact
-    managed stage/prune names. Keep that exclusion during adoption; manual and
-    explicit destinations, unrecognized names, and linked trees are untouched.
-    """
+    """Key-free retention of the managed ring and collection of owned work."""
     from daecore.operations.context import require_operation_authority
 
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
@@ -87,39 +76,7 @@ def collect_checkpoint_artifacts(home: Path) -> tuple[WorkResult, ...]:
     try:
         if engine._managed_boundary() is not None:
             with store_access(home, operation='checkpoint cleanup', timeout_seconds=0):
-                boundary = engine._managed_boundary()
                 results.extend(engine._prune_managed(now=utc_now()))
-                deadline = time.monotonic() + _CLEANUP_SECONDS
-                attempted = 0
-                with os.scandir(engine.managed_root) as children:
-                    for child in children:
-                        if attempted >= 128 or time.monotonic() >= deadline:
-                            results.append(WorkResult(engine.managed_root, 'deferred', 'legacy checkpoint inspection budget exhausted'))
-                            break
-                        if not _LEGACY_MANAGED_SCRATCH.fullmatch(child.name):
-                            continue
-                        attempted += 1
-                        path = engine.managed_root / child.name
-                        try:
-                            info = path.lstat()
-                            if path.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not path.is_dir():
-                                results.append(WorkResult(path, 'retained', 'legacy scratch ownership is ambiguous'))
-                                continue
-                            with checkpoint_access(path, removing=True):
-                                if engine._managed_boundary() != boundary:
-                                    raise CheckpointError('managed checkpoint boundary changed during cleanup')
-                                with WorkArea.for_publication(home, path).allocate('checkpoint-scratch', reason='interrupted managed checkpoint scratch', reference=child.name) as work:
-                                    os.replace(path, work.payload)
-                                if work.cleanup is not None:
-                                    results.append(work.cleanup)
-                        except CheckpointInUse:
-                            results.append(WorkResult(path, 'deferred', 'checkpoint scratch has an active reader'))
-                        except LockHeldError:
-                            results.append(WorkResult(path, 'deferred', 'checkpoint work allocation is busy'))
-                        except FileNotFoundError:
-                            results.append(WorkResult(path, 'absent', 'checkpoint scratch was already removed'))
-                        except (OSError, CheckpointError, WorkError) as exc:
-                            results.append(WorkResult(path, 'failed', str(exc)))
     except StoreAccessBusyError:
         results.append(WorkResult(engine.managed_root, 'deferred', 'canonical state is in use'))
     except (OSError, CheckpointError, WorkError) as exc:

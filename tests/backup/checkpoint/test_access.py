@@ -67,6 +67,22 @@ except CheckpointInUse:
         assert load_manifest(checkpoint)[0]['checkpoint_id'] == 'cp-test'
 
 
+def test_verification_blocks_removal_only_of_its_own_checkpoint(tmp_path, monkeypatch):
+    from daecore._exclusive_lock import acquire_exclusive
+    from daecore.backup.checkpoint.verify import CheckpointInUse
+
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    parent = tmp_path / ('daecore-checkpoint-verification' +
+                         (f'-{os.getuid()}' if hasattr(os, 'getuid') else ''))
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    with checkpoint_access(first), acquire_exclusive(parent / '.verify.lock'):
+        with pytest.raises(CheckpointInUse):
+            with checkpoint_access(first, removing=True):
+                pytest.fail('the active checkpoint reader was not protected')
+        with checkpoint_access(second, removing=True):
+            pass
+
+
 def test_manifest_inspection_does_not_create_work_or_take_a_reader_pin(tmp_path, monkeypatch):
     checkpoint = tmp_path / 'checkpoint'
     write_empty_managed_checkpoint(checkpoint, 'cp-test', datetime.now(UTC), 'a' * 64)
@@ -149,24 +165,6 @@ def test_managed_cleanup_refuses_a_linked_recovery_parent(tmp_path):
 
 
 @pytest.mark.usefixtures('artifact_prune_authority')
-def test_unrelated_files_do_not_hide_old_checkpoint_scratch(tmp_path):
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
-    from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
-
-    engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
-    engine.managed_root.mkdir(parents=True)
-    for index in range(140):
-        (engine.managed_root / f'unknown-{index}').write_bytes(b'keep')
-    scratch = engine.managed_root / ('.cp-20260814T000000000000Z-aaaaaaaaaaaa-m.stage-' + 'b' * 32)
-    scratch.mkdir()
-    (scratch / 'unfinished').write_bytes(b'disposable')
-    results = collect_checkpoint_artifacts(engine.home)
-    assert any(item.status == 'removed' for item in results)
-    assert not scratch.exists()
-    assert len(list(engine.managed_root.glob('unknown-*'))) == 140
-
-
-@pytest.mark.usefixtures('artifact_prune_authority')
 def test_incomplete_inventory_keeps_known_and_unseen_recovery_choices(tmp_path, monkeypatch):
     from daecore.backup.checkpoint import engine as checkpoint_engine
 
@@ -212,15 +210,14 @@ def test_uncertain_checkpoint_does_not_block_proven_excess_removal(tmp_path, mon
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='native POSIX owner and mode checks')
-@pytest.mark.parametrize('legacy', [False, True])
-def test_default_checkpoint_controls_are_private_and_preserve_existing_lock_locations(tmp_path, monkeypatch, legacy):
+@pytest.mark.parametrize('existing', [False, True])
+def test_default_checkpoint_controls_use_a_private_user_directory(tmp_path, monkeypatch, existing):
     import stat
 
     monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
-    old = tmp_path / 'daecore-checkpoint-verification'
-    if legacy:
-        old.mkdir(mode=0o755)
-    expected = old if legacy else old.with_name(f'{old.name}-{os.getuid()}')
+    expected = tmp_path / f'daecore-checkpoint-verification-{os.getuid()}'
+    if existing:
+        expected.mkdir(mode=0o755)
     with checkpoint_access(tmp_path / 'checkpoint'):
         assert expected.is_dir()
         assert stat.S_IMODE(expected.stat().st_mode) == 0o700

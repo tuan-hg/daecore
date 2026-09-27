@@ -1,4 +1,4 @@
-"""Encrypted-storage coverage for open_encrypted_db / verify_page_integrity / rekey.
+"""Encrypted-storage coverage for open_encrypted_db / verify_page_integrity.
 
 All tests use ``tempfile.mkdtemp(prefix='daecore-ecs-test-')``; live
 ``~/.daecore`` is never touched.

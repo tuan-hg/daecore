@@ -3,31 +3,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 
-def test_scratch_janitor_removes_only_stale_marked_directories(tmp_path) -> None:
-    import json
-
-    from daecore.backup.checkpoint import reap_stale_checkpoint_scratch
-
-    now = datetime(2026, 8, 14, tzinfo=UTC)
-    stale = tmp_path / ".checkpoint-scratch-stale"
-    stale.mkdir()
-    (stale / ".daecore-checkpoint-scratch.json").write_text(
-        json.dumps(
-            {
-                "kind": "daecore_checkpoint_scratch",
-                "created_at": "2026-08-12T00:00:00Z",
-            }
-        ),
-        encoding="utf-8",
-    )
-    unowned = tmp_path / ".checkpoint-scratch-unowned"
-    unowned.mkdir()
-
-    assert reap_stale_checkpoint_scratch(scratch_root=tmp_path, now=now) == 1
-    assert not stale.exists()
-    assert unowned.is_dir()
-
-
 def test_retention_is_hard_five_with_recent_weekly_monthly_overlap() -> None:
     from daecore.backup.checkpoint.contracts import (
         CheckpointInventoryEntry,
