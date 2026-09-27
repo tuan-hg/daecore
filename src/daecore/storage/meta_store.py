@@ -106,58 +106,56 @@ class MetaStore:
                     effect=Effect.MUTATE,
                 ):
                     self._conn = self._open_validated(
-                        store_existed,
                         wrap_fs_error=StoreFsUnsafeError,
                     )
             else:
                 self._conn = self._open_validated(
-                    store_existed,
                     wrap_fs_error=StoreFsUnsafeError,
                 )
         return self._conn
 
-    def _open_validated(self, store_existed: bool, *, wrap_fs_error) -> Any:
+    def _open_validated(self, *, wrap_fs_error) -> Any:
         """Open ``meta.enc`` and prove (or provision) the exact schema."""
+        provision = False
+
+        def admit_existing(connection):
+            nonlocal provision
+            try:
+                validate_encrypted_meta_schema(connection)
+            except EncryptedMetaSchemaMismatchError:
+                if not self._allow_provision or connection.execute(
+                    'SELECT 1 FROM sqlite_master LIMIT 1',
+                ).fetchone():
+                    raise
+                provision = True
+            else:
+                provision = False
+
         try:
             conn = open_encrypted_db(
                 self.store_path,
                 self._key,
                 mode="recovery-ro" if self._read_only else "active",
+                durability="full",
+                before_write=None if self._read_only else admit_existing,
             )
         except wrap_fs_error as exc:
             raise wrap_fs_error(
                 f'Daecore meta-store write refused: {exc}'
             ) from exc
         try:
-            if not store_existed:
-                init_encrypted_meta_schema(conn)
-            else:
-                try:
-                    validate_encrypted_meta_schema(conn)
-                except EncryptedMetaSchemaMismatchError:
-                    # A crash during the first provisioning transaction can
-                    # leave a valid encrypted SQLite container with no schema.
-                    # Retry only that exact zero-state. Stale versions and
-                    # partial/divergent schemas remain hard refusals.
-                    application_tables = {
-                        str(row[0])
-                        for row in conn.execute(
-                            "SELECT name FROM sqlite_master "
-                            "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-                        ).fetchall()
-                    }
-                    if application_tables or not self._allow_provision:
-                        raise
-                    from daecore.operations.runtime import domain_authority_scope
+            if self._read_only:
+                validate_encrypted_meta_schema(conn)
+            elif provision:
+                from daecore.operations.runtime import domain_authority_scope
 
-                    with domain_authority_scope(
-                        internal_operation_type=_DIRECT_STORE_MUTATION,
-                        authority=Authority.CANONICAL_STORE,
-                        effect=Effect.MUTATE,
-                    ):
-                        init_encrypted_meta_schema(conn)
-                    validate_encrypted_meta_schema(conn)
-        except Exception:
+                with domain_authority_scope(
+                    internal_operation_type=_DIRECT_STORE_MUTATION,
+                    authority=Authority.CANONICAL_STORE,
+                    effect=Effect.MUTATE,
+                ):
+                    init_encrypted_meta_schema(conn)
+        except BaseException:
             conn.close()
             raise
         return conn

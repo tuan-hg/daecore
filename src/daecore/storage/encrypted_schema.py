@@ -599,22 +599,26 @@ def validate_encrypted_schema(conn: Any) -> None:
     """Validate the exact current store without changing durable state."""
     tables, indexes, triggers, views = _schema_inventory(conn)
     # Serving and checkpoint inspection admit the same current schema.
-    version = ENCRYPTED_SCHEMA_VERSION
     if 'daecore_meta' not in tables:
         raise EncryptedSchemaMismatchError(
             'encrypted store is missing required table: daecore_meta'
         )
-    row = conn.execute(
-        "SELECT value FROM daecore_meta WHERE key = 'encrypted_schema_version'"
-    ).fetchone()
-    actual_version = None if row is None else str(row[0]).strip()
-    if actual_version != str(version):
-        raise EncryptedSchemaMismatchError(
-            "encrypted store schema version mismatch: "
-            f"runtime={version}, store={actual_version or 'missing'}"
-            "; this runtime only opens the current store schema. Convert the "
-            "store before starting this runtime; the failed open did not change it"
-        )
+    versions = dict(conn.execute(
+        "SELECT key, value FROM daecore_meta WHERE key IN "
+        "('encrypted_schema_version', 'memory_schema_version')",
+    ))
+    for key, version, label in (
+        ('encrypted_schema_version', ENCRYPTED_SCHEMA_VERSION, 'encrypted store'),
+        ('memory_schema_version', MEMORY_SCHEMA_VERSION, 'memory payload'),
+    ):
+        actual_version = str(versions.get(key, '')).strip()
+        if actual_version != str(version):
+            raise EncryptedSchemaMismatchError(
+                f"{label} schema version mismatch: "
+                f"runtime={version}, store={actual_version or 'missing'}"
+                "; this runtime only opens the current store schema. Convert the "
+                "store before starting this runtime; the failed open did not change it"
+            )
     expected_tables = EXPECTED_ENCRYPTED_TABLES
     missing_tables = sorted(expected_tables - tables)
     if missing_tables:
@@ -622,7 +626,8 @@ def validate_encrypted_schema(conn: Any) -> None:
             "encrypted store is missing required tables: " + ", ".join(missing_tables)
         )
     unexpected_tables = sorted(
-        tables - expected_tables - {'sqlite_sequence'}
+        # These are engine-owned bookkeeping, not application format changes.
+        tables - expected_tables - {'sqlite_sequence', 'sqlite_stat1', 'sqlite_stat4'}
     )
     if unexpected_tables:
         raise EncryptedSchemaMismatchError(
@@ -738,27 +743,27 @@ def init_encrypted_schema(conn: Any) -> None:
     """
 
     require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
-    tables, _indexes, _triggers, _views = _schema_inventory(conn)
-    if "records" in tables:
-        validate_encrypted_schema(conn)
-        return
-
-    cur = conn.cursor()
-    cur.execute(RECORDS_DDL)
-    for statement in CURRENT_DDL:
-        cur.execute(statement)
-    for statement in INDEX_DDL:
-        cur.execute(statement)
-    cur.execute(
-        "INSERT INTO daecore_meta(key, value) VALUES (?, ?)",
-        ("encrypted_schema_version", str(ENCRYPTED_SCHEMA_VERSION)),
-    )
-    cur.execute(
-        "INSERT INTO daecore_meta(key, value) VALUES (?, ?)",
-        ("memory_schema_version", str(MEMORY_SCHEMA_VERSION)),
-    )
-    conn.commit()
-    validate_encrypted_schema(conn)
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        tables, indexes, triggers, views = _schema_inventory(conn)
+        if tables - {'sqlite_sequence'} or indexes or triggers or views:
+            validate_encrypted_schema(conn)
+        else:
+            conn.execute(RECORDS_DDL)
+            for statement in CURRENT_DDL:
+                conn.execute(statement)
+            for statement in INDEX_DDL:
+                conn.execute(statement)
+            conn.executemany(
+                "INSERT INTO daecore_meta(key, value) VALUES (?, ?)",
+                (("encrypted_schema_version", str(ENCRYPTED_SCHEMA_VERSION)),
+                 ("memory_schema_version", str(MEMORY_SCHEMA_VERSION))),
+            )
+            validate_encrypted_schema(conn)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 __all__ = [

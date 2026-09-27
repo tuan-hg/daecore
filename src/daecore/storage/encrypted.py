@@ -22,6 +22,7 @@ store-key derivation, keystore selection, or WAL-checkpoint cadence.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +92,7 @@ def _apply_pragma_chain(
     *,
     writable: bool = True,
     durability: str = 'normal',
+    before_write: Callable[[Any], None] | None = None,
 ) -> None:
     """Apply the standard PRAGMA chain to an open connection.
 
@@ -106,6 +108,13 @@ def _apply_pragma_chain(
         conn.execute(f'PRAGMA key = "{key_pragma}"')
         conn.execute('PRAGMA cipher_compatibility = 4')
         if writable:
+            if before_write is not None:
+                from daecore.sqlite_identity import read_snapshot
+
+                conn.execute('PRAGMA query_only=ON')
+                with read_snapshot(conn):
+                    before_write(conn)
+                conn.execute('PRAGMA query_only=OFF')
             conn.execute('PRAGMA journal_mode=WAL')
             conn.execute(
                 'PRAGMA synchronous=FULL'
@@ -159,6 +168,7 @@ def open_encrypted_db(
     mode: str = 'active',
     durability: str = 'normal',
     connection_factory=None,
+    before_write: Callable[[Any], None] | None = None,
 ) -> Any:
     """Open a SQLCipher database at ``path`` with the given key and access mode.
 
@@ -166,6 +176,13 @@ def open_encrypted_db(
     and configures the standard writable WAL PRAGMA chain. ``recovery-ro``
     bypasses the active-use guard, never creates a path, opens via SQLite's
     read-only URI mode, and enables ``query_only`` without changing the journal.
+    ``snapshot-ro`` additionally avoids creating SQLite sidecars. Its caller
+    must hold a frozen snapshot; a non-empty WAL is refused, never ignored.
+
+    ``before_write`` admits an authoritative schema without changing it. For
+    an existing file it first runs on a read-only handle, preserving rejected
+    files even when SQLite would need journal recovery. It runs again on the
+    writer before WAL setup, so a replacement between opens is checked too.
 
     Raises :class:`EncryptedDbUnavailable` when the driver is missing,
     the parent directory is unwritable, the key has the wrong length, or
@@ -173,9 +190,9 @@ def open_encrypted_db(
     """
     _ensure_driver_loaded()
     path = Path(path)
-    if mode not in {'active', 'recovery-ro'}:
+    if mode not in {'active', 'recovery-ro', 'snapshot-ro'}:
         raise ValueError(
-            f"encrypted database mode must be 'active' or 'recovery-ro'; got {mode!r}"
+            f"encrypted database mode must be 'active', 'recovery-ro', or 'snapshot-ro'; got {mode!r}"
         )
     if durability not in {'normal', 'full'}:
         raise ValueError(
@@ -184,6 +201,17 @@ def open_encrypted_db(
         )
 
     writable = mode == 'active'
+    if before_write is not None and not writable:
+        raise ValueError('before_write requires an active database opener')
+    if writable and before_write is not None and path.exists():
+        from daecore.sqlite_identity import read_snapshot
+
+        preview = open_encrypted_db(path, key, mode='recovery-ro')
+        try:
+            with read_snapshot(preview):
+                before_write(preview)
+        finally:
+            preview.close()
     if writable:
         from daecore.setup.fs_probe import read_virtualization_ack
         from daecore.storage.fs_safety import ensure_active_store_fs
@@ -196,6 +224,11 @@ def open_encrypted_db(
         connect_kwargs = {'check_same_thread': False}
     else:
         connect_target = path.resolve().as_uri() + '?mode=ro'
+        if mode == 'snapshot-ro':
+            wal = Path(str(path) + '-wal')
+            if wal.exists() and wal.stat().st_size:
+                raise EncryptedDbUnavailable('immutable snapshot has uncheckpointed WAL data')
+            connect_target += '&immutable=1'
         connect_kwargs = {'check_same_thread': False, 'uri': True}
     if connection_factory is not None:
         connect_kwargs['factory'] = connection_factory
@@ -211,9 +244,10 @@ def open_encrypted_db(
     try:
         _apply_pragma_chain(
             conn, key, writable=writable, durability=durability,
+            before_write=before_write,
         )
         _verify_key_works(conn)
-    except Exception:
+    except BaseException:
         conn.close()
         raise
     return conn
@@ -249,7 +283,6 @@ def verify_page_integrity(conn: Any) -> bool:
             continue
         return False
     return True
-
 
 
 __all__ = [

@@ -85,6 +85,7 @@ from daecore.storage.encrypted import (
 )
 from daecore.storage.encrypted_schema import (
     RECORD_COLUMNS,
+    EncryptedSchemaMismatchError,
     init_encrypted_schema,
     validate_encrypted_schema,
 )
@@ -186,8 +187,12 @@ class SqlcipherBackend:
         self._mode = mode
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
+        from daecore.storage.canonical_admission import CanonicalAdmission
         from daecore.storage.read_pool import ReadPool
 
+        self._admission = CanonicalAdmission()
+        self._pooled_admission = None
+        self._opened_file_identity = None
         self._query_readers = ReadPool(self._open_query_reader)
         # Diagnostics never compete with recall leases or the writer. Serialize
         # these short reads and reuse their validated handle, not their counts.
@@ -234,17 +239,59 @@ class SqlcipherBackend:
 
     def _open_validated(self, store_existed: bool) -> Any:
         """Open the database and prove (or provision) the exact schema."""
+        from daecore.memory.backend_errors import MemoryQueryChanged
+        from daecore.storage.canonical_admission import file_identity
+
+        provision = False
+        identity = None
+        if self._mode == 'active' or self._pooled_admission is not None:
+            try:
+                identity = file_identity(self.store_path)
+            except FileNotFoundError:
+                pass  # The opener owns creation or the missing-store refusal.
+
+        def admit_existing(connection):
+            nonlocal provision
+            try:
+                if identity is None:
+                    validate_encrypted_schema(connection)
+                else:
+                    if file_identity(self.store_path) != identity:
+                        raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
+                    self._admission.verify(connection, identity)
+                    if file_identity(self.store_path) != identity:
+                        raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
+            except EncryptedSchemaMismatchError:
+                # Only a genuinely empty container may be provisioned. A
+                # partial or older schema must refuse before writable setup.
+                if connection.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone():
+                    raise
+                provision = True
+            else:
+                provision = False
+
         conn = open_encrypted_db(
             self.store_path,
             self._key,
             mode=self._mode,
             durability='full',
+            before_write=admit_existing if self._mode == 'active' else None,
         )
         try:
-            if not store_existed:
-                init_encrypted_schema(conn)
-            else:
+            if self._pooled_admission is not None:
+                self._opened_file_identity = identity
+                self._verify_pooled_reader(conn)
+            elif self._mode == 'recovery-ro':
                 validate_encrypted_schema(conn)
+            elif provision:
+                from daecore.operations.runtime import domain_authority_scope
+
+                with domain_authority_scope(
+                    internal_operation_type=_DIRECT_STORE_MUTATION,
+                    authority=Authority.CANONICAL_STORE,
+                    effect=Effect.MUTATE,
+                ):
+                    init_encrypted_schema(conn)
             if self._mode != 'recovery-ro':
                 if store_existed:
                     self._revalidate_stale_holds(conn)
@@ -541,6 +588,7 @@ class SqlcipherBackend:
         return None
 
     def close(self) -> None:
+        from daecore.storage.canonical_admission import CanonicalAdmission
         from daecore.storage.read_pool import ReadPool
 
         with self._conn_lock:
@@ -550,6 +598,7 @@ class SqlcipherBackend:
             # close. Existing leases stay with the retired pool until release.
             self._query_readers = ReadPool(self._open_query_reader)
             self._health_readers = ReadPool(self._open_query_reader, capacity=1)
+            self._admission = CanonicalAdmission()
             try:
                 retired.close()
             finally:
@@ -566,12 +615,29 @@ class SqlcipherBackend:
         from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
 
         reader = type(self)(self.memory_dir, self._key, mode='recovery-ro')
+        reader._pooled_admission = self._admission
         try:
             reader._connection().execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
         except BaseException:
             reader.close()
             raise
         return reader
+
+    def _check_reader_file(self) -> None:
+        from daecore.memory.backend_errors import MemoryQueryChanged
+        from daecore.storage.canonical_admission import file_identity
+
+        try:
+            current = file_identity(self.store_path)
+        except OSError as exc:
+            raise MemoryQueryChanged('canonical store identity is unavailable; reopen the reader') from exc
+        if self._opened_file_identity != current:
+            raise MemoryQueryChanged('canonical store was replaced; reopen the reader')
+
+    def _verify_pooled_reader(self, connection) -> None:
+        self._check_reader_file()
+        self._pooled_admission.verify(connection, self._opened_file_identity)
+        self._check_reader_file()
 
     def read_identity_snapshot(self) -> dict[str, object]:
         """Read stable store identity and projection watermarks."""
@@ -623,6 +689,7 @@ class SqlcipherBackend:
 
             connection.execute('BEGIN')
             try:
+                reader._verify_pooled_reader(connection)
                 before = observe_revision()
                 # The exact revision this snapshot observed, for callers that
                 # bind cached work to it without a second revision read.
@@ -633,6 +700,7 @@ class SqlcipherBackend:
             finally:
                 connection.rollback()
             after = observe_revision()
+            reader._check_reader_file()
         if changed is not None:
             raise changed
         if after != before:
@@ -730,6 +798,7 @@ class SqlcipherBackend:
             conn = reader._connection()
             conn.execute('BEGIN')
             try:
+                reader._verify_pooled_reader(conn)
                 current = conn.execute(
                     'SELECT COUNT(*) FROM records WHERE invalid_at IS NULL AND superseded_by IS NULL '
                     'AND pending_winner_for IS NULL'

@@ -33,7 +33,7 @@ from daecore.memory.schema import format_time
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
-from daecore.sqlite_identity import require_database_integrity, sql_contract_tokens
+from daecore.sqlite_identity import read_snapshot, require_database_integrity, sql_contract_tokens
 from daecore.time_utils import parse_time
 
 if TYPE_CHECKING:
@@ -353,6 +353,16 @@ class ErasureAuthority:
         from daecore.security.key_material import derive_erasure_ledger_key
         from daecore.storage.encrypted import open_encrypted_db
 
+        provision = False
+
+        def admit_existing(connection):
+            nonlocal provision
+            provision = create and not connection.execute(
+                'SELECT 1 FROM sqlite_master LIMIT 1',
+            ).fetchone()
+            if not provision:
+                cls._validate(connection)
+
         try:
             if not read_only:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -361,27 +371,25 @@ class ErasureAuthority:
                 derive_erasure_ledger_key(key),
                 mode='recovery-ro' if read_only else 'active',
                 durability='full',
+                before_write=None if read_only else admit_existing,
             )
         except Exception as exc:
+            if isinstance(exc, ErasureAuthorityError):
+                raise
             raise ErasureAuthorityError(
                 f'the erasure ledger at {path} cannot be opened '
                 f'({type(exc).__name__}: {exc}); refusing to treat erasure '
                 'state as empty'
             ) from exc
         try:
-            user_tables = {
-                str(row[0])
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' "
-                    "AND name NOT LIKE 'sqlite_%'"
-                ).fetchall()
-            }
-            if not user_tables and create:
+            if provision:
                 cls._provision(conn)
-            cls._validate(conn)
-        except Exception as exc:
+            elif read_only:
+                with read_snapshot(conn):
+                    cls._validate(conn)
+        except BaseException as exc:
             conn.close()
-            if isinstance(exc, ErasureAuthorityError):
+            if not isinstance(exc, Exception) or isinstance(exc, ErasureAuthorityError):
                 raise
             raise ErasureAuthorityError(
                 f'the erasure ledger at {path} is unreadable '
@@ -392,8 +400,13 @@ class ErasureAuthority:
 
     @staticmethod
     def _provision(conn: Any) -> None:
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
         conn.execute('BEGIN IMMEDIATE')
         try:
+            if conn.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone():
+                ErasureAuthority._validate(conn)
+                conn.commit()
+                return
             for ddl in _TABLE_DDL.values():
                 conn.execute(ddl)
             for ddl in _INDEX_DDL:
@@ -408,6 +421,7 @@ class ErasureAuthority:
                     ('identity_marker_count', '0'),
                 ),
             )
+            ErasureAuthority._validate(conn)
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -1101,7 +1115,7 @@ def erasure_admission(
             markers=set(), master_key=b'', generation=0,
         )
     with ErasureAuthority.open(
-        home, master_key=master_key, key_config=key_config,
+        home, master_key=master_key, key_config=key_config, read_only=True,
     ) as authority:
         if not authority.ledger_exists:
             if floor > 0:
@@ -1112,18 +1126,19 @@ def erasure_admission(
             return ErasureAdmissionSnapshot(
                 markers=set(), master_key=authority._master_key, generation=0,
             )
-        generation = authority.generation()
-        if generation < floor:
-            raise ErasureAuthorityError(
-                f'the erasure ledger is at generation {generation}, but the '
-                f'canonical store proves generation {floor}; the ledger has '
-                'been rolled back or replaced'
+        with read_snapshot(authority._conn):
+            generation = authority.generation()
+            if generation < floor:
+                raise ErasureAuthorityError(
+                    f'the erasure ledger is at generation {generation}, but the '
+                    f'canonical store proves generation {floor}; the ledger has '
+                    'been rolled back or replaced'
+                )
+            return ErasureAdmissionSnapshot(
+                markers=set(authority.markers()),
+                master_key=authority._master_key,
+                generation=generation,
             )
-        return ErasureAdmissionSnapshot(
-            markers=set(authority.markers()),
-            master_key=authority._master_key,
-            generation=generation,
-        )
 
 
 def _validate_request_id(request_id: str) -> None:

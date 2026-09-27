@@ -465,20 +465,15 @@ def init_encrypted_meta_schema(conn: Any) -> None:
     an operator must rebuild an outdated or damaged development store.
     """
     require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
-    existing_tables = {
-        str(row[0])
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table'"
-        ).fetchall()
-        if not str(row[0]).startswith("sqlite_")
-    }
-    if existing_tables:
-        validate_encrypted_meta_schema(conn)
-        return
-
     cur = conn.cursor()
     try:
         cur.execute('BEGIN IMMEDIATE')
+        if cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
+        ).fetchone():
+            validate_encrypted_meta_schema(conn)
+            conn.commit()
+            return
         cur.execute(META_DDL)
         cur.execute(CHECKPOINTS_DDL)
         cur.execute(MERKLE_ROOTS_DDL)
@@ -506,11 +501,11 @@ def init_encrypted_meta_schema(conn: Any) -> None:
             'INSERT INTO daecore_meta(key, value) VALUES (?, ?)',
             ('assurance_heartbeat_head_hash', '0' * 64),
         )
+        validate_encrypted_meta_schema(conn)
         conn.commit()
-    except Exception:
+    except BaseException:
         conn.rollback()
         raise
-    validate_encrypted_meta_schema(conn)
 
 
 __all__ = [

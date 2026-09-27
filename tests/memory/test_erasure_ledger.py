@@ -66,6 +66,32 @@ def test_absent_ledger_is_empty_only_at_generation_zero(tmp_path):
         erasure_admission(home, generation_floor=1, master_key=_MASTER)
 
 
+def test_open_checks_one_snapshot_while_another_connection_undoes(tmp_path, monkeypatch):
+    from daecore.storage import encrypted
+
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as writer:
+        request = ErasureRequest('fg_' + '1' * 32, 'all', None, 1, 0, 0, 'pending', _NOW, _NOW + timedelta(hours=24))
+        writer.create_request(request, [_target('concurrent undo', '2')])
+        fired = []
+        open_database = encrypted.open_encrypted_db
+
+        def opened(*args, **kwargs):
+            connection = open_database(*args, **kwargs)
+
+            def trace(sql):
+                if not fired and 'SELECT COUNT(*) FROM erasure_request_items AS item' in sql:
+                    fired.append(True)
+                    writer.undo_request(request.request_id, at=_NOW)
+
+            connection.set_trace_callback(trace)
+            return connection
+
+        monkeypatch.setattr(encrypted, 'open_encrypted_db', opened)
+        with ErasureAuthority.open(tmp_path, master_key=_MASTER, read_only=True) as reader:
+            assert fired
+            assert reader.request(request.request_id).status == 'undone'
+
+
 def test_marker_fences_one_incarnation_not_a_later_recreation(tmp_path):
     home = tmp_path / 'home'
     home.mkdir()

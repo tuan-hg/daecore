@@ -89,6 +89,7 @@ class MetaStoreTests(unittest.TestCase):
         try:
             # Force connection open + schema init.
             store.assurance_ledger().head()
+            self.assertEqual(store._connection().execute('PRAGMA synchronous').fetchone()[0], 2)
             store_path = self._tmp / META_STORE_FILENAME
             self.assertTrue(
                 store_path.exists(),

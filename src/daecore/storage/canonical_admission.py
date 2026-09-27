@@ -1,0 +1,39 @@
+"""Share canonical integrity admission across one owner's connections."""
+from pathlib import Path
+from threading import Lock
+
+from daecore.sqlite_identity import read_snapshot
+from daecore.storage.encrypted_schema import validate_encrypted_schema
+
+
+def file_identity(path: Path) -> tuple[int, int]:
+    info = path.stat()
+    return info.st_dev, info.st_ino
+
+
+class CanonicalAdmission:
+    """A bounded proof for one physical file and schema, never a global cache.
+
+    Each connection still opens with its key and access policy. Ordinary
+    writes are constrained by the admitted schema; full row integrity is
+    rechecked for a new file/schema or owner, and by explicit deep checks.
+    """
+
+    def __init__(self):
+        self._lock = Lock()
+        self._verified = None
+
+    def verify(self, connection, identity: tuple[int, int]) -> None:
+        with self._lock, read_snapshot(connection):
+            schema = connection.execute('PRAGMA schema_version').fetchone()[0]
+            new_schema = self._verified is None or self._verified[:2] != (identity, schema) or not all(identity)
+            if new_schema:
+                validate_encrypted_schema(connection)
+            versions = tuple(tuple(row) for row in connection.execute(
+                "SELECT key, value FROM daecore_meta WHERE key IN "
+                "('encrypted_schema_version', 'memory_schema_version') ORDER BY key",
+            ))
+            token = (identity, schema, versions)
+            if not new_schema and token != self._verified:
+                validate_encrypted_schema(connection)
+            self._verified = token

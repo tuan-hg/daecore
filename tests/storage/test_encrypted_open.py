@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,161 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+
+@pytest.fixture(params=['canonical', 'assurance', 'erasure'])
+def authoritative_store(request, tmp_path, canonical_store_authority):
+    from daecore.memory.erasure_ledger import ErasureAuthority, ErasureAuthorityError
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.key_material import derive_erasure_ledger_key
+    from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
+    from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
+    from daecore.storage.meta_store import MetaStore
+
+    kind = request.param
+    key = b'a' * 32
+    if kind == 'canonical':
+        path = tmp_path / 'store.enc'
+        stamp = "UPDATE daecore_meta SET value='999' WHERE key='encrypted_schema_version'"
+        error = EncryptedSchemaMismatchError
+    elif kind == 'assurance':
+        path = tmp_path / 'meta.enc'
+        stamp = "UPDATE daecore_meta SET value='999' WHERE key='encrypted_meta_schema_version'"
+        error = EncryptedMetaSchemaMismatchError
+    else:
+        path = tmp_path / 'erasure.enc'
+        key = derive_erasure_ledger_key(key)
+        stamp = "UPDATE erasure_meta SET value='999' WHERE key='schema_version'"
+        error = ErasureAuthorityError
+
+    @contextmanager
+    def opened():
+        if kind == 'canonical':
+            owner = SqlcipherBackend(tmp_path, key)
+        elif kind == 'assurance':
+            owner = MetaStore(tmp_path, key)
+        else:
+            owner = ErasureAuthority.open(tmp_path, master_key=b'a' * 32, create=True)
+        try:
+            yield owner._conn if kind == 'erasure' else owner._connection()
+        finally:
+            owner.close()
+
+    return path, key, opened, stamp, error
+
+
+@pytest.mark.parametrize('defect', ['unsupported_version', 'partial_schema'])
+def test_authoritative_refusal_preserves_file_and_journal(authoritative_store, defect):
+    from daecore.storage.encrypted import open_encrypted_db
+
+    path, key, opened, stamp, error = authoritative_store
+    if defect == 'unsupported_version':
+        with opened() as connection:
+            connection.execute(stamp)
+            connection.commit()
+            connection.execute('PRAGMA journal_mode=DELETE')
+    else:
+        connection = open_encrypted_db(path, key)
+        try:
+            # A view-only database is partial, not an empty container to create.
+            connection.execute('CREATE VIEW unfinished AS SELECT 1')
+            connection.commit()
+            connection.execute('PRAGMA journal_mode=DELETE')
+        finally:
+            connection.close()
+    before = {file.name: file.read_bytes() for file in path.parent.glob(path.name + '*')}
+    with pytest.raises(error):
+        with opened():
+            pytest.fail('unsupported store was admitted')
+    assert {file.name: file.read_bytes() for file in path.parent.glob(path.name + '*')} == before
+    connection = open_encrypted_db(path, key, mode='recovery-ro')
+    try:
+        assert connection.execute('PRAGMA journal_mode').fetchone()[0] == 'delete'
+    finally:
+        connection.close()
+
+
+def test_authoritative_open_checks_replacement_before_writable_setup(authoritative_store, monkeypatch):
+    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.storage import encrypted
+
+    path, key, opened, _, error = authoritative_store
+    with opened() as connection:
+        connection.execute('PRAGMA journal_mode=DELETE')
+    replacement = path.with_name('replacement.enc')
+    connection = encrypted.open_encrypted_db(replacement, key)
+    try:
+        connection.execute('CREATE TABLE unsupported(value TEXT)')
+        connection.commit()
+        connection.execute('PRAGMA journal_mode=DELETE')
+    finally:
+        connection.close()
+    before = replacement.read_bytes()
+    connect = encrypted._sqlcipher.connect
+    replaced = []
+
+    def replace_before_writer(target, **kwargs):
+        if str(target) == str(path) and not kwargs.get('uri') and not replaced:
+            replacement.replace(path)
+            replaced.append(True)
+        return connect(target, **kwargs)
+
+    monkeypatch.setattr(encrypted._sqlcipher, 'connect', replace_before_writer)
+    with pytest.raises((error, MemoryQueryChanged)):
+        with opened():
+            pytest.fail('replacement escaped admission')
+    assert replaced
+    assert path.read_bytes() == before
+    assert not path.with_name(path.name + '-wal').exists()
+
+
+def test_interrupted_authority_creation_retries_atomically(authoritative_store):
+    import subprocess
+
+    from daecore.storage.encrypted import open_encrypted_db
+
+    path, key, opened, _, _ = authoritative_store
+    child = subprocess.run([sys.executable, '-c', '''
+import os, sys
+from pathlib import Path
+from daecore.memory.erasure_ledger import ErasureAuthority
+from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.operations.contract import Initiator
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.operations.runtime import operation_scope
+from daecore.storage import encrypted
+from daecore.storage.meta_store import MetaStore
+path = Path(sys.argv[1])
+connect = encrypted._sqlcipher.connect
+creates = []
+def opened(*args, **kwargs):
+    connection = connect(*args, **kwargs)
+    def interrupt(sql):
+        if sql.lstrip().startswith('CREATE TABLE'):
+            creates.append(sql)
+            if len(creates) == 2:
+                os._exit(77)
+    connection.set_trace_callback(interrupt)
+    return connection
+encrypted._sqlcipher.connect = opened
+with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+    if path.name == 'store.enc':
+        SqlcipherBackend(path.parent, b'a' * 32)._connection()
+    elif path.name == 'meta.enc':
+        MetaStore(path.parent, b'a' * 32)._connection()
+    else:
+        ErasureAuthority.open(path.parent, master_key=b'a' * 32, create=True)
+''', str(path)], capture_output=True, text=True, timeout=20)
+    assert child.returncode == 77, child.stderr
+    connection = open_encrypted_db(path, key, mode='recovery-ro')
+    try:
+        assert not connection.execute('SELECT 1 FROM sqlite_master').fetchall()
+    finally:
+        connection.close()
+    with opened() as connection:
+        assert connection.execute('SELECT COUNT(*) FROM sqlite_master').fetchone()[0] > 1
+        assert connection.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+        assert connection.execute('PRAGMA synchronous').fetchone()[0] == 2
 
 
 class OpenEncryptedDbTests(unittest.TestCase):
@@ -209,7 +365,8 @@ def test_encrypted_index_refuses_before_creating_parent(monkeypatch, tmp_path):
     assert not path.parent.exists()
 
 
-def test_recovery_ro_opens_without_wal_and_rejects_writes(tmp_path):
+@pytest.mark.parametrize('read_mode', ['recovery-ro', 'snapshot-ro'])
+def test_read_only_open_rejects_writes(tmp_path, read_mode):
     from daecore.storage import encrypted
 
     path = tmp_path / 'recovery.enc'
@@ -224,7 +381,7 @@ def test_recovery_ro_opens_without_wal_and_rejects_writes(tmp_path):
     finally:
         conn.close()
 
-    conn = encrypted.open_encrypted_db(path, key, mode='recovery-ro')
+    conn = encrypted.open_encrypted_db(path, key, mode=read_mode)
     try:
         assert int(conn.execute('PRAGMA query_only').fetchone()[0]) == 1
         assert conn.execute('PRAGMA journal_mode').fetchone()[0].lower() == 'delete'
@@ -235,7 +392,8 @@ def test_recovery_ro_opens_without_wal_and_rejects_writes(tmp_path):
         conn.close()
 
 
-def test_recovery_ro_missing_file_never_creates(monkeypatch, tmp_path):
+@pytest.mark.parametrize('read_mode', ['recovery-ro', 'snapshot-ro'])
+def test_read_only_missing_file_never_creates(monkeypatch, tmp_path, read_mode):
     from daecore.storage import fs_safety
     from daecore.storage.encrypted import EncryptedDbUnavailable, open_encrypted_db
 
@@ -247,6 +405,29 @@ def test_recovery_ro_missing_file_never_creates(monkeypatch, tmp_path):
     )
 
     with pytest.raises(EncryptedDbUnavailable, match='cannot open encrypted database'):
-        open_encrypted_db(path, b'k' * 32, mode='recovery-ro')
+        open_encrypted_db(path, b'k' * 32, mode=read_mode)
 
     assert not path.parent.exists()
+
+
+def test_frozen_snapshot_refuses_committed_rows_still_in_wal(tmp_path):
+    from daecore.storage import encrypted
+
+    path = tmp_path / 'unsettled.enc'
+    key = b'k' * 32
+    writer = encrypted.open_encrypted_db(path, key)
+    try:
+        writer.execute('CREATE TABLE t(x INTEGER)')
+        writer.commit()
+        writer.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        writer.execute('INSERT INTO t VALUES (2)')
+        writer.commit()
+        with pytest.raises(encrypted.EncryptedDbUnavailable, match='uncheckpointed WAL'):
+            encrypted.open_encrypted_db(path, key, mode='snapshot-ro')
+        reader = encrypted.open_encrypted_db(path, key, mode='recovery-ro')
+        try:
+            assert reader.execute('SELECT x FROM t').fetchone()[0] == 2
+        finally:
+            reader.close()
+    finally:
+        writer.close()

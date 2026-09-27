@@ -50,6 +50,93 @@ def test_fresh_schema_is_exact_and_idempotent() -> None:
     validate_encrypted_schema(conn)
 
 
+@pytest.mark.parametrize('maintenance', ['ANALYZE', 'PRAGMA optimize=0x10002'])
+def test_engine_statistics_preserve_canonical_reopen(tmp_path, maintenance):
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from tests.memory.test_projection_outbox import _event, _record
+
+    record = _record('statistics do not change canonical evidence')
+    backend = SqlcipherBackend(tmp_path, b's' * 32)
+    try:
+        backend.commit_remember(record, _event(record))
+        connection = backend._connection()
+        connection.execute(maintenance).fetchall()
+        connection.commit()
+        statistics = _names(connection, 'table') & {'sqlite_stat1', 'sqlite_stat4'}
+        assert 'sqlite_stat1' in statistics, 'fixture must actually create planner statistics'
+    finally:
+        backend.close()
+    reopened = SqlcipherBackend(tmp_path, b's' * 32, mode='recovery-ro')
+    try:
+        assert reopened.get_record(record.id).to_dict() == record.to_dict()
+        validate_encrypted_schema(reopened._connection())
+    finally:
+        reopened.close()
+
+
+def test_partial_canonical_schema_stays_refused(tmp_path):
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.storage.encrypted import open_encrypted_db
+
+    path = tmp_path / 'store.enc'
+    backend = SqlcipherBackend(tmp_path, b's' * 32)
+    try:
+        assert not backend.has_records()
+    finally:
+        backend.close()
+    connection = open_encrypted_db(path, b's' * 32)
+    try:
+        connection.execute('DROP TABLE stamp_ledger')
+        connection.commit()
+    finally:
+        connection.close()
+    backend = SqlcipherBackend(tmp_path, b's' * 32)
+    try:
+        with pytest.raises(EncryptedSchemaMismatchError, match='stamp_ledger'):
+            backend.has_records()
+    finally:
+        backend.close()
+
+
+@pytest.mark.parametrize('store_kind', ['canonical', 'assurance'])
+def test_open_rechecks_a_schema_completed_by_another_connection(tmp_path, monkeypatch, store_kind):
+    from daecore.memory import sqlcipher_backend
+    from daecore.storage import canonical_admission, meta_store
+    from daecore.storage.encrypted import open_encrypted_db
+
+    if store_kind == 'canonical':
+        owner = canonical_admission
+        writer = sqlcipher_backend.SqlcipherBackend(tmp_path, b'r' * 32)
+        reader = sqlcipher_backend.SqlcipherBackend(tmp_path, b'r' * 32)
+        validator_name = 'validate_encrypted_schema'
+    else:
+        owner = meta_store
+        writer = owner.MetaStore(tmp_path, b'r' * 32)
+        reader = owner.MetaStore(tmp_path, b'r' * 32)
+        validator_name = 'validate_encrypted_meta_schema'
+    open_encrypted_db(writer.store_path, b'r' * 32).close()
+    validate = getattr(owner, validator_name)
+    completed = []
+
+    def validate_while_other_opener_finishes(connection):
+        try:
+            validate(connection)
+        except (EncryptedSchemaMismatchError, meta_store.EncryptedMetaSchemaMismatchError):
+            if not completed:
+                completed.append(True)
+                writer._connection()
+            raise
+
+    monkeypatch.setattr(owner, validator_name, validate_while_other_opener_finishes)
+    try:
+        connection = reader._connection()
+        assert completed
+        validate(connection)
+    finally:
+        reader.close()
+        writer.close()
+
+
 @pytest.mark.parametrize('change', [
     {'request_digest': None}, {'request_digest': ''}, {'created_ms': 1.5},
     {'created_ms': -1}, {'outcome': ''}, {'result_json': '{}'},
