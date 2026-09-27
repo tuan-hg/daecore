@@ -25,6 +25,44 @@ def _observation_payload(*, verdict: str = "pass") -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize('method', ['verify_integrity', 'verify_hot_integrity', 'recent_events'])
+def test_integrity_reads_do_not_mix_concurrent_commits(tmp_path, method):
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.ledger import AssuranceLedger
+    from daecore.security.key_material import derive_meta_key
+    from daecore.storage.encrypted import open_encrypted_db
+
+    store = _open(tmp_path)
+    writer = store.assurance_ledger()
+    writer.append(AssuranceEventType.OBSERVATION_RECORDED, _observation_payload(), correlation_id='before-read')
+    reader = open_encrypted_db(tmp_path / 'meta.enc', derive_meta_key(b'a' * 32), mode='recovery-ro')
+    fired = []
+
+    def trace(sql):
+        prefix = ('SELECT sequence, event_hash FROM assurance_ledger' if method == 'verify_hot_integrity'
+                  else 'SELECT * FROM assurance_ledger ORDER BY sequence')
+        if not fired and sql.startswith(prefix):
+            fired.append(True)
+            writer.append(AssuranceEventType.OBSERVATION_RECORDED, _observation_payload(), correlation_id='during-read')
+
+    try:
+        ledger = AssuranceLedger(lambda: reader)
+        reader.set_trace_callback(trace)
+        getattr(ledger, method)()
+        assert fired
+        assert not reader.in_transaction
+        reader.set_trace_callback(None)
+        from daecore.sqlite_identity import read_snapshot
+
+        with read_snapshot(reader):
+            assert ledger.verify_integrity().sequence == 2
+            assert ledger.verify_projection_consistency_boundary()[0].sequence == 2
+            assert reader.in_transaction
+    finally:
+        reader.close()
+        store.close()
+
+
 def test_every_event_type_has_exactly_one_family() -> None:
     from daecore.assurance.events import AssuranceEventType, event_family
 

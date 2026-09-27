@@ -23,6 +23,7 @@ from daecore.assurance.events import (
 )
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
+from daecore.sqlite_identity import read_snapshot
 from daecore.time_utils import format_time, parse_time, utc_now
 
 GENESIS_HASH = "0" * 64
@@ -52,6 +53,15 @@ class LedgerHead:
 class HeartbeatReceipt:
     heartbeat_hash: str
     anchor_event: AssuranceLedgerEvent | None
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointStatus:
+    applicable: bool
+    verified_count: int = 0
+    failed_count: int = 0
+    latest_verified: AssuranceLedgerEvent | None = None
+    latest_failed: AssuranceLedgerEvent | None = None
 
 
 def _canonical_json(value: Any) -> str:
@@ -442,8 +452,7 @@ class AssuranceLedger:
             not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0
         ):
             raise ValueError("audit event limit must be a positive integer or None")
-        with self._lock:
-            conn = self._connection()
+        with self._lock, read_snapshot(self._connection()) as conn:
             head = self._verify_integrity_conn(conn)
             self._verify_heartbeat_journal_conn(conn, ledger_head=head)
             if limit is None:
@@ -471,28 +480,21 @@ class AssuranceLedger:
         ):
             raise ValueError("audit event limit must be a positive integer or None")
         expected = LedgerHead(sequence, event_hash)
-        with self._lock:
-            conn = self._connection()
-            try:
-                conn.execute("BEGIN")
-                if self._require_current_tip(conn) != expected:
-                    raise LedgerIntegrityError(
-                        "assurance ledger advanced beyond the verified report boundary"
-                    )
-                if limit is None:
-                    rows = conn.execute(
-                        "SELECT * FROM assurance_ledger ORDER BY sequence"
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        "SELECT * FROM assurance_ledger ORDER BY sequence DESC LIMIT ?",
-                        (limit,),
-                    ).fetchall()
-                    rows.reverse()
-                conn.rollback()
-            except Exception:
-                conn.rollback()
-                raise
+        with self._lock, read_snapshot(self._connection()) as conn:
+            if self._require_current_tip(conn) != expected:
+                raise LedgerIntegrityError(
+                    "assurance ledger advanced beyond the verified report boundary"
+                )
+            if limit is None:
+                rows = conn.execute(
+                    "SELECT * FROM assurance_ledger ORDER BY sequence"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM assurance_ledger ORDER BY sequence DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+                rows.reverse()
         return tuple(_event_from_row(row) for row in rows)
 
     def head(self) -> LedgerHead:
@@ -522,8 +524,7 @@ class AssuranceLedger:
         return actual
 
     def verify_integrity(self) -> LedgerHead:
-        with self._lock:
-            conn = self._connection()
+        with self._lock, read_snapshot(self._connection()) as conn:
             head = self._verify_integrity_conn(conn)
             self._verify_heartbeat_journal_conn(conn, ledger_head=head)
             return head
@@ -634,11 +635,34 @@ class AssuranceLedger:
 
     def verify_hot_integrity(self) -> LedgerHead:
         """Verify constant-cost ledger state used by routine monitoring."""
-        with self._lock:
-            conn = self._connection()
+        with self._lock, read_snapshot(self._connection()) as conn:
             head = self._require_current_tip(conn)
             self._verify_heartbeat_journal_conn(conn, ledger_head=head)
             return head
+
+    def checkpoint_status(self) -> CheckpointStatus:
+        """Read recovery counts and latest evidence without decoding all history.
+
+        Routine status verifies the current chain tip and the two selected
+        events. Full chain and projection verification remain separate checks.
+        Counts use the event-type index; only the latest rows are hydrated.
+        """
+        with self._lock, read_snapshot(self._connection()) as conn:
+            head = self._require_current_tip(conn)
+            self._verify_heartbeat_journal_conn(conn, ledger_head=head)
+            if self.recovery_policy() is None:
+                return CheckpointStatus(False)
+            counts, latest = [], []
+            for kind in (AssuranceEventType.CHECKPOINT_VERIFIED, AssuranceEventType.CHECKPOINT_FAILED):
+                counts.append(int(conn.execute(
+                    'SELECT COUNT(*) FROM assurance_ledger WHERE event_type=?', (kind.value,),
+                ).fetchone()[0]))
+                row = conn.execute(
+                    'SELECT * FROM assurance_ledger WHERE event_type=? ORDER BY sequence DESC LIMIT 1',
+                    (kind.value,),
+                ).fetchone()
+                latest.append(None if row is None else _event_from_row(row))
+            return CheckpointStatus(True, *counts, *latest)
 
     def heartbeat_journal_size(self) -> int:
         with self._lock:
@@ -1175,8 +1199,8 @@ class AssuranceLedger:
             )
 
     def projection_digest(self) -> str:
-        with self._lock:
-            return self._projection_digest_conn(self._connection())
+        with self._lock, read_snapshot(self._connection()) as conn:
+            return self._projection_digest_conn(conn)
 
     def rebuild_projections(self) -> str:
         require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
@@ -1222,9 +1246,7 @@ class AssuranceLedger:
         mutate the encrypted authority or its WAL.
         """
         with self._lock:
-            conn = self._connection()
-            try:
-                conn.execute("BEGIN")
+            with read_snapshot(self._connection()) as conn:
                 head = self._verify_integrity_conn(conn)
                 self._verify_heartbeat_journal_conn(conn, ledger_head=head)
                 current = self._projection_digest_conn(conn)
@@ -1239,10 +1261,6 @@ class AssuranceLedger:
                         "SELECT * FROM assurance_heartbeat_journal ORDER BY sequence"
                     ).fetchall()
                 )
-                conn.rollback()
-            except Exception:
-                conn.rollback()
-                raise
             expected = self._replayed_projection_digest(events, heartbeat_rows)
         if current != expected:
             raise LedgerIntegrityError(
@@ -1294,22 +1312,15 @@ class AssuranceLedger:
         if not tables or any(table not in self._PROJECTION_TABLES for table in tables):
             raise ValueError("projection snapshot names an unsupported table")
         expected = LedgerHead(sequence, event_hash)
-        with self._lock:
-            conn = self._connection()
-            try:
-                conn.execute("BEGIN")
-                if self._require_current_tip(conn) != expected:
-                    raise LedgerIntegrityError(
-                        "assurance projections exceed the verified report boundary"
-                    )
-                snapshot = {
-                    table: tuple(self._projection_rows(conn, table))
-                    for table in tables
-                }
-                conn.rollback()
-            except Exception:
-                conn.rollback()
-                raise
+        with self._lock, read_snapshot(self._connection()) as conn:
+            if self._require_current_tip(conn) != expected:
+                raise LedgerIntegrityError(
+                    "assurance projections exceed the verified report boundary"
+                )
+            snapshot = {
+                table: tuple(self._projection_rows(conn, table))
+                for table in tables
+            }
         return snapshot
 
     @staticmethod
@@ -1392,8 +1403,7 @@ class AssuranceLedger:
         findings: tuple[dict[str, Any], ...],
     ) -> None:
         """Verify the bounded projection rows Standard Doctor actually renders."""
-        with self._lock:
-            conn = self._connection()
+        with self._lock, read_snapshot(self._connection()) as conn:
             head = self._require_current_tip(conn)
             self._verify_heartbeat_journal_conn(conn, ledger_head=head)
             for snapshot in snapshots:

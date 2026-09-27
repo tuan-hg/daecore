@@ -75,8 +75,8 @@ class RecoveryCheckpointProvider:
         now = self._clock()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("recovery provider clock must be timezone-aware")
-        self._ledger.verify_hot_integrity()
-        if self._ledger.recovery_policy() is None:
+        status = self._ledger.checkpoint_status()
+        if not status.applicable:
             return self._result(
                 ObservationVerdict.NOT_APPLICABLE,
                 "recovery_not_yet_applicable",
@@ -85,40 +85,25 @@ class RecoveryCheckpointProvider:
                 now=now,
             )
 
-        events = self._ledger.events()
-        verified = tuple(
-            event
-            for event in events
-            if event.event_type is AssuranceEventType.CHECKPOINT_VERIFIED
-        )
-        failed = tuple(
-            event
-            for event in events
-            if event.event_type is AssuranceEventType.CHECKPOINT_FAILED
-        )
-        if not verified:
+        latest = status.latest_verified
+        if latest is None:
             return self._result(
                 ObservationVerdict.FAIL,
                 "recovery_checkpoint_missing",
                 verified_count=0,
-                failed_count=len(failed),
+                failed_count=status.failed_count,
                 now=now,
             )
 
-        latest = verified[-1]
         latest_time = parse_time(latest.timestamp)
         if latest_time is None:
             raise ValueError("verified checkpoint timestamp is invalid")
-        later_failure = next(
-            (event for event in reversed(failed) if event.sequence > latest.sequence),
-            None,
-        )
-        if later_failure is not None:
+        if status.latest_failed is not None and status.latest_failed.sequence > latest.sequence:
             return self._result(
                 ObservationVerdict.FAIL,
                 "recovery_checkpoint_attempt_failed",
-                verified_count=len(verified),
-                failed_count=len(failed),
+                verified_count=status.verified_count,
+                failed_count=status.failed_count,
                 now=now,
             )
 
@@ -135,8 +120,8 @@ class RecoveryCheckpointProvider:
         return self._result(
             verdict,
             reason,
-            verified_count=len(verified),
-            failed_count=len(failed),
+            verified_count=status.verified_count,
+            failed_count=status.failed_count,
             now=now,
         )
 

@@ -22,6 +22,80 @@ def _append_state(ledger, event_type, payload, timestamp):
     )
 
 
+def test_routine_checkpoint_status_reads_only_latest_evidence(tmp_path):
+    from daecore.assurance.events import AssuranceEventType as Event
+    from daecore.assurance.ledger import AssuranceLedger, LedgerIntegrityError
+    from daecore.backup.checkpoint.provider import RecoveryCheckpointProvider
+    from daecore.security.key_material import derive_meta_key
+    from daecore.storage.encrypted import open_encrypted_db
+
+    store = _open(tmp_path)
+    writer = store.assurance_ledger()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    try:
+        _append_state(writer, Event.RECOVERY_APPLICABILITY_LATCHED,
+                      {'state': 'applicable', 'evidence_digest': 'a' * 64}, now)
+        for i in range(40):
+            _append_state(writer, Event.OBSERVATION_RECORDED, {
+                'health_id': 'runtime.configuration.health', 'provider_id': 'runtime.configuration.provider',
+                'provider_version': '1', 'verdict': 'pass', 'evidence_digest': 'b' * 64, 'counts': {'checks': i},
+            }, now)
+        base = {'checkpoint_id': 'checkpoint-1', 'manifest_digest': 'c' * 64}
+        _append_state(writer, Event.CHECKPOINT_VERIFIED,
+                      {**base, 'state': 'verified', 'evidence_digest': 'd' * 64}, now)
+        _append_state(writer, Event.CHECKPOINT_FAILED,
+                      {**base, 'state': 'failed', 'reason_code': 'verification_failed'}, now)
+        reader = open_encrypted_db(tmp_path / 'meta.enc', derive_meta_key(b'p' * 32), mode='recovery-ro')
+        try:
+            fetched = []
+            original_factory = reader.row_factory
+
+            def counted(cursor, row):
+                fetched.append(1)
+                return original_factory(cursor, row)
+
+            reader.row_factory = counted
+            provider = RecoveryCheckpointProvider(AssuranceLedger(lambda: reader), clock=lambda: now)
+            failed = provider.observe(None)
+            assert failed.reason_code == 'recovery_checkpoint_attempt_failed'
+            assert failed.counts == {'verified_checkpoints': 1, 'failed_attempts': 1}
+            assert len(fetched) < 20
+            _append_state(writer, Event.CHECKPOINT_VERIFIED,
+                          {**base, 'state': 'verified', 'evidence_digest': 'e' * 64}, now)
+            verified = provider.observe(None)
+            assert verified.reason_code == 'recovery_checkpoint_fresh'
+            assert verified.counts == {'verified_checkpoints': 2, 'failed_attempts': 1}
+            # Move the tip beyond the selected checkpoint, then damage that
+            # checkpoint. Checking only the newest ledger row must not pass.
+            _append_state(writer, Event.OBSERVATION_RECORDED, {
+                'health_id': 'runtime.configuration.health', 'provider_id': 'runtime.configuration.provider',
+                'provider_version': '1', 'verdict': 'pass', 'evidence_digest': 'b' * 64, 'counts': {'checks': 41},
+            }, now)
+            tamper = open_encrypted_db(tmp_path / 'meta.enc', derive_meta_key(b'p' * 32))
+            try:
+                tamper.execute('PRAGMA ignore_check_constraints=ON')
+                tamper.execute('INSERT INTO assurance_recovery_policy '
+                               'SELECT 2,state,latched_at,last_event_sequence,payload '
+                               'FROM assurance_recovery_policy')
+                tamper.commit()
+                with pytest.raises(LedgerIntegrityError, match='not singular'):
+                    provider.observe(None)
+                tamper.execute('DELETE FROM assurance_recovery_policy WHERE singleton=2')
+                tamper.commit()
+                tamper.execute('PRAGMA ignore_check_constraints=OFF')
+                tamper.execute("UPDATE assurance_ledger SET payload='{}' WHERE sequence="
+                               "(SELECT MAX(sequence) FROM assurance_ledger WHERE event_type='checkpoint.verified')")
+                tamper.commit()
+            finally:
+                tamper.close()
+            with pytest.raises(LedgerIntegrityError):
+                provider.observe(None)
+        finally:
+            reader.close()
+    finally:
+        store.close()
+
+
 def test_recovery_provider_exact_freshness_boundaries(tmp_path) -> None:
     from daecore.assurance.events import AssuranceEventType
     from daecore.backup.checkpoint.provider import RecoveryCheckpointProvider
