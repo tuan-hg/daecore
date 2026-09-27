@@ -232,9 +232,10 @@ def _project_change_identity(conn: Any) -> str:
 
 
 def _inspect_meta(path: Path, master_key: bytes) -> _MetaIdentity:
-    conn = open_encrypted_db(path, derive_meta_key(master_key), durability="full")
+    conn = open_encrypted_db(path, derive_meta_key(master_key), mode="recovery-ro")
     lock = threading.RLock()
     try:
+        conn.execute('BEGIN')
         validate_encrypted_meta_schema(conn)
         require_database_integrity(conn)
         if not verify_page_integrity(conn):

@@ -93,7 +93,7 @@ def restore_families(items: list[dict], directory: Path) -> None:
             work = prepared.enter_context(area.allocate('index-rollback', reason='verified retrieval rollback replacement'))
             staged = work.payload
             if item['format'] == 'metadata':
-                snapshot_index_copy(source, staged)
+                snapshot_index_copy(source, staged, source_snapshot=True)
                 prepared.enter_context(protect_index_move(staged, target))
             else:
                 shutil.copy2(source, staged)

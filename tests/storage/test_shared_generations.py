@@ -63,6 +63,52 @@ def _expected(conn):
     return {reference for batch in reference_batches(conn) for reference in batch}
 
 
+def test_snapshot_payload_membership_uses_the_copied_database_view(generation, monkeypatch):
+    from daecore.storage import encrypted
+
+    path, catalog_path, _ = generation
+    snapshot = path.with_name('concurrent-copy.db')
+    with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as source:
+        expected = _expected(source)
+    open_database = encrypted.open_encrypted_db
+    committed = []
+
+    class ConcurrentCopy:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+        def backup(self, destination):
+            self.connection.backup(destination)
+            with closing(storage.open_db(path, encryption_key=KEY)) as writer:
+                writer.execute('DELETE FROM chunks')
+                writer.commit()
+            committed.append(True)
+
+    def open_with_concurrent_edit(database, key, **kwargs):
+        connection = open_database(database, key, **kwargs)
+        if database == path and kwargs.get('mode') == 'recovery-ro':
+            return ConcurrentCopy(connection)
+        return connection
+
+    monkeypatch.setattr(encrypted, 'open_encrypted_db', open_with_concurrent_edit)
+    storage.snapshot_index_copy(path, snapshot)
+    assert committed == [True]
+    with closing(storage.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
+        assert _expected(copied) == expected
+        retained = {row[0] for row in copied.payloads.catalog._conn.execute(
+            'SELECT digest FROM root_objects WHERE root=?', (copied.payloads.root.identity,),
+        )}
+        assert retained == expected
+    with SharedObjects(catalog_path, KEY) as catalog:
+        _drain(catalog)
+    with closing(storage.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
+        assert copied.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
+        verify_payloads(copied)
+
+
 def test_withdrawal_releases_only_the_changed_generation(generation, tmp_path):
     path, catalog_path, root = generation
     snapshot = tmp_path / 'rollback.db'
@@ -330,10 +376,10 @@ def test_rollback_preparation_failure_keeps_every_live_generation(generation, mo
     else:
         copy = index_snapshots.snapshot_index_copy
 
-        def fail_second(source, target):
+        def fail_second(source, target, *, source_snapshot):
             if source.name == second.name:
                 raise OSError('second export failed')
-            return copy(source, target)
+            return copy(source, target, source_snapshot=source_snapshot)
 
         monkeypatch.setattr(index_snapshots, 'snapshot_index_copy', fail_second)
     expected = {'corrupt_first': EncryptedDbUnavailable, 'missing_key': index_key.IndexKeyUnavailable, 'second_export': OSError}[failure]
@@ -342,13 +388,21 @@ def test_rollback_preparation_failure_keeps_every_live_generation(generation, mo
     assert all(path.read_bytes() == content for path, content in before.items())
 
 
-def test_rollback_replacement_relocates_shared_bindings(generation):
+@pytest.mark.parametrize('journal_mode', ['delete', 'wal'])
+def test_rollback_preserves_snapshot_and_relocates_shared_bindings(generation, journal_mode):
+    from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.index_snapshots import restore_families, snapshot_family
 
     path, catalog_path, _ = generation
     directory = path.parent / 'deep' / 'recovery' / 'snapshot'
     items = snapshot_family(path, directory)
+    # Saved snapshots may use either journal mode. Opening one for export
+    # must not rewrite its header and invalidate the recovery evidence.
+    with closing(open_encrypted_db(directory / path.name, KEY)) as saved:
+        assert saved.execute(f'PRAGMA journal_mode={journal_mode}').fetchone()[0] == journal_mode
+    before = {member.name: member.read_bytes() for member in directory.iterdir() if member.is_file()}
     restore_families(items, directory)
+    assert {member.name: member.read_bytes() for member in directory.iterdir() if member.is_file()} == before
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
     with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:

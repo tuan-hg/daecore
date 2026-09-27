@@ -329,7 +329,7 @@ def test_snapshot_index_copy_refuses_plaintext_source(tmp_path, monkeypatch) -> 
     assert not target.exists()
 
 
-def test_snapshot_index_copy_preserves_ciphertext_layout(
+def test_snapshot_index_copy_preserves_committed_wal_and_ciphertext(
     tmp_path, monkeypatch,
 ) -> None:
     from daecore import storage
@@ -341,17 +341,20 @@ def test_snapshot_index_copy_preserves_ciphertext_layout(
     conn = storage.open_db(source)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
+        conn.commit()
+        conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         conn.execute('INSERT INTO proof VALUES ("cipher-snapshot")')
         conn.commit()
+        conn.execute('INSERT INTO proof VALUES ("uncommitted")')
+        storage.snapshot_index_copy(source, target)
     finally:
+        conn.rollback()
         conn.close()
-
-    storage.snapshot_index_copy(source, target)
 
     assert target.read_bytes()[:16] != b'SQLite format 3\x00'
     copied = storage.open_db_readonly(target)
     try:
-        assert copied.execute('SELECT value FROM proof').fetchone()[0] == 'cipher-snapshot'
+        assert [row[0] for row in copied.execute('SELECT value FROM proof')] == ['cipher-snapshot']
     finally:
         copied.close()
 

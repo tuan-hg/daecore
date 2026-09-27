@@ -367,17 +367,10 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
     if not (store_dir / "store.enc").is_file():
         return MemoryInspection(present=False)
 
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.key_material import derive_memory_key
+    from daecore.storage.encrypted_schema import open_store_snapshot
 
-    backend = SqlcipherBackend(
-        store_dir,
-        derive_memory_key(bytes(master_key)),
-        mode="recovery-ro",
-    )
-    try:
-        identity = backend.read_identity_snapshot()
-        connection = backend._connection()  # provider owns this read-only backend
+    with open_store_snapshot(store_dir / 'store.enc', derive_memory_key(bytes(master_key))) as connection:
         missing_superseders = int(
             connection.execute(
                 "SELECT COUNT(*) FROM records r "
@@ -387,12 +380,10 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
         )
         return MemoryInspection(
             present=True,
-            record_count=int(identity["record_count"]),
-            projection_outbox_count=int(identity["projection_outbox_count"]),
+            record_count=int(connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]),
+            projection_outbox_count=int(connection.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0]),
             consistency_faults=missing_superseders,
         )
-    finally:
-        backend.close()
 
 
 def inspect_memory_lifecycle_deep(home: Path, master_key: bytes) -> MemoryInspection:
@@ -401,23 +392,15 @@ def inspect_memory_lifecycle_deep(home: Path, master_key: bytes) -> MemoryInspec
     if not (store_dir / "store.enc").is_file():
         return MemoryInspection(present=False)
 
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.key_material import derive_memory_key
+    from daecore.storage.encrypted_schema import open_store_snapshot
 
-    backend = SqlcipherBackend(
-        store_dir,
-        derive_memory_key(bytes(master_key)),
-        mode="recovery-ro",
-    )
-    try:
-        identity = backend.read_identity_snapshot()
+    with open_store_snapshot(store_dir / 'store.enc', derive_memory_key(bytes(master_key))) as connection:
         return inspect_memory_connection(
-            backend._connection(),
-            record_count=int(identity["record_count"]),
-            projection_outbox_count=int(identity["projection_outbox_count"]),
+            connection,
+            record_count=int(connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]),
+            projection_outbox_count=int(connection.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0]),
         )
-    finally:
-        backend.close()
 
 
 class MemoryLifecycleProvider:

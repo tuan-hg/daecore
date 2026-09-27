@@ -14,6 +14,51 @@ _ASSURANCE_CONTENT = "memory lifecycle assurance"
 _ASSURANCE_ID = memory_id(_ASSURANCE_CONTENT)
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_deep_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monkeypatch):
+    from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.schema import MemoryEvent, MemoryEventType, MemoryRecord
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.key_material import derive_memory_key
+    from daecore.storage import encrypted
+
+    master = b'm' * 32
+    writer = SqlcipherBackend(tmp_path / 'projects' / 'default', derive_memory_key(master))
+    now = datetime(2026, 9, 26, tzinfo=UTC)
+
+    def append(text):
+        record = MemoryRecord(id=memory_id(text), content=text, origin=Origin.AUTHORED,
+                              origin_subtype='test', created_at=now, updated_at=now)
+        writer.commit_remember(record, MemoryEvent(record_id=record.id,
+                               event_type=MemoryEventType.CREATED, created_at=now))
+
+    try:
+        append('First complete transaction.')
+        connect = encrypted._sqlcipher.connect
+        fired = []
+
+        def connected(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+
+            def trace(sql):
+                if not fired and sql == 'SELECT * FROM events ORDER BY rowid':
+                    fired.append(True)
+                    append('Second complete transaction.')
+
+            connection.set_trace_callback(trace)
+            return connection
+
+        monkeypatch.setattr(encrypted._sqlcipher, 'connect', connected)
+        during = inspect_memory_lifecycle_deep(tmp_path, master)
+        after = inspect_memory_lifecycle_deep(tmp_path, master)
+        assert fired
+        assert (during.record_count, during.event_count, during.consistency_faults) == (1, 1, 0)
+        assert (after.record_count, after.event_count, after.consistency_faults) == (2, 2, 0)
+    finally:
+        writer.close()
+
+
 def _connection_with_record(
     *, metadata: dict | None = None, with_annotation: bool = False,
 ):
