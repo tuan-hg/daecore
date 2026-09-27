@@ -13,7 +13,6 @@ class RememberDisposition(str, Enum):
 
     CREATED = "created"
     REAFFIRMED = "reaffirmed"
-    NEAR_DUPLICATE = "near_duplicate"
 
 
 class ClassificationState(str, Enum):
@@ -38,6 +37,7 @@ class RememberWriteResult:
     disposition: RememberDisposition
     classification: ClassificationState
     warnings: tuple[str, ...] = ()
+    similar_memory_id: str | None = None
 
     @property
     def workspace_id(self) -> str | None:
@@ -51,7 +51,7 @@ class RememberWriteResult:
 
     def as_payload(self) -> dict[str, object]:
         """Stable content shared by terminal JSON and human/MCP renderers."""
-        return {
+        payload = {
             "memory_id": self.record.id,
             "disposition": self.disposition.value,
             "workspace_id": self.record.workspace_id,
@@ -59,6 +59,9 @@ class RememberWriteResult:
             "classification": self.classification.value,
             "warnings": list(self.warnings),
         }
+        if self.similar_memory_id is not None:
+            payload['similar_memory_id'] = self.similar_memory_id
+        return payload
 
 
 __all__ = ["ClassificationState", "RememberDisposition", "RememberWriteResult"]

@@ -206,7 +206,7 @@ The authority accepts these top-level tables:
 | `[daemon]` | `keep_running` | daemon restart |
 | `[posture]` | `trusted_principals` | daemon restart |
 | `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
-| `[memory]` | `near_dup_dedup`, `near_dup_threshold` | daemon restart |
+| `[memory]` | `similar_memory_hints`, `similar_memory_threshold` | daemon restart |
 | `[maintenance]` | `artifact_prune_enabled` | daemon restart |
 | `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |

@@ -442,18 +442,15 @@ class ServingContext:
                     if not prepare:
                         return None
                     raise
-                # Write-time near-duplicate gate. DEFAULT-ON: arm the engine's
-                # probe unless the operator disabled `[memory] near_dup_dedup`.
-                # When disabled the engine never consults the probe (zero behavior
-                # change); when enabled, the probe shares the daemon's hot searcher +
-                # embedder so the suppress/reinforce decision is in-process.
+                # Advisory hints share the daemon's warm searcher. Disabling
+                # them avoids inference; neither mode suppresses distinct text.
                 mem_cfg = getattr(cfg, 'memory', None)
-                if mem_cfg is not None and getattr(mem_cfg, 'near_dup_dedup', False):
-                    configure_probe = getattr(ms, 'configure_near_duplicate_probe', None)
+                if mem_cfg is not None and getattr(mem_cfg, 'similar_memory_hints', False):
+                    configure_probe = getattr(ms, 'configure_similar_memory_probe', None)
                     if callable(configure_probe):
                         configure_probe(
-                            threshold=float(mem_cfg.near_dup_threshold),
-                            probe=self._probe_memory_duplicate,
+                            threshold=float(mem_cfg.similar_memory_threshold),
+                            probe=self._probe_similar_memory,
                         )
                 self._memory_store = ms
             if prepare and self._outbox_drainer is None:
@@ -515,20 +512,16 @@ class ServingContext:
         return True
 
 
-    def _probe_memory_duplicate(self, content: str):
-        """Use only proven warm resources; a probe failure never blocks a write."""
-        try:
-            if self._stopping.is_set() or not self._model_primed:
-                return None
-            # Capture already-published owners. Never construct a model or open
-            # a new generation on the write path. A concurrent retirement is a
-            # missed optimization; the canonical write remains authoritative.
-            searcher, model = self._searcher, self._model
-            if searcher is None or model is None:
-                return None
-            return searcher.probe_memory_duplicate(content, model)
-        except Exception:  # noqa: BLE001 -- a new write remains valid without deduplication
-            return None
+    def _probe_similar_memory(self, content: str):
+        """Use warm resources; the writer turns unavailable hints into a notice."""
+        if self._stopping.is_set() or not self._model_primed:
+            raise RuntimeError('similarity resources are not ready')
+        # Capture published owners without loading a model or generation here.
+        # Let a concurrent retirement reach the writer's optional-probe handler.
+        searcher, model = self._searcher, self._model
+        if searcher is None or model is None:
+            raise RuntimeError('similarity resources are unavailable')
+        return searcher.probe_memory_duplicate(content, model)
 
     def _project_record_into_index(self, record) -> None:
         """Outbox consumer: upsert one flushed memory record's index row.

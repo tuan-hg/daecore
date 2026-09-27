@@ -70,7 +70,8 @@ def remember(
     of memory: the conversation ends. Skip transient progress, guesses, and
     what memory or the cited sources already say.
 
-    No recall is required first; the server detects duplicates. To change
+    No recall is required first. Exact repeats reuse their ID; similar text
+    is saved separately with a possible-duplicate hint. To change
     stored knowledge use `annotate_memory` (added context),
     `supersede_memory` (a wrong core claim) or `merge_memories` (actual
     duplicates) rather than writing a contradiction.
@@ -84,10 +85,10 @@ def remember(
     rests on (files, headings, passages, memories) so a later change to it
     reaches this memory, and store what those do not already say.
 
-    Returns `outcome` `created`, `reaffirmed` (the same text was already
-    saved) or `near_duplicate` (a close existing memory was kept instead),
-    the memory's short `id`, its `citations_revision` for update_citations,
-    and `notices` for what is still pending. An identical retry within an
+    Returns `outcome` `created` or `reaffirmed` (the same text was already
+    saved), the memory's short `id`, its `citations_revision` for update_citations,
+    and `notices` for what is still pending. A `similar_memory` notice suggests
+    an item to inspect; it never merges claims. An identical retry within an
     hour replays the committed result (`retry.replayed`);
     `mutation_outcome_unconfirmed` or `mutation_in_progress` means retry the
     identical call, and other refusals name what to fix.
@@ -183,15 +184,15 @@ def _uncited_files_notices(outcome) -> list[dict]:
 def _remember_result(outcome, *, notices=()):
     """One projection of a committed write into its compact agent response,
     with any ``notices`` about the saved memory."""
-    from daecore.memory.remember import ClassificationState, RememberDisposition
+    from daecore.memory.remember import ClassificationState
     from daecore.server.notices import tool_notices
 
     stored = outcome.record
     notices = [*tool_notices(outcome.warnings), *notices]
-    if outcome.disposition is RememberDisposition.NEAR_DUPLICATE:
-        notices.append({'code': 'near_duplicate', 'message':
-                        'Existing memory retained; your wording was saved as an alternate phrasing. '
-                        'Use supersede_memory if it corrects the existing claim.'})
+    if outcome.similar_memory_id is not None:
+        notices.append({'code': 'similar_memory', 'memory_id': outcome.similar_memory_id, 'message':
+                        'Saved separately. Inspect this possible duplicate; merge equivalent claims '
+                        'or supersede an outdated one when appropriate.'})
     if outcome.workspace_id is None:
         notices.append({'code': 'workspace_unattributed', 'message':
                         'Saved without workspace attribution; the request directory is not registered.'})

@@ -231,7 +231,7 @@ def test_unknown_top_level_key_is_rejected() -> None:
     ('body', 'field'),
     [
         ('[index]\npath = 7\n', 'index.path'),
-        ('[memory]\nnear_dup_threshold = "0.6"\n', 'memory.near_dup_threshold'),
+        ('[memory]\nsimilar_memory_threshold = "0.6"\n', 'memory.similar_memory_threshold'),
         ('[mcp]\nrate_limit_per_min = true\n', 'mcp.rate_limit_per_min'),
         ('[live_reindex]\nquiet_window_ms = "500"\n', 'live_reindex.quiet_window_ms'),
         ('[daemon]\nkeep_running = "yes"\n', 'daemon.keep_running'),
@@ -327,18 +327,18 @@ def test_parser_options_must_be_finite_and_identity_serializable(
 
 def test_semantically_invalid_supported_table_is_rejected() -> None:
     doc = parse_authority_document(
-        b'schema_version = 2\n[memory]\nnear_dup_threshold = 2\n',
+        b'schema_version = 2\n[memory]\nsimilar_memory_threshold = 2\n',
         source=Path('daecore.toml'),
     )
-    with pytest.raises(AuthorityConfigError, match="memory.near_dup_threshold"):
+    with pytest.raises(AuthorityConfigError, match="memory.similar_memory_threshold"):
         validate_authority_document(doc, _registry())
 
 
 @pytest.mark.parametrize(
     ('body', 'field'),
     [
-        ('[memory]\nnear_dup_threshold = -0.1\n', 'memory.near_dup_threshold'),
-        ('[memory]\nnear_dup_threshold = 1.1\n', 'memory.near_dup_threshold'),
+        ('[memory]\nsimilar_memory_threshold = -0.1\n', 'memory.similar_memory_threshold'),
+        ('[memory]\nsimilar_memory_threshold = 1.1\n', 'memory.similar_memory_threshold'),
         ('[mcp]\nrate_limit_per_min = 0\n', 'mcp.rate_limit_per_min'),
         ('[live_reindex]\nquiet_window_ms = -1\n', 'live_reindex.quiet_window_ms'),
         ('[live_reindex]\nmax_wait_ms = -1\n', 'live_reindex.max_wait_ms'),
@@ -381,7 +381,7 @@ def test_global_ignore_rejects_noncanonical_pattern_entries(pattern: str) -> Non
 
 
 def test_non_finite_numeric_value_is_rejected() -> None:
-    payload = b'schema_version = 2\n[memory]\nnear_dup_threshold = nan\n'
+    payload = b'schema_version = 2\n[memory]\nsimilar_memory_threshold = nan\n'
     with pytest.raises(AuthorityConfigError, match='finite'):
         parse_authority_document(payload, source=None)
 

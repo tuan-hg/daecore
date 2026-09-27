@@ -226,41 +226,44 @@ def test_owned_evidence_may_use_a_plain_source_path_field_name() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_normalized_equivalent_native_wordings_collapse_onto_one_owned_memory(homes) -> None:
-    """Three byte-different bodies with one normalized form become one memory."""
+@pytest.mark.parametrize('line_endings_only', [False, True])
+def test_native_conversion_distinguishes_text_but_normalizes_line_endings(homes, line_endings_only) -> None:
+    """Case and spacing stay distinct; newline encodings share an identity."""
     from daecore.memory.continuity_provenance import CONTINUITY_PROVENANCE_KEY
     from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY, memory_id
 
     seeded = homes.seed_source()
-    homes.add_native_records(
-        [DECIMAL_NOTE, DECIMAL_REWORDED, DECIMAL_THIRD], seeded=seeded,
-    )
+    body = DECIMAL_NOTE + '\nKeep the fractional digits.'
+    wordings = ([body, body.replace('\n', '\r\n'), body.replace('\n', '\r')]
+                if line_endings_only else [DECIMAL_NOTE, DECIMAL_REWORDED, DECIMAL_THIRD])
+    homes.add_native_records(wordings, seeded=seeded)
     homes.prepare_destination()
-    target = memory_id(DECIMAL_NOTE)
-    assert memory_id(DECIMAL_REWORDED) == target
-    assert memory_id(DECIMAL_THIRD) == target
+    target = memory_id(wordings[0])
+    assert len({memory_id(text) for text in wordings}) == (1 if line_endings_only else 3)
 
     outcome, sent = homes.receive()
 
     assert outcome.ok is True, outcome.to_dict()
     assert sent['ok'] is True
     assert outcome.offered_counts['converted_native_records'] == 4
-    assert outcome.offered_counts['combined_native_duplicates'] == 2
+    assert outcome.offered_counts['combined_native_duplicates'] == (2 if line_endings_only else 0)
     assert (
         outcome.offered_counts['records']
-        == outcome.offered_counts['preserved_records'] + 2
+        == outcome.offered_counts['preserved_records'] + (2 if line_endings_only else 4)
     )
 
     records = _destination_records(homes)
     combined = records[target]
-    # The earliest body wins; the other wordings are preserved verbatim
-    # through the existing alternate-phrasing mechanism, never dropped.
-    assert combined.content == DECIMAL_NOTE
-    assert combined.metadata[ALTERNATE_PHRASINGS_KEY] == [
-        DECIMAL_REWORDED, DECIMAL_THIRD,
-    ]
+    assert combined.content == wordings[0]
+    if line_endings_only:
+        assert combined.metadata[ALTERNATE_PHRASINGS_KEY] == wordings[1:]
+    else:
+        for text in wordings:
+            record = records[memory_id(text)]
+            assert record.content == text
+            assert not record.metadata.get(ALTERNATE_PHRASINGS_KEY)
     provenance = combined.metadata[CONTINUITY_PROVENANCE_KEY]
-    assert provenance['combined'] == 3
+    assert provenance['combined'] == (3 if line_endings_only else 1)
     assert provenance['kinds'] == ['codex']
     # One creation event for the combined identity, not one per source record.
     events = [
@@ -375,7 +378,7 @@ def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> N
 
     seeded = homes.seed_source()
     first, second = homes.add_native_records(
-        [DECIMAL_NOTE, DECIMAL_REWORDED], seeded=seeded,
+        [DECIMAL_NOTE, '\ufeff' + DECIMAL_NOTE], seeded=seeded,
     )
     homes.annotate_source_record(first, 'Checked against the ledger spec.')
     homes.annotate_source_record(second, 'The reworded copy came from an old export.')
@@ -998,7 +1001,7 @@ def test_a_later_move_absorbs_onto_memory_that_already_absorbed(homes, tmp_path)
     seeded = homes.seed_source()
     body = OWNED_CONTENTS[0]
     target = memory_id(body)
-    first_natives = homes.add_native_records([body, body.upper()], seeded=seeded)
+    first_natives = homes.add_native_records([body, '\ufeff' + body], seeded=seeded)
     homes.prepare_destination()
     first, sent = homes.receive()
     assert first.ok is True, first.to_dict()
@@ -1093,10 +1096,13 @@ def test_a_native_collapse_larger_than_the_phrasing_fifo_still_transfers(homes) 
     )
 
     seeded = homes.seed_source()
-    wordings = [
-        'Prefer Decimal for money,' + ' ' * (index + 1) + 'never a binary float.'
-        for index in range(ALTERNATE_PHRASINGS_CAP + 2)
-    ]
+    # Six newline positions provide distinct byte representations of one
+    # body; whitespace within lines is deliberately not equivalent anymore.
+    wordings = [''.join(f'Line {line}' + ('\r\n' if index & (1 << line) else '\n')
+                        for line in range(6))
+                for index in range(ALTERNATE_PHRASINGS_CAP + 2)]
+    assert len(set(wordings)) == ALTERNATE_PHRASINGS_CAP + 2
+    assert len({memory_id(text) for text in wordings}) == 1
     homes.add_native_records(wordings, seeded=seeded)
     homes.prepare_destination()
 

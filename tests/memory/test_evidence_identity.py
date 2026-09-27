@@ -141,8 +141,29 @@ def test_content_addressed_kinds_are_deterministic_and_full_width() -> None:
     assert parse_lookup(imported).kind is EvidenceKind.IMPORTED
 
 
-def test_memory_identity_is_content_only_not_case_or_spacing_sensitive() -> None:
-    assert memory_id("  Mixed   Case  Text ") == memory_id("mixed case text")
+@pytest.mark.parametrize('first,second', [
+    ('Use token ABC', 'Use token abc'),
+    ('if allowed:\n    audit()\n    proceed()', 'if allowed:\n    audit()\nproceed()'),
+    ('a  b', 'a b'),
+    ('  indented', 'indented'),
+    ('trailing ', 'trailing'),
+])
+def test_memory_identity_preserves_case_and_spacing(first, second) -> None:
+    from daecore.memory.schema import correction_revision_identity
+
+    assert memory_id(first) != memory_id(second)
+    reference = memory_id(first)
+    assert correction_revision_identity(reference, first) != correction_revision_identity(reference, second)
+
+
+def test_memory_identity_ignores_only_line_ending_encoding_and_initial_bom() -> None:
+    from daecore.memory.schema import correction_revision_identity
+
+    canonical = 'if allowed:\n    proceed()\n'
+    windows = '\ufeffif allowed:\r\n    proceed()\r\n'
+    assert memory_id(canonical) == memory_id(windows)
+    reference = memory_id(canonical)
+    assert correction_revision_identity(reference, canonical) == correction_revision_identity(reference, windows)
 
 
 def test_occurrence_kinds_never_repeat() -> None:

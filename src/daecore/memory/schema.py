@@ -59,9 +59,9 @@ ANNOTATIONS_ACTIVE_CAP = 4
 # 16-note ceiling. Keep them readable/editable and preserve the archived
 # summary; admission alone limits new notes until the active count is below 4.
 ANNOTATIONS_STORED_CAP = 16
-# Exact incoming wording preserved when a near-duplicate write is suppressed,
-# and when continuity transfer folds normalized-equivalent native memories onto
-# one owned identity. These are memory BODIES, not structural references: like
+# Exact secondary wording retained by history and when continuity transfer
+# combines bodies differing only in line endings or a leading BOM.
+# These are memory BODIES, not structural references: like
 # ``content`` they are exempt from reference collection and rewriting, and the
 # cap is FIFO so a hot record cannot bloat.
 ALTERNATE_PHRASINGS_KEY = 'alternate_phrasings'
@@ -437,9 +437,9 @@ class MemoryEventType(str, Enum):
     # Exact-duplicate reaffirmation through `remember` — the same content-
     # addressed insight was written again, which resets the dormancy timer.
     REAFFIRMED = 'reaffirmed'
-    # A near-duplicate write was suppressed and preserved as an alternate
-    # phrasing of the matched record. Similarity is not reaffirmed identity,
-    # so this audit event carries no lifecycle credit.
+    # Nonqualifying attribution: a pending correction retry or absorption of
+    # an identical native body during transfer. Retained reinforcement history
+    # carries no lifecycle credit either.
     REINFORCED = 'reinforced'
     # Explicit tier-mode change (auto / pinned_long) through
     # the dedicated mutation surface. Never revives a dormant revision.
@@ -555,18 +555,16 @@ def _payload_time(data: dict[str, Any], name: str, *, kind: str) -> datetime:
 
 
 def normalize_content(content: str) -> str:
-    """Return the canonical body used by durable owned-memory identity.
+    """Ignore newline encoding and a leading BOM, preserving all other text.
 
-    Changing this normalization changes every ``mem_`` derivation. Such a
-    change therefore requires a store schema cut and proven migration; it is
-    not a presentation-only cleanup.
+    Case, indentation and spacing can change meaning. This normalization
+    belongs to persisted memory identity; changing it requires a format cut.
     """
-
-    return ' '.join((content or '').split())
+    return content.replace('\r\n', '\n').replace('\r', '\n').removeprefix('\ufeff')
 
 
 def memory_id(content: str) -> str:
-    """Content-addressed record id over normalized content ALONE.
+    """Content-addressed identity that preserves case and whitespace.
 
     Deliberately tier-FREE and workspace-FREE: the same insight written
     across workspaces is ONE memory that reinforces, not N fragments.
@@ -575,7 +573,7 @@ def memory_id(content: str) -> str:
     lifecycle metadata and an id encoding it would orphan the record on any
     tier change.
     """
-    key = normalize_content(content).lower()
+    key = 'owned-content.v2\n' + normalize_content(content)
     return derive(EvidenceKind.MEMORY, key)
 
 
@@ -593,7 +591,7 @@ def correction_revision_identity(record_id: str, content: str) -> str:
         operation='correction revision identity',
     )
     payload = (
-        'correction_revision.v1\n'
+        'correction_revision.v2\n'
         + str(record_id)
         + '\n'
         + normalize_content(content)

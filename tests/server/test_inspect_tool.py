@@ -127,7 +127,7 @@ def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):
 def test_ambiguous_inspection_names_full_candidates_for_an_exact_retry(served, links):  # noqa: F811
     tools, _base, store = served
     # These real record identities share eight characters after the namespace.
-    records = [store.remember(f'Memory prefix collision case {n}.').record for n in (30000, 91695)]
+    records = [store.remember(f'Memory prefix collision case {n}.').record for n in (28475, 32810)]
     first, second = (record.id for record in records)
     assert first[:12] == second[:12] and first != second
     result = tools['inspect'](id=first[:12], links=links, workspaces='all')

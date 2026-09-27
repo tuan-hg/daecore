@@ -158,7 +158,7 @@ def _owned_state_event_types() -> frozenset[str]:
     say about the machine that held it. Creation, correction, annotation,
     citation and an explicit tier pin establish the record's state, so a
     destination needs them to answer what the store held and when. Delivery,
-    reaffirmation, near-duplicate suppression and classifier stamps are facts
+    reaffirmation, reinforcement and classifier stamps are facts
     about that installation having served or scored the body; replaying them
     here would claim usage this machine never gave. Integrity holds are local
     custody state, and a held row refuses the whole read anyway.
@@ -479,9 +479,8 @@ def _combined_phrasings(
     if preserve_canonical:
         room = max(0, ALTERNATE_PHRASINGS_CAP - len(phrasings))
         return phrasings + (incoming[-room:] if room else [])
-    # Near-duplicate remember uses the same FIFO cap. Keeping the newest
-    # secondary wordings makes transfer converge with the live writer instead
-    # of refusing a valid record already at its cap.
+    # Retain the newest secondary representations within the stored bound.
+    # Existing owned wording is protected separately by preserve_canonical.
     return [*phrasings, *incoming][-ALTERNATE_PHRASINGS_CAP:]
 
 

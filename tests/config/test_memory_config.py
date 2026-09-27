@@ -1,8 +1,7 @@
 """[memory] config -- defaults, TOML parse, strict-bool + threshold validation.
 
-The near-duplicate gate is DEFAULT-ON (threshold calibrated to 0.94); these
-tests pin the default and the fail-fast validation (non-boolean kill switch,
-out-of-range cosine threshold).
+Similarity hints default on. Invalid switches and thresholds are refused;
+neither setting changes whether distinct text is saved.
 """
 from __future__ import annotations
 
@@ -15,24 +14,24 @@ from daecore.config.schema import MemoryConfig
 def test_defaults_match_dataclass():
     assert _parse_memory({}) == MemoryConfig()
     d = MemoryConfig()
-    assert (d.near_dup_dedup, d.near_dup_threshold) == (True, 0.94)
+    assert (d.similar_memory_hints, d.similar_memory_threshold) == (True, 0.94)
 
 
 def test_toml_values_parsed():
-    c = _parse_memory({'near_dup_dedup': True, 'near_dup_threshold': 0.88})
-    assert c.near_dup_dedup is True
-    assert c.near_dup_threshold == 0.88
+    c = _parse_memory({'similar_memory_hints': True, 'similar_memory_threshold': 0.88})
+    assert c.similar_memory_hints is True
+    assert c.similar_memory_threshold == 0.88
 
 
-def test_non_boolean_dedup_rejected():
+def test_non_boolean_hints_rejected():
     # A quoted-string TOML value would coerce truthy under bool(...) and silently
-    # arm the gate -- reject it loudly instead.
-    with pytest.raises(Exception, match='near_dup_dedup'):
-        _parse_memory({'near_dup_dedup': 'true'})
+    # enable inference -- reject it loudly instead.
+    with pytest.raises(Exception, match='similar_memory_hints'):
+        _parse_memory({'similar_memory_hints': 'true'})
 
 
 def test_threshold_out_of_range_rejected():
-    with pytest.raises(Exception, match='near_dup_threshold'):
-        _parse_memory({'near_dup_threshold': 1.5})
-    with pytest.raises(Exception, match='near_dup_threshold'):
-        _parse_memory({'near_dup_threshold': -0.1})
+    with pytest.raises(Exception, match='similar_memory_threshold'):
+        _parse_memory({'similar_memory_threshold': 1.5})
+    with pytest.raises(Exception, match='similar_memory_threshold'):
+        _parse_memory({'similar_memory_threshold': -0.1})

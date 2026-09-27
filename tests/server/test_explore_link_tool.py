@@ -490,7 +490,7 @@ def test_a_walk_resolves_short_ids_and_explains_retired_or_ambiguous_roots(tool)
     assert historical['ok'] and historical['root'] == shown(retired.id)
     assert historical['items'][0]['retired'] is True
     # These two bodies share the first eight characters of their ids.
-    first, second = (tool.store.remember(f'Walk evidence note {number}.').record.id for number in (47560, 90901))
+    first, second = (tool.store.remember(f'Memory prefix collision case {number}.').record.id for number in (28475, 32810))
     assert first[:12] == second[:12] and first != second
     ambiguous = _packet(tool, root=first[:12])
     assert (ambiguous['ok'], ambiguous['code']) == (False, 'ambiguous_root')

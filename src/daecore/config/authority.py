@@ -67,7 +67,7 @@ _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
         'auto_reconcile': bool,
     },
     'mcp': {'rate_limit_per_min': int, 'tool_timeout_sec': _NUMBER},
-    'memory': {'near_dup_dedup': bool, 'near_dup_threshold': _NUMBER},
+    'memory': {'similar_memory_hints': bool, 'similar_memory_threshold': _NUMBER},
     'maintenance': {
         'artifact_prune_enabled': bool,
         # Retained only so the loader can emit its precise retired-key error.

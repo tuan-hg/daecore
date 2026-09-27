@@ -164,21 +164,22 @@ def test_non_mcp_writes_keep_unknown_attribution_null(tools) -> None:
     assert creation['client'] is None and creation['model'] is None and creation['session'] is None
 
 
-def test_near_duplicate_records_the_contributor_on_the_retained_memory(tools) -> None:
+def test_similarity_hint_keeps_authorship_on_the_new_memory(tools) -> None:
     store = serving_context().memory_store()
     ctx = _codex_ctx()
     created = _packet(tools['remember'].fn(content='The connection pool has eight slots.', model='creator', ctx=ctx))
     record_id = stored(store, created['id'])
-    store.configure_near_duplicate_probe(threshold=0.94, probe=lambda _content: (record_id, 0.99))
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: (record_id, 0.99))
 
     repeated = _packet(tools['remember'].fn(content='Eight slots are available in the pool.', model='contributor', ctx=ctx))
 
-    assert repeated['outcome'] == 'near_duplicate' and repeated['id'] == created['id']
-    event = _events(store, record_id, 'reinforced')[-1]
+    assert repeated['outcome'] == 'created' and repeated['id'] != created['id']
+    new_id = stored(store, repeated['id'])
+    event = _events(store, new_id, 'created')[-1]
     assert event.metadata['client'] == 'codex' and event.metadata['model'] == 'contributor'
-    assert event.metadata['lifecycle_credit'] is False
     assert _events(store, record_id, 'created')[-1].metadata['model'] == 'creator'
-    assert store.get(memory_id('Eight slots are available in the pool.')) is None
+    assert _events(store, record_id, 'reinforced') == []
+    assert store.get(memory_id('Eight slots are available in the pool.')).id == new_id
 
 
 def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> None:

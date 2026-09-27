@@ -94,17 +94,25 @@ def test_projection_wakeup_failure_keeps_the_successful_write(monkeypatch):
     assert len(get_context().memory_store().list_records()) == 1
 
 
-def test_duplicate_result_points_to_the_retained_text_and_correction_tool():
+def test_similarity_notice_names_the_match_while_saving_the_new_text():
     store = get_context().memory_store()
     kept = store.remember('the existing memory text', content_types=['observation']).record
-    store.configure_near_duplicate_probe(threshold=0.94, probe=lambda _content: (kept.id, 0.99))
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: (kept.id, 0.99))
     packet = write('An alternate phrasing of the existing memory.')
-    assert packet['outcome'] == 'near_duplicate'
+    assert packet['outcome'] == 'created'
     body = json.dumps(packet)
     assert body.count(shown(kept.id)) == 1
-    assert 'Existing memory retained' in body and 'alternate phrasing' in body
-    assert 'Use supersede_memory' in body and 'length:' not in body
-    assert len(store.list_records()) == 1
+    assert 'Saved separately' in body and 'Inspect' in body
+    assert 'merge' in body and 'supersede' in body and 'length:' not in body
+    assert len(store.list_records()) == 2
+    assert packet['id'] != shown(kept.id)
+    events_before = store.list_events()
+    replay = write('An alternate phrasing of the existing memory.')
+    assert replay['id'] == packet['id'] and replay['outcome'] == 'created'
+    # Retry history keeps committed facts, not a possibly obsolete suggestion.
+    assert 'notices' not in replay
+    assert replay['retry']['replayed'] is True
+    assert store.list_events() == events_before
 
 
 @pytest.mark.parametrize('failure', [

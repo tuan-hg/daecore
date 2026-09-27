@@ -244,29 +244,15 @@ class MaintenanceConfig:
 
 @dataclass(frozen=True)
 class MemoryConfig:
-    """`[memory]` table — generated-memory write-path knobs.
+    """Optional suggestions of similar owned memories after a distinct write.
 
-    ``near_dup_dedup`` is the kill switch for the write-time near-duplicate
-    gate (suppress-and-reinforce). DEFAULT-ON: an exact-id MISS embeds
-    the incoming content and (when the daemon wired a probe) reinforces the
-    nearest PROJECTED memory whose cosine clears ``near_dup_threshold`` instead
-    of accumulating a twin; the incoming wording is preserved as an alternate
-    phrasing, while the existing record's classifier stamp and facet confidence
-    remain unchanged.
-    Set False to restore the pre-gate baseline (probe never consulted; every
-    reworded write inserts a brand-new record). The gate is doubly inert without
-    a wired probe (bare engine / cold daemon), so it always fails safe to INSERT.
-
-    ``near_dup_threshold`` is the cosine bar (raw cosine in [0,1], NOT the
-    RRF-fused recall score). The default 0.94 was calibrated against the live
-    operator store (~1009 memories): every nearest-neighbour pair at or above
-    0.93 was a true restatement (zero false-suppress) and the first
-    distinct-but-similar pairs appear at ~0.92, so 0.94 keeps a safety margin —
-    biased toward INSERT so a false suppress (silently dropping a genuinely-new
-    write) stays rare. When the gate is disabled this value is inert.
+    Hints use the warm searcher's raw cosine and never suppress a write or
+    change another memory. The threshold controls which suggestions appear;
+    it is neither a recall score nor proof that two claims are equivalent.
+    Disabling hints avoids the similarity probe. Exact repeats still reaffirm.
     """
-    near_dup_dedup: bool = True
-    near_dup_threshold: float = 0.94
+    similar_memory_hints: bool = True
+    similar_memory_threshold: float = 0.94
 
 
 @dataclass(frozen=True)

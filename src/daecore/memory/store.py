@@ -303,16 +303,16 @@ class MemoryStore:
     def backend(self):
         return self._backend
 
-    def configure_near_duplicate_probe(
+    def configure_similar_memory_probe(
         self,
         *,
         threshold: float,
         probe,
     ) -> None:
-        """Configure daemon-owned near-duplicate detection without exposing Engine."""
-        self._engine._near_dup_enabled = True
-        self._engine._near_dup_threshold = float(threshold)
-        self._engine._near_dup_probe = probe
+        """Configure optional similarity hints using the daemon's warm searcher."""
+        self._engine._similar_memory_enabled = True
+        self._engine._similar_memory_threshold = float(threshold)
+        self._engine._similar_memory_probe = probe
 
     # ------------------------------------------------------------------
     # Canonical encrypted-store paths.

@@ -85,12 +85,13 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
     labels = {
         RememberDisposition.CREATED: "new memory saved",
         RememberDisposition.REAFFIRMED: "existing memory reaffirmed",
-        RememberDisposition.NEAR_DUPLICATE: "similar existing memory matched",
     }
     term.summary(
         f"{labels[result.disposition]}: {payload['memory_id']}",
         stream=sys.stdout,
     )
+    if result.similar_memory_id is not None:
+        term.step('info', 'possible duplicate', detail=result.similar_memory_id, stream=sys.stdout)
     workspace = payload['workspace_id'] or 'unattributed'
     term.step(
         "info",

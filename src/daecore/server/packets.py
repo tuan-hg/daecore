@@ -173,6 +173,7 @@ def shortened_references(packet: dict) -> dict:
 class Notice(TypedDict):
     code: str
     message: str
+    memory_id: NotRequired[str]
     reason: NotRequired[str | None]
     count: NotRequired[int]
     action: NotRequired[str]

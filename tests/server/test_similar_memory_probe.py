@@ -1,4 +1,4 @@
-"""Remember uses only warm, projected memory for duplicate suppression."""
+"""Remember uses only warm, projected memory for advisory similarity hints."""
 from __future__ import annotations
 
 import threading
@@ -25,9 +25,9 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 @pytest.fixture
 def duplicate_context(tmp_path, monkeypatch):
-    def prepare(*, project_memory=True, canonical_memory=True, corpus=0, threshold=0.94, vectors=True):
+    def prepare(*, project_memory=True, canonical_memory=True, corpus=0, imported=0, threshold=0.94, vectors=True):
         config = config_for_index(tmp_path / 'index.db')
-        config = replace(config, memory=replace(config.memory, near_dup_threshold=threshold))
+        config = replace(config, memory=replace(config.memory, similar_memory_threshold=threshold))
         record = make_record('existing durable memory')
         with closing(MemoryStore(config)) as store:
             store.has_records()
@@ -41,6 +41,11 @@ def duplicate_context(tmp_path, monkeypatch):
             for i in range(corpus):
                 chunk = project_chunks([make_chunk(f'nearer corpus {i}', source='docs', source_path=f'{i}.md', section_path='A', workspace_id='ws-test')], source_name='docs')[0]
                 storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+            # Leftover source-owned rows may remain after consent withdrawal.
+            # They cannot compete with owned memories for an advisory hint.
+            for i in range(imported):
+                chunk = record_to_chunk(make_record(f'nearer import {i}', origin='imported'))
+                storage.upsert_memory_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
             if project_memory:
                 chunk = record_to_chunk(record)
                 if vectors:
@@ -64,12 +69,13 @@ def duplicate_context(tmp_path, monkeypatch):
         context.close()
 
 
-@pytest.mark.parametrize('case', ['cold', 'reader-only', 'empty', 'corpus-only', 'missing-canonical', 'no-vectors', 'embed-fails', 'above-threshold', 'below-threshold'])
+@pytest.mark.parametrize('case', ['cold', 'reader-only', 'empty', 'corpus-only', 'imported-only', 'imported-nearest', 'missing-canonical', 'no-vectors', 'embed-fails', 'drift', 'above-threshold', 'below-threshold'])
 def test_write_uses_raw_memory_cosine_and_keeps_degraded_paths_available(duplicate_context, monkeypatch, case):
     context, store, record = duplicate_context(
-        project_memory=case not in ('empty', 'corpus-only'),
+        project_memory=case not in ('empty', 'corpus-only', 'imported-only'),
         canonical_memory=case != 'missing-canonical',
         corpus=70 if case in ('above-threshold', 'corpus-only') else 0,
+        imported=70 if case in ('imported-only', 'imported-nearest') else 0,
         threshold=0.98 if case == 'below-threshold' else 0.94,
         vectors=case != 'no-vectors',
     )
@@ -90,11 +96,17 @@ def test_write_uses_raw_memory_cosine_and_keeps_degraded_paths_available(duplica
         assert context.readiness.wait(5).ready
     calls.clear()
     failed = case == 'embed-fails'
+    if case == 'drift':
+        context._searcher._drift = SimpleNamespace(dense_usable=False)
     result = store.remember('a different phrasing', content_types=['observation'])
-    matched = case == 'above-threshold'
-    assert (result.record.id == record.id) is matched
-    assert result.disposition.value == ('near_duplicate' if matched else 'created')
-    if case in ('cold', 'reader-only', 'empty', 'corpus-only'):
+    matched = case in ('above-threshold', 'imported-nearest')
+    assert result.record.id != record.id
+    assert result.similar_memory_id == (record.id if matched else None)
+    assert result.disposition.value == 'created'
+    unavailable = case in ('cold', 'reader-only', 'no-vectors', 'embed-fails', 'drift')
+    assert result.warnings == (('similar_memory_probe_unavailable',) if unavailable else ())
+    assert store.get(result.record.id).content == 'a different phrasing'
+    if case in ('cold', 'reader-only', 'empty', 'corpus-only', 'imported-only', 'drift'):
         assert calls == [], 'no native inference is needed for this write'
     else:
         assert calls == [(('a different phrasing',), 'passage')]
@@ -119,13 +131,14 @@ def test_write_does_not_run_inference_during_initial_warmup(duplicate_context, m
         assert not context.is_warm()
         result = store.remember('write during warm-up', content_types=['observation'])
         assert result.disposition.value == 'created'
+        assert result.warnings == ('similar_memory_probe_unavailable',)
         assert [texts for texts, _thread in calls] == [('warmup',)]
     finally:
         release.set()
     assert context.readiness.wait(5).ready and context.is_warm()
 
 
-def test_write_suppresses_a_duplicate_while_only_the_reranker_is_cold(duplicate_context, monkeypatch):
+def test_write_suggests_a_match_while_only_the_reranker_is_cold(duplicate_context, monkeypatch):
     context, store, record = duplicate_context()
     entered, release, embedded = threading.Event(), threading.Event(), threading.Event()
 
@@ -154,8 +167,9 @@ def test_write_suppresses_a_duplicate_while_only_the_reranker_is_cold(duplicate_
                 assert not thread.is_alive()
         assert not context.is_warm()
         result = store.remember('a different phrasing', content_types=['observation'])
-        assert result.disposition.value == 'near_duplicate'
-        assert result.record.id == record.id
+        assert result.disposition.value == 'created'
+        assert result.similar_memory_id == record.id
+        assert result.record.id != record.id
     finally:
         release.set()
     context.readiness.wait(5)

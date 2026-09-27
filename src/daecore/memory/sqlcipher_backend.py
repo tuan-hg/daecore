@@ -1733,7 +1733,6 @@ class SqlcipherBackend:
             )
             for table in (
                 'events',
-                'memory_source_bindings',
                 'mirror_reconcile_state',
                 'record_holds',
                 'stamp_ledger',
@@ -1974,7 +1973,6 @@ class SqlcipherBackend:
                 ]
                 for table in (
                     'events',
-                    'memory_source_bindings',
                     'mirror_reconcile_state',
                     'record_holds',
                     'stamp_ledger',
@@ -2822,7 +2820,6 @@ class SqlcipherBackend:
     _TRANSFER_EMPTY_TABLES = (
         'records', 'events', 'record_holds',
         'projection_outbox', 'durable_reference_index', 'canonical_citations',
-        'conversations', 'memory_source_bindings',
         'stamp_ledger', 'mirror_reconcile_state',
     )
 

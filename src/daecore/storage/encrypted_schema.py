@@ -32,11 +32,10 @@ from daecore.storage.query_projection import (
     padded_time_sql,
 )
 
-# Version 14 is one unreleased format cut: payload schema 12, separate pending
-# correction ownership, consolidated record times, and deferred classification
-# in the projection outbox. Intermediate development layouts are not supported
-# store formats. One-time data preparation is external to the runtime.
-ENCRYPTED_SCHEMA_VERSION = 14
+# Store 16 requires payload 13 and its exact-text owned identity/revision rules.
+# Unused predecessor tables are absent. Intermediate development layouts are
+# not supported store formats; one-time preparation is external to the runtime.
+ENCRYPTED_SCHEMA_VERSION = 16
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -198,36 +197,6 @@ CREATE TABLE {existence}{table} (
 
 EVENTS_DDL = events_ddl()
 
-def bindings_ddl(
-    table: str = "memory_source_bindings", *, if_not_exists: bool = True
-) -> str:
-    table = _table_name(table)
-    existence = "IF NOT EXISTS " if if_not_exists else ""
-    return f"""
-CREATE TABLE {existence}{table} (
-    binding_id     TEXT PRIMARY KEY,
-    record_id      TEXT NOT NULL CHECK (
-        {sql_reference_check("record_id", _MEMORY_KINDS)}
-    ),
-    source_path    TEXT NOT NULL,
-    provider       TEXT,
-    created_at     TEXT NOT NULL,
-    updated_at     TEXT NOT NULL,
-    schema_version INTEGER NOT NULL,
-    payload        TEXT NOT NULL
-)
-"""
-
-CONVERSATIONS_DDL = """
-CREATE TABLE IF NOT EXISTS conversations (
-    conversation_id TEXT PRIMARY KEY,
-    created_at       TEXT NOT NULL,
-    updated_at       TEXT NOT NULL,
-    schema_version   INTEGER NOT NULL,
-    payload          TEXT NOT NULL
-)
-"""
-
 META_DDL = """
 CREATE TABLE IF NOT EXISTS daecore_meta (
     key   TEXT PRIMARY KEY,
@@ -377,8 +346,6 @@ STAMP_LEDGER_DDL = stamp_ledger_ddl()
 PROJECTION_OUTBOX_DDL = projection_outbox_ddl()
 
 
-BINDINGS_DDL = bindings_ddl()
-
 def mirror_reconcile_state_ddl(
     table: str = "mirror_reconcile_state", *, if_not_exists: bool = True
 ) -> str:
@@ -454,8 +421,6 @@ CREATE TABLE IF NOT EXISTS runtime_state (
 
 CURRENT_DDL = (
     EVENTS_DDL,
-    BINDINGS_DDL,
-    CONVERSATIONS_DDL,
     META_DDL,
     PROJECTION_OUTBOX_DDL,
     STAMP_LEDGER_DDL,
@@ -483,8 +448,6 @@ INDEX_DDL = (
     "json_extract(payload, '$.metadata.correction_id'), event_type, record_id)",
     "CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)",
     f"CREATE INDEX IF NOT EXISTS idx_events_record_time ON events(record_id, {padded_time_sql('created_at')} DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_bindings_record_id ON memory_source_bindings(record_id)",
-    "CREATE INDEX IF NOT EXISTS idx_bindings_source_path ON memory_source_bindings(source_path)",
     "CREATE INDEX IF NOT EXISTS idx_projection_outbox_enqueued ON projection_outbox(enqueued_at, seq)",
     "CREATE INDEX IF NOT EXISTS idx_stamp_ledger_record_id ON stamp_ledger(record_id)",
     "CREATE INDEX IF NOT EXISTS idx_query_result_links_occurrence "
@@ -499,8 +462,6 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
     {
         "records",
         "events",
-        "memory_source_bindings",
-        "conversations",
         "daecore_meta",
         "projection_outbox",
         "stamp_ledger",
@@ -671,7 +632,6 @@ def validate_encrypted_schema(conn: Any) -> None:
         ("record_queries", RECORD_QUERIES_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("event_activity", EVENT_ACTIVITY_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("canonical_citations", CITATION_INDEX_DDL.replace('IF NOT EXISTS ', '', 1)),
-        ("memory_source_bindings", bindings_ddl(if_not_exists=False)),
         ("projection_outbox", projection_outbox_ddl(if_not_exists=False)),
         ("stamp_ledger", stamp_ledger_ddl(if_not_exists=False)),
         ("record_holds", record_holds_ddl(if_not_exists=False)),
@@ -767,8 +727,6 @@ def init_encrypted_schema(conn: Any) -> None:
 
 
 __all__ = [
-    "BINDINGS_DDL",
-    "CONVERSATIONS_DDL",
     "CURRENT_DDL",
     "RESPONSE_WRITES_DDL",
     "DURABLE_REFERENCE_INDEX_DDL",
@@ -788,7 +746,6 @@ __all__ = [
     "RECORDS_DDL",
     "RUNTIME_STATE_DDL",
     "STAMP_LEDGER_DDL",
-    "bindings_ddl",
     "durable_reference_index_ddl",
     "events_ddl",
     "init_encrypted_schema",

@@ -78,7 +78,7 @@ def test_memory_abbreviations_ignore_holds_and_reconsider_released_records(store
     from daecore.memory.reference import resolve_record_reference
 
     # Distinct real records whose content hashes share the printed prefix.
-    visible, hidden = [store.remember(f'Memory prefix collision case {n}.').record for n in (30000, 91695)]
+    visible, hidden = [store.remember(f'Memory prefix collision case {n}.').record for n in (28475, 32810)]
     prefix = visible.id[:12]
     assert prefix == hidden.id[:12] and visible.id != hidden.id
     with pytest.raises(AmbiguousEvidenceReference) as ambiguous:

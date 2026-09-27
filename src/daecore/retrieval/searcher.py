@@ -789,20 +789,22 @@ class SemanticSearcher:
     # ------------------------------------------------------------------
 
     def probe_memory_duplicate(self, content: str, embedder) -> tuple[str, float] | None:
-        """Find the closest projected memory using raw dense similarity.
+        """Find the closest projected owned memory using raw dense similarity.
 
         Corpus rows cannot crowd a memory out of this ranking. The caller owns
         the already-resident embedder; empty memory membership skips inference.
         Canonical eligibility is rechecked by the memory writer before reuse.
         """
-        selection = ChunkSelection.memory()
+        selection = ChunkSelection.memory() & ChunkSelection("c.memory_id GLOB 'mem_*'")
         with self.read_snapshot(workspace_ids=()):
             if not selection.exists(self.conn):
                 return None
+            if self._drift is not None and not self._drift.dense_usable:
+                raise RuntimeError('similarity vectors do not match the active model')
             embedding = next(iter(embedder.embed([content], input_role='passage')))
             dense = self._dense_retrieve(embedding, top_n=1, selection=selection)
             if not dense:
-                return None
+                raise RuntimeError('projected memories have no usable similarity vectors')
             rowid, cosine = dense[0]
             rows = self._fetch_rows([int(rowid)], selection=selection)
             memory_id = self._row_get(rows[0], 'memory_id') if rows else None

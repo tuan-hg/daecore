@@ -90,7 +90,7 @@ def test_corpus_mutation_refusal_gives_the_source_repair_route_before_store_acce
     assert 'report the conflict and blocker' in result.message
 
 
-def test_remember_reports_created_exact_and_near_reinforcement(tmp_path: Path) -> None:
+def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path)
     first_text = "retry budgets must be bounded so an outage cannot amplify load"
     near_text = "cap retry budgets because unlimited retries magnify an outage"
@@ -118,9 +118,9 @@ def test_remember_reports_created_exact_and_near_reinforcement(tmp_path: Path) -
     assert reinforced.disposition is RememberDisposition.REAFFIRMED
     assert reinforced.record.id == created.record.id
 
-    store._engine._near_dup_enabled = True
-    store._engine._near_dup_threshold = 0.94
-    store._engine._near_dup_probe = lambda _content: (created.record.id, 0.97)
+    store._engine._similar_memory_enabled = True
+    store._engine._similar_memory_threshold = 0.94
+    store._engine._similar_memory_probe = lambda _content: (created.record.id, 0.97)
     near = _prepared(
         prepare_memory_action(
             MemoryActionIntent.REMEMBER,
@@ -130,14 +130,15 @@ def test_remember_reports_created_exact_and_near_reinforcement(tmp_path: Path) -
         )
     )
     near_result = _execute_remember(store, near)
-    assert near_result.disposition is RememberDisposition.NEAR_DUPLICATE
-    assert near_result.record.id == created.record.id
+    assert near_result.disposition is RememberDisposition.CREATED
+    assert near_result.record.id != created.record.id
+    assert near_result.similar_memory_id == created.record.id
 
 
-def test_near_duplicate_probe_failure_is_fail_soft_and_visible(tmp_path: Path) -> None:
+def test_similarity_probe_failure_saves_with_a_warning(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path)
-    store._engine._near_dup_enabled = True
-    store._engine._near_dup_probe = lambda _content: (_ for _ in ()).throw(
+    store._engine._similar_memory_enabled = True
+    store._engine._similar_memory_probe = lambda _content: (_ for _ in ()).throw(
         RuntimeError("probe unavailable")
     )
     prepared = _prepared(
@@ -152,7 +153,7 @@ def test_near_duplicate_probe_failure_is_fail_soft_and_visible(tmp_path: Path) -
     result = _execute_remember(store, prepared)
 
     assert result.disposition is RememberDisposition.CREATED
-    assert result.warnings == ("near_duplicate_probe_unavailable",)
+    assert result.warnings == ("similar_memory_probe_unavailable",)
 
 
 def test_annotate_allows_active_and_dormant_targets(

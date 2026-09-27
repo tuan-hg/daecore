@@ -279,29 +279,21 @@ def _parse_maintenance(d: dict) -> MaintenanceConfig:
 
 
 def _parse_memory(d: dict) -> MemoryConfig:
-    """Parse `[memory]` -- generated-memory write-path knobs (near-dup gate).
-
-    ``near_dup_dedup`` is DEFAULT-ON (the ``MemoryConfig`` field default). A quoted-string TOML value (e.g.
-    ``near_dup_dedup = "true"``) coerces truthy under ``bool(...)`` and would
-    silently arm a gate the operator did not intend -- reject any non-boolean
-    rather than guess, mirroring the strict ``[maintenance]`` bool handling. The
-    cosine threshold is validated into [0,1] at load time so a typo fails fast
-    rather than shipping a dead (>1) or always-firing (<=0) gate.
-    """
+    """Parse the optional similarity hint and its finite cosine threshold."""
     default = MemoryConfig()
     if not d:
         return default
-    dedup = d.get("near_dup_dedup", default.near_dup_dedup)
-    if not isinstance(dedup, bool):
+    hints = d.get("similar_memory_hints", default.similar_memory_hints)
+    if not isinstance(hints, bool):
         raise ConfigError(
-            f"memory.near_dup_dedup must be a boolean (got {dedup!r})"
+            f"memory.similar_memory_hints must be a boolean (got {hints!r})"
         )
-    threshold = float(d.get("near_dup_threshold", default.near_dup_threshold))
+    threshold = float(d.get("similar_memory_threshold", default.similar_memory_threshold))
     if not (0.0 <= threshold <= 1.0):
         raise ConfigError(
-            f"memory.near_dup_threshold must be in [0,1] (got {threshold})"
+            f"memory.similar_memory_threshold must be in [0,1] (got {threshold})"
         )
-    return MemoryConfig(near_dup_dedup=dedup, near_dup_threshold=threshold)
+    return MemoryConfig(similar_memory_hints=hints, similar_memory_threshold=threshold)
 
 
 def _parse_discovery(d: dict) -> DiscoveryConfig:

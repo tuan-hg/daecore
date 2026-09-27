@@ -127,7 +127,7 @@ def test_index_geometry_edit_stages_refresh_not_rebuild() -> None:
     ('mcp', 'rate_limit_per_min = 10'),
     ('live_reindex', 'quiet_window_ms = 500'),
     ('posture', 'trusted_principals = ["CodexSandboxUsers"]'),
-    ('memory', 'near_dup_dedup = false'),
+    ('memory', 'similar_memory_hints = false'),
     ('maintenance', 'artifact_prune_enabled = false'),
 ])
 def test_process_stable_edit_stages_restart(table: str, key: str) -> None:

@@ -253,12 +253,6 @@ def inspect_memory_connection(
         ):
             correction_faults += 1
 
-    dangling_bindings = int(
-        connection.execute(
-            "SELECT COUNT(*) FROM memory_source_bindings b "
-            "LEFT JOIN records r ON r.id=b.record_id WHERE r.id IS NULL"
-        ).fetchone()[0]
-    )
     # occurrence; an occurrence must resolve to a retained response write; and any
     # link that GRANTED lifecycle credit must still name a retained record.
     # A break in that chain means credit was earned against evidence the
@@ -327,7 +321,6 @@ def inspect_memory_connection(
     reference_index_faults += len(expected_citation_rows.symmetric_difference(actual_citation_rows))
     reference_faults = sum(
         (
-            dangling_bindings,
             dangling_result_links,
             unrecorded_response_occurrences,
             missing_superseders,

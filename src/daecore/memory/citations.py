@@ -77,19 +77,6 @@ class CitationError(ValueError):
         self.retryable = retryable
 
 
-class NearDuplicateCitationRefusal(CitationError):
-    """Citations were supplied for text that would only reinforce another memory."""
-
-    def __init__(self, existing_id: str) -> None:
-        super().__init__(
-            'near_duplicate_citations',
-            f'this wording would reinforce the existing memory {existing_id} rather than '
-            'save a new one, so its citations cannot be attached to that different body; '
-            'inspect the existing memory and cite it with update_citations instead',
-        )
-        self.existing_id = existing_id
-
-
 class CitationRevisionConflict(CitationError):
     """The caller's revision token no longer names the current citation set."""
 
@@ -1148,7 +1135,6 @@ __all__ = [
     'CitationRevisionConflict',
     'CitationTarget',
     'DocumentTarget',
-    'NearDuplicateCitationRefusal',
     'already_applied',
     'apply_citation_delta',
     'build_citation_entry',

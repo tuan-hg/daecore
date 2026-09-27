@@ -654,27 +654,6 @@ class SqlcipherBackendTests(unittest.TestCase):
         try:
             conn = backend._connection()
             self.assertTrue(backend.transfer_population_is_empty())
-            conn.execute(
-                'INSERT INTO conversations('
-                'conversation_id, created_at, updated_at, schema_version, payload'
-                ') VALUES (?,?,?,?,?)',
-                ('conversation-1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1, '{}'),
-            )
-            conn.commit()
-            self.assertFalse(backend.transfer_population_is_empty())
-            conn.execute('DELETE FROM conversations')
-            conn.execute(
-                'INSERT INTO memory_source_bindings('
-                'binding_id, record_id, source_path, provider, created_at, '
-                'updated_at, schema_version, payload) VALUES (?,?,?,?,?,?,?,?)',
-                (
-                    'binding-1', mem_ref('transfer-binding'), 'source.md', 'test',
-                    '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1, '{}',
-                ),
-            )
-            conn.commit()
-            self.assertFalse(backend.transfer_population_is_empty())
-            conn.execute('DELETE FROM memory_source_bindings')
             record_id = mem_ref('transfer-residue')
             conn.execute(
                 'INSERT INTO stamp_ledger(ts, record_id, payload) VALUES (?,?,?)',

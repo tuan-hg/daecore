@@ -3,7 +3,7 @@
 _MESSAGES = {
     'classification_pending': 'Saved durably; classification completes in the background and inspect shows the result.',
     'projection_wakeup_deferred': 'Saved durably; search publication will resume on the next background retry.',
-    'near_duplicate_probe_unavailable': 'Saved without the similarity check; an existing memory may express the same claim.',
+    'similar_memory_probe_unavailable': 'Saved without the similarity check; an existing memory may express the same claim.',
     'corpus_index_unavailable': 'No verified retrieval index could be read; coverage from the affected channels is unavailable.',
     'corpus_embedder_unavailable': 'The query embedder was unavailable, so eligible channels used lexical relevance only.',
     'memory_embedder_unavailable': 'The query embedder was unavailable, so eligible channels used lexical relevance only.',

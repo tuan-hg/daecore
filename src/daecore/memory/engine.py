@@ -12,6 +12,7 @@ strength, half-life, decay sweep, working-set cap, or budget-driven dormancy.
 """
 from __future__ import annotations
 
+import math
 import threading
 from contextlib import contextmanager
 from datetime import datetime
@@ -36,8 +37,6 @@ from daecore.memory.remember import (
     RememberWriteResult,
 )
 from daecore.memory.schema import (
-    ALTERNATE_PHRASINGS_CAP,
-    ALTERNATE_PHRASINGS_KEY,
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEvent,
     MemoryEventType,
@@ -213,22 +212,12 @@ class Engine:
 
     def __init__(self, store: MemoryStore) -> None:
         self._store = store
-        # Write-time near-duplicate dedup gate (shape A: suppress-and-
-        # reinforce). The engine attributes default OFF/None here (fail-safe):
-        # the engine never reads config itself (MemoryStore does not retain the
-        # Config), so the daemon arms these when it builds the store/engine with
-        # a hot searcher — driven by `[memory] near_dup_dedup` (now DEFAULT-ON)
-        # and `near_dup_threshold`. Tests set them directly. Three independent
-        # states so "disabled" and "enabled but no probe wired" stay distinct:
-        #   _near_dup_enabled  — kill switch (False == insert-always, pre-dedup)
-        #   _near_dup_threshold — cosine bar (calibrated 0.94; daemon overrides)
-        #   _near_dup_probe    — Callable[[str], tuple[str, float] | None] that
-        #                        embeds the incoming content + returns the
-        #                        nearest PROJECTED memory's (record_id, cosine),
-        #                        or None. None == fail-soft skip (insert as new).
-        self._near_dup_enabled: bool = False
-        self._near_dup_threshold: float = 0.94
-        self._near_dup_probe = None
+        # The daemon supplies optional hints from its warm searcher. Similarity
+        # never changes the saved body or mutates the suggested memory. Keep
+        # deliberate disabling distinct from an unavailable configured probe.
+        self._similar_memory_enabled: bool = False
+        self._similar_memory_threshold: float = 0.94
+        self._similar_memory_probe = None
 
     @property
     def _b(self):
@@ -329,7 +318,7 @@ class Engine:
     # Writes
     # ------------------------------------------------------------------
 
-    def _reinforce_existing_locked(
+    def _reaffirm_existing_locked(
         self,
         target: MemoryRecord,
         *,
@@ -337,8 +326,6 @@ class Engine:
         origin: str,
         origin_subtype: str | None,
         created_at,
-        exact_duplicate: bool,
-        alternate_phrasing: str | None = None,
         workspace_id: str | None = None,
         client: str | None = None,
         model: str | None = None,
@@ -346,22 +333,10 @@ class Engine:
         citations: tuple[Any, ...] = (),
         corpus_resolver: Any | None = None,
     ) -> MemoryRecord:
-        """Reinforce an already-stored record instead of inserting a twin.
+        """Reaffirm an exact repeat without changing its body or classification.
 
-        The single reinforcement path shared by the exact-id-dup branch (the
-        content-only memory_id collapse) and the near-duplicate suppress.
-        Both apply identical corroboration and producer-history semantics.
-        Duplicate evidence never changes the target's classifier stamp or
-        ``facet_confidence``; a later reclassification owns that transition.
-
-        Only the EXACT duplicate is a qualifying reaffirmation: it appends a
-        ``REAFFIRMED`` lifecycle event that resets the dormancy timer (and
-        thereby reactivates a dormant revision). A near-duplicate suppress
-        preserves the incoming wording verbatim as an alternate phrasing
-        (``alternate_phrasing=``) and records a non-qualifying ``REINFORCED``
-        audit event — similarity is not reaffirmed identity, so it earns no
-        lifecycle credit. ``target`` may have an id different from the
-        just-computed content id; all writes key off ``target.id``.
+        A current record earns lifecycle credit. A retry of an uncommitted
+        correction winner only records attribution; it cannot activate it.
         """
         if evidence:
             target.evidence.update(evidence)
@@ -407,16 +382,6 @@ class Engine:
         if len(history) > _PRODUCER_HISTORY_CAP:
             history = history[-_PRODUCER_HISTORY_CAP:]
         target.metadata['producer_history'] = history
-        if alternate_phrasing is not None:
-            # Preserve the suppressed write's exact wording. De-duplicate so a
-            # repeated near-dup write does not append the same phrasing twice;
-            # cap FIFO so a hot record cannot bloat its metadata.
-            phrasings = list(target.metadata.get(ALTERNATE_PHRASINGS_KEY) or [])
-            if alternate_phrasing not in phrasings:
-                phrasings.append(alternate_phrasing)
-                if len(phrasings) > ALTERNATE_PHRASINGS_CAP:
-                    phrasings = phrasings[-ALTERNATE_PHRASINGS_CAP:]
-                target.metadata[ALTERNATE_PHRASINGS_KEY] = phrasings
         if citations and not may_earn_lifecycle_events(target):
             from daecore.memory.citations import CitationError
 
@@ -426,7 +391,7 @@ class Engine:
                 'citation_source_retired',
                 f'{target.id} is not a current owned revision, so its citations cannot change',
             )
-        if exact_duplicate and may_earn_lifecycle_events(target):
+        if may_earn_lifecycle_events(target):
             event = MemoryEvent(
                 record_id=target.id,
                 event_type=MemoryEventType.REAFFIRMED,
@@ -456,18 +421,14 @@ class Engine:
             record_id=target.id,
             event_type=MemoryEventType.REINFORCED,
             created_at=created_at,
-            reason=(
-                'near-duplicate remember reinforced existing memory'
-                if alternate_phrasing is not None
-                else 'duplicate remember reinforced existing memory'
-            ),
+            reason='pending correction creation retried',
             metadata={'lifecycle_credit': False, 'client': client, 'model': model, 'session': session},
         )
         target.updated_at = created_at
         self._b.commit_record_events([target], [event])
         return target
 
-    def _near_dup_probe_result(
+    def _similar_memory_probe_result(
         self,
         content: str,
     ) -> tuple[str | None, str | None]:
@@ -482,7 +443,7 @@ class Engine:
           * cosine below the configured threshold               -> None
         """
         try:
-            hit = self._near_dup_probe(content)
+            hit = self._similar_memory_probe(content)
             if not hit:
                 return None, None
             # A malformed probe return (non-2-tuple, non-float cosine) must
@@ -494,16 +455,23 @@ class Engine:
             # unavailability.
             if not matched_id:
                 return None, None
+            from daecore.evidence_identity import EvidenceKind, require_canonical_kind
+
+            matched_id = require_canonical_kind(
+                matched_id, EvidenceKind.MEMORY, operation='similar memory hint',
+            ).text
             observed = float(cosine)
-            if observed < float(self._near_dup_threshold):
+            if isinstance(cosine, bool) or not math.isfinite(observed) or not -1.0 <= observed <= 1.0:
+                raise ValueError('similarity probe returned an invalid cosine')
+            if observed < float(self._similar_memory_threshold):
                 return None, None
         except Exception:  # noqa: BLE001 — a probe error must never block a write
-            return None, 'near_duplicate_probe_unavailable'
-        return str(matched_id), None
+            return None, 'similar_memory_probe_unavailable'
+        return matched_id, None
 
     @contextmanager
     def _remember_write_state(self, record_id: str, candidate_id: str | None):
-        """Hold the writer lock and read the exact and near-duplicate targets.
+        """Hold the writer lock and read the exact record and suggested match.
 
         Both are read under the lock, so an insert, forget, or correction that
         landed after the unlocked preflight decides this write.
@@ -583,7 +551,7 @@ class Engine:
             # Free-form write: the record commits with the observation residual
             # and no stamp, and its first classification is a durable stage
             # queued with the record. First classification runs after commit;
-            # near-duplicate inference still resolves the final identity here.
+            # the exact record is still resolved before this write commits.
             resolved_content_types = ['observation']
         deferred_classification = not facet_posteriors
         # Every new revision starts under automatic lifecycle policy. A rare
@@ -612,19 +580,19 @@ class Engine:
         warnings: list[str] = []
 
         # Keep inference outside the writer lock.
-        # An indexed exact-id read avoids paying near-duplicate inference for a
+        # An indexed exact-id read avoids paying similarity inference for a
         # normal reaffirmation. Every decision is revalidated after the lock is
         # acquired, so a concurrent insert, forget, or correction cannot make
         # this optimistic preflight authoritative.
         if (
             _pending_winner_for is None
-            and self._near_dup_enabled
+            and self._similar_memory_enabled
             and self._b.get_record(record_id) is None
         ):
-            if self._near_dup_enabled and self._near_dup_probe is None:
-                warnings.append('near_duplicate_probe_unavailable')
-            elif self._near_dup_enabled:
-                candidate_id, degradation = self._near_dup_probe_result(content)
+            if self._similar_memory_probe is None:
+                warnings.append('similar_memory_probe_unavailable')
+            else:
+                candidate_id, degradation = self._similar_memory_probe_result(content)
                 if degradation is not None:
                     warnings.append(degradation)
 
@@ -633,9 +601,8 @@ class Engine:
             # the actual commit clock, while preserving an explicit test/import
             # timestamp verbatim for the chronological refusal below.
             created_at = now or utc_now()
-            write_target = existing if existing is not None else matched
-            if write_target is not None and (existing is not None or may_earn_lifecycle_events(write_target)):
-                self._b.require_write_time((write_target.id,), created_at)
+            if existing is not None:
+                self._b.require_write_time((existing.id,), created_at)
             if _pending_winner_for is not None:
                 # The target may change after tool preflight. Stage only while
                 # it can still own this correction, under the same writer lock.
@@ -664,13 +631,12 @@ class Engine:
                         'inspect or revert its correction before remembering '
                         'that exact content again'
                     )
-                reinforced = self._reinforce_existing_locked(
+                reinforced = self._reaffirm_existing_locked(
                     existing,
                     evidence=evidence,
                     origin=origin,
                     origin_subtype=origin_subtype,
                     created_at=created_at,
-                    exact_duplicate=True,
                     workspace_id=workspace_id,
                     client=client,
                     model=model,
@@ -684,37 +650,11 @@ class Engine:
                     classification=self._classification_state(reinforced),
                     warnings=tuple(warnings),
                 )
-            # The projected candidate was selected outside the lock. Accept it
-            # only after an indexed in-lock re-fetch proves it still exists and
-            # is the current owned revision. Dormant current memory still owns
-            # its identity, but near-duplicate suppression grants no lifecycle
-            # credit and never revives it.
-            if matched is not None and may_earn_lifecycle_events(matched):
-                if citations:
-                    from daecore.memory.citations import NearDuplicateCitationRefusal
-
-                    # The new text would only reinforce a different body; its
-                    # citations must not attach there. Refuse before any effect.
-                    raise NearDuplicateCitationRefusal(matched.id)
-                reinforced = self._reinforce_existing_locked(
-                    matched,
-                    evidence=evidence,
-                    origin=origin,
-                    origin_subtype=origin_subtype,
-                    created_at=created_at,
-                    exact_duplicate=False,
-                    alternate_phrasing=content,
-                    workspace_id=workspace_id,
-                    client=client,
-                    model=model,
-                    session=session,
-                )
-                return RememberWriteResult(
-                    record=reinforced,
-                    disposition=RememberDisposition.NEAR_DUPLICATE,
-                    classification=self._classification_state(reinforced),
-                    warnings=tuple(warnings),
-                )
+            # Re-fetch under the lock so a retired, held or erased candidate
+            # cannot become a usable hint. The hint grants no lifecycle credit.
+            similar_memory_id = (
+                matched.id if matched is not None and may_earn_lifecycle_events(matched) else None
+            )
             resolved_content_type = (
                 content_type or _primary_content_type(resolved_content_types)
             )
@@ -799,6 +739,7 @@ class Engine:
                 disposition=RememberDisposition.CREATED,
                 classification=self._classification_state(record),
                 warnings=tuple(warnings),
+                similar_memory_id=similar_memory_id,
             )
 
     def _classification_state(self, record: MemoryRecord) -> ClassificationState:

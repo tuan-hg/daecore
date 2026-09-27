@@ -48,12 +48,10 @@ def assurance_declarations() -> FeatureDeclarations:
         ),
         persisted_authority_refs=(
             "authority:store:canonical_citations",
-            "authority:store:conversations",
             "authority:store:response_writes",
             "authority:store:durable_reference_index",
             "authority:store:event_activity",
             "authority:store:events",
-            "authority:store:memory_source_bindings",
             "authority:store:mutation_invocations",
             "authority:store:mutation_invocation_references",
             "authority:store:query_occurrences",

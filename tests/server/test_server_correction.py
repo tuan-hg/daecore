@@ -692,9 +692,9 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         target = store.remember('Production deployment uses a rolling restart.').record
         bystander = store.remember('Staging deployment uses blue-green.').record
         replacement = 'Production deployment uses blue-green with a ten-minute bake.'
-        store._engine._near_dup_enabled = True
-        store._engine._near_dup_threshold = 0.94
-        store._engine._near_dup_probe = lambda _content: (bystander.id, 0.97)
+        store._engine._similar_memory_enabled = True
+        store._engine._similar_memory_threshold = 0.94
+        store._engine._similar_memory_probe = lambda _content: (bystander.id, 0.97)
 
         result = _text(server_tools_correction.supersede_memory(model='claude-test',
             target_memory_id=target.id,
@@ -827,9 +827,9 @@ class MergeToolTests(_CorrectionToolCase):
         second = store.remember('Production needs a ten-minute bake.').record
         bystander = store.remember('Staging uses blue-green without a bake.').record
         replacement = 'Production uses blue-green with a ten-minute bake.'
-        store._engine._near_dup_enabled = True
-        store._engine._near_dup_threshold = 0.94
-        store._engine._near_dup_probe = lambda _content: (bystander.id, 0.97)
+        store._engine._similar_memory_enabled = True
+        store._engine._similar_memory_threshold = 0.94
+        store._engine._similar_memory_probe = lambda _content: (bystander.id, 0.97)
 
         result = _text(server_tools_correction.merge_memories(model='claude-test',
             target_memory_ids=[first.id, second.id],

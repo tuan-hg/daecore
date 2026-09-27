@@ -143,18 +143,23 @@ def test_pending_replacement_checks_its_target_before_saving_anything(store):
     assert (store.get(parent.id).to_dict(), store.list_events()) == before
 
 
-def test_ineligible_duplicate_candidate_does_not_block_independent_creation(store):
-    candidate = store.remember('An obsolete later-dated candidate.', now=LATE).record
-    supersede_record(store, candidate.id, reason='Retired.', now=LATE)
-    store.configure_near_duplicate_probe(threshold=0.9, probe=lambda _content: (candidate.id, 1.0))
+@pytest.mark.parametrize('retired', [False, True])
+def test_suggested_candidate_clock_does_not_block_independent_creation(store, retired):
+    candidate = store.remember('A later-dated candidate.', now=LATE).record
+    if retired:
+        supersede_record(store, candidate.id, reason='Retired.', now=LATE)
+    before = store.get(candidate.id).to_dict()
+    store.configure_similar_memory_probe(threshold=0.9, probe=lambda _content: (candidate.id, 1.0))
 
     result = store.remember('An independent earlier observation.', now=EARLY)
 
     assert result.record.id != candidate.id
     assert result.record.created_at == EARLY
+    assert result.similar_memory_id == (None if retired else candidate.id)
+    assert store.get(candidate.id).to_dict() == before
 
 
-def test_concurrent_exact_winner_ignores_the_unused_near_duplicate_clock(store, tmp_path):
+def test_concurrent_exact_winner_ignores_the_unused_suggested_candidate_clock(store, tmp_path):
     from contextlib import closing
 
     candidate = store.remember('The probe candidate has a later clock.', now=LATE).record
@@ -165,7 +170,7 @@ def test_concurrent_exact_winner_ignores_the_unused_near_duplicate_clock(store, 
             concurrent.remember(content, now=EARLY)
             return candidate.id, 1.0
 
-        store.configure_near_duplicate_probe(threshold=0.9, probe=probe)
+        store.configure_similar_memory_probe(threshold=0.9, probe=probe)
         result = store.remember('The concurrently saved exact body.', now=EARLY)
 
     assert result.record.content == 'The concurrently saved exact body.'

@@ -46,6 +46,7 @@ def test_fresh_schema_is_exact_and_idempotent() -> None:
     assert EXPECTED_ENCRYPTED_INDEXES <= _names(conn, "index")
     assert "edges" not in _names(conn, "table")
     assert "coactivation_edges" not in _names(conn, "table")
+    assert not {'conversations', 'memory_source_bindings'} & _names(conn, 'table')
     assert set(conn.iterdump()) == before
     validate_encrypted_schema(conn)
 
@@ -200,7 +201,7 @@ def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str
             "UPDATE daecore_meta SET value = '3' WHERE key = 'encrypted_schema_version'"
         )
     elif damage == "missing_table":
-        conn.execute("DROP TABLE conversations")
+        conn.execute("DROP TABLE stamp_ledger")
     elif damage == "retired_table":
         conn.execute("CREATE TABLE coactivation_edges (edge_id TEXT PRIMARY KEY)")
     elif damage == "missing_correction_index":
@@ -280,10 +281,6 @@ def test_one_unconstrained_identity_table_fails_validation_by_name(
 @pytest.mark.parametrize(
     "statement",
     [
-        (
-            "INSERT INTO memory_source_bindings VALUES "
-            "('b', 'untyped', 'source', NULL, 't', 't', 1, '{}')"
-        ),
         (
             "INSERT INTO projection_outbox "
             "(record_id, op, enqueued_at) VALUES ('untyped', 'upsert', 't')"

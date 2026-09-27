@@ -119,7 +119,6 @@ def test_oversized_utf8_stream_reports_size_before_a_cut_codepoint() -> None:
     [
         (RememberDisposition.CREATED, 'new memory saved'),
         (RememberDisposition.REAFFIRMED, 'existing memory reaffirmed'),
-        (RememberDisposition.NEAR_DUPLICATE, 'similar existing memory matched'),
     ],
 )
 def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
@@ -148,6 +147,26 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     assert payload['classification'] == 'pending' and 'completes in the background' in human
     assert payload['schema_version'] == 2
     assert payload['ok'] is True
+    assert 'similar_memory_id' not in payload
+
+
+def test_optional_similar_memory_hint_preserves_the_saved_identity(capsys) -> None:
+    record = make_record('The newly saved body.')
+    similar = make_record('An older, different body.')
+    result = RememberWriteResult(
+        record, RememberDisposition.CREATED, ClassificationState.PENDING,
+        similar_memory_id=similar.id,
+    )
+    command._render_success(result, json_mode=False)
+    human = capsys.readouterr().out
+    command._render_success(result, json_mode=True)
+    payload = json.loads(capsys.readouterr().out)
+
+    assert record.id in human and similar.id in human
+    assert 'possible duplicate' in human
+    assert payload['memory_id'] == record.id
+    assert payload['similar_memory_id'] == similar.id
+    assert payload['disposition'] == 'created'
 
 
 def test_command_stamps_cli_provenance_and_returns_the_typed_result(
