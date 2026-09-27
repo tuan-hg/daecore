@@ -22,12 +22,13 @@ def test_probe_checks_server_before_dependencies(tmp_path, monkeypatch) -> None:
     update.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 3
-    assert calls[0][0][1] == '-c'
-    assert 'validate_runtime_state_compatibility' in calls[0][0][2]
-    assert '_load_daemon_config()' in calls[0][0][2]
-    assert 'import daecore.server' not in calls[0][0][2]
-    assert 'import daecore.server' in calls[1][0][2]
-    assert 'mcp.server.mcpserver' in calls[1][0][2]
+    assert all(command[1] == '-I' for command, _ in calls)
+    assert calls[0][0][2] == '-c'
+    assert 'validate_runtime_state_compatibility' in calls[0][0][3]
+    assert '_load_daemon_config()' in calls[0][0][3]
+    assert 'import daecore.server' not in calls[0][0][3]
+    assert 'import daecore.server' in calls[1][0][3]
+    assert 'mcp.server.mcpserver' in calls[1][0][3]
     assert calls[2][0][-3:] == ['-m', 'pip', 'check']
 
 
@@ -99,7 +100,7 @@ def test_probe_reports_live_state_incompatibility_before_dependency_check(
         update.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 1
-    assert calls[0][1] == '-c'
+    assert calls[0][1:3] == ['-I', '-c']
 
 
 def test_state_compatibility_skips_key_resolution_when_state_is_absent(
@@ -178,12 +179,12 @@ def test_candidate_interpreter_executes_the_state_compatibility_probe(
 
     def execute_candidate(command, **kwargs):
         calls.append(command)
-        candidate_env = dict(kwargs['env'])
         # The development interpreter intentionally has no Daecore install.
-        # Point this test adapter at the exact source candidate while leaving
-        # the production probe's PYTHONPATH stripping covered above.
-        candidate_env['PYTHONPATH'] = str(ROOT / 'src')
-        return real_run(command, **{**kwargs, 'env': candidate_env})
+        # Bind this one test import explicitly to the exact source candidate;
+        # retain -I and the real probe's environment and compatibility checks.
+        assert command[1:3] == ['-I', '-c']
+        command = [*command[:-1], f'import sys\nsys.path.insert(0, {str(ROOT / "src")!r})\n' + command[-1]]
+        return real_run(command, **kwargs)
 
     monkeypatch.setattr(subprocess, 'run', execute_candidate)
     candidate_root = Path(sys.executable).resolve().parents[1]

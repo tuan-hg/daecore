@@ -923,9 +923,9 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
         'assert isinstance(server.mcp, MCPServer), type(server.mcp)\n'
     )
     checks = (
-        ([str(python), '-c', state_probe], 'stored-state compatibility'),
-        ([str(python), '-c', server_probe], 'server import'),
-        ([str(python), '-m', 'pip', 'check'], 'dependency check'),
+        ([str(python), '-I', '-c', state_probe], 'stored-state compatibility'),
+        ([str(python), '-I', '-c', server_probe], 'server import'),
+        ([str(python), '-I', '-m', 'pip', 'check'], 'dependency check'),
     )
     from daecore.paths import home
 
