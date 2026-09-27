@@ -50,7 +50,7 @@ def _status_snapshot() -> SystemStatusSnapshot:
             locked=False,
             execution_profile={"active_profile": "cpu.r2"},
         ),
-        runtime=RuntimeStatus(state="up", repair_needed=False),
+        runtime=RuntimeStatus(state="up", repair_needed=False, rollback_error=None),
         sync=SyncStatus(automatic=True, source="default", error=None),
         workspace=WorkspaceStatus(
             requested_root="C:/work/repo/src",
@@ -84,7 +84,7 @@ def _status_snapshot() -> SystemStatusSnapshot:
     )
 
 
-def test_status_json_is_one_schema_seven_snapshot() -> None:
+def test_status_json_is_one_schema_eight_snapshot() -> None:
     snapshot = _status_snapshot()
     with mock.patch(
         "daecore.cli.daemon_commands.status.build_status_snapshot",
@@ -96,7 +96,7 @@ def test_status_json_is_one_schema_seven_snapshot() -> None:
     expected = json.loads(json.dumps(snapshot.as_dict()))
     assert payload == {
         **expected,
-        "schema_version": 7,
+        "schema_version": 8,
         "ok": True,
     }
     assert "live_updates" not in payload
@@ -120,7 +120,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 7,
+        "schema_version": 8,
     }
 
 

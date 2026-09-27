@@ -248,6 +248,44 @@ def test_unreadable_runtime_pointer_state_blocks_collection(
     assert any("could not be read" in reason for reason in report.blockers)
 
 
+@pytest.mark.parametrize("contents", [b"", b" \n", b"\x81", b"relative-runtime"])
+def test_damaged_rollback_marker_pauses_collection_until_removed(
+    model_home, monkeypatch, tmp_path, contents,
+) -> None:
+    from daecore.daemon import runtime
+
+    bundle = _bundle("role", _REV_A, b"rollback-model")
+    monkeypatch.setattr(
+        "huggingface_hub.hf_hub_download", _download(b"rollback-model")
+    )
+    stage_managed_bundle(bundle, quiet=True)
+    _age_tree(bundle.dir(), 1_000.0)
+    active = tmp_path / "active-runtime"
+    active.mkdir()
+    record_runtime_lease((), runtime_path=active)
+    monkeypatch.setattr("daecore.inference.model.cache._runtime_path", lambda: active)
+    marker = model_home.parent / "runtime" / "current.rollback"
+    marker.parent.mkdir()
+    marker.write_bytes(contents)
+
+    state = runtime.health()
+    assert state.rollback_error is not None
+    assert not state.has_rollback
+    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    assert report.deleted == 0
+    assert any("rollback marker" in reason for reason in report.blockers)
+    assert bundle.dir().is_dir()
+    assert marker.read_bytes() == contents
+
+    # An absent marker is an ordinary installation without a predecessor.
+    marker.unlink()
+    assert runtime.health().rollback_error is None
+    cleared = collect_model_cache(now=10_000.0, grace_seconds=0)
+    assert not cleared.blockers
+    assert cleared.deleted_bundles == 1
+    assert not bundle.dir().exists()
+
+
 def test_active_stage_is_never_collected(model_home, monkeypatch, tmp_path) -> None:
     destination = model_home / "managed" / "role" / f"{_REV_A[:12]}-{'1' * 12}"
     staging = bundle_staging_dir(destination)

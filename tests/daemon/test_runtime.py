@@ -44,6 +44,50 @@ from tests._helpers.runtime_targets import make_runtime_target as _make_target
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
+
+def test_rollback_read_failure_is_reported_without_mutation(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    marker = tmp_path / 'runtime' / 'current.rollback'
+    marker.parent.mkdir()
+    marker.write_bytes(b'protected original')
+    read_text = Path.read_text
+
+    def deny_marker(path, *args, **kwargs):
+        if path == marker:
+            raise PermissionError('denied')
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', deny_marker)
+    state = health()
+    assert state.rollback_error == 'rollback marker could not be read (PermissionError)'
+    assert not state.has_rollback and state.rollback_target is None
+    assert marker.read_bytes() == b'protected original'
+
+
+def test_missing_rollback_runtime_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    marker = tmp_path / 'runtime' / 'current.rollback'
+    marker.parent.mkdir()
+    prior = marker.parent / 'missing-runtime'
+    marker.write_text(str(prior), encoding='utf-8')
+    state = health()
+    assert state.rollback_target == prior
+    assert not state.has_rollback
+    assert state.rollback_error == "rollback marker's runtime is unavailable (FileNotFoundError)"
+
+
+def test_dangling_rollback_marker_is_not_absence(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    marker = tmp_path / 'runtime' / 'current.rollback'
+    marker.parent.mkdir()
+    try:
+        marker.symlink_to(marker.parent / 'missing-marker')
+    except OSError:
+        pytest.skip('creating symlinks is not permitted on this host')
+    state = health()
+    assert not state.has_rollback and state.rollback_target is None
+    assert state.rollback_error == 'rollback marker points to a missing file'
+
 # === Helpers =================================================================
 
 

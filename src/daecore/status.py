@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-STATUS_SCHEMA_VERSION = 7
+STATUS_SCHEMA_VERSION = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +58,7 @@ class ModelStatus:
 class RuntimeStatus:
     state: str
     repair_needed: bool
+    rollback_error: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,10 +116,11 @@ def _managed_runtime_status() -> tuple[RuntimeStatus, str | None]:
     try:
         snapshot = health()
     except Exception as exc:
-        return RuntimeStatus("unavailable", True), type(exc).__name__
+        return RuntimeStatus("unavailable", True, None), type(exc).__name__
     return RuntimeStatus(
         state=snapshot.state.value,
         repair_needed=snapshot.state is RuntimeState.BROKEN,
+        rollback_error=snapshot.rollback_error,
     ), None
 
 
@@ -258,6 +260,8 @@ def build_status_snapshot(
         degradation.append("runtime_state_unreadable")
     elif runtime.repair_needed:
         degradation.append("runtime_pointer_broken")
+    if runtime.rollback_error:
+        degradation.append("runtime_rollback_unreadable")
     if deferred:
         degradation.append("index_rebuild_deferred")
     if maintenance.get("integrity") not in {None, "ok"}:

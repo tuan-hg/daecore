@@ -260,7 +260,7 @@ def test_status_surfaces_a_broken_managed_runtime_pointer(
     _bound_owners(monkeypatch)
     monkeypatch.setattr(
         "daecore.daemon.runtime.health",
-        lambda: SimpleNamespace(state=RuntimeState.BROKEN),
+        lambda: SimpleNamespace(state=RuntimeState.BROKEN, rollback_error=None),
     )
 
     snapshot = build_status_snapshot(requested_root=tmp_path)
@@ -268,6 +268,32 @@ def test_status_surfaces_a_broken_managed_runtime_pointer(
     assert snapshot.runtime.state == "broken"
     assert snapshot.runtime.repair_needed is True
     assert "runtime_pointer_broken" in snapshot.degradation
+
+
+def test_status_reports_rollback_damage_without_repairing_the_marker(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    from argparse import Namespace
+
+    from daecore.cli.daemon_commands.status import cmd_status
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    _bound_owners(monkeypatch)
+    marker = home / "runtime" / "current.rollback"
+    marker.parent.mkdir(parents=True)
+    marker.write_bytes(b"")
+    before = _tree_digest(home)
+
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+
+    assert snapshot.runtime.rollback_error == "rollback marker is empty"
+    assert "runtime_rollback_unreadable" in snapshot.degradation
+    assert "runtime_pointer_broken" not in snapshot.degradation
+    assert cmd_status(Namespace(json=False, project_root=tmp_path)) == 0
+    output = capsys.readouterr().out
+    assert 'rollback marker is empty' in output and 'model cleanup paused' in output
+    assert _tree_digest(home) == before
 
 
 def _isolate_dispatch_control(tmp_path: Path, monkeypatch) -> Path:

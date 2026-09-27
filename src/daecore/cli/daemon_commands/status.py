@@ -95,6 +95,11 @@ def cmd_status(args) -> int:
                     else snapshot.runtime.state
                 ),
             ),
+            *(
+                (("rollback", f"{snapshot.runtime.rollback_error}; model cleanup paused"),)
+                if snapshot.runtime.rollback_error
+                else ()
+            ),
             (
                 "user scope",
                 _sentinel_state(snapshot.workspace.user_sentinel_state),

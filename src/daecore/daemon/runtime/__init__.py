@@ -89,6 +89,7 @@ class RuntimeHealth:
     current_target: Path | None
     has_rollback: bool
     rollback_target: Path | None
+    rollback_error: str | None
     pid: int | None
     has_repair_target: bool
     last_seen_ms_ago: int | None
@@ -186,7 +187,7 @@ def health() -> RuntimeHealth:
     lock_owner = read_lock_owner(home() / "daemon.lock")
     pid_state = _read_pid_state()
     target = current_target()
-    rollback_tgt = _read_rollback()
+    rollback_tgt, rollback_error = _read_rollback()
     repair_tgt = find_repair_target()
 
     if target is None:
@@ -226,8 +227,9 @@ def health() -> RuntimeHealth:
     return RuntimeHealth(
         state=state,
         current_target=target,
-        has_rollback=rollback_tgt is not None,
+        has_rollback=rollback_tgt is not None and rollback_error is None,
         rollback_target=rollback_tgt,
+        rollback_error=rollback_error,
         pid=pid_state[1] if pid_state is not None else None,
         has_repair_target=repair_tgt is not None,
         last_seen_ms_ago=last_seen_ms_ago,
@@ -335,15 +337,32 @@ def _read_pointer(link: Path) -> Path | None:
     return relay.read_runtime_pointer(link)
 
 
-def _read_rollback() -> Path | None:
+def _read_rollback() -> tuple[Path | None, str | None]:
+    """An absent marker is normal; damaged custody must remain visible."""
     rollback = home() / "runtime" / "current.rollback"
-    if not rollback.exists():
-        return None
     try:
-        target = Path(rollback.read_text(encoding="utf-8").strip())
-    except OSError:
-        return None
-    return target if target.exists() else None
+        value = rollback.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        # A dangling marker link is damaged custody, not an absent marker.
+        try:
+            rollback.lstat()
+        except FileNotFoundError:
+            return None, None
+        except OSError as exc:
+            return None, f"rollback marker could not be inspected ({type(exc).__name__})"
+        return None, "rollback marker points to a missing file"
+    except (OSError, UnicodeError) as exc:
+        return None, f"rollback marker could not be read ({type(exc).__name__})"
+    if not value:
+        return None, "rollback marker is empty"
+    target = Path(value)
+    if not target.is_absolute():
+        return None, "rollback marker does not name an absolute runtime path"
+    try:
+        target.stat()
+    except (OSError, ValueError) as exc:
+        return target, f"rollback marker's runtime is unavailable ({type(exc).__name__})"
+    return target, None
 
 
 def _read_pid_state() -> tuple[str, int] | None:

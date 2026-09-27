@@ -425,6 +425,8 @@ def _protected_runtime_paths() -> tuple[Path, ...]:
     from daecore.daemon import runtime
 
     state = runtime.health()
+    if state.rollback_error is not None:
+        raise RuntimeError(state.rollback_error)
     for candidate in (state.current_target, state.rollback_target):
         if candidate is not None:
             paths.add(Path(candidate).resolve())
