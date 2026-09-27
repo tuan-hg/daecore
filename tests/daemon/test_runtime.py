@@ -276,12 +276,13 @@ class FlipToTests(unittest.TestCase):
 
     def test_flip_to_writes_rollback_with_prior_target(self):
         with _Sandbox() as home_dir:
-            a = _make_target(home_dir, "daecore-1.0.0")
+            a = _make_target(home_dir, "daecore-1.0.0-\u00e9")
             b = _make_target(home_dir, "daecore-1.1.0")
             flip_to(a)
             flip_to(b)
             rollback_path = home_dir / "runtime" / "current.rollback"
-            self.assertEqual(rollback_path.read_text().strip(), str(a))
+            self.assertEqual(rollback_path.read_text(encoding="utf-8").strip(), str(a))
+            self.assertTrue(health().has_rollback)
 
     def test_flip_to_skips_rollback_when_no_prior(self):
         with _Sandbox() as home_dir:

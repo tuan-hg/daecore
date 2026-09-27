@@ -340,7 +340,7 @@ def _read_rollback() -> Path | None:
     if not rollback.exists():
         return None
     try:
-        target = Path(rollback.read_text().strip())
+        target = Path(rollback.read_text(encoding="utf-8").strip())
     except OSError:
         return None
     return target if target.exists() else None
