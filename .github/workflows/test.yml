@@ -7,7 +7,8 @@ name: tests
 #              the workflow files: six runs in August 2026 never started
 #              because a workflow file was invalid.
 #   contracts  the architecture, packaging and contract tests, the event
-#              semantic-convention contract, and the operational smoke gate.
+#              semantic-convention contract, database failure regressions,
+#              and the operational smoke gate.
 #   package    the release custody bundle, built by the canonical builder.
 #   wheel      the exact attested wheel installed with the compiled core,
 #              its console entry points loaded, its version reported.
@@ -161,6 +162,23 @@ jobs:
           -q
       - name: Operational smoke gate
         run: python -m pytest tests/ -m smoke -q
+      - name: Database failure and recovery regressions
+        # Reuse the compiled core already installed in this required job.
+        # These tests need neither model files nor a real user's keystore.
+        run: >-
+          python -m pytest -q
+          tests/storage/test_encrypted_open.py
+          tests/storage/test_encrypted_schema.py
+          tests/storage/test_meta_store.py
+          tests/storage/test_search_atoms.py
+          tests/storage/test_shared_generations.py
+          tests/memory/test_deferred_classification.py
+          tests/memory/test_projection_transactions.py
+          tests/memory/test_projection_outbox_retry_policy.py
+          tests/memory/test_reader_admission.py
+          tests/core/test_sqlite_identity.py
+          tests/core/test_durable_file.py
+          tests/test_backup_encrypted_cleanup.py
 
   package:
     name: release artifact custody

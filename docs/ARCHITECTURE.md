@@ -200,7 +200,7 @@ both directions, so those cycles are counted too.
 root leaves   relay · paths · envconf · cpu_capacity · document_formats · filesystem_walk
               · documents · json_records · evidence_identity · health_readiness · model_ids
               · source_identity · sqlite_identity · time_utils · term · _version · _branding
-              · schema_versions · subprocesses · _atomic_file · _exclusive_lock
+              · schema_versions · subprocesses · _atomic_file · _durable_file · _exclusive_lock
               (avoid feature-package imports at module load.
               `relay` is the stdlib-only owner of the relay/daemon wire
               contract; `paths` and `time_utils` import it so the published
