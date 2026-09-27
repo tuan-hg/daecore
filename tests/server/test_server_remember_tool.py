@@ -166,14 +166,27 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
     """A fresh write is recalled at once, labelled as unknown rather than as
     lacking the role; recall neither loads a classifier nor waits for one."""
     from daecore.inference import classifier as classifier_module
+    from daecore.memory import engine
     from daecore.memory.index_projection import record_to_chunk
 
+    classifier_calls = []
+    get_classifier = engine._get_write_classifier
+
+    def observed_get_classifier():
+        classifier_calls.append('classifier getter')
+        return get_classifier()
+
     def no_model(*_args, **_kwargs):
+        # The write-classifier loader catches ordinary exceptions. Record the
+        # attempt and assert afterward so fail-soft behavior cannot hide it.
+        classifier_calls.append('classifier loader')
         raise AssertionError('recall must not load or run the classifier')
 
     monkeypatch.setattr(classifier_module, 'load_default', no_model)
-    # Keep the background worker idle so the stage stays pending throughout.
-    monkeypatch.setattr(OutboxDrainer, 'notify', lambda _drainer: None)
+    monkeypatch.setattr(engine, '_get_write_classifier', observed_get_classifier)
+    # Suppressing notify leaves the periodic poll active. This test owns the
+    # pending stage, so prevent the worker from starting before opening memory.
+    monkeypatch.setattr(OutboxDrainer, 'start', lambda _drainer: None)
     serving = get_context()
     store = serving.memory_store()
     packet = write('We chose nightly cache rebuilds to bound restore time.', 'codex-cli')
@@ -189,6 +202,7 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
     body = json.loads(text_of(recall.recall('nightly cache rebuilds', focus='decision', workspaces='all')))
     (item,) = [entry for entry in body['items'] if entry['id'] == packet['id']]
     assert body['focus_map'].get('unlabeled') == [item['rank']] and 'decision' not in body['focus_map']
+    assert classifier_calls == []
     assert store.backend.has_pending_classification(record.id)
 
 

@@ -91,8 +91,9 @@ def world(monkeypatch):
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
-    # Background workers stay idle: the scenario publishes what it wrote itself.
-    monkeypatch.setattr(OutboxDrainer, 'notify', lambda _drainer: None)
+    # The scenario publishes its own writes. Disabling wake notifications does
+    # not stop the periodic poll, so prevent worker startup instead.
+    monkeypatch.setattr(OutboxDrainer, 'start', lambda _drainer: None)
     with gens.generation_lease(base):
         yield SimpleNamespace(base=base, store=serving_context().memory_store(prepare=False))
 
