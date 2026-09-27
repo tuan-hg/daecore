@@ -1270,7 +1270,10 @@ def spawn_and_wait(
         if spawned_process is not None:
             wait_kwargs['spawned_process'] = spawned_process
         if wait_for_daemon(host, port, **wait_kwargs):
-            return daemon_trusted(host, port, explicit_url=explicit_url)
+            # The bounded wait already checks ownership, runtime, health and
+            # startup publication. A second probe can transiently fail after
+            # that success, outside the wait's retry and deadline handling.
+            return True
         exit_code = (
             spawned_process.poll()  # type: ignore[attr-defined]
             if spawned_process is not None

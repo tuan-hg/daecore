@@ -384,7 +384,7 @@ class SpawnAndWaitBackoffTests:
     def _budget(self, home, monkeypatch, no_sleep):
         monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "1000")
 
-    def _run(self, monkeypatch, *, tcp_alive_values, wait_results, trust_result=True, base_timeout="2"):
+    def _run(self, monkeypatch, *, tcp_alive_values, wait_results, base_timeout="2"):
         spawn_calls = []
         tcp = iter(list(tcp_alive_values))
         waits = iter(list(wait_results))
@@ -392,7 +392,6 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: next(tcp))
         monkeypatch.setattr(control, "spawn_detached", lambda h, p, **_k: spawn_calls.append((h, p)))
         monkeypatch.setattr(control, "wait_for_daemon", lambda *_a, **_k: next(waits))
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: trust_result)
         return control.spawn_and_wait(HOST, PORT, False), spawn_calls
 
     def test_first_attempt_succeeds_without_retry(self, monkeypatch):
@@ -400,6 +399,22 @@ class SpawnAndWaitBackoffTests:
 
         assert result is True
         assert len(spawn_calls) == 1
+
+    @pytest.mark.parametrize('already_listening', [False, True])
+    def test_readiness_poll_owns_transient_probe_recovery(self, monkeypatch, already_listening):
+        # Exercise the real wait: the first ownership/health probe is not yet
+        # ready, then it succeeds. A separate post-wait probe could fail again
+        # and must not replace the result of that bounded readiness decision.
+        probes = mock.Mock(side_effect=[False, True, False])
+        spawn = mock.Mock(return_value=None)
+        listening = iter([already_listening])
+        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: next(listening, True))
+        monkeypatch.setattr(control, "spawn_detached", spawn)
+        monkeypatch.setattr(control, "daemon_trusted", probes)
+
+        assert control.spawn_and_wait(HOST, PORT, False)
+        assert probes.call_count == 2
+        assert spawn.call_count == (0 if already_listening else 1)
 
     def test_timeout_doubles_on_each_attempt(self, monkeypatch):
         recorded = []
@@ -410,7 +425,6 @@ class SpawnAndWaitBackoffTests:
             control, "wait_for_daemon",
             lambda host, port, timeout_sec, **_k: recorded.append(timeout_sec) or False,
         )
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: False)
 
         assert control.spawn_and_wait(HOST, PORT, False) is False
         assert recorded == pytest.approx([2.0, 4.0, 8.0])
@@ -418,7 +432,7 @@ class SpawnAndWaitBackoffTests:
     def test_three_attempts_then_give_up(self, monkeypatch):
         # Attempt 1 probes once; later attempts probe before and after spawning.
         result, spawn_calls = self._run(
-            monkeypatch, tcp_alive_values=[False] * 5, wait_results=[False] * 3, trust_result=False,
+            monkeypatch, tcp_alive_values=[False] * 5, wait_results=[False] * 3,
             base_timeout="1",
         )
 
@@ -453,7 +467,6 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr(control, "spawn_detached", lambda *_a, **_k: process)
         wait = mock.Mock(return_value=True)
         monkeypatch.setattr(control, "wait_for_daemon", wait)
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
 
         assert control.spawn_and_wait(HOST, PORT, False) is True
         assert wait.call_args.kwargs["spawned_process"] is process
@@ -473,7 +486,6 @@ class SpawnAndWaitBackoffTests:
             control, "wait_for_daemon",
             lambda host, port, timeout_sec, **_k: recorded.append(timeout_sec) or False,
         )
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: False)
 
         control.spawn_and_wait(HOST, PORT, False)
 
@@ -497,7 +509,6 @@ class SpawnAndWaitBackoffTests:
             control, "wait_for_daemon",
             lambda _host, _port, timeout_sec, **_k: wait_timeouts.append(timeout_sec) or False,
         )
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: False)
 
         assert control.spawn_and_wait(HOST, PORT, False) is False
         assert wait_timeouts
@@ -524,7 +535,6 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr(
             control, "wait_for_daemon", lambda *_a, **_k: calls.append("wait") or next(wait_results),
         )
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
 
         assert control.spawn_and_wait(HOST, PORT, False)
         assert calls == ["spawn", "wait", "spawn", "wait"]
