@@ -1,10 +1,75 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.usefixtures("offline_store_replacement_authority")
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires the real Windows publication primitive')
+def test_backup_requests_write_through_publication(tmp_path, monkeypatch):
+    from daecore import _durable_file
+    from daecore.backup import backup_encrypted_store
+    from daecore.storage.encrypted import open_encrypted_db
+
+    source, destination = tmp_path / 'source.enc', tmp_path / 'backup.enc'
+    key = b'w' * 32
+    connection = open_encrypted_db(source, key)
+    connection.execute('CREATE TABLE retained(value)')
+    connection.execute("INSERT INTO retained VALUES ('preserved')")
+    connection.commit()
+    connection.close()
+    seen = []
+    move = _durable_file._win_move_file_ex
+
+    def observe(source, target, flags):
+        if Path(target) == destination:
+            seen.append(flags)
+        move(source, target, flags)
+
+    monkeypatch.setattr(_durable_file, '_win_move_file_ex', observe)
+    assert backup_encrypted_store(source, destination, key, owner_home=tmp_path) == destination
+    assert seen == [0x1 | 0x8]
+    connection = open_encrypted_db(destination, key, mode='recovery-ro')
+    try:
+        assert connection.execute('SELECT value FROM retained').fetchone()[0] == 'preserved'
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize('replaced', [False, True])
+def test_backup_publication_failure_preserves_visible_destination(tmp_path, monkeypatch, replaced):
+    from daecore.backup import BackupRestoreError, core
+    from daecore.storage.encrypted import open_encrypted_db
+
+    source, destination = tmp_path / 'source.enc', tmp_path / 'backup.enc'
+    key = b'f' * 32
+    connection = open_encrypted_db(source, key)
+    connection.execute('CREATE TABLE retained(value)')
+    connection.execute("INSERT INTO retained VALUES ('verified new snapshot')")
+    connection.commit()
+    connection.close()
+    destination.write_bytes(b'previous backup')
+    publish = core.durable_replace
+
+    def interrupted(source, target):
+        if replaced:
+            publish(source, target)
+        raise OSError('publication barrier interrupted')
+
+    monkeypatch.setattr(core, 'durable_replace', interrupted)
+    with pytest.raises(BackupRestoreError, match='could not confirm durability'):
+        core.backup_encrypted_store(source, destination, key, owner_home=tmp_path)
+    if not replaced:
+        assert destination.read_bytes() == b'previous backup'
+    else:
+        connection = open_encrypted_db(destination, key, mode='recovery-ro')
+        try:
+            assert connection.execute('SELECT value FROM retained').fetchone()[0] == 'verified new snapshot'
+        finally:
+            connection.close()
 
 
 def test_published_backup_survives_sidecar_cleanup_failure(
@@ -137,7 +202,7 @@ def test_process_death_before_backup_publication_preserves_target_and_reclaims_s
     child = subprocess.run([sys.executable, '-c', '''
 import os
 from pathlib import Path
-from daecore.backup import backup_encrypted_store
+from daecore.backup import backup_encrypted_store, core
 from daecore.paths import home
 from daecore.storage.encrypted import open_encrypted_db
 key = b's' * 32
@@ -147,12 +212,12 @@ conn.execute('CREATE TABLE t (v TEXT)')
 conn.execute('INSERT INTO t VALUES (?)', ('new snapshot',))
 conn.commit()
 conn.close()
-original = os.replace
+original = core.durable_replace
 def crash(source, target):
     if Path(target) == home() / 'backup.enc':
         os._exit(77)
     return original(source, target)
-os.replace = crash
+core.durable_replace = crash
 backup_encrypted_store(source, home() / 'backup.enc', key)
 '''], env=dict(os.environ), capture_output=True, text=True, timeout=30)
     assert child.returncode == 77, child.stderr

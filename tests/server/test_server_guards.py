@@ -46,7 +46,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
             # not sufficient — a background index build that outlives its own
             # test publishes through this exact primitive, so
             # tests/server/conftest.py quiesces abandoned writers as well.
-            patch.object(index_generations, '_durable_replace') as publish,
+            patch.object(index_generations, 'durable_replace') as publish,
         ):
             self.assertFalse(serving_context().rebuild())
             publish.assert_not_called()

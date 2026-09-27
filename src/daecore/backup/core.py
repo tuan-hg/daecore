@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from daecore._durable_file import durable_replace
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     rollback_journal_hash,
@@ -406,7 +407,7 @@ def backup_encrypted_store(
     backup API copies that snapshot into a separately keyed destination, so a
     writer may continue committing without a split main-file/WAL race. The
     destination is checkpointed, cipher-verified, and compared with the pinned
-    source using a full user-table semantic digest before ``os.replace``.
+    source using a full user-table semantic digest before durable publication.
     Ciphertext bytes are not expected to match because the destination has its
     own page encryption state.
 
@@ -516,10 +517,11 @@ def backup_encrypted_store(
             # The staged database is self-contained; no independently-copied WAL is
             # published alongside it.
             try:
-                os.replace(partial_path, dest_path)
+                durable_replace(partial_path, dest_path)
             except OSError as exc:
                 raise BackupRestoreError(
-                    f'atomic rename of {partial_path} to {dest_path} failed: {exc}'
+                    f'backup publication to {dest_path} could not confirm durability; '
+                    f'the destination may already contain the verified snapshot: {exc}'
                 ) from exc
             for sidecar in (
                 dest_wal,

@@ -45,6 +45,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore import _durable_file as durable_file
 from daecore import storage
 from daecore.storage import index_generations as ig
 from daecore.storage.index_generations import (
@@ -371,14 +372,14 @@ def test_commit_generation_rejects_torn_pointer_readback(tmp_path, monkeypatch):
     """
     base = tmp_path / 'index.db'
     g = _valid_db(generation_path(base, 1))
-    real_durable = ig._durable_replace
+    real_durable = ig.durable_replace
 
     def _torn_replace(src, dst):
         real_durable(src, dst)
         if dst.name.endswith(ig.POINTER_SUFFIX):
             dst.write_bytes(b'{"schema": 1, "generation": 1, "filename": "torn"}')
 
-    monkeypatch.setattr(ig, '_durable_replace', _torn_replace)
+    monkeypatch.setattr(ig, 'durable_replace', _torn_replace)
 
     with pytest.raises(ig.PointerDurabilityError) as excinfo:
         commit_generation(base, g)
@@ -457,14 +458,14 @@ def test_commit_generation_wraps_nontransient_pointer_replace_failure(tmp_path, 
     """A non-transient replace failure on the pointer surfaces as the durability error.
 
     The bounded transient-sharing-violation retry lives inside
-    ``_durable_replace``; anything that escapes it (a persistent access error,
+    ``durable_replace``; anything that escapes it (a persistent access error,
     a full device) is non-transient and must not leak from ``commit_generation``
     as a raw ``OSError`` — callers only handle ``PointerDurabilityError``. The
     previously served pointer stays intact because the rename never landed.
 
     Fault caught: dropping the wrap so the raw OSError escapes. Kills that
     mutation: ``pytest.raises(PointerDurabilityError)`` would instead see the
-    bare OSError. Platform-independent — the ``_durable_replace`` seam is faked
+    bare OSError. Platform-independent — the ``durable_replace`` seam is faked
     wholesale, so no real rename primitive is exercised.
     """
     base = tmp_path / 'index.db'
@@ -473,7 +474,7 @@ def test_commit_generation_wraps_nontransient_pointer_replace_failure(tmp_path, 
     assert read_pointer(base).generation == 1
 
     second = _valid_db(generation_path(base, 2))
-    real_durable = ig._durable_replace
+    real_durable = ig.durable_replace
 
     def _replace_fails_on_pointer(src, dst):
         # The activation marker already exists, so the only rename this second
@@ -482,7 +483,7 @@ def test_commit_generation_wraps_nontransient_pointer_replace_failure(tmp_path, 
             raise OSError(13, 'permission denied')
         return real_durable(src, dst)
 
-    monkeypatch.setattr(ig, '_durable_replace', _replace_fails_on_pointer)
+    monkeypatch.setattr(ig, 'durable_replace', _replace_fails_on_pointer)
 
     with pytest.raises(ig.PointerDurabilityError) as excinfo:
         commit_generation(base, second)
@@ -512,20 +513,20 @@ def test_pointer_commit_requests_write_through_replace(tmp_path, monkeypatch):
     """
     base = tmp_path / 'index.db'
     g = _valid_db(generation_path(base, 1))
-    real_move = ig._win_move_file_ex
+    real_move = durable_file._win_move_file_ex
     seen = []
 
     def _spy(src, dst, flags):
         seen.append((dst, flags))
         return real_move(src, dst, flags)
 
-    monkeypatch.setattr(ig, '_win_move_file_ex', _spy)
+    monkeypatch.setattr(durable_file, '_win_move_file_ex', _spy)
 
     commit_generation(base, g)
 
     pointer_flags = [flags for dst, flags in seen if dst.endswith(ig.POINTER_SUFFIX)]
     assert pointer_flags, 'the pointer commit did not use the write-through rename primitive'
-    expected = ig._MOVEFILE_REPLACE_EXISTING | ig._MOVEFILE_WRITE_THROUGH
+    expected = durable_file._MOVEFILE_REPLACE_EXISTING | durable_file._MOVEFILE_WRITE_THROUGH
     assert all(flags == expected for flags in pointer_flags)
 
 
@@ -543,17 +544,17 @@ def test_pointer_commit_retries_transient_sharing_violation(tmp_path, monkeypatc
     """
     base = tmp_path / 'index.db'
     g = _valid_db(generation_path(base, 1))
-    real_move = ig._win_move_file_ex
+    real_move = durable_file._win_move_file_ex
     calls = {'pointer': 0}
 
     def _flaky_move(src, dst, flags):
         if dst.endswith(ig.POINTER_SUFFIX):
             calls['pointer'] += 1
             if calls['pointer'] == 1:
-                raise OSError(13, 'sharing violation', dst, ig._ERROR_SHARING_VIOLATION)
+                raise OSError(13, 'sharing violation', dst, durable_file._ERROR_SHARING_VIOLATION)
         return real_move(src, dst, flags)
 
-    monkeypatch.setattr(ig, '_win_move_file_ex', _flaky_move)
+    monkeypatch.setattr(durable_file, '_win_move_file_ex', _flaky_move)
     monkeypatch.setattr(ig.time, 'sleep', lambda _s: None)
 
     ptr = commit_generation(base, g)
@@ -575,22 +576,22 @@ def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monk
     """
     base = tmp_path / 'index.db'
     g = _valid_db(generation_path(base, 1))
-    real_move = ig._win_move_file_ex
+    real_move = durable_file._win_move_file_ex
     attempts = {'pointer': 0}
 
     def _always_busy(src, dst, flags):
         if dst.endswith(ig.POINTER_SUFFIX):
             attempts['pointer'] += 1
-            raise OSError(13, 'sharing violation', dst, ig._ERROR_SHARING_VIOLATION)
+            raise OSError(13, 'sharing violation', dst, durable_file._ERROR_SHARING_VIOLATION)
         return real_move(src, dst, flags)
 
-    monkeypatch.setattr(ig, '_win_move_file_ex', _always_busy)
+    monkeypatch.setattr(durable_file, '_win_move_file_ex', _always_busy)
     monkeypatch.setattr(ig.time, 'sleep', lambda _s: None)
 
     with pytest.raises(ig.PointerDurabilityError) as excinfo:
         commit_generation(base, g)
 
-    assert attempts['pointer'] == ig._POINTER_REPLACE_RETRIES
+    assert attempts['pointer'] == durable_file._REPLACE_RETRIES
     assert isinstance(excinfo.value.__cause__, OSError)
 
 

@@ -7,7 +7,11 @@
  ],
  "daecore": [
   "_atomic_file",
-  "_branding"
+  "_branding",
+  "_durable_file"
+ ],
+ "daecore._durable_file": [
+  "_win_move_file_ex"
  ],
  "daecore.admission.cascade": [
   "_JsonlAdmissionSampler",
@@ -867,8 +871,6 @@
   "_stat_no_follow"
  ],
  "daecore.storage.index_generations": [
-  "_durable_replace",
-  "_win_move_file_ex",
   "_write_activation_marker"
  ],
  "daecore.storage.ingestion_reports": [

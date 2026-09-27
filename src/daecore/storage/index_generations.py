@@ -32,6 +32,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore._durable_file import durable_replace
+
 POINTER_SUFFIX = '.pointer.json'
 ACTIVATION_SUFFIX = '.generations-activated.json'
 _GEN_FMT = '.gen-{n:04d}'
@@ -707,16 +709,16 @@ def commit_generation(
     crashpoint('pointer-tmp-fsynced')
 
     # A non-transient rename failure (the bounded transient-sharing-violation
-    # retries inside _durable_replace are already exhausted) most likely leaves
+    # retries inside durable_replace are already exhausted) most likely leaves
     # the previously served pointer untouched — but only most likely: a
     # filesystem may apply the rename and then fail its write-through flush, so
     # this arm is already at the commit point and marks the error committed.
     # Surface it as the durability error callers already handle rather than
     # leaking a raw OSError, and clear the staged tmp so a retry starts clean.
-    # The activation marker's own _durable_replace is deliberately left
+    # The activation marker's own durable_replace is deliberately left
     # unwrapped.
     try:
-        _durable_replace(tmp, pp)
+        durable_replace(tmp, pp)
     except OSError as exc:
         _unlink_quietly(tmp)
         raise PointerDurabilityError(
@@ -759,20 +761,7 @@ def _write_activation_marker(base: Path) -> None:
         handle.write(payload)
         handle.flush()
         os.fsync(handle.fileno())
-    _durable_replace(temp, marker)
-
-
-def _fsync_directory(path: Path) -> None:
-    if os.name == 'nt':
-        return
-    try:
-        fd = os.open(path, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
+    durable_replace(temp, marker)
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -970,14 +959,6 @@ def capture_generation_snapshot(
 _POINTER_REPLACE_RETRIES = 10
 _POINTER_REPLACE_BACKOFF_S = 0.05
 
-# Win32 MoveFileExW flags and error codes for the write-through pointer rename.
-_MOVEFILE_REPLACE_EXISTING = 0x1
-_MOVEFILE_WRITE_THROUGH = 0x8
-_ERROR_ACCESS_DENIED = 5
-_ERROR_SHARING_VIOLATION = 32
-_kernel32_move_file_ex = None  # cached MoveFileExW binding (Windows only)
-
-
 def _replace_with_retry(src: Path, dst: Path) -> None:
     """``os.replace`` with a bounded retry on Windows sharing violations.
 
@@ -998,58 +979,6 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
             time.sleep(_POINTER_REPLACE_BACKOFF_S)
 
 
-def _win_move_file_ex(src: str, dst: str, flags: int) -> None:
-    """Rename *src* over *dst* via Win32 ``MoveFileExW``; raise on failure.
-
-    Isolated as a single seam so the durability flags are observable and the
-    kernel binding stays off the import path on non-Windows platforms.
-    """
-    import ctypes
-
-    global _kernel32_move_file_ex
-    move_file_ex = _kernel32_move_file_ex
-    if move_file_ex is None:
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        move_file_ex = kernel32.MoveFileExW
-        move_file_ex.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
-        move_file_ex.restype = wintypes.BOOL
-        _kernel32_move_file_ex = move_file_ex
-    if not move_file_ex(src, dst, flags):
-        raise ctypes.WinError(ctypes.get_last_error())
-
-
-def _durable_replace(src: Path, dst: Path) -> None:
-    """Rename *src* over *dst* so the visible result is old-or-new, never torn.
-
-    On Windows the rename is issued with ``MOVEFILE_WRITE_THROUGH`` so the
-    directory change is flushed to disk before returning, and a serving reader's
-    transient sharing violation (error 32; access-denied 5 is treated the same)
-    is retried on the same bounded envelope as :func:`_replace_with_retry`.
-    Elsewhere a plain ``os.replace`` plus a parent-directory fsync provides the
-    same ordering on filesystems that honor it. Used only for the activation
-    marker and the generation pointer, where durability of the rename itself is
-    load-bearing; other renames stay on :func:`_replace_with_retry`.
-    """
-    if os.name != 'nt':
-        os.replace(src, dst)
-        _fsync_directory(dst.parent)
-        return
-    flags = _MOVEFILE_REPLACE_EXISTING | _MOVEFILE_WRITE_THROUGH
-    for attempt in range(_POINTER_REPLACE_RETRIES):
-        try:
-            _win_move_file_ex(str(src), str(dst), flags)
-            return
-        except OSError as exc:
-            transient = getattr(exc, 'winerror', None) in (
-                _ERROR_SHARING_VIOLATION,
-                _ERROR_ACCESS_DENIED,
-            )
-            if transient and attempt < _POINTER_REPLACE_RETRIES - 1:
-                time.sleep(_POINTER_REPLACE_BACKOFF_S)
-                continue
-            raise
 
 
 def _wal(p: Path) -> Path:
