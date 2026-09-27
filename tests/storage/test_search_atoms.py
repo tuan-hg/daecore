@@ -37,6 +37,23 @@ def _put(conn, path, text, *, heading='Heading', vector=(1.0, 0.0, 0.0)):
     )
 
 
+@pytest.mark.parametrize('missing', ['chunk_id', 'atom_id'])
+def test_writer_refuses_dangling_search_occurrences(index, missing):
+    from daecore_core import sqlcipher
+
+    _put(index, 'docs/anchor.md', 'retained searchable content')
+    index.commit()
+    value = 'corp_' + 'a' * 64 if missing == 'chunk_id' else 999999
+    with pytest.raises(sqlcipher.IntegrityError, match='FOREIGN KEY constraint failed'):
+        index.execute(
+            f'UPDATE chunk_search_atoms SET {missing}=?', (value,),
+        )
+        index.commit()
+    index.rollback()
+    assert index.execute('SELECT COUNT(*) FROM chunk_search_atoms').fetchone()[0] == 1
+    assert not index.execute('PRAGMA foreign_key_check').fetchall()
+
+
 def _vectors(conn, table='vec_chunks'):
     return payloads(conn).read(bytes(row[0]) for row in conn.execute(f'SELECT embedding_ref FROM {table}'))
 

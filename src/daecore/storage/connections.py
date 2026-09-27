@@ -68,6 +68,9 @@ def open_db(
     conn = open_encrypted_db(resolved_path, encryption_key,
                              connection_factory=connection_factory(_sqlcipher) if _sqlcipher is not None else None)
     try:
+        conn.execute('PRAGMA foreign_keys=ON')
+        if conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
+            raise RuntimeError('search-index foreign-key enforcement is unavailable')
         _check_vector_storage(conn)
         conn.bind_payloads(resolved_path, encryption_key)
     except Exception:

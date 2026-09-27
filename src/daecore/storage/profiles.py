@@ -693,17 +693,12 @@ def read_index_profile(
             corpus_chunk_count=0,
             pointer_created_at=pointer_created_at,
         )
-    # The active generation can receive committed projection writes after
-    # publication. Read it through SQLite's WAL-aware path, then prohibit SQL
-    # mutation on this connection. The stricter evidence-only opener remains
-    # reserved for settled snapshots that must not touch the filesystem.
-    # `open_db` resolves through the package attribute at call time; tests
-    # patch `storage.open_db` and must intercept this read.
+    # Metadata needs the current committed WAL snapshot, but no payload
+    # catalog or writer lease. Health must still work while payloads publish.
     from daecore import storage as _pkg
 
-    conn = _pkg.open_db(resolved)
+    conn = _pkg.open_db_readonly(resolved, allow_wal=True, metadata_only=True)
     try:
-        conn.execute('PRAGMA query_only=ON')
         conn.execute('BEGIN')
         columns = {row[1] for row in conn.execute('PRAGMA table_info(chunks)')}
         corpus_count = (int(conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0])

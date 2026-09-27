@@ -5,6 +5,31 @@ import pytest
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
+def test_profile_reads_during_a_payload_catalog_write(tmp_path):
+    from daecore import storage
+    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.index_key import key_for_open
+
+    path = tmp_path / 'index.db'
+    writer = storage.open_db(path)
+    try:
+        storage.init_schema(writer, embed_dim=3)
+        writer.commit()
+        catalog = writer.payloads.catalog.path
+        key = key_for_open(logical_base=path, resolved_path=path)
+        held = open_encrypted_db(catalog, key, durability='full')
+        try:
+            held.execute('BEGIN IMMEDIATE')
+            profile = storage.read_index_profile(path)
+            assert profile.exists and profile.chunk_count == 0
+            assert held.in_transaction
+        finally:
+            held.rollback()
+            held.close()
+    finally:
+        writer.close()
+
+
 def test_profile_can_diagnose_an_old_layout_without_claiming_corpus_counts(tmp_path):
     from daecore import storage
 
