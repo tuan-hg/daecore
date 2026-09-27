@@ -1,14 +1,26 @@
 """Retry policy for index-version failures in the memory outbox."""
 import sqlite3
+from contextlib import closing
 
 import pytest
 
-from tests.memory.test_projection_outbox import _backend, _event, _record
+from daecore.storage.encrypted import DB_OPERATIONAL_ERRORS, open_encrypted_db
+from daecore.storage.profiles import SchemaMismatchError
+from tests.memory.test_projection_outbox import (  # noqa: F401 -- fixture closes shared helpers
+    _backend,
+    _close_backends,
+    _event,
+    _record,
+)
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('error', [
+    sqlite3.OperationalError('table chunks has no column named geometry_version'),
+    SchemaMismatchError('index layout is unsupported; rebuild the index'),
+])
 def test_schema_error_is_saved_without_spending_a_record_retry(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, error,
 ) -> None:
     from daecore.memory import projection_outbox as outbox
 
@@ -21,9 +33,7 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
 
     def project(record):
         projections.append(record.id)
-        raise sqlite3.OperationalError(
-            'table chunks has no column named geometry_version'
-        )
+        raise error
 
     drainer = outbox.OutboxDrainer(
         backend,
@@ -35,9 +45,7 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
     assert drainer.drain_once() == 0
     (pending,) = backend.pending_projection()
     assert pending.attempts == 0
-    assert pending.last_error == (
-        'table chunks has no column named geometry_version'
-    )
+    assert pending.last_error == str(error)
 
     # The background poll stays outside an operation scope while throttled.
     monkeypatch.setattr(
@@ -50,7 +58,7 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
     assert drainer.drain_once() == 0
     assert projections == [pending.record_id]
 
-    now[0] += outbox._SCHEMA_DRIFT_RETRY_SECONDS
+    now[0] += outbox._DATABASE_RETRY_SECONDS
     assert drainer.drain_once() == 0
     assert projections == [pending.record_id, pending.record_id]
     (retried,) = backend.pending_projection()
@@ -86,14 +94,14 @@ def test_schema_retry_succeeds_after_the_index_is_rebuilt(
     stale[0] = False
     assert drainer.drain_once() == 0
 
-    now[0] += outbox._SCHEMA_DRIFT_RETRY_SECONDS
+    now[0] += outbox._DATABASE_RETRY_SECONDS
     assert drainer.drain_once() == 1
     assert backend.pending_projection() == []
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_record_error_that_quotes_schema_text_still_spends_a_retry(tmp_path) -> None:
-    from daecore.memory.projection_outbox import OutboxDrainer
+    from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS, OutboxDrainer
 
     backend = _backend(tmp_path)
     record = _record()
@@ -109,7 +117,60 @@ def test_record_error_that_quotes_schema_text_still_spends_a_retry(tmp_path) -> 
 
     )
 
-    assert drainer.drain_once() == 0
+    for _ in range(MAX_PROJECTION_ATTEMPTS + 1):
+        assert drainer.drain_once() == 0
     (pending,) = backend.pending_projection()
-    assert pending.attempts == 1
+    assert pending.attempts == MAX_PROJECTION_ATTEMPTS
     assert 'cannot serialize record body' in str(pending.last_error)
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('blocker', ['busy', 'locked'])
+def test_native_contention_retries_after_release_without_aging_record(
+    tmp_path, monkeypatch, blocker,
+):
+    from daecore.memory import projection_outbox as outbox
+
+    backend = _backend(tmp_path)
+    record = _record()
+    backend.commit_remember(record, _event(record))
+    now = [100.0]
+    monkeypatch.setattr(outbox.time, 'monotonic', lambda: now[0])
+    path = tmp_path / 'contended.enc'
+    with closing(open_encrypted_db(path, b'p' * 32)) as index:
+        index.execute('CREATE TABLE pending(value)')
+        index.executemany('INSERT INTO pending VALUES (?)', [(1,), (2,)])
+        index.commit()
+        index.execute('PRAGMA busy_timeout=0')
+        with closing(open_encrypted_db(path, b'p' * 32)) as writer:
+            if blocker == 'busy':
+                writer.execute('BEGIN IMMEDIATE')
+                cursor = None
+            else:
+                cursor = index.execute('SELECT * FROM pending')
+
+            attempts = []
+
+            def project(_record):
+                try:
+                    index.execute('DROP TABLE pending')
+                    index.commit()
+                except DB_OPERATIONAL_ERRORS as error:
+                    attempts.append(error.sqlite_errorcode)
+                    raise
+
+            drainer = outbox.OutboxDrainer(backend, project=project, remove=lambda _id: None)
+            for _ in range(outbox.MAX_PROJECTION_ATTEMPTS + 1):
+                assert drainer.drain_once() == 0
+                count = len(attempts)
+                assert drainer.drain_once() == 0
+                assert len(attempts) == count, 'contention was retried without backoff'
+                now[0] += drainer.poll_seconds
+            assert attempts == [5 if blocker == 'busy' else 6] * 6
+            (pending,) = backend.pending_projection()
+            assert pending.attempts == 0 and 'locked' in pending.last_error
+            if cursor is not None:
+                cursor.close()
+            writer.rollback()
+            assert drainer.drain_once() == 1
+            assert not backend.pending_projection()

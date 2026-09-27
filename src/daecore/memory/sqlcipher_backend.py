@@ -2417,11 +2417,37 @@ class SqlcipherBackend:
             for row in rows
         ]
 
+    @contextmanager
+    def _projection_transaction(self):
+        """Own a worker write without ever committing a request's transaction."""
+        if current_invocation(self) is not None:
+            raise RuntimeError('projection bookkeeping requires an independent worker connection')
+        conn = self._connection()
+        if conn.in_transaction:
+            raise RuntimeError('projection connection already has an active transaction')
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            yield conn
+            conn.commit()
+        except BaseException as error:
+            try:
+                conn.rollback()
+                if conn.in_transaction:
+                    raise RuntimeError('rollback left an active transaction')
+            except BaseException as cleanup_error:
+                error.add_note(f'projection rollback failed: {cleanup_error}')
+                with self._conn_lock:
+                    self._conn = None
+                    try:
+                        conn.close()
+                    except BaseException as close_error:
+                        error.add_note(f'projection connection close failed: {close_error}')
+            raise
+
     @_requires_store_effect(Effect.MUTATE)
     def complete_projection(self, seq: int) -> None:
-        conn = self._connection()
-        conn.execute('DELETE FROM projection_outbox WHERE seq = ?', (seq,))
-        conn.commit()
+        with self._projection_transaction() as conn:
+            conn.execute('DELETE FROM projection_outbox WHERE seq = ?', (seq,))
 
     def is_record_held(self, record_id: str) -> bool:
         """Whether maintenance currently holds this record against mutation."""
@@ -2461,14 +2487,11 @@ class SqlcipherBackend:
         stamp ledger entry commit together with the publication obligation
         the completed stage derives. Returns whether the stage was current.
         """
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
+        with self._projection_transaction() as conn:
             cursor = conn.execute(
                 "DELETE FROM projection_outbox WHERE seq = ? AND op = 'classify'", (seq,),
             )
             if cursor.rowcount != 1:
-                conn.rollback()
                 return False
             if record is not None:
                 if events or stamp_entry is not None:
@@ -2481,11 +2504,7 @@ class SqlcipherBackend:
                 self._insert_events_core(conn, events)
                 if stamp_entry is not None:
                     self._append_stamp_core(conn, stamp_entry)
-            conn.commit()
             return True
-        except BaseException:
-            conn.rollback()
-            raise
 
     @_requires_store_effect(Effect.MUTATE)
     def record_projection_failure(
@@ -2495,47 +2514,46 @@ class SqlcipherBackend:
         *,
         spend_attempt: bool = True,
     ) -> None:
-        conn = self._connection()
-        message = str(error)[:2000]
-        if spend_attempt:
-            conn.execute(
-                'UPDATE projection_outbox SET attempts = attempts + 1, '
-                'last_error = ? WHERE seq = ?',
-                (message, seq),
-            )
-            # A classification stage that spent its whole budget retires
-            # into the plain publication it stood in for, so the record
-            # reaches the index unstamped instead of never.
-            from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
-
-            retired = conn.execute(
-                'SELECT record_id FROM projection_outbox '
-                "WHERE seq = ? AND op = 'classify' AND attempts >= ?",
-                (seq, MAX_PROJECTION_ATTEMPTS),
-            ).fetchone()
-            if retired is not None:
-                # Publication is new work: give it a fresh acknowledgment
-                # token so a late classifier cannot clear or penalize it.
-                self._enqueue_projection_core(conn, retired['record_id'], 'upsert', replace_classify=True)
-                conn.execute('UPDATE projection_outbox SET last_error=? WHERE record_id=?',
-                             (message, retired['record_id']))
-                # The anchor was left standing while the stage was queued,
-                # because the stage's completion was going to decide it. No
-                # completion is coming, so the record publishes permanently
-                # unstamped and reconciliation must be able to see it.
+        with self._projection_transaction() as conn:
+            message = str(error)[:2000]
+            if spend_attempt:
                 conn.execute(
-                    "DELETE FROM daecore_meta WHERE key = 'classifier_version'"
+                    'UPDATE projection_outbox SET attempts = attempts + 1, '
+                    'last_error = ? WHERE seq = ?',
+                    (message, seq),
                 )
-        else:
-            # Environmental failures must stay visible without consuming the
-            # record's retry budget. Avoid rewriting the row every time the
-            # throttled worker sees the same unchanged index error.
-            conn.execute(
-                'UPDATE projection_outbox SET last_error = ? '
-                'WHERE seq = ? AND (last_error IS NULL OR last_error != ?)',
-                (message, seq, message),
-            )
-        conn.commit()
+                # A classification stage that spent its whole budget retires
+                # into the plain publication it stood in for, so the record
+                # reaches the index unstamped instead of never.
+                from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
+
+                retired = conn.execute(
+                    'SELECT record_id FROM projection_outbox '
+                    "WHERE seq = ? AND op = 'classify' AND attempts >= ?",
+                    (seq, MAX_PROJECTION_ATTEMPTS),
+                ).fetchone()
+                if retired is not None:
+                    # Publication is new work: give it a fresh acknowledgment
+                    # token so a late classifier cannot clear or penalize it.
+                    self._enqueue_projection_core(conn, retired['record_id'], 'upsert', replace_classify=True)
+                    conn.execute('UPDATE projection_outbox SET last_error=? WHERE record_id=?',
+                                 (message, retired['record_id']))
+                    # The anchor was left standing while the stage was queued,
+                    # because the stage's completion was going to decide it. No
+                    # completion is coming, so the record publishes permanently
+                    # unstamped and reconciliation must be able to see it.
+                    conn.execute(
+                        "DELETE FROM daecore_meta WHERE key = 'classifier_version'"
+                    )
+            else:
+                # Environmental failures must stay visible without consuming the
+                # record's retry budget. Avoid rewriting the row every time the
+                # throttled worker sees the same unchanged index error.
+                conn.execute(
+                    'UPDATE projection_outbox SET last_error = ? '
+                    'WHERE seq = ? AND (last_error IS NULL OR last_error != ?)',
+                    (message, seq, message),
+                )
 
     def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:
         """Records behind pending upsert obligations, oldest-first.

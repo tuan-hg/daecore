@@ -609,8 +609,6 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/inference/classifier.py:TAU_CONTRACT': 'threshold table',
     'src/daecore/inference/profile/registry.py:COMPATIBILITY_CONTRACTS':
         'compatibility registry',
-    'src/daecore/memory/projection_outbox.py:_SCHEMA_DRIFT_RETRY_SECONDS':
-        'retry duration',
     'src/daecore/memory/sqlcipher_backend.py:_RECORD_REVISION_KEY': 'field name',
     'src/daecore/memory/sqlcipher_backend.py:_ACTIVITY_REVISION_KEY': 'field name',
     'src/daecore/memory/sqlcipher_backend.py:_QUERY_REVISION_KEY': 'field name',

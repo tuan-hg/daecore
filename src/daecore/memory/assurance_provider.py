@@ -143,14 +143,13 @@ def inspect_memory_connection(
         record = records.get(record_id)
         held = record_id in holds
         eligible = bool(record is not None and record.is_current and not held)
-        if (row["op"] == "upsert" and not eligible) or (
-            row["op"] == "delete" and eligible
-        ):
+        if row["op"] == "delete" and eligible:
             projection_faults += 1
-        # A deferred classification names the record it must score. Retirement
-        # and a maintenance hold are states its completion already handles, so
-        # only a stage naming a record the store no longer holds is drift.
-        elif row["op"] == "classify" and record_id not in record_ids:
+        # Publication and link refresh read the latest canonical state; a
+        # retired or held record removes its index rows. Classification also
+        # handles retirement. None requires the record to remain searchable,
+        # but a missing identity leaves the obligation without its owner.
+        elif row["op"] in {"upsert", "links", "classify"} and record_id not in record_ids:
             projection_faults += 1
 
     correction_faults = 0

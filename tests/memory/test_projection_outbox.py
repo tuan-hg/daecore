@@ -456,6 +456,9 @@ def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
 ) -> None:
     from daecore.memory.projection_outbox import OutboxDrainer
 
+    now = [100.0]
+    monkeypatch.setattr('daecore.memory.projection_outbox.time.monotonic', lambda: now[0])
+
     backend = _backend(tmp_path)
     record = _record()
     backend.commit_remember(record, _event(record))
@@ -478,7 +481,10 @@ def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
     monkeypatch.setattr(backend, 'complete_projection', crash_once)
     assert drainer.drain_once() == 0
     assert projected == {record.id: record.content}
-    assert backend.pending_projection()[0].attempts == 1
+    assert backend.pending_projection()[0].attempts == 0
+    assert backend.pending_projection()[0].last_error == 'crash after index commit'
+    assert drainer.drain_once() == 0
+    now[0] += drainer.poll_seconds
     assert drainer.drain_once() == 1
     assert projected == {record.id: record.content}
     assert backend.pending_projection() == []

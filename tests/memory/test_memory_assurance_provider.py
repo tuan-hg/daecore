@@ -59,6 +59,56 @@ def test_deep_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
         writer.close()
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_path):
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from daecore import storage
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.index_projection import project_record, remove_record
+    from daecore.memory.projection_outbox import OutboxDrainer
+    from daecore.memory.schema import MemoryEvent, MemoryEventType, MemoryRecord
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+    now = datetime(2026, 9, 26, tzinfo=UTC)
+    content = 'A retired memory must leave the searchable population.'
+    record = MemoryRecord(id=memory_id(content), content=content, created_at=now, updated_at=now)
+    backend = SqlcipherBackend(tmp_path / 'memory', b'r' * 32)
+    index = storage.open_db(tmp_path / 'index.db')
+    try:
+        storage.init_schema(index, embed_dim=3)
+        backend.commit_remember(record, MemoryEvent(record_id=record.id,
+                                event_type=MemoryEventType.CREATED, created_at=now))
+        project_record(index, record, [1.0, 0.0, 0.0])
+        index.commit()
+        assert index.execute('SELECT COUNT(*) FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == 1
+
+        retired = replace(record, invalid_at=now + timedelta(seconds=1), updated_at=now + timedelta(seconds=1))
+        backend.commit_correction([retired], [MemoryEvent(record_id=record.id,
+                                  event_type=MemoryEventType.SUPERSEDED, created_at=retired.updated_at)])
+        pending, = backend.pending_projection()
+        assert pending.op == 'upsert'
+        inspection = inspect_memory_connection(backend._connection(), record_count=1, projection_outbox_count=1)
+        assert inspection.consistency_faults == 0
+
+        def project(current):
+            project_record(index, current, [1.0, 0.0, 0.0])
+            index.commit()
+
+        def remove(record_id):
+            remove_record(index, record_id)
+            index.commit()
+
+        drainer = OutboxDrainer(backend, project=project, remove=remove)
+        assert drainer.drain_once() == 1
+        assert backend.pending_projection() == []
+        assert index.execute('SELECT COUNT(*) FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == 0
+    finally:
+        index.close()
+        backend.close()
+
+
 def _connection_with_record(
     *, metadata: dict | None = None, with_annotation: bool = False,
 ):
@@ -425,22 +475,19 @@ def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) ->
     connection.close()
 
 
-def test_a_classify_obligation_naming_no_record_is_a_projection_fault() -> None:
-    """A deferred classification whose record vanished is drift, like a stale upsert.
-
-    A stage bound to a record that is merely retired is a legitimate
-    transient: the completion retires it. A stage naming a record the
-    store no longer holds at all is orphaned work, even if a later drain
-    clears it.
-    """
+@pytest.mark.parametrize('operation', ['classify', 'upsert', 'links'])
+def test_an_obligation_naming_no_record_is_a_projection_fault(operation) -> None:
+    """Refreshing a present identity is valid; an orphan still reports drift."""
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record()
     connection.execute(
         "INSERT INTO projection_outbox(record_id, op, enqueued_at, incarnation_id, content_revision) "
-        "SELECT id, 'classify', '2026-08-14T12:00:00Z', incarnation_id, correction_revision_identity "
+        "SELECT id, ?, '2026-08-14T12:00:00Z', "
+        "CASE WHEN ?='classify' THEN incarnation_id END, "
+        "CASE WHEN ?='classify' THEN correction_revision_identity END "
         "FROM records WHERE id=?",
-        (_ASSURANCE_ID,),
+        (operation, operation, operation, _ASSURANCE_ID),
     )
     healthy = inspect_memory_connection(
         connection, record_count=1, projection_outbox_count=1,

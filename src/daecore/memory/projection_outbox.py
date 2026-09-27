@@ -20,8 +20,8 @@ stays visible to diagnostics (doctor / health read the outbox uncapped), and
 the record itself remains canonical in the store.
 """
 
-_SCHEMA_DRIFT_RETRY_SECONDS = 30.0
-"""Minimum delay before retrying work against an outdated index schema."""
+_DATABASE_RETRY_SECONDS = 30.0
+"""Delay for database faults requiring recovery; brief lock contention polls sooner."""
 
 QUERY_WITHDRAWAL_SCHEMA_VERSION = 1
 # Stable routing namespace. Payload versions change how an obligation is
@@ -266,18 +266,41 @@ class ProjectionDeferred(RuntimeError):
     """Expected publication contention; leave the obligation untouched."""
 
 
-def _is_index_schema_drift(error: BaseException) -> bool:
-    """Whether a database operation failed because the index layout is old."""
-    from daecore.storage.encrypted import DB_OPERATIONAL_ERRORS
+def _database_retry_delay(error: BaseException, *, poll_seconds: float) -> float | None:
+    """Separate shared index failures from a record's finite retry budget."""
+    import sqlite3
 
-    if not isinstance(error, DB_OPERATIONAL_ERRORS):
-        return False
-    text = str(error).lower()
-    return (
-        'no column named' in text
-        or 'no such column' in text
-        or 'no such table' in text
-    )
+    from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
+    from daecore.storage.profiles import SchemaMismatchError
+
+    if isinstance(error, SchemaMismatchError):
+        return _DATABASE_RETRY_SECONDS
+    if isinstance(error, DB_ERRORS):
+        code = getattr(error, 'sqlite_errorcode', None)
+        # Native authorization failures are DatabaseError, not OperationalError.
+        # These failures concern the database; retrying a different record
+        # cannot repair them. Constraint and value errors keep a finite budget.
+        base = code & 0xff if isinstance(code, int) else None
+        if base in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+            return poll_seconds
+        if base in {
+            sqlite3.SQLITE_FULL,
+            sqlite3.SQLITE_IOERR, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_NOMEM,
+            sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB,
+            sqlite3.SQLITE_PROTOCOL, sqlite3.SQLITE_AUTH,
+        }:
+            return _DATABASE_RETRY_SECONDS
+    if isinstance(error, DB_OPERATIONAL_ERRORS):
+        # Some SQL layout failures have no more specific code than SQLITE_ERROR.
+        message = str(error).lower()
+        if any(text in message for text in ('no column named', 'no such column', 'no such table')):
+            return _DATABASE_RETRY_SECONDS
+    return None
+
+
+def _failure_detail(error: BaseException) -> str:
+    """Keep connection-cleanup failures visible alongside the original fault."""
+    return '\n'.join((str(error), *getattr(error, '__notes__', ())))
 
 
 @dataclass(frozen=True)
@@ -379,7 +402,7 @@ class OutboxDrainer:
         self.withdrawal_journal = withdrawal_journal
         self.withdraw_results = withdraw_results
         self.poll_seconds = max(0.01, float(poll_seconds))
-        self._schema_retry_at = 0.0
+        self._retry_at = 0.0
         self._withdrawal_poll_at = 0.0
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -418,7 +441,7 @@ class OutboxDrainer:
             close()
 
     def drain_once(self, *, limit: int = 100, max_attempts: int | None = MAX_PROJECTION_ATTEMPTS) -> int:
-        if time.monotonic() < self._schema_retry_at:
+        if time.monotonic() < self._retry_at:
             return 0
         completed = 0
         from daecore.memory.backend_errors import MemoryWriteTimeError
@@ -427,6 +450,7 @@ class OutboxDrainer:
         for item in self.backend.pending_projection(
             limit=limit, max_attempts=max_attempts, include_held_classification=False,
         ):
+            projected = False
             try:
                 if item.op == 'classify':
                     if self.classify is None:
@@ -443,6 +467,7 @@ class OutboxDrainer:
                         self.project_links(record)
                     else:
                         self.project(record)
+                projected = True
                 if item.op != 'classify':
                     self.backend.complete_projection(item.seq)
                 completed += 1
@@ -453,78 +478,55 @@ class OutboxDrainer:
                 # body classifies; retain the stage without spending retries.
                 try:
                     self.backend.record_projection_failure(
-                        item.seq, str(exc), spend_attempt=False,
+                        item.seq, _failure_detail(exc), spend_attempt=False,
                     )
                 except Exception as record_exc:
                     print(
                         'daecore: could not record deferred classification for '
-                        f'outbox seq {item.seq}: {record_exc}',
+                        f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
                         file=sys.stderr,
                     )
                 continue
             except Exception as exc:  # noqa: BLE001 — retry is the contract
-                from daecore.inference.model.registry import (
-                    ModelStagingInProgress,
-                )
+                from daecore.inference.model.registry import ModelStagingInProgress
                 from daecore.memory.access_lock import StoreAccessBusyError
-                from daecore.memory.backend_errors import (
-                    MemoryStoreLockTimeout,
-                )
-                from daecore.security.key_material import (
-                    KeyMaterialUnavailableError,
-                )
-                from daecore.storage.index_generations import (
-                    GenerationLeaseHeldError,
-                )
+                from daecore.memory.backend_errors import MemoryStoreLockTimeout
+                from daecore.security.key_material import KeyMaterialUnavailableError
+                from daecore.storage.index_generations import GenerationLeaseHeldError
                 from daecore.storage.index_key import IndexKeyUnavailable
 
-                # Conditions that say nothing about this record: publication
-                # contention, an unavailable index key, a model bundle
-                # mid-staging, and the canonical writer lock another writer,
-                # a backup or an erasure holds (a classification stage
-                # commits under it) are store-wide and transient. The attempt budget
-                # exists to identify a record whose own content cannot
-                # project, so only record-specific failures may spend it —
-                # otherwise a locked keychain (or a multi-minute embedder
-                # download on first run) would exhaust five attempts in ~1.5s
-                # and strand healthy records outside the index forever.
-                if isinstance(
-                    exc,
-                    GenerationLeaseHeldError
-                    | IndexKeyUnavailable
-                    | KeyMaterialUnavailableError
-                    | MemoryStoreLockTimeout
-                    | ModelStagingInProgress
-                    | StoreAccessBusyError,
+                # Expected resource ownership waits already have their own
+                # status surfaces. Leave the obligation unchanged.
+                if isinstance(exc,
+                    GenerationLeaseHeldError | IndexKeyUnavailable | KeyMaterialUnavailableError
+                    | MemoryStoreLockTimeout | ModelStagingInProgress | StoreAccessBusyError,
                 ):
                     break
-                if _is_index_schema_drift(exc):
-                    # The record did not cause a missing index table or column.
-                    # Keep the error visible without using its five record
-                    # retries, and throttle the whole worker because every row
-                    # would hit the same outdated layout.
-                    self._schema_retry_at = (
-                        time.monotonic() + _SCHEMA_DRIFT_RETRY_SECONDS
-                    )
+                delay = _database_retry_delay(exc, poll_seconds=self.poll_seconds)
+                if projected or delay is not None:
+                    # An acknowledgment failure also says nothing about the
+                    # record: its index write already succeeded. Replay it
+                    # after backoff without spending a content retry.
+                    self._retry_at = time.monotonic() + (self.poll_seconds if delay is None else delay)
                     try:
                         self.backend.record_projection_failure(
-                            item.seq, str(exc), spend_attempt=False,
+                            item.seq, _failure_detail(exc), spend_attempt=False,
                         )
                     except Exception as record_exc:
                         print(
-                            'daecore: could not record index-schema failure for '
-                            f'outbox seq {item.seq}: {record_exc}',
+                            'daecore: could not record deferred projection for '
+                            f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
                             file=sys.stderr,
                         )
                     break
                 try:
-                    self.backend.record_projection_failure(item.seq, str(exc))
+                    self.backend.record_projection_failure(item.seq, _failure_detail(exc))
                 except Exception as record_exc:
                     # The attempt counter is what caps retries and what doctor
                     # reads; losing it silently would mask a wedged outbox.
                     print(
                         'daecore: could not record projection failure for '
-                        f'outbox seq {item.seq}: {record_exc}',
+                        f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
                         file=sys.stderr,
                     )
         completed += self._drain_query_withdrawals(limit=limit)
@@ -581,7 +583,7 @@ class OutboxDrainer:
         inside its operation scope and emits normal failure telemetry if the
         backend read is still broken there.
         """
-        if time.monotonic() < self._schema_retry_at:
+        if time.monotonic() < self._retry_at:
             return False
         try:
             if self.backend.pending_projection(

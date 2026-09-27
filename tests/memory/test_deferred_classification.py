@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -45,6 +47,60 @@ def _stamped(record) -> bool:
 
 def _events(store, record_id, kind):
     return [e for e in store.subject_events_for_record(record_id) if e.event_type is kind]
+
+
+@pytest.mark.parametrize('fault', ['full', 'commit_denied'])
+def test_database_failure_keeps_valid_classification_queued_until_recovery(store, monkeypatch, fault):
+    from daecore.storage.encrypted import DB_ERRORS
+
+    record = store.remember('Valid classification must survive unavailable storage. ' * 200, now=NOW).record
+    clock = [100.0]
+    monkeypatch.setattr('daecore.memory.projection_outbox.time.monotonic', lambda: clock[0])
+    with closing(store.backend.projection_worker_backend()) as worker:
+        conn = worker._connection()
+        page_limit = conn.execute('PRAGMA max_page_count').fetchone()[0]
+        if fault == 'full':
+            pages = conn.execute('PRAGMA page_count').fetchone()[0]
+            assert conn.execute(f'PRAGMA max_page_count={pages}').fetchone()[0] == pages
+        blocked = True
+        observed = []
+
+        def classify(item):
+            if blocked and fault == 'commit_denied':
+                def deny_commit(action, operation, _arg, _database, _trigger):
+                    if action == sqlite3.SQLITE_TRANSACTION and operation == 'COMMIT':
+                        conn.set_authorizer(None)
+                        return sqlite3.SQLITE_DENY
+                    return sqlite3.SQLITE_OK
+
+                conn.set_authorizer(deny_commit)
+            try:
+                return classify_obligation(store, item, classifier=FakeClassifier(), worker_backend=worker)
+            except DB_ERRORS as error:
+                observed.append(error.sqlite_errorcode)
+                raise
+
+        drainer = OutboxDrainer(worker, project=lambda _record: None, remove=lambda _id: None, classify=classify)
+        for _ in range(MAX_PROJECTION_ATTEMPTS + 1):
+            assert drainer.drain_once() == 0
+            (stage,) = worker.pending_projection()
+            assert (stage.op, stage.attempts) == ('classify', 0)
+            assert stage.last_error and not conn.in_transaction
+            assert not _stamped(store.get(record.id))
+            count = len(observed)
+            assert drainer.drain_once() == 0 and len(observed) == count
+            clock[0] += 29.0
+            assert drainer.drain_once() == 0 and len(observed) == count
+            clock[0] += 1.0
+        expected_code = sqlite3.SQLITE_FULL if fault == 'full' else sqlite3.SQLITE_AUTH
+        assert observed == [expected_code] * (MAX_PROJECTION_ATTEMPTS + 1)
+        blocked = False
+        conn.execute(f'PRAGMA max_page_count={page_limit}')
+        assert drainer.drain_once() == 1
+        assert _stamped(store.get(record.id))
+        assert len(_events(store, record.id, MemoryEventType.CLASSIFIED)) == 1
+        assert _ops(store) == [(record.id, 'upsert')]
+        assert drainer.drain_once() == 1 and _ops(store) == []
 
 
 def test_a_free_form_write_commits_unstamped_with_one_bound_stage_and_no_model_pass(store, monkeypatch) -> None:
