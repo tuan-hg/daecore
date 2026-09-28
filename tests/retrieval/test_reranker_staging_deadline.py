@@ -48,3 +48,4 @@ def test_recall_initializes_the_reranker_without_waiting(monkeypatch) -> None:
 
     assert searcher._reranker is sentinel
     assert calls[0]["wait"] is False
+    assert calls[0]["cache_wait"] is False

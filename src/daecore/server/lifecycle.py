@@ -1103,7 +1103,9 @@ class ServingContext:
                 return
             try:
                 if searcher is not None:
-                    searcher.prepare_reranker()
+                    # The embedder can briefly own the shared cache guard.
+                    # Wait for that update, not for a competing bundle download.
+                    searcher.prepare_reranker(cache_wait=True)
             except BaseException as e:  # noqa: BLE001
                 rerank_err.append(e)
             rerank_dt[0] = (time.perf_counter() - t0) * 1000

@@ -147,7 +147,8 @@ def test_write_suggests_a_match_while_only_the_reranker_is_cold(duplicate_contex
             embedded.set()
         return [[1.0] + [0.0] * 767 for _ in texts]
 
-    def prepare_reranker(_searcher):
+    def prepare_reranker(_searcher, *, cache_wait=False):
+        assert cache_wait is True
         entered.set()
         assert release.wait(5)
 

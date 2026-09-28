@@ -127,8 +127,9 @@ def test_deadline_bound_claim_refuses_a_busy_cache_guard_without_waiting(
         cache_mod._CACHE_THREAD_LOCK.release()
 
 
+@pytest.mark.parametrize('cache_wait', [False, True])
 def test_reranker_claims_the_selected_realization_after_staging(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, cache_wait,
 ) -> None:
     from daecore.inference import lora_reranker as reranker
 
@@ -141,21 +142,28 @@ def test_reranker_claims_the_selected_realization_after_staging(
         def __init__(self, **_kwargs):
             self.session = _Session()
 
-    owned = []
+    owned, staged = [], []
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="1.24.4"))
     monkeypatch.setattr(reranker, "LoraOnnxReranker", _Reranker)
-    monkeypatch.setattr(reranker, "_stage_rerank_bundle", lambda _spec, **_kw: tmp_path)
     monkeypatch.setattr(
-        cache_mod, "record_runtime_bundle", lambda bundle, **_kw: owned.append(bundle),
+        reranker, "_stage_rerank_bundle",
+        lambda _spec, *, wait: staged.append(wait) or tmp_path,
+    )
+    monkeypatch.setattr(
+        cache_mod, "record_runtime_bundle",
+        lambda bundle, *, wait: owned.append((bundle, wait)),
     )
 
     reranker.make_reranker(
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
         model_id="daecore/ettin-150m-memory-reranker-ft-v1",
+        wait=False,
+        cache_wait=cache_wait,
     )
 
     primary = reranker.RERANK_BUNDLE_SPECS["daecore/ettin-150m-memory-reranker-ft-v1"]
-    assert owned == [primary.managed_bundle()]
+    assert staged == [False]
+    assert owned == [(primary.managed_bundle(), cache_wait)]
 
 
 def test_failed_ownership_publication_degrades_prepare_and_skips_collection(

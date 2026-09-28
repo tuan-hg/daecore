@@ -587,7 +587,7 @@ class SemanticSearcher:
     # Reranker (lazy)
     # ------------------------------------------------------------------
 
-    def prepare_reranker(self):
+    def prepare_reranker(self, *, cache_wait: bool = False):
         from daecore.inference.execution import request_lock
 
         with request_lock(self._reranker_lock, provider='GPU', availability_wait=False):
@@ -595,9 +595,9 @@ class SemanticSearcher:
             # returns. Loading a replacement sooner can double device memory.
             if self._reranker is None and self._reranker_active:
                 return
-            self._init_reranker_locked()
+            self._init_reranker_locked(cache_wait=cache_wait)
 
-    def _init_reranker_locked(self):
+    def _init_reranker_locked(self, *, cache_wait: bool):
         # Retry pacing and suspect latching live in the shared breaker; this
         # method only distinguishes the DESIGNED fusion-only posture (the
         # active profile registers no rerank realization) from a degraded one.
@@ -653,6 +653,7 @@ class SemanticSearcher:
                 providers=rerank_providers(),
                 model_id=self._effective_reranker_model(),
                 wait=False,
+                cache_wait=cache_wait,
             )
             self._reranker_warmed = False
             self._reranker_failed_at = None

@@ -136,3 +136,74 @@ def test_warmup_waits_for_cache_ownership_before_running_inference(warm_context,
     assert len(leases) == 1 and leases[0].is_file()
     assert executed.is_set()
     assert warm_context.cold_component() is None
+
+
+@pytest.mark.parametrize('mode', ['request', 'startup', 'startup_timeout'])
+def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch, tmp_path, mode):
+    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import TimeoutError as FutureTimeout
+
+    from daecore.inference.model import cache
+    from daecore.inference.profile import circuit
+
+    circuit.reset_all_for_tests()
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    claiming, executed = threading.Event(), threading.Event()
+    held, release = threading.Event(), threading.Event()
+    other_runtime = tmp_path / 'other-runtime'
+    publish = cache.atomic_write_bytes
+    monkeypatch.setattr(cache, '_CACHE_LOCK_TIMEOUT', 0.2 if mode == 'startup_timeout' else 5.0)
+
+    def publish_other_lease(path, payload):
+        if json.loads(payload)['runtime_path'] == str(other_runtime.resolve()):
+            held.set()
+            assert release.wait(5), 'test did not release the other cache writer'
+        return publish(path, payload)
+
+    monkeypatch.setattr(cache, 'atomic_write_bytes', publish_other_lease)
+
+    def construct(*, wait, cache_wait, **_kwargs):
+        assert wait is False, 'startup must not queue behind a bundle download'
+        claiming.set()
+        cache.record_runtime_lease(
+            (), runtime_path=tmp_path / 'runtime', lock_timeout=None if cache_wait else 0.0,
+        )
+        return SimpleNamespace(rerank=lambda _q, passages, **_kw: (
+            executed.set() or [0.5] * len(passages)
+        ))
+
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+        embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
+    ))
+    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile'))
+    monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
+    searcher = warm_context.searcher(allow_build=False)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            other = pool.submit(cache.record_runtime_lease, (), runtime_path=other_runtime)
+            try:
+                assert held.wait(5), 'the other cache writer did not acquire its guard'
+                work = pool.submit(searcher.prepare_reranker if mode == 'request' else warm_context.warm)
+                assert claiming.wait(5), 'reranker did not attempt its cache claim'
+                if mode == 'startup':
+                    with pytest.raises(FutureTimeout):
+                        work.result(timeout=0.2)
+                    assert not executed.is_set()
+                else:
+                    work.result(timeout=2)
+                    assert searcher._reranker is None
+                    assert searcher.rerank_degradation is not None
+                    assert 'model cache lock timed out' in searcher.rerank_degradation.reason
+            finally:
+                release.set()
+                other.result(timeout=5)
+            work.result(timeout=5)
+        if mode == 'startup':
+            assert executed.is_set()
+            assert searcher.rerank_degradation is None
+            assert warm_context.cold_component() is None
+        else:
+            assert not executed.is_set()
+    finally:
+        circuit.reset_all_for_tests()

@@ -852,6 +852,7 @@ def _construct_registered(
     providers,
     *,
     wait: bool = True,
+    cache_wait: bool = True,
 ) -> LoraOnnxReranker:
     """Stage and construct one registered serving realization.
 
@@ -902,7 +903,7 @@ def _construct_registered(
     # wins, the graph stays protected throughout construction and serving.
     from daecore.inference.model.cache import record_runtime_bundle
 
-    record_runtime_bundle(spec.managed_bundle(), wait=wait)
+    record_runtime_bundle(spec.managed_bundle(), wait=cache_wait)
     result = LoraOnnxReranker(
         onnx_dir=onnx_dir,
         providers=providers,
@@ -932,12 +933,13 @@ def make_reranker(
     model_id: str | None = None,
     *,
     wait: bool = True,
+    cache_wait: bool = True,
 ):
     """Construct the release-fixed reranker realization for ``providers``.
 
-    Deadline-bound serving callers pass ``wait=False`` so another process's
-    first download becomes a fast fusion-only retry instead of a blocked tool
-    call. Preparation and build callers retain the waiting default.
+    Deadline-bound serving callers disable both waits. Background startup may
+    wait for the short cache-ownership update without waiting for another
+    process's first download. Preparation callers retain both waiting defaults.
     """
     t_total = _time.perf_counter()
     _emit_init("entry")
@@ -959,7 +961,7 @@ def make_reranker(
     )
 
     t = _time.perf_counter()
-    result = _construct_registered(spec, providers, wait=wait)
+    result = _construct_registered(spec, providers, wait=wait, cache_wait=cache_wait)
     _emit_init("factory_call", (_time.perf_counter() - t) * 1000)
     _emit_init("total", (_time.perf_counter() - t_total) * 1000)
     return result
