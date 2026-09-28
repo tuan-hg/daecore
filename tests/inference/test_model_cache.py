@@ -250,7 +250,7 @@ def test_unreadable_runtime_pointer_state_blocks_collection(
 
 @pytest.mark.parametrize("contents", [b"", b" \n", b"\x81", b"relative-runtime"])
 def test_damaged_rollback_marker_pauses_collection_until_removed(
-    model_home, monkeypatch, tmp_path, contents,
+    model_home, monkeypatch, contents,
 ) -> None:
     from daecore.daemon import runtime
 
@@ -260,10 +260,8 @@ def test_damaged_rollback_marker_pauses_collection_until_removed(
     )
     stage_managed_bundle(bundle, quiet=True)
     _age_tree(bundle.dir(), 1_000.0)
-    active = tmp_path / "active-runtime"
-    active.mkdir()
-    record_runtime_lease((), runtime_path=active)
-    monkeypatch.setattr("daecore.inference.model.cache._runtime_path", lambda: active)
+    # Record the actual test interpreter's lease in the isolated model home.
+    record_runtime_lease(())
     marker = model_home.parent / "runtime" / "current.rollback"
     marker.parent.mkdir()
     marker.write_bytes(contents)
