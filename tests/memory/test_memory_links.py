@@ -159,6 +159,15 @@ class _Embedder:
 def test_a_full_build_records_the_same_links_as_a_live_save(tmp_path, index, origin):
     note = make_annotation('See [[Glossary]].')
     record = _with_note(make_record(BODY, origin=origin), note)
+    if origin is Origin.IMPORTED:
+        from daecore.memory import native_import as ni
+        from daecore.sync.consent import grant_install_sources
+
+        source_root = tmp_path / 'native'
+        source_root.mkdir()
+        source = ni.NativeMemorySource('codex', source_root, (), 'imported:codex')
+        grant_install_sources([source])
+        record.metadata['_daecore_source_id'] = ni.consent_state()[source.consent_key]['source_id']
     stale = make_record('Gone from the store: see `docs/old.md`.')
     _project(index, stale)
     _project(index, record)

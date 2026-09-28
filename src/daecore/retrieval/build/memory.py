@@ -63,10 +63,10 @@ def _serving_embeddings(serving, records) -> dict[str, tuple[str, bytes]]:
 
 
 def _projectable(records, *, consent):
-    from daecore.sync.consent import imported_record_is_eligible
+    from daecore.memory.policy import record_is_consented
 
     return [record for record in records
-            if record.is_current and imported_record_is_eligible(record, consent)]
+            if record.is_current and record_is_consented(record, consent)]
 
 
 def _next_projected_memory_window(conn, *, batch_size: int):

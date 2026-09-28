@@ -117,9 +117,9 @@ def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeyp
     if posture == 'disabled':
         _revoke_consent(source)
     elif posture == 'missing':
-        from daecore.memory.native_import.consent import _consent_path
+        from daecore.paths import home
 
-        _consent_path().unlink()
+        (home() / ni.CONSENT_FILENAME).unlink()
     elif posture == 'different_identity':
         imported.metadata['_daecore_source_id'] = 'src_' + 'f' * 32
     # A resumed candidate must lose a previously published, now-excluded row.
@@ -153,15 +153,15 @@ def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeyp
 
 def test_rebuild_with_unreadable_consent_clears_stale_projection(candidate_db):
     from daecore.memory.index_projection import record_to_chunk
-    from daecore.memory.native_import import NativeConsentError
-    from daecore.memory.native_import.consent import _consent_path
+    from daecore.memory.native_import import CONSENT_FILENAME, NativeConsentError
+    from daecore.paths import home
 
     record = make_record('Imported content.', origin=Origin.IMPORTED)
     storage.upsert_memory_chunk(candidate_db, chunk=record_to_chunk(record),
                                 embedding=[0.5] * DIM, now_epoch=1)
     candidate_db.commit()
     assert _indexed_memory_ids(candidate_db) == {record.id}
-    marker = _consent_path()
+    marker = home() / CONSENT_FILENAME
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text('{', encoding='utf-8')
     with pytest.raises(NativeConsentError):
