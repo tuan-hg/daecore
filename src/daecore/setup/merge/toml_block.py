@@ -2,13 +2,13 @@
 
 Ownership marker `# _daecore_owned: <sentinel>` precedes each owned
 table. Upsert keys on the sentinel rather than the table path so
-renames don't duplicate entries. tomlkit validates input + output;
-splice is line-based because preceding-trivia association is lossy
-through tomlkit's writer.
+renames don't duplicate entries. The standard TOML parser validates output;
+line-based splicing preserves comments and ownership boundaries verbatim.
 """
 from __future__ import annotations
 
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,24 +40,6 @@ class SentinelBlock:
     start_line: int  # inclusive — the `_daecore_owned:` line
     end_line: int    # exclusive — first line NOT in the block
     text: str        # the full block as a single string, ending in `\n`
-
-
-def _try_import_tomlkit():
-    """Defer the import so the engine module can load even without the dep installed.
-
-    `daecore setup` declares `tomlkit` in its install requirements, so
-    deferring just keeps the failure mode tidy when adopters
-    accidentally use the engine in isolation.
-    """
-    try:
-        import tomlkit  # noqa: WPS433 — runtime import is the contract here
-    except ImportError as exc:  # pragma: no cover — depends on install
-        raise SetupError(
-            'tomlkit is required for the Codex / TOML host adapter. '
-            'Reinstall daecore with `pip install daecore[setup]` or '
-            '`pip install tomlkit` directly.',
-        ) from exc
-    return tomlkit
 
 
 class TomlBlockEngine:
@@ -311,8 +293,11 @@ class TomlBlockEngine:
 
     def _validate_toml(self, text: str) -> None:
         try:
-            _try_import_tomlkit().parse(text)
-        except Exception as exc:
+            # Arrays of hook tables may be separated by unrelated user tables.
+            # tomlkit rejects some valid repetitions; no round-trip writer is
+            # needed here, so validate against the standard TOML grammar.
+            tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
             raise SetupError(
                 f'Generated TOML failed validation: {exc}',
             ) from exc
@@ -340,12 +325,11 @@ class TomlBlockEngine:
 def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
     """Return every `# _daecore_owned: ...` block in shipped order.
 
-    Boundary rule: a block starts at its `_daecore_owned:` line and ends
-    at the first blank line that follows, OR at the next `_daecore_owned:`
-    line (back-to-back blocks with no separator), OR at the next table
-    header after this block's own table header, OR at EOF. This matches
-    the template shape — one sentinel comment per table — while also
-    tolerating configs where a following user table lacks a blank separator.
+    Ordinary table blocks end at a blank, next sentinel or non-child table;
+    this preserves existing unmarked user sub-tables after a blank. An owned
+    array element also owns its children across formatting blanks until the
+    next sentinel or sibling/non-child table. Its trailing blank/comment
+    lines stay outside ownership so a following user group keeps its preface.
     """
     lines = text.splitlines(keepends=True)
     blocks: list[SentinelBlock] = []
@@ -359,33 +343,65 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
         start = i
         j = i + 1
         owned_table: str | None = None
+        owned_array = False
+        owned_array_path: tuple[str, ...] | None = None
         while j < len(lines):
-            stripped = lines[j].strip()
-            if not stripped:
-                break  # blank line ends the block
+            if not lines[j].strip() and not owned_array:
+                break
             if SENTINEL_RE.match(lines[j].rstrip('\n')):
                 break  # next sentinel
             table_match = TABLE_HEADER_RE.match(lines[j].rstrip('\n'))
-            if table_match:
+            if owned_array_path is not None:
+                path = _toml_header_path(lines[j])
+                if path is not None and not (
+                    len(path) > len(owned_array_path) and path[:len(owned_array_path)] == owned_array_path
+                ):
+                    break
+            elif table_match:
                 table = table_match.group('table').strip()
                 if owned_table is None:
                     owned_table = table
+                    owned_array = table_match.group('array') is not None
+                    if owned_array:
+                        owned_array_path = _toml_header_path(lines[j])
                 elif not table.startswith(owned_table + '.'):
                     break  # next non-child table
             j += 1
-        block_text = ''.join(lines[start:j])
+        end = j
+        while owned_array and end > start + 1 and (
+            not lines[end - 1].strip() or lines[end - 1].lstrip().startswith('#')
+        ):
+            end -= 1
+        block_text = ''.join(lines[start:end])
         if not block_text.endswith('\n'):
             block_text += '\n'
         blocks.append(
             SentinelBlock(
                 sentinel=sentinel,
                 start_line=start,
-                end_line=j,
+                end_line=end,
                 text=block_text,
             )
         )
         i = j
     return blocks
+
+
+def _toml_header_path(line: str) -> tuple[str, ...] | None:
+    """Compare array ownership by TOML keys, including quoted keys and dots."""
+    if not line.lstrip().startswith('['):
+        return None
+    try:
+        node = tomllib.loads(line)
+    except tomllib.TOMLDecodeError:
+        return None
+    path: list[str] = []
+    while isinstance(node, dict) and len(node) == 1:
+        key, node = next(iter(node.items()))
+        path.append(key)
+        if isinstance(node, list) and len(node) == 1:
+            node = node[0]
+    return tuple(path) if path and node == {} else None
 
 
 def _scan_template_marker(text: str):
@@ -663,10 +679,9 @@ def _mcp_servers_without_transport(text: str, names: set[str]) -> list[str]:
     """
     if not names:
         return []
-    tomlkit = _try_import_tomlkit()
     try:
-        doc = tomlkit.parse(text)
-    except Exception:  # unparseable -> the host cannot load it; treat as broken
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:  # host cannot load it; treat as broken
         return sorted(names)
     servers = doc.get('mcp_servers')
     if servers is None:

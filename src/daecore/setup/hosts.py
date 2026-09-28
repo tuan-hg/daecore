@@ -12,7 +12,8 @@ user configuration root, and no row may point into a project tree. Each host
 receives the same two capabilities where its documented contract allows —
 an installed rendering of the Continuity Constitution on the host's
 user-scoped instruction surface, and the Daecore MCP server registration —
-and nothing else. Hosts whose vendor contract cannot deliver one of the two
+plus per-write model attribution where the host provides call-bound evidence.
+Hosts whose vendor contract cannot deliver one of the two
 simply omit that row rather than approximating it through project files.
 """
 from __future__ import annotations
@@ -205,6 +206,14 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 rationale='Daecore MCP server entry in the Claude user profile',
                 target=claude_user_mcp_config_path,
             ),
+            ArtifactSpec(
+                relpath='settings.json', kind='json-patch',
+                template='claude-code/authoring.json.patch',
+                removal=RemovalSpec(kind='json-remove-by-sentinel',
+                                    sentinels=('claude.hooks.authoring@1',),
+                                    json_paths=('/hooks/PreToolUse',)),
+                rationale='Daecore per-call model attribution hook for Claude Code',
+            ),
         ),
     ),
     HostIntegration(
@@ -278,9 +287,9 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 template='codex/config.toml.patch',
                 removal=RemovalSpec(
                     kind='toml-remove-blocks',
-                    sentinels=('codex.mcp_servers.daecore@1',),
+                    sentinels=('codex.mcp_servers.daecore@1', 'codex.hooks.authoring@1'),
                 ),
-                rationale='Daecore MCP blocks in Codex config.toml',
+                rationale='Daecore MCP and per-call model attribution blocks in Codex config.toml',
             ),
         ),
         # Codex's Windows sandbox runs commands as the CodexSandboxOffline

@@ -213,7 +213,7 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
         for target in integration.artifact_paths(artifact)
     ]
 
-    assert len(targets) == 10
+    assert len(targets) == 11
     for target in targets:
         assert target.is_relative_to(tmp_path), target
 

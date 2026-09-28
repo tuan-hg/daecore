@@ -118,7 +118,10 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     # An exact duplicate reaffirms; the contributor is recorded, the creator kept.
     _packet(tools['remember'].fn(content='the pool size is eight', model='gpt-test', ctx=ctx))
     reaffirmed = _events(store, record_id, 'reaffirmed')[-1].metadata
-    assert reaffirmed == {'client': 'codex', 'model': 'gpt-test', 'session': creation['session']}
+    assert reaffirmed == {
+        'client': 'codex', 'model': 'gpt-test', 'session': creation['session'],
+        'model_attribution': {'source': 'caller_declared', 'declared_model': 'gpt-test'},
+    }
     assert _events(store, record_id, 'created')[-1].metadata['model'] == 'claude-test'
 
     # A caller without a client and with an unknown model stores null, not a placeholder.
@@ -210,3 +213,126 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
         assert event.metadata['client'] is None and event.metadata['model'] == 'reviewer'
         assert store.get(stored(store, record_id)).metadata['authors'][-1]['model'] == 'reviewer'
     assert store.get(stored(store, merged['id'])).metadata['authors'][-1]['model'] == 'reviewer'
+
+
+def _host_ctx(tool, arguments, *, model='gpt-6-astra', turn='turn-1', agent=None):
+    from daecore import relay
+
+    payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'mcp__daecore__' + tool,
+               'tool_input': arguments, 'model': model, 'session_id': 'host-thread',
+               'turn_id': turn, 'tool_use_id': 'call-' + turn, 'agent_id': agent}
+    output = relay._authoring_hook(payload, 'codex')
+    frame = {'id': 1, 'method': 'tools/call', 'params': {
+        'name': tool, 'arguments': output['hookSpecificOutput']['updatedInput'],
+    }}
+    relay._stamp_transport_meta(frame, episode='relay-connection')
+    assert frame['params']['arguments'] == arguments
+    ctx = _codex_ctx()
+    ctx.request_context = SimpleNamespace(meta=frame['params']['_meta'])
+    return ctx
+
+
+@pytest.mark.parametrize('operation', MUTATORS)
+@pytest.mark.parametrize('host_evidence', [None, 'codex', 'custom-harness'])
+def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, operation, host_evidence):
+    from daecore.memory.citations import citations_revision_for
+    from daecore.memory.schema import MemoryEvent
+
+    store = serving_context().memory_store()
+    first = store.remember('A reusable constraint for the background queue.').record
+    second = store.remember('Measured capacity of that background queue.').record
+    arguments = {
+        'remember': {'content': 'A new limit for the queue.'},
+        'annotate_memory': {'target_memory_id': first.id, 'content': 'Also applies on weekends.'},
+        'supersede_memory': {'target_memory_id': first.id, 'correction_reason': 'Measured again.',
+                             'new_content': 'The queue now permits twelve jobs.'},
+        'merge_memories': {'target_memory_ids': [first.id, second.id], 'new_content': 'One queue constraint.',
+                           'correction_reason': 'Combine supporting observations.'},
+        'update_citations': {'id': first.id, 'citations_revision': citations_revision_for(first),
+                             'add': [{'target_id': second.id}]},
+    }
+    if operation == 'revert_correction':
+        retired = _packet(tools['supersede_memory'].fn(
+            target_memory_id=first.id, correction_reason='Retire then restore.', model=None))
+        arguments[operation] = {'correction_id': retired['correction_id']}
+    kwargs = {**arguments[operation], 'model': None}
+    ctx = _host_ctx(operation, kwargs) if host_evidence else _codex_ctx()
+    if host_evidence:
+        ctx.request_context.meta['daecore/authoring']['report']['host'] = host_evidence
+    before = {e.event_id for e in store.list_events()}
+    packet = _packet(tools[operation].fn(**kwargs, ctx=ctx))
+    assert packet['ok'], packet
+    codes = {notice['code'] for notice in packet.get('notices', [])}
+    assert ('authoring_model_unknown' in codes) is (host_evidence is None)
+    events = [e for e in store.list_events() if e.event_id not in before and 'model' in e.metadata]
+    assert events
+    for event in events:
+        evidence = event.metadata['model_attribution']
+        assert evidence['source'] == ('host_reported' if host_evidence else 'unknown')
+        assert evidence['declared_model'] is None
+        assert event.metadata['model'] == ('gpt-6-astra' if host_evidence else None)
+        assert MemoryEvent.from_dict(event.to_dict()).to_dict() == event.to_dict()
+        if host_evidence:
+            assert evidence['host_report']['host'] == host_evidence
+            assert evidence['host_report']['session_id'] == 'host-thread'
+            assert event.metadata['session'] == 'relay-connection'
+
+
+def test_switch_does_not_relabel_a_retried_write_but_next_write_uses_new_model(tools):
+    store = serving_context().memory_store()
+    kwargs = {'content': 'A call whose response may be lost.', 'model': None}
+    original = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx('remember', kwargs)))
+    before = [e.to_dict() for e in store.list_events()]
+    next_ctx = _host_ctx('remember', kwargs, model='gpt-6-sol', turn='turn-2', agent='child')
+    replay = _packet(tools['remember'].fn(**kwargs, ctx=next_ctx))
+    assert replay['retry']['replayed'] and replay['id'] == original['id']
+    assert [e.to_dict() for e in store.list_events()] == before
+    kwargs['content'] = 'A different write after the model changed.'
+    new = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx(
+        'remember', kwargs, model='gpt-6-sol', turn='turn-3', agent='child')))
+    event = _events(store, new['id'], 'created')[-1]
+    assert event.metadata['model'] == 'gpt-6-sol'
+    assert event.metadata['model_attribution']['host_report']['agent_id'] == 'child'
+
+
+def test_unknown_retry_keeps_unknown_even_when_host_evidence_becomes_available(tools):
+    kwargs = {'content': 'Do not rewrite the first committed attribution.', 'model': None}
+    _packet(tools['remember'].fn(**kwargs, ctx=_codex_ctx()))
+    replay = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx('remember', kwargs)))
+    assert replay['retry']['replayed']
+    assert 'authoring_model_unknown' in {n['code'] for n in replay['notices']}
+    event = _events(serving_context().memory_store(), replay['id'], 'created')[-1]
+    assert event.metadata['model'] is None
+
+
+def test_conflicting_model_evidence_is_visible_and_retains_both_values(tools):
+    kwargs = {'content': 'A contribution with conflicting model labels.', 'model': 'caller-model'}
+    packet = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx('remember', kwargs)))
+    assert packet['ok']
+    assert 'authoring_model_conflict' in {n['code'] for n in packet['notices']}
+    event = _events(serving_context().memory_store(), packet['id'], 'created')[-1]
+    assert event.metadata['model'] == 'gpt-6-astra'
+    assert event.metadata['model_attribution']['declared_model'] == 'caller-model'
+    # Exact inspection carries this evidence; annotations' materialized views
+    # keep their existing shape and effective model.
+    inspected = _packet(tools['inspect'].fn(id=packet['id']))
+    assert 'caller-model' in json.dumps(inspected) and 'host_reported' in json.dumps(inspected)
+
+
+@pytest.mark.parametrize('bad_report', [{'invalid': True}, {'tool': 'annotate_memory', 'report': {}},
+                                      {'tool': 'remember', 'report': {'host': []}}])
+def test_malformed_or_wrong_call_evidence_retains_the_declared_model(tools, bad_report):
+    ctx = _codex_ctx()
+    ctx.request_context = SimpleNamespace(meta={'daecore/authoring': bad_report})
+    packet = _packet(tools['remember'].fn(content='Keep valid declared provenance.', model='declared', ctx=ctx))
+    assert packet['ok']
+    assert 'authoring_model_evidence_unavailable' in {n['code'] for n in packet['notices']}
+    event = _events(serving_context().memory_store(), packet['id'], 'created')[-1]
+    assert event.metadata['model'] == 'declared'
+
+
+def test_host_evidence_cannot_repair_an_invalid_required_declaration(tools):
+    kwargs = {'content': 'Must not write this invalid request.', 'model': ''}
+    packet = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx('remember', kwargs)))
+    assert packet['code'] == 'invalid_model' and not packet['ok']
+    assert serving_context().memory_store().get(memory_id(kwargs['content'])) is None

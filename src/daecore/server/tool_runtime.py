@@ -176,6 +176,17 @@ class ToolRequestMiddleware:
             return await call_next(ctx)
 
         arguments = params.get('arguments')
+        if isinstance(arguments, Mapping) and '__daecore_authoring' in arguments:
+            from daecore.relay import _stamp_authoring_meta
+
+            # A stable relay deliberately survives runtime updates. Its old
+            # process may still forward the hook envelope as an argument;
+            # normalize it here before the unchanged public schema guard.
+            frame = {'method': 'tools/call', 'params': {**params, 'arguments': dict(arguments)}}
+            _stamp_authoring_meta(frame)
+            params = ctx.params = frame['params']
+            ctx.meta = params.get('_meta')
+            arguments = params['arguments']
         if isinstance(arguments, Mapping):
             # Before the readiness wait and worker scheduling: a call that
             # cannot validate should not first pay for a model load.

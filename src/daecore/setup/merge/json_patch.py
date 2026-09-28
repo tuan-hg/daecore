@@ -276,7 +276,15 @@ class JsonPatchEngine:
                 )
             return
 
-        parent, leaf = _resolve_pointer(doc, pointer, create_missing=True)
+        if op == 'remove-by-sentinel':
+            try:
+                parent, leaf = _resolve_pointer(doc, pointer, create_missing=False)
+            except SetupError:
+                return  # An absent/unreachable owned array cannot be removed.
+            if parent.get(leaf) is None:
+                return
+        else:
+            parent, leaf = _resolve_pointer(doc, pointer, create_missing=True)
         array = parent.get(leaf, _MISSING)
         if array is _MISSING or array is None:
             array = []

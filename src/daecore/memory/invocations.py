@@ -25,6 +25,7 @@ import json
 import time
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 
 from daecore._exclusive_lock import LockHeldError, acquire_lease
 from daecore.memory.reference_cleanup import durable_event_references, durable_record_references
@@ -106,6 +107,7 @@ def mutation_transaction(backend, records, events):
     if invocation is not None:
         invocation.begin_write()
         try:
+            invocation.attribute_events(events)
             yield invocation.connection
             invocation.bind_changes(records, events)
         except BaseException:
@@ -125,11 +127,14 @@ def mutation_transaction(backend, records, events):
 class MutationInvocation:
     """Installation-local request recognition, atomic completion and guarded replay."""
 
-    def __init__(self, store, operation: str, arguments: dict, *, agent=None, workspace_id=None):
+    def __init__(self, store, operation: str, arguments: dict, *, agent=None, workspace_id=None,
+                 model_attribution=None, authoring_client=None):
         if operation not in MUTATION_TOOLS:
             raise ValueError('not a registered memory mutation')
         self.store, self.backend, self.operation = store, store.backend, operation
         self.workspace_id = workspace_id
+        self.model_attribution = deepcopy(model_attribution)
+        self.authoring_client = authoring_client
         # Attribution scopes recognition to one agent and workspace; it
         # authenticates nothing.
         try:
@@ -236,6 +241,20 @@ class MutationInvocation:
         self._resources.enter_context(self.store._locked())
         self.connection.execute('BEGIN IMMEDIATE')
         self.started = True
+
+    def attribute_events(self, events):
+        """Attribute only this writer's new events, before their atomic insertion."""
+        from daecore.memory.authoring import MODEL_ATTRIBUTION_KEY, validate_model_attribution
+
+        if self.model_attribution is None:
+            return
+        for event in events:
+            metadata = event.metadata
+            if 'model' in metadata and metadata.get('client') == self.authoring_client:
+                evidence = validate_model_attribution(self.model_attribution, model=metadata['model'])
+                if MODEL_ATTRIBUTION_KEY in metadata and metadata[MODEL_ATTRIBUTION_KEY] != evidence:
+                    raise ValueError('a mutation cannot rewrite existing model evidence')
+                metadata[MODEL_ATTRIBUTION_KEY] = evidence
 
     def bind_changes(self, records, events):
         for record in records:

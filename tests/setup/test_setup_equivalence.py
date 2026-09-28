@@ -7,6 +7,7 @@ legitimately differ between the two roots are normalised away.
 """
 from __future__ import annotations
 
+import base64
 import re
 from pathlib import Path
 
@@ -32,8 +33,17 @@ def _normalise(path: str, content: bytes, root: Path) -> bytes:
     it (the Cursor hook command is rendered against the host root), and the
     intent-registry timestamp. Everything else must match byte for byte.
     """
+    # Compare the full Windows hook script after decoding its literal argv.
+    # Only the root path is then normalized, as for ordinary rendered paths.
+    content = re.sub(
+        rb'-EncodedCommand ([A-Za-z0-9+/=]+)',
+        lambda match: b'-EncodedCommand ' + base64.b64decode(match[1]).decode('utf-16le').encode(),
+        content,
+    )
     normalised = content.replace(str(root).replace('\\', '/').encode(), b'<root>')
     normalised = normalised.replace(str(root).encode(), b'<root>')
+    # The stable-relay dependency is JSON quoted even inside the TOML comment.
+    normalised = normalised.replace(str(root).replace('\\', '\\\\').encode(), b'<root>')
     normalised = re.sub(
         rb'content_hash:[0-9a-f]+', b'content_hash:<rendered>', normalised,
     )

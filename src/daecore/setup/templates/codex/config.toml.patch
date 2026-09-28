@@ -1,7 +1,7 @@
 # daecore-setup-template: v{{daecore_version}} sha:{{template_hash}} content_hash:{{installed_hash}}
 #
 # Codex CLI MCP wiring for Daecore. Setup merges this block into
-# ~/.codex/config.toml using tomlkit to preserve user comments and
+# ~/.codex/config.toml using sentinel splicing to preserve user comments and
 # adjacent table entries. The `_daecore_owned` sentinel comment makes
 # the block identifiable across version updates.
 
@@ -51,3 +51,14 @@ approval_mode = "{{codex_approval_mode}}"
 # _daecore_owned: codex.mcp_servers.daecore.tools.remember@1
 [mcp_servers.daecore.tools.remember]
 approval_mode = "{{codex_approval_mode}}"
+
+# _daecore_owned: codex.hooks.authoring@1
+# Stable hook dependency: {{authoring_relay_path}}
+# Keep this matcher and its command in one owned block. Codex hooks.json has
+# a strict root schema; TOML comments preserve ownership without extra keys.
+[[hooks.PreToolUse]]
+matcher = "^mcp__daecore__(remember|annotate_memory|supersede_memory|merge_memories|revert_correction|update_citations)$"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = {{codex_authoring_command}}
+timeout = 5

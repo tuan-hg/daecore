@@ -1,0 +1,16 @@
+{
+  "$schema": "https://daecore.dev/schemas/setup/settings-patch-v1.json",
+  "_daecore_setup_version": "{{daecore_version}}",
+  "relay_script": {{authoring_relay_path}},
+  "description": "Per-call assistant-message model attribution when the exact tool use is already present in its host transcript. The stable relay script must be provisioned first. No permission decision, transcript copying, session cache or automatic memory writes.",
+  "patches": [{
+    "op": "upsert-by-sentinel",
+    "path": "/hooks/PreToolUse",
+    "sentinel": "claude.hooks.authoring@1",
+    "value": {
+      "_daecore_owned": "claude.hooks.authoring@1",
+      "matcher": "^mcp__daecore__(remember|annotate_memory|supersede_memory|merge_memories|revert_correction|update_citations)$",
+      "hooks": [{"type": "command", "command": {{claude_authoring_command}}, "timeout": 5}]
+    }
+  }]
+}

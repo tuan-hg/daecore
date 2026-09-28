@@ -18,8 +18,11 @@ Workspaces = Annotated[str | list[str], Field(description=(
 ))]
 
 Model = Annotated[str | None, Field(description=(
-    'The exact name of the model making this change, as the caller knows it, or null when unknown. '
-    'Required; kept as declared provenance, never verified or guessed.'
+    'The exact model ID making this change. Check available current-request or active-session model '
+    'metadata before using null; use null only when that evidence is unavailable or ambiguous. '
+    'Do not infer it from the host name, a default setting, or another agent. '
+    'Required. A supported host may attach call-bound model evidence; both it and your declaration '
+    'are retained as provenance, never treated as verified identity.'
 ))]
 
 Citations = Annotated[list[dict] | None, Field(description=(

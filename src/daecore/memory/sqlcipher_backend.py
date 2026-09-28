@@ -119,7 +119,7 @@ _RECORD_REVISION_KEY = 'record_revision'
 _QUERY_REVISION_KEY = 'query_revision'
 _ACTIVITY_REVISION_KEY = 'activity_event_revision'
 _ERASURE_FLOOR_KEY = ERASURE_GENERATION_FLOOR_META_KEY
-DURABLE_REFERENCE_INDEX_REVISION = 5
+DURABLE_REFERENCE_INDEX_REVISION = 6
 """Semantic revision of the reconstructible durable-reference projection."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
 

@@ -65,6 +65,7 @@ def _expected_targets(env: dict[str, Path]) -> set[Path]:
     return {
         claude / 'rules' / 'daecore-continuity.md',
         claude / '.claude.json',
+        claude / 'settings.json',
         home / '.cursor' / 'hooks' / 'daecore-continuity.js',
         home / '.cursor' / 'hooks.json',
         home / '.cursor' / 'mcp.json',

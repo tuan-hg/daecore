@@ -8,9 +8,11 @@ See the setup rendering contract for parameter classes and authorities.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 from dataclasses import dataclass
@@ -58,6 +60,9 @@ class RenderParams:
             'mcp_command': _fwd(self.mcp_command),
             'mcp_json_args': self.mcp_json_args,
             'daecore_command': _fwd(self.daecore_command),
+            'authoring_relay_path': json.dumps(str(relay_script_path())),
+            'codex_authoring_command': json.dumps(_authoring_hook_command('codex')),
+            'claude_authoring_command': json.dumps(_authoring_hook_command('claude')),
             'continuity_constitution': render_constitution(),
             'constitution_json': json.dumps(
                 render_constitution(), ensure_ascii=False,
@@ -67,6 +72,33 @@ class RenderParams:
     def as_mapping(self) -> dict[str, str]:
         """Return an isolated render mapping without recomputing policy variants."""
         return dict(self._mapping)
+
+
+def _authoring_hook_command(host: str) -> str:
+    """Use the same stable, native-free relay without loading the product CLI.
+
+    A Windows command hook can be launched through cmd, PowerShell or bash.
+    Encode only the literal invocation so spaces and shell metacharacters in
+    installation paths cannot be reinterpreted by an outer host shell.
+    """
+    python = Path(_base_python_executable() or sys.executable)
+    if python.name.lower() == 'pythonw.exe':
+        python = python.with_name('python.exe')  # Hooks require stdin/stdout.
+    # A rollback can publish a relay predating hook mode while this host still
+    # has its new setup entry. Loading it as a module avoids starting the old
+    # relay pump, and an absent entrypoint simply leaves attribution declared.
+    bootstrap = (
+        "import runpy,sys; from pathlib import Path; "
+        "p=Path(sys.argv[1]); "
+        "f=runpy.run_path(str(p)).get('authoring_hook_main') if p.is_file() else None; "
+        "f(sys.argv[2]) if callable(f) else print('{}')"
+    )
+    args = [str(python), '-I', '-c', bootstrap, str(relay_script_path()), host]
+    if sys.platform == 'win32':
+        script = '& ' + ' '.join("'" + value.replace("'", "''") + "'" for value in args)
+        encoded = base64.b64encode(script.encode('utf-16le')).decode('ascii')
+        return 'powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + encoded
+    return shlex.join(args)
 
 
 def build_render_params(

@@ -190,6 +190,7 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
             'a codex config that would reference a missing relay must never be written'
         )
         captured = capsys.readouterr()
+        assert not (codex_home / 'hooks.json').exists()
         assert 'failed=1' in captured.out
 
     def test_provision_success_with_codex_enabled_still_writes(self, monkeypatch, tmp_path):

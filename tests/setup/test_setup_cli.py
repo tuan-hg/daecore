@@ -474,8 +474,8 @@ def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeyp
 # === Stable relay ===
 
 
-def test_only_mcp_rows_depend_on_the_stable_relay(wired, monkeypatch):
-    """A failed relay copy must block the MCP registration alone — the
+def test_mcp_and_authoring_hook_depend_on_the_stable_relay(wired, monkeypatch):
+    """A failed relay copy blocks MCP registration and the authoring hook; the
     constitution surface launches nothing and has no relay dependency."""
     relay_source = wired.home / 'fake-relay' / 'mcp_relay.py'
     relay_source.parent.mkdir(parents=True)
@@ -490,7 +490,7 @@ def test_only_mcp_rows_depend_on_the_stable_relay(wired, monkeypatch):
 
     assert not isinstance(resolved, int)
     dependent = {item.target_path for _host_plan, item in resolved.relay_dependent_items}
-    assert dependent == {wired.claude_mcp}
+    assert dependent == {wired.claude_mcp, wired.home / '.claude' / 'settings.json'}
 
 
 def _relay_plan(source: Path, destination: Path) -> cli.ResolvedSetupPlan:

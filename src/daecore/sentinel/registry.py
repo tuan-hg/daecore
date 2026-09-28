@@ -7,6 +7,8 @@ from daecore.sentinel.types import SentinelKey
 
 _KNOWN_KEYS: Mapping[str, str] = {
     'claude.mcp.daecore': '1',
+    'claude.hooks.authoring': '1',
+    'codex.hooks.authoring': '1',
     'codex.mcp_servers.daecore': '1',
     'codex.mcp_servers.daecore.env': '1',
     'codex.mcp_servers.daecore.tools.recall': '1',

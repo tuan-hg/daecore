@@ -67,6 +67,9 @@ def _protected_record_metadata(metadata: Any, *, carried: bool = False) -> Any:
     if not isinstance(metadata, dict):
         return metadata
     protected = dict(metadata)
+    authors = protected.get('authors')
+    if isinstance(authors, list):
+        protected['authors'] = [_protected_author_fields(author) for author in authors]
     if ALTERNATE_PHRASINGS_KEY in protected:
         protected[ALTERNATE_PHRASINGS_KEY] = _ExactBody(
             protected[ALTERNATE_PHRASINGS_KEY]
@@ -78,7 +81,7 @@ def _protected_record_metadata(metadata: Any, *, carried: bool = False) -> Any:
         copied: list[Any] = []
         for entry in entries:
             if isinstance(entry, dict) and 'content' in entry:
-                item = dict(entry)
+                item = _protected_author_fields(entry)
                 item['content'] = _ExactBody(item['content'])
                 if 'citations' in item:
                     item['citations'] = _protected_citation_entries(item['citations'], carried=carried)
@@ -87,6 +90,14 @@ def _protected_record_metadata(metadata: Any, *, carried: bool = False) -> Any:
                 copied.append(entry)
         protected[key] = copied
     return protected
+
+
+def _protected_author_fields(value: Any) -> Any:
+    """Model/client/session names describe a writer; they never link evidence."""
+    if not isinstance(value, dict):
+        return value
+    return {key: _ExactBody(item) if key in {'client', 'model', 'session', 'model_attribution'} else item
+            for key, item in value.items()}
 
 
 def _protected_citation_entries(entries: Any, *, carried: bool = False) -> Any:
@@ -124,6 +135,7 @@ def _protected_event_metadata(event_type: object, metadata: Any, *, carried: boo
     kind = getattr(event_type, 'value', event_type)
     if not isinstance(metadata, dict):
         return metadata
+    metadata = _protected_author_fields(metadata)
     if str(kind) == 'citations_changed':
         protected = dict(metadata)
         protected['added'] = _protected_citation_entries(protected.get('added'), carried=carried)

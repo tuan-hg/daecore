@@ -329,7 +329,13 @@ The relay never automatically replays an ambiguously delivered write.
 - Index rebuild is an operator action through `daecore refresh`; it is not an
   MCP tool.
 
-All write tools require `model` explicitly. Use the exact model name you know, or `null` when unknown; do not infer it from the client name. Names are trimmed, preserve their spelling, and must be nonblank, free of control characters, and at most 200 characters. Omission and invalid declarations fail before a write. Read tools and CLI writes have no such requirement.
+All write tools require `model` explicitly. Check available current-request or active-session metadata for the exact name before using `null`; do not infer it from a client name, default setting, or another agent. Names are trimmed, preserve their spelling, and must be nonblank, free of control characters, and at most 200 characters. Omission and invalid declarations fail before a write. Read tools and CLI writes have no such requirement.
+
+Setup supplies per-call attribution hooks for Codex and Claude Code. Codex can report the model attached to the tool's execution step. Claude Code can report the model from the assistant message containing that exact tool use, when it is already present in the local transcript. The host and model are independent: Claude Code can report a GPT model when its provider supplies that label. Unavailable or ambiguous evidence leaves the caller's declaration in place; an unknown model adds `authoring_model_unknown` without blocking the write. If the host report disagrees, the write uses that report and preserves both labels with a notice. `inspect` exposes the event's `model_attribution`. Retries preserve the first committed attribution. Other hosts, including Cursor, continue using the explicit declaration unless they supply the per-call metadata contract described in [architecture](ARCHITECTURE.md).
+
+The host must enable and trust its hooks; setup does not bypass host approval. Codex setup adds an owned `[[hooks.PreToolUse]]` group to `config.toml`. If an existing user hook list uses an inline TOML array, setup leaves that file unchanged and reports the conflict; express the existing hooks as array-of-tables groups before retrying.
+
+Automatic attribution requires a host version that supports these tool hooks and input replacement, enabled hooks, and current Daecore setup. Transcript lag can leave Claude attribution unknown; host model aliases do not identify hidden provider routing or weight snapshots. Attribution does not change tool permissions or establish verified identity.
 
 **Result depth.** MCP recall selects up to 20 results from one relevance order;
 CLI search uses the same selector with a maximum of 10.

@@ -6,13 +6,22 @@ import inspect
 from daecore.memory.access_lock import StoreAccessBusyError
 from daecore.memory.backend_errors import MemoryStoreWriteError
 from daecore.memory.invocations import MutationInvocation, MutationRetryError, current_invocation
-from daecore.server.attribution import extract_agent_attribution, memory_producer_id, request_cwd
+from daecore.server.attribution import (
+    InvalidModelDeclaration,
+    declared_client,
+    extract_agent_attribution,
+    memory_producer_id,
+    request_cwd,
+    resolve_model_attribution,
+)
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import PendingToolResult, envelope
 from daecore.server.scoping import resolve_request_workspace
 
-# Only compact committed facts enter the durable replay ledger. Diagnostics and
-# body text do not. A new result field requires an explicit disclosure decision.
+# Only compact committed facts enter the durable replay ledger. Body text and
+# general diagnostics do not. Bounded authoring notice codes are retained
+# separately so replay cannot describe a different writer. A new result field
+# requires an explicit disclosure decision.
 _OUTCOME_FIELDS = frozenset({
     'tool', 'ok', 'outcome', 'id', 'citations_revision', 'added', 'removed', 'reasserted',
     'correction_id', 'retired', 'restored', 'citations_removed', 'annotation_event_id', 'annotation_revision',
@@ -37,18 +46,28 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
     bound.apply_defaults()
     arguments = dict(bound.arguments)
     arguments.pop('ctx', None)
-    agent = memory_producer_id(extract_agent_attribution(ctx)[0])
+    runtime = extract_agent_attribution(ctx)[0]
+    agent = memory_producer_id(runtime)
     try:
+        effective_model, attribution, attribution_notices = resolve_model_attribution(
+            arguments.get('model'), ctx, tool_name,
+        )
         store = get_context().memory_store()
         with MutationInvocation(store, tool_name, arguments, agent=agent,
-                                workspace_id=_resolve_workspace(ctx)) as invocation:
+                                workspace_id=_resolve_workspace(ctx), model_attribution=attribution,
+                                authoring_client=declared_client(runtime)) as invocation:
             replayed = invocation.replay is not None
             if replayed:
                 replay = envelope(tool_name, outcome=invocation.replay['outcome'], duration_ms=0.0)
-                replay.update({key: value for key, value in invocation.replay.items() if key not in replay})
+                replay.update({key: value for key, value in invocation.replay.items()
+                               if key not in replay and key != '_authoring_notices'})
+                # A retry reports the original write, including its unknown or
+                # conflicting attribution. New host evidence cannot relabel it.
+                attribution_notices = invocation.replay.get('_authoring_notices', [])
                 result = PendingToolResult(replay)
             else:
-                result = function(*args, **kwargs)
+                bound.arguments['model'] = effective_model
+                result = function(*bound.args, **bound.kwargs)
                 if not isinstance(result, PendingToolResult):
                     raise TypeError('memory mutation did not return its typed packet')
                 if not result.packet['ok']:
@@ -57,6 +76,10 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                     result.validate(function)
                     return result
             result.packet['retry'] = {'replayed': replayed, 'result_availability': invocation.availability}
+            if attribution_notices:
+                from daecore.server.notices import tool_notices
+
+                result.packet.setdefault('notices', []).extend(tool_notices(attribution_notices))
             result.validate(function)
             if replayed:
                 return result
@@ -64,6 +87,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
             if unexpected:
                 raise ValueError('mutation result has no approved replay disclosure for: ' + ', '.join(sorted(unexpected)))
             retained = {key: value for key, value in result.packet.items() if key in _OUTCOME_FIELDS}
+            retained['_authoring_notices'] = attribution_notices
             retained['duration_ms'] = 0.0
             references = set()
             if 'id' in retained:
@@ -86,6 +110,9 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
             result.packet.setdefault('notices', []).extend(tool_notices(['projection_wakeup_deferred']))
         return result
+    except InvalidModelDeclaration as exc:
+        return PendingToolResult(envelope(tool_name, outcome='refused', ok=False, code='invalid_model',
+                                          error=str(exc), duration_ms=0.0))
     except MutationRetryError as exc:
         return PendingToolResult(envelope(tool_name, outcome='refused', ok=False, code=exc.code,
                                           error=str(exc), retryable=exc.retryable, duration_ms=0.0))

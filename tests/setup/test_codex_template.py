@@ -73,7 +73,7 @@ def test_codex_template_no_longer_declares_a_session_hook():
     )
 
     assert 'hooks.SessionStart' not in rendered
-    assert 'codex.hooks' not in rendered
+    assert 'codex.hooks.session' not in rendered
     assert 'context-bind' not in rendered
 
 

@@ -85,8 +85,8 @@ dependencies = [
     "rich>=13.7",
     # Document outlines and links use this parser's token and source-span rules.
     "markdown-it-py==4.2.0",
-    # `daecore setup` deps. tomlkit handles round-trip parsing of Codex
-    # `config.toml`; pyyaml handles `--plan setup.yaml`; questionary
+    # tomlkit preserves shared-index workspace config during withdrawal.
+    # Setup uses pyyaml for `--plan setup.yaml`; questionary
     # drives the interactive TUI (falls back to plain stdin if absent).
     "tomlkit>=0.13",
     "pyyaml>=6.0",

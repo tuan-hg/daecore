@@ -21,11 +21,11 @@ bucketing.
 """
 from __future__ import annotations
 
-import unicodedata
 import uuid as _uuid_mod
 
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
+from daecore.memory.authoring import MODEL_NAME_MAX, model_name, validate_host_report
 from daecore.relay import CWD_META_KEY, EPISODE_META_KEY
 
 CONNECTION_STATE_KEY = 'daecore_episode'
@@ -132,7 +132,7 @@ def _request_meta(ctx) -> dict | None:
     return meta if isinstance(meta, dict) else None
 
 
-DECLARED_MODEL_MAX_CHARS = 200
+DECLARED_MODEL_MAX_CHARS = MODEL_NAME_MAX
 
 
 class InvalidModelDeclaration(ValueError):
@@ -147,22 +147,35 @@ def declared_model(model: object) -> str | None:
     Spelling is preserved after trimming so distinct declarations stay
     distinct attribution groups.
     """
-    if model is None:
-        return None
-    if not isinstance(model, str):
-        raise InvalidModelDeclaration('model must be a string or null')
-    if any(unicodedata.category(char) == 'Cc' for char in model):
-        raise InvalidModelDeclaration('model must not contain control characters')
-    text = model.strip()
-    if not text:
-        raise InvalidModelDeclaration(
-            'model must name the authoring model, or be null when it is unknown'
-        )
-    if len(text) > DECLARED_MODEL_MAX_CHARS:
-        raise InvalidModelDeclaration(
-            f'model must be at most {DECLARED_MODEL_MAX_CHARS} characters'
-        )
-    return text
+    try:
+        return model_name(model)
+    except ValueError as exc:
+        raise InvalidModelDeclaration(str(exc)) from exc
+
+
+def resolve_model_attribution(model: object, ctx, tool_name: str) -> tuple[str | None, dict, list[str]]:
+    """Resolve only evidence carried by this invocation, never a session cache."""
+    declared = declared_model(model)  # Host evidence never excuses an invalid declaration.
+    attribution = {'source': 'unknown' if declared is None else 'caller_declared',
+                   'declared_model': declared}
+    notices = []
+    meta = _request_meta(ctx) or {}
+    raw = meta.get('daecore/authoring')
+    if raw is not None:
+        try:
+            if not isinstance(raw, dict) or set(raw) != {'tool', 'report'} or raw['tool'] != tool_name:
+                raise ValueError('host model report belongs to a different call')
+            report = validate_host_report(raw['report'])
+        except (ValueError, TypeError):
+            notices.append('authoring_model_evidence_unavailable')
+        else:
+            attribution = {'source': 'host_reported', 'declared_model': declared, 'host_report': report}
+            if declared is not None and declared != report['model']:
+                notices.append('authoring_model_conflict')
+            return report['model'], attribution, notices
+    if declared is None:
+        notices.append('authoring_model_unknown')
+    return declared, attribution, notices
 
 
 def declared_client(agent_runtime: str | None) -> str | None:

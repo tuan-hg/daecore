@@ -185,7 +185,9 @@ def _validate_annotation_session(raw: object) -> None:
 def validate_annotation_event_metadata(raw: object, *, event_id: str) -> dict[str, Any]:
     """Validate the authoritative event metadata for one new note."""
 
-    if not isinstance(raw, dict) or set(raw) != ANNOTATION_EVENT_FIELDS:
+    from daecore.memory.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
+
+    if not isinstance(raw, dict) or set(raw) - {MODEL_ATTRIBUTION_KEY} != ANNOTATION_EVENT_FIELDS:
         raise ValueError(
             'annotated event metadata must contain exactly content, citations, '
             'revision, client, model, and session'
@@ -197,6 +199,7 @@ def validate_annotation_event_metadata(raw: object, *, event_id: str) -> dict[st
     _validate_attribution(raw['client'], 'client')
     _validate_attribution(raw['model'], 'model')
     _validate_annotation_session(raw['session'])
+    validate_event_attribution(raw)
     return dict(raw)
 
 
@@ -207,7 +210,9 @@ def validate_annotation_change_metadata(
 
     expected = ANNOTATION_WITHDRAW_EVENT_FIELDS if withdrawal else ANNOTATION_EDIT_EVENT_FIELDS
     kind = 'annotation_withdrawn' if withdrawal else 'annotation_edited'
-    if not isinstance(raw, dict) or set(raw) != expected:
+    from daecore.memory.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
+
+    if not isinstance(raw, dict) or set(raw) - {MODEL_ATTRIBUTION_KEY} != expected:
         raise ValueError(f'{kind} event metadata must contain exactly ' + ', '.join(sorted(expected)))
     require_canonical_kind(
         raw['annotation_event_id'], EvidenceKind.EVENT, operation='annotation change',
@@ -221,6 +226,7 @@ def validate_annotation_change_metadata(
     _validate_attribution(raw['client'], 'client')
     _validate_attribution(raw['model'], 'model')
     _validate_annotation_session(raw['session'])
+    validate_event_attribution(raw)
     return dict(raw)
 
 
@@ -909,6 +915,9 @@ class MemoryEvent:
     def __post_init__(self) -> None:
         if not isinstance(self.created_at, datetime):
             raise ValueError('memory event created_at must be a datetime')
+        from daecore.memory.authoring import validate_event_attribution
+
+        validate_event_attribution(self.metadata)
         self.schema_version = _require_current_schema_value(
             self.schema_version,
             kind='event',

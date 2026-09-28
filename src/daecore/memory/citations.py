@@ -802,7 +802,9 @@ def validate_citations_event_metadata(raw: object, *, record_id: str) -> dict[st
     event that cannot replay is refused at the boundary rather than
     surfacing later as an integrity fault.
     """
-    if not isinstance(raw, dict) or set(raw) != CITATIONS_EVENT_FIELDS:
+    from daecore.memory.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
+
+    if not isinstance(raw, dict) or set(raw) - {MODEL_ATTRIBUTION_KEY} != CITATIONS_EVENT_FIELDS:
         raise ValueError(
             'citations_changed event metadata must contain exactly '
             + ', '.join(sorted(CITATIONS_EVENT_FIELDS))
@@ -831,6 +833,7 @@ def validate_citations_event_metadata(raw: object, *, record_id: str) -> dict[st
         value = raw[name]
         if value is not None and (type(value) is not str or not value.strip()):
             raise ValueError(f'citations_changed {name} must be null or non-empty text')
+    validate_event_attribution(raw)
     return dict(raw)
 
 

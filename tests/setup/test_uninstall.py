@@ -79,6 +79,7 @@ def _targets(home: Path) -> dict[str, Path]:
     return {
         'claude_rule': home / '.claude' / 'rules' / 'daecore-continuity.md',
         'claude_mcp': home / '.claude.json',
+        'claude_authoring': home / '.claude' / 'settings.json',
         'cursor_hook': home / '.cursor' / 'hooks' / 'daecore-continuity.js',
         'cursor_hooks': home / '.cursor' / 'hooks.json',
         'cursor_mcp': home / '.cursor' / 'mcp.json',
@@ -160,7 +161,10 @@ def _seed_install(home: Path) -> dict[str, Path]:
         '\n'
         '# _daecore_owned: codex.mcp_servers.daecore.tools.recall@1\n'
         '[mcp_servers.daecore.tools.recall]\n'
-        'approval_mode = "approve"\n',
+        'approval_mode = "approve"\n'
+        '\n# _daecore_owned: codex.hooks.authoring@1\n'
+        '[[hooks.PreToolUse]]\nmatcher = "mcp__daecore__remember"\n'
+        '[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "owned-hook"\n',
         encoding='utf-8',
     )
 
@@ -172,6 +176,13 @@ def _seed_install(home: Path) -> dict[str, Path]:
     paths['copilot_mcp'].write_text(
         _mcp_document('copilot.mcp.daecore@1'), encoding='utf-8',
     )
+
+    for host in ('claude',):
+        paths[f'{host}_authoring'].write_text(json.dumps({'hooks': {'PreToolUse': [{
+            '_daecore_owned': f'{host}.hooks.authoring@1',
+            'matcher': 'mcp__daecore__remember',
+            'hooks': [{'type': 'command', 'command': 'owned-authoring-hook'}],
+        }]}}), encoding='utf-8')
 
     # Canonical encrypted memory store — never a host-wiring target.
     store = home / '.daecore' / 'projects' / 'default' / 'store.enc'
@@ -189,7 +200,7 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
 
     plan = build_uninstall_plan()
 
-    assert len(plan) == 9
+    assert len(plan) == 10
     assert {item.target_path for item in plan} == expected
 
 

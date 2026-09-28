@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -339,11 +340,11 @@ class OrchestratorTests:
         tmp_path,
         monkeypatch,
     ):
-        """Detection-backed setup installs both user-scoped Claude artifacts.
+        """Detection-backed setup installs user-scoped Claude artifacts.
 
         Every managed target is user-scoped: the continuity rule and the MCP
-        registration. Nothing lands in the project tree, and the retired
-        `~/.claude` hook/settings wiring must not come back.
+        registration plus per-call attribution. Nothing lands in the project
+        tree; retired automatic session-context hooks must not come back.
         """
         from daecore.agent_use.constitution import constitution_identity
         from daecore.setup import install
@@ -379,10 +380,12 @@ class OrchestratorTests:
         assert continuity_rule.exists()
         assert constitution_identity() in continuity_rule.read_text(encoding="utf-8")
         assert (fake_home / ".claude.json").exists()
-        # Retired surfaces: no hooks and no settings.json under ~/.claude, and
+        # No helper scripts or automatic session hooks under ~/.claude, and
         # no project-scoped host file anywhere under the workspace root.
         assert not (fake_home / ".claude" / "hooks").exists()
-        assert not (fake_home / ".claude" / "settings.json").exists()
+        settings = json.loads((fake_home / ".claude" / "settings.json").read_text(encoding='utf-8'))
+        assert set(settings['hooks']) == {'PreToolUse'}
+        assert settings['hooks']['PreToolUse'][0]['_daecore_owned'] == 'claude.hooks.authoring@1'
         assert not (tmp_path / ".claude").exists()
         assert not (tmp_path / "CLAUDE.md").exists()
 

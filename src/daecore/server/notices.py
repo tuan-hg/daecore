@@ -1,6 +1,17 @@
 """Shared agent-facing meanings for tool notice codes."""
 
 _MESSAGES = {
+    'authoring_model_conflict': (
+        'The host model report differs from the supplied model. The write records the host-reported '
+        'model and preserves both values in its event history.'
+    ),
+    'authoring_model_evidence_unavailable': (
+        'Host model evidence could not be matched to this call. The supplied model declaration was retained.'
+    ),
+    'authoring_model_unknown': (
+        'Authoring model is unknown. Check current-request or active-session metadata and supply '
+        'the exact model ID when available; otherwise keep null.'
+    ),
     'classification_pending': 'Saved durably; classification completes in the background and inspect shows the result.',
     'projection_wakeup_deferred': 'Saved durably; search publication will resume on the next background retry.',
     'similar_memory_probe_unavailable': 'Saved without the similarity check; an existing memory may express the same claim.',
