@@ -1355,10 +1355,24 @@ def test_a_citation_target_lost_between_the_precheck_and_the_commit_refuses(harn
     original = store.remember
 
     def retire_evidence_then_mint(*args, **kwargs):
-        # Stand in for a concurrent correction landing between the two passes.
-        from daecore.memory.correction import supersede_record
+        # A separate writer must not inherit this request's model attribution
+        # or transaction. Retire the evidence between the two validation passes.
+        from concurrent.futures import ThreadPoolExecutor
 
-        supersede_record(store, evidence.id, reason='the notes were withdrawn')
+        from daecore.memory.correction import supersede_record
+        from daecore.operations.contract import Authority, Effect
+        from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+        from daecore.operations.runtime import domain_authority_scope
+
+        def retire():
+            with domain_authority_scope(
+                internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+                authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE,
+            ):
+                supersede_record(store, evidence.id, reason='the notes were withdrawn')
+
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            writer.submit(retire).result(timeout=5)
         return original(*args, **kwargs)
 
     monkeypatch.setattr(store, 'remember', retire_evidence_then_mint)
