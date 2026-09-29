@@ -774,9 +774,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/inference/classifier.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,
         "src/daecore/inference/classifier.py:constructor:revision='53b5e08867ff92abd5515a267184fdfbe83a9708'": 1,
         "src/daecore/inference/classifier.py:default:classifier_version=''": 1,
-        "src/daecore/inference/lora_reranker.py:constructor:revision='ee1b1445d91b4fe177d348b23a3c232d799d52d0'": 1,
-        "src/daecore/inference/model/registry.py:constructor:revision='7063b48dac136d56bb6152f5b4fa1a4a9174f8a2'": 1,
-        "src/daecore/inference/profile/registry.py:constructor:revision='7063b48dac136d56bb6152f5b4fa1a4a9174f8a2'": 1,
+        "src/daecore/inference/lora_reranker.py:constructor:revision='f037e4840872b0cc83ce995e14b7fec52d3c4dde'": 1,
+        "src/daecore/inference/model/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,
+        "src/daecore/inference/profile/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,
     }),
     **_literal_group(disposition='source-sync', rows={
         'src/daecore/cli/retrieval_commands/refresh.py:writer:schema_version=1': 4,

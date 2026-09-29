@@ -80,7 +80,7 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
         dim=EMBEDDING_DIMENSION,
         hf_repo="Daecore/embeddinggemma-300m-memory-ft-v2",
         onnx_file="model.onnx",
-        revision="7063b48dac136d56bb6152f5b4fa1a4a9174f8a2",
+        revision="6ca39f135a487199694dee9a11a5be944bfe8348",
         content_tokenizer_sha256="fd0ed01e5ece1180b4ab14645493e7df6b18906717ace3075fafa53b35928b76",
         artifacts=(
             ArtifactFile(

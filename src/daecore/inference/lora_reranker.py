@@ -551,7 +551,7 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
     RERANKER_MODEL_ID: RerankBundleSpec(
         bundle_id=RERANKER_MODEL_ID,
         hf_repo="Daecore/ettin-150m-memory-reranker-ft-v1",
-        revision="ee1b1445d91b4fe177d348b23a3c232d799d52d0",
+        revision="f037e4840872b0cc83ce995e14b7fec52d3c4dde",
         realizations=(RerankRealization(
             onnx_file="model.onnx",
             precision="fp16",
