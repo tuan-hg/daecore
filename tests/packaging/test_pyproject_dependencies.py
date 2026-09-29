@@ -1,9 +1,11 @@
 """Package metadata checks for runtime dependencies."""
 from __future__ import annotations
 
+import tarfile
 import tomllib
 from pathlib import Path
 
+from hatchling.builders.sdist import SdistBuilder
 from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -132,21 +134,53 @@ def test_release_wheel_artifacts_cover_setup_and_launcher() -> None:
     assert not any('/ui/' in artifact for artifact in artifacts)
 
 
-def test_release_sdist_includes_public_docs_without_ui_artifacts() -> None:
-    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+def test_release_sdist_selects_public_roots_without_nested_namesakes(tmp_path: Path) -> None:
+    """Use the real backend: a README pattern can also match private READMEs."""
+    public = {
+        'src/daecore/__init__.py': '',
+        'src/daecore/_version.py': "__version__ = '0.2.0'\n",
+        'src/daecore/setup/canonical_source_paths.json': '{}',
+        'src/daecore/setup/templates/agent.md': 'Public agent template',
+        'src/_daecore_entry.py': '',
+        'pyproject.toml': (ROOT / 'pyproject.toml').read_text(encoding='utf-8'),
+        '.gitignore': (ROOT / '.gitignore').read_text(encoding='utf-8'),
+        'README.md': 'Public readme',
+        'LICENSE': 'Public license',
+        'NOTICE': 'Public attributions',
+        'CHANGELOG.md': 'Public changes',
+        'LIMITATIONS.md': 'Public limitations',
+        'docs/guide.md': 'Public documentation',
+    }
+    private = {
+        'tools/local-recovery/README.md',
+        'private/LICENSE',
+        'private/pyproject.toml',
+        'private/src/daecore/secret.py',
+        'private/docs/secret.md',
+        'docs/master-design/README.md',
+    }
+    for name, content in public.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8')
+    for name in private:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('Private material', encoding='utf-8')
+    # Local Git excludes are not a distribution boundary for Hatchling.
+    local_excludes = tmp_path / '.git/info/exclude'
+    local_excludes.parent.mkdir(parents=True)
+    local_excludes.write_text('/tools/\n/private/\n', encoding='utf-8')
 
-    sdist = data['tool']['hatch']['build']['targets']['sdist']
-    includes = set(sdist['include'])
-    assert {
-        'src/daecore/**',
-        'src/_daecore_entry.py',
-        'README.md',
-        'LICENSE',
-        'CHANGELOG.md',
-        'LIMITATIONS.md',
-        'docs/**',
-    } <= includes
-    assert 'artifacts' not in sdist
+    archive, = SdistBuilder(str(tmp_path)).build(directory=str(tmp_path / 'dist'))
+    with tarfile.open(archive) as sdist:
+        members = {
+            member.name.split('/', 1)[1]
+            for member in sdist.getmembers() if member.isfile()
+        }
+
+    assert set(public) <= members
+    assert members == set(public) | {'PKG-INFO'}
 
 
 def test_readme_documents_canonical_install_and_language_limit() -> None:

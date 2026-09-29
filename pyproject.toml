@@ -191,6 +191,8 @@ eval = [
 # Dev / test extras.
 dev = [
     "pytest>=8",
+    # Package-selection tests exercise the actual release build backend.
+    "hatchling>=1.27",
     # Cap on ruff to avoid CI red on unrelated PRs when ruff ships a new
     # rule release. Bump the upper bound when intentionally adopting a
     # new rule set; rerun `ruff check` first to confirm clean.
@@ -272,16 +274,16 @@ artifacts = [
 "src/_daecore_entry.py" = "_daecore_entry.py"
 
 [tool.hatch.build.targets.sdist]
-# Sdist mirrors the public source and documentation layout.
-include = [
-    "src/daecore/**",
+# Select root paths explicitly: filename globs also match private nested copies.
+only-include = [
+    "src/daecore",
     "src/_daecore_entry.py",
     "pyproject.toml",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
     "LIMITATIONS.md",
-    "docs/**",
+    "docs",
 ]
 
 # ---------------------------------------------------------------------
