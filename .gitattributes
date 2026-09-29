@@ -2,6 +2,10 @@
 # Kills CRLF churn from Windows editors on this Python codebase.
 * text=auto eol=lf
 
+# Publication receipts bind exact uploaded bytes, including original newlines.
+# Preserve them through Git rather than changing their recorded SHA-256 values.
+eval/**/publication-*.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
 # Binary artifacts — never line-ending-normalize or text-diff.
 *.onnx   binary
 *.bin    binary
