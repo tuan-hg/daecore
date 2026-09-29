@@ -5,6 +5,7 @@ import tarfile
 import tomllib
 from pathlib import Path
 
+import pytest
 from hatchling.builders.sdist import SdistBuilder
 from packaging.requirements import Requirement
 
@@ -134,7 +135,10 @@ def test_release_wheel_artifacts_cover_setup_and_launcher() -> None:
     assert not any('/ui/' in artifact for artifact in artifacts)
 
 
-def test_release_sdist_selects_public_roots_without_nested_namesakes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("vcs_ignore_available", [True, False])
+def test_release_sdist_selects_public_roots_without_nested_namesakes(
+    tmp_path: Path, vcs_ignore_available: bool,
+) -> None:
     """Use the real backend: a README pattern can also match private READMEs."""
     public = {
         'src/daecore/__init__.py': '',
@@ -143,7 +147,9 @@ def test_release_sdist_selects_public_roots_without_nested_namesakes(tmp_path: P
         'src/daecore/setup/templates/agent.md': 'Public agent template',
         'src/_daecore_entry.py': '',
         'pyproject.toml': (ROOT / 'pyproject.toml').read_text(encoding='utf-8'),
-        '.gitignore': (ROOT / '.gitignore').read_text(encoding='utf-8'),
+        '.gitignore': (
+            (ROOT / '.gitignore').read_text(encoding='utf-8') if vcs_ignore_available else ''
+        ),
         'README.md': 'Public readme',
         'LICENSE': 'Public license',
         'NOTICE': 'Public attributions',
@@ -158,6 +164,8 @@ def test_release_sdist_selects_public_roots_without_nested_namesakes(tmp_path: P
         'private/src/daecore/secret.py',
         'private/docs/secret.md',
         'docs/master-design/README.md',
+        'docs/master-design/specs/data.toml',
+        'docs/master-design/archive/notes.txt',
     }
     for name, content in public.items():
         path = tmp_path / name

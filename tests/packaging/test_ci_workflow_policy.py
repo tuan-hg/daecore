@@ -407,6 +407,29 @@ def test_the_native_release_builds_every_platform(core_publish_workflow) -> None
 
 # --- Dependency updates -------------------------------------------------------------
 
+def test_module_scope_research_imports_have_collection_guards() -> None:
+    """Lean CI must not import tests whose required research dependencies are absent."""
+    evaluation_tests = REPO / 'tests' / 'eval'
+    tree = ast.parse((evaluation_tests / 'conftest.py').read_text(encoding='utf-8'))
+    declaration = next(
+        node.value for node in tree.body if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == '_OPTIONAL_DEPENDENCIES'
+                for target in node.targets)
+    )
+    dependencies = ast.literal_eval(declaration)
+    missing = []
+    for path in evaluation_tests.glob('test_*.py'):
+        imports = set()
+        for node in ast.parse(path.read_text(encoding='utf-8')).body:
+            if isinstance(node, ast.Import):
+                imports.update(alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imports.add(node.module.split('.')[0])
+        missing.extend(f'{path.name}: {module}' for module in imports & dependencies.keys()
+                       if path.name not in dependencies[module])
+    assert not missing, f'unguarded module-scope research imports: {sorted(missing)}'
+
+
 def test_every_smoke_test_the_contracts_job_skips_is_declared_here() -> None:
     """A smoke test the verification tier does not run must be named.
 
@@ -433,8 +456,8 @@ def test_every_smoke_test_the_contracts_job_skips_is_declared_here() -> None:
     }
     assert excluded & carries_smoke == {'test_classifier_compression.py'}, (
         'the smoke tests continuous integration does not run have changed; '
-        'quantization is excluded because it reaches Torch through '
-        'onnxruntime.tools, and anything else needs its own decision'
+        'quantization is excluded because it imports the optional ONNX '
+        'package, and anything else needs its own decision'
     )
 
 

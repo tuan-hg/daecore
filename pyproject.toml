@@ -237,6 +237,8 @@ exclude = [
     ".github/**",
     ".venv/**",
     "attic/**",
+    # Git ignore rules alone are not a distribution boundary.
+    "/docs/master-design",
 ]
 
 [tool.hatch.build.targets.wheel]
