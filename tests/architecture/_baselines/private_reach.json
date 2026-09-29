@@ -556,9 +556,6 @@
  "daecore.retrieval.build.capture": [
   "_observer_class"
  ],
- "daecore.retrieval.build.facets": [
-  "_iter_unprocessed_file_batches"
- ],
  "daecore.retrieval.build.identity": [
   "_file_sha256"
  ],

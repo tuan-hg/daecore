@@ -8,7 +8,6 @@ import pytest
 
 from daecore import storage
 from daecore.config import Config, SourceConfig
-from daecore.retrieval import indexer
 from daecore.retrieval.build import facets
 from daecore.retrieval.build.contract import SourceRevision
 from daecore.retrieval.build.rows import begin_row_staging, stage_chunk_batch
@@ -68,6 +67,39 @@ class _Classifier(FakeClassifier):
             on_progress(len(texts), len(texts))
         return stamps
 
+    def run_plan(self, plan):
+        # The public facet pass delegates model execution to its caller.
+        # Keep that adapter local; grouping, stamping and transactions remain
+        # the production pass's responsibility.
+        indices = plan["clf_idx"]
+        texts = ["\n\n".join(row["content"] for row in plan["groups"][i]) for i in indices]
+        for index, stamp in zip(indices, self.classify_batch(texts), strict=True):
+            plan["clf_stamps"][index] = stamp
+
+
+class _CommittedBatches(WalCheckpointCadence):
+    def __init__(self):
+        super().__init__(batch_limit=1)
+        self.seen = set()
+        self.batches = []
+
+    def after_batch(self, conn):
+        assert not conn.in_transaction
+        batch = []
+        for table in ("chunks", "chunk_parents"):
+            for row in conn.execute(
+                f"SELECT id, source_path, section_path, workspace_id FROM {table} "
+                "WHERE content_type IS NOT NULL"
+            ).fetchall():
+                identity = (table, row["id"])
+                if identity not in self.seen:
+                    self.seen.add(identity)
+                    batch.append(dict(row) | {"row_table": table})
+        self.batches.append(batch)
+        # A held sweep cursor would prevent this checkpoint from succeeding.
+        assert super().after_batch(conn)
+        return True
+
 
 def _options(tmp_path, classifier):
     return dict(
@@ -80,26 +112,23 @@ def _options(tmp_path, classifier):
     )
 
 
-def test_independent_records_do_not_expand_a_batch_to_the_whole_file(candidate):
+def test_independent_records_do_not_expand_a_batch_to_the_whole_file(candidate, tmp_path):
     count = facets.FACET_BATCH_ROW_BUDGET * 3 + 1
     _stage(candidate, [_chunk(f"Independent record {i}") for i in range(count)])
-    observed = []
-    sizes = []
-    cadence = WalCheckpointCadence(batch_limit=1)
-    with closing(facets._iter_unprocessed_batches(candidate)) as batches:
-        for batch in batches:
-            sizes.append(len(batch))
-            observed.extend(row["id"] for row in batch)
-            candidate.executemany("UPDATE chunks SET content_type='observation' WHERE id=?",
-                                  [(row["id"],) for row in batch])
-            candidate.commit()
-            assert cadence.after_batch(candidate)  # No live SELECT may block a checkpoint.
-    assert sizes == [480, 480, 480, 1]
+    options = _options(tmp_path, None)
+    cadence = _CommittedBatches()
+    options["checkpoint_cadence"] = cadence
+    result = facets.prepare_missing_facets(
+        candidate, None, reuse_inference_artifacts=False, **options,
+    )
+    observed = [row["id"] for batch in cadence.batches for row in batch]
+    assert [len(batch) for batch in cadence.batches] == [480, 480, 480, 1]
     assert len(observed) == len(set(observed)) == count
+    assert result.deterministic == count
     assert facets.count_unprocessed_rows(candidate) == 0
 
 
-def test_sections_and_parent_passages_remain_atomic(candidate, monkeypatch):
+def test_sections_and_parent_passages_remain_atomic(candidate, tmp_path, monkeypatch):
     monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 2)
     chunks = [_chunk("last", section_path="Heading (part 3/3)"),
               _chunk("first", section_path="Heading (part 1/3)"),
@@ -107,7 +136,12 @@ def test_sections_and_parent_passages_remain_atomic(candidate, monkeypatch):
               _chunk("long parent body that splits into several passages"),
               _chunk("solo"), _chunk("other", workspace_id="ws-other")]
     projected = _stage(candidate, chunks, limit=18)
-    batches = list(facets._iter_unprocessed_batches(candidate))
+    classifier = _Classifier()
+    options = _options(tmp_path, classifier)
+    cadence = _CommittedBatches()
+    options["checkpoint_cadence"] = cadence
+    facets.classify_missing_facets(candidate, run_classify=classifier.run_plan, **options)
+    batches = cadence.batches
     location = {(row["row_table"], row["id"]): i
                 for i, batch in enumerate(batches) for row in batch}
     assert len(location) == len(projected.passages) + len(projected.overflow_parents)
@@ -119,22 +153,29 @@ def test_sections_and_parent_passages_remain_atomic(candidate, monkeypatch):
     parts = [row for batch in batches for row in batch
              if (row["section_path"] or "").startswith("Heading")]
     assert len({location[row["row_table"], row["id"]] for row in parts}) == 1
-    assert indexer._section_text(indexer.group_logical_sections(parts)[0]) == "first\n\nmiddle\n\nlast"
+    assert classifier.calls.count("first\n\nmiddle\n\nlast") == 1
 
 
-def test_independent_records_keep_file_locality_and_workspace_groups(candidate, monkeypatch):
+def test_independent_records_keep_file_locality_and_workspace_groups(candidate, tmp_path, monkeypatch):
     monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 4)
     chunks = [_chunk(f"{path} record {i}", source_path=f"{path}.jsonl")
               for path in range(12) for i in range(4)]
     _stage(candidate, chunks)
-    batches = list(facets._iter_unprocessed_batches(candidate))
+    options = _options(tmp_path, None)
+    cadence = _CommittedBatches()
+    options["checkpoint_cadence"] = cadence
+    facets.prepare_missing_facets(candidate, None, reuse_inference_artifacts=False, **options)
+    batches = cadence.batches
     assert len(batches) == 12
     assert all(len({row["source_path"] for row in batch}) == 1 for batch in batches)
 
     # The same heading in two workspaces is not one indivisible section.
     _stage(candidate, [_chunk(f"body {ws} {i}", workspace_id=ws, section_path="Same")
                        for ws in ("a", "b") for i in range(4)])
-    batches = list(facets._iter_unprocessed_batches(candidate))
+    cadence.batches.clear()
+    facets.prepare_missing_facets(candidate, None, reuse_inference_artifacts=False, **options)
+    batches = cadence.batches
+    assert sum(map(len, batches)) == 8
     assert all(len({row["workspace_id"] for row in batch}) == 1 for batch in batches)
 
 
@@ -150,17 +191,14 @@ def test_deferred_pass_then_cancel_and_resume_preserves_completed_work(candidate
     assert classifier.calls == []
     assert facets.count_unprocessed_rows(candidate) == 7
 
-    def run(plan):
-        indexer._run_classify(classifier, [plan], show_progress=False)
-
     with pytest.raises(BuildCancelled, match="durable facet batch"):
-        facets.classify_missing_facets(candidate, run_classify=run,
+        facets.classify_missing_facets(candidate, run_classify=classifier.run_plan,
                                        cancel_requested=lambda: True, **options)
     completed = list(classifier.calls)
     assert len(completed) == 2
     assert facets.count_unprocessed_rows(candidate) == 5
     assert read_stage(candidate, "facets") is None
-    assert facets.classify_missing_facets(candidate, run_classify=run, **options) == 5
+    assert facets.classify_missing_facets(candidate, run_classify=classifier.run_plan, **options) == 5
     assert len(classifier.calls) == len(set(classifier.calls)) == 7
     assert classifier.calls[:2] == completed
     assert facets.count_unprocessed_rows(candidate) == 0
@@ -173,8 +211,7 @@ def test_children_reuse_an_already_stamped_parent(candidate, tmp_path, monkeypat
     classifier = _Classifier()
     options = _options(tmp_path, classifier)
     facets.classify_missing_facets(
-        candidate, run_classify=lambda plan: indexer._run_classify(classifier, [plan],
-                                                                 show_progress=False), **options,
+        candidate, run_classify=classifier.run_plan, **options,
     )
     assert len(classifier.calls) == 1
     candidate.execute("DELETE FROM build_stages WHERE stage='facets'")
@@ -189,24 +226,19 @@ def test_children_reuse_an_already_stamped_parent(candidate, tmp_path, monkeypat
 def test_failed_batch_rolls_back_and_resumes_after_reopening(candidate, tmp_path, monkeypatch):
     monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 2)
     _stage(candidate, [_chunk(f"record {i}") for i in range(7)])
-    with closing(facets._iter_unprocessed_batches(candidate)) as batches:
-        next(batches)
-        fail_id = next(batches)[1]["id"]
     # A real database failure after one row in batch 2 has already been stamped.
-    candidate.execute("CREATE TEMP TABLE rejected_stamp (id TEXT PRIMARY KEY)")
-    candidate.execute("INSERT INTO rejected_stamp VALUES (?)", (fail_id,))
+    candidate.execute("CREATE TEMP TABLE stamp_attempts (id TEXT)")
     candidate.execute("CREATE TEMP TRIGGER reject_stamp BEFORE UPDATE OF content_type ON chunks "
-                      "WHEN NEW.id IN (SELECT id FROM rejected_stamp) "
-                      "BEGIN SELECT RAISE(ABORT, 'rejected test stamp'); END")
+                      "WHEN NEW.content_type IS NOT NULL BEGIN "
+                      "INSERT INTO stamp_attempts VALUES (NEW.id); "
+                      "SELECT CASE WHEN (SELECT COUNT(*) FROM stamp_attempts)=4 "
+                      "THEN RAISE(ABORT, 'rejected test stamp') END; END")
     candidate.commit()
     classifier = _Classifier()
     options = _options(tmp_path, classifier)
 
-    def run(plan):
-        indexer._run_classify(classifier, [plan], show_progress=False)
-
     with pytest.raises(Exception, match="rejected test stamp"):
-        facets.classify_missing_facets(candidate, run_classify=run, **options)
+        facets.classify_missing_facets(candidate, run_classify=classifier.run_plan, **options)
     assert not candidate.in_transaction
     assert facets.count_unprocessed_rows(candidate) == 5
     assert candidate.execute("SELECT name FROM sqlite_temp_master WHERE name='build_missing_facet_order'").fetchone() is None
@@ -215,7 +247,7 @@ def test_failed_batch_rolls_back_and_resumes_after_reopening(candidate, tmp_path
     assert len(classifier.calls) == 4
     candidate.close()
     with closing(storage.open_db(tmp_path / "candidate.db")) as reopened:
-        assert facets.classify_missing_facets(reopened, run_classify=run, **options) == 5
+        assert facets.classify_missing_facets(reopened, run_classify=classifier.run_plan, **options) == 5
         assert facets.count_unprocessed_rows(reopened) == 0
         assert read_stage(reopened, "facets") is not None
     assert len(classifier.calls) == 9  # Only the two rolled-back inputs repeat.

@@ -13,11 +13,13 @@ from pathlib import Path
 import pytest
 
 from daecore import storage
+from daecore.config import Config
 from daecore.retrieval.build import facets
 from daecore.retrieval.build.contract import SourceRevision
 from daecore.retrieval.build.rows import begin_row_staging, stage_chunk_batch
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
+    WalCheckpointCadence,
     initialize_build_state,
     read_stage,
 )
@@ -26,7 +28,7 @@ from tests._helpers.chunks import make_chunk, project_chunks
 
 
 def test_classify_sweep_refuses_to_seal_with_unprocessed_rows(
-    tmp_path: Path, monkeypatch,
+    tmp_path: Path,
 ) -> None:
     conn = storage.open_db(tmp_path / "candidate.db")
     try:
@@ -51,20 +53,26 @@ def test_classify_sweep_refuses_to_seal_with_unprocessed_rows(
         begin_row_staging(conn)
         stage_chunk_batch(conn, [chunk], now_epoch=1)
 
-        # Simulate a work-set bug: the sweep iterator yields nothing while a
-        # NULL row exists.
-        monkeypatch.setattr(
-            facets, "_iter_unprocessed_batches", lambda _conn: (row for row in ()),
+        # Leave a real unstamped row after the sweep's frozen work order has
+        # visited it. The completion guard must inspect persisted state rather
+        # than assuming every visited row received a durable stamp.
+        conn.execute(
+            "CREATE TEMP TRIGGER clear_stamp AFTER UPDATE OF content_type ON chunks "
+            "WHEN NEW.content_type IS NOT NULL BEGIN "
+            "UPDATE chunks SET content_type=NULL WHERE id=NEW.id; END"
         )
+        conn.commit()
 
         with pytest.raises(BuildStateIntegrityError, match="refusing to seal"):
             facets.classify_missing_facets(
                 conn,
-                root_config=None,
+                root_config=Config(repo_root=tmp_path, config_path=None,
+                                   index_path=tmp_path / "candidate.db",
+                                   embedder_model="test", reranker_model="test", sources=()),
                 workspaces=(),
                 contract=make_build_semantic_contract(),
                 classifier=None,
-                checkpoint_cadence=None,
+                checkpoint_cadence=WalCheckpointCadence(batch_limit=1),
                 run_classify=None,
             )
         assert read_stage(conn, "facets") is None

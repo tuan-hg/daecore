@@ -77,9 +77,11 @@ class _Classifier:
     def __init__(self, stamps: FacetStamps) -> None:
         self.stamps = stamps
         self.calls = 0
+        self.texts: list[str] = []
 
     def classify_batch(self, texts, *, on_progress=None):
         self.calls += len(texts)
+        self.texts.extend(texts)
         return [self.stamps for _ in texts]
 
 
@@ -339,9 +341,10 @@ def test_one_section_in_parts_is_classified_once_and_every_part_shares_it(tmp_pa
         part["section_path"] = f"## Section (part {number}/2)"
     classifier = _Classifier(_stamps("procedure"))
 
-    indexer._classify_and_stamp_facets(_config(tmp_path), parts, classifier=classifier)
+    indexer._classify_and_stamp_facets(_config(tmp_path), list(reversed(parts)), classifier=classifier)
 
     assert classifier.calls == 1
+    assert classifier.texts == ["Part 1 of the long choice.\n\nPart 2 of the long choice."]
     assert [part["content_types"] for part in parts] == [["procedure"]] * 2
     assert [part["declared_types"] for part in parts] == [["decision"]] * 2
 
