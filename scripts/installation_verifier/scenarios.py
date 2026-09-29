@@ -1169,9 +1169,11 @@ def exercise_update(
     candidate_source: Path,
     crash_at: str | None = None,
     accelerator: str = 'cpu',
+    baseline_accelerator: str | None = None,
     candidate_dependency_wheels: list[Path] | None = None,
 ) -> bool:
     """Promote one explicit supported baseline and prove state continuity."""
+    baseline_mode = baseline_accelerator or accelerator
     capability = drive.run("update", "--help", timeout=120)
     source_update = capability.ok and "--source" in (
         capability.stdout + capability.stderr
@@ -1213,7 +1215,7 @@ def exercise_update(
         return False
     if not _seed_update_baseline(
         drive, token="promotaris", baseline_manifest=baseline_manifest,
-        accelerator=accelerator,
+        accelerator=baseline_mode,
     ):
         drive.receipt.open_claim(
             name="candidate_source_update",
@@ -1230,7 +1232,7 @@ def exercise_update(
         and before_state['corpus_atoms'] > 0
         and before_state['projection_matches']
         and before_state['pending_projection'] == 0
-        and before_state.get('profile_mode') == accelerator
+        and before_state.get('profile_mode') == baseline_mode
     )
     drive.record(
         'baseline_pipeline_snapshot', status=STATUS_PASSED if baseline_complete else STATUS_FAILED,

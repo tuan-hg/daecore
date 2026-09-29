@@ -1062,11 +1062,24 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     assert rows[-1][1]['data']['status']['keep_running'] is True
 
 
-@pytest.mark.parametrize('accelerator', ['cpu', 'cuda'])
+@pytest.mark.parametrize(
+    'accelerator,baseline_accelerator,reported_before,reported_after,failure',
+    [
+        ('cpu', None, 'cpu', 'cpu', None),
+        ('cuda', None, 'cpu', 'cpu', 'baseline_pipeline_snapshot'),
+        ('vulkan', 'dml', 'dml', 'vulkan', None),
+        ('vulkan', 'dml', 'vulkan', 'vulkan', 'baseline_pipeline_snapshot'),
+        ('vulkan', 'dml', 'dml', 'dml', 'candidate_pipeline_convergence'),
+    ],
+)
 def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     tmp_path,
     monkeypatch,
     accelerator,
+    baseline_accelerator,
+    reported_before,
+    reported_after,
+    failure,
 ) -> None:
     (tmp_path / "pyproject.toml").write_text("[project]\nname='candidate'\n")
     calls = []
@@ -1182,11 +1195,22 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
 
     monkeypatch.setattr(scenarios.equivalence, 'freeze_candidate_source', lambda *args: tmp_path)
     from test_update_pipelines import complete_pipeline
+
+    def readback(_drive, **kwargs):
+        snapshot = complete_pipeline()
+        snapshot['profile_mode'] = reported_after if kwargs.get('python') else reported_before
+        return runner.Outcome(command=('python', '-c'), returncode=0, stdout='{}', stderr='', duration_ms=1.0), snapshot
+
     monkeypatch.setattr(
-        scenarios, '_update_pipeline_readback',
-        lambda *_a, **_kw: (runner.Outcome(command=('python', '-c'), returncode=0, stdout='{}', stderr='', duration_ms=1.0), complete_pipeline()),
+        scenarios, '_update_pipeline_readback', readback,
     )
-    monkeypatch.setattr(scenarios, "_seed_update_baseline", lambda *_a, **_k: True)
+    seeded_modes = []
+
+    def seed(_drive, **kwargs):
+        seeded_modes.append(kwargs['accelerator'])
+        return True
+
+    monkeypatch.setattr(scenarios, "_seed_update_baseline", seed)
     monkeypatch.setattr(
         scenarios, "_installed_payload_identity", lambda _python: "d" * 64,
     )
@@ -1226,11 +1250,16 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         candidate_version="0.2.0",
         candidate_source=tmp_path,
         accelerator=accelerator,
+        baseline_accelerator=baseline_accelerator,
     )
-    if accelerator != 'cpu':
+    assert seeded_modes == [baseline_accelerator or accelerator]
+    if failure:
         assert passed is False
-        assert calls == [('update', '--help')]
-        assert rows[-1][0] == 'baseline_pipeline_snapshot'
+        if failure == 'baseline_pipeline_snapshot':
+            assert calls == [('update', '--help')]
+        else:
+            assert calls == [('update', '--help'), ('update', '--source', str(tmp_path.resolve()))]
+        assert rows[-1][0] == failure
         assert rows[-1][1]['status'] == STATUS_FAILED
         return
     assert passed is True
