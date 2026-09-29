@@ -158,6 +158,92 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
     assert indexer._index_is_stale(cfg) is False
 
 
+@pytest.mark.parametrize("declared,keep_guide", [(False, False), (False, True), (True, True)])
+def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
+    tmp_path, monkeypatch, declared, keep_guide,
+):
+    from daecore import document_formats
+    from daecore.admission import discovery
+    from daecore.server.watcher import _corpus_event_route
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    record = '{"decision": "Keep the verified rollback package until the release is healthy."}\n'
+    discovered = repo / "automatic.jsonl"
+    configured = repo / "configured.JSONL"
+    discovered.write_text(record, encoding="utf-8")
+    configured.write_text(record, encoding="utf-8")
+    if keep_guide:
+        (repo / "guide.md").write_text(
+            "# Guide\n\nKeep a verified rollback package until the release is healthy.\n",
+            encoding="utf-8",
+        )
+    entry = _entry("ws-records", repo, "records")
+    register_workspace(entry)
+    sync_authority_with_registry({"ws-records": (
+        '[[workspace."ws-records".sources]]\nname = "records"\npath = "configured.JSONL"\n'
+        if declared else ""
+    )})
+
+    def indexed_rows(config):
+        conn = storage.open_db(config.index_path)
+        try:
+            return {
+                (row["source_path"], row["origin"]): row["id"]
+                for row in conn.execute(
+                    "SELECT id, source_path, origin FROM chunks WHERE memory_id IS NULL"
+                )
+            }
+        finally:
+            conn.close()
+
+    # Build a genuine generation selected by the former JSONL discovery rule.
+    with monkeypatch.context() as previous_policy:
+        old_suffixes = document_formats.CONVENTION_DOCUMENT_SUFFIXES | {".jsonl"}
+        previous_policy.setattr(document_formats, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
+        previous_policy.setattr(discovery, "INDEXABLE_SUFFIXES", old_suffixes)
+        old_config = load_config(repo_root=repo)
+        _build_global(old_config, load_registry())
+        before = indexed_rows(old_config)
+        assert ("automatic.jsonl", "discovered") in before
+        assert ("configured.JSONL", "declared" if declared else "discovered") in before
+
+    config = load_config(repo_root=repo)
+    assert config.registry_signature != old_config.registry_signature
+    assert indexer._index_is_stale(config) is True
+    resolved = indexer._resolve_workspace_config(
+        entry, embedder_model=config.embedder_model,
+        manifest_index_path=config.index_path, persistent_admission_cache=False,
+    )
+    assert resolved is not None
+    assert discovered.resolve() not in indexer._collect_source_files(resolved)
+    if declared:
+        assert configured.resolve() in indexer._collect_source_files(resolved)
+        assert _corpus_event_route(resolved, configured) == "declared"
+
+    if not declared and not keep_guide:
+        with pytest.raises(indexer.EmptyRebuildError, match="refusing to wipe it"):
+            _build_global(config, load_registry())
+        assert indexed_rows(config) == before
+        monkeypatch.setenv("DAECORE_ALLOW_EMPTY_REBUILD", "1")
+
+    _build_global(config, load_registry())
+    after = indexed_rows(config)
+    retained_paths = ({"guide.md"} if keep_guide else set()) | (
+        {"configured.JSONL"} if declared else set()
+    )
+    assert after == {key: value for key, value in before.items() if key[0] in retained_paths}
+    assert discovered.is_file() and configured.is_file()
+    assert _corpus_event_route(resolved, discovered) is None
+    assert indexer._index_is_stale(config) is False
+    if declared:
+        configured.unlink()
+        # After a deletion, the sealed parser receipt still routes the event
+        # even though JSONL no longer belongs to the discovery suffix set.
+        assert _corpus_event_route(resolved, configured) == "declared"
+
+
 def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_path, monkeypatch, capsys):
     repo = tmp_path / 'repo'
     content = '# Deployment\n\nValidate the package before publication and retain the previous release for recovery.\n'

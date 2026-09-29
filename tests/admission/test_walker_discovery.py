@@ -180,7 +180,7 @@ def test_keeps_root_level_md(tmp_path):
 
 
 def test_discovers_convention_safe_extensions_only(tmp_path):
-    # Structured CSV/JSON are valid for declared sources, but automatic
+    # Structured records are valid for declared sources, but automatic
     # convention discovery stays narrow so config files and datasets are not
     # swept into ordinary workspaces merely because the parser can read them.
     _seed(tmp_path, {
@@ -193,8 +193,9 @@ def test_discovers_convention_safe_extensions_only(tmp_path):
         "docs/g.py": "print('not indexable')",
     })
     paths = {c.rel_path for c in discover_candidates(tmp_path)[0]}
-    assert {"docs/a.md", "docs/b.txt", "docs/c.jsonl"} <= paths
+    assert {"docs/a.md", "docs/b.txt"} == paths
     assert {
+        "docs/c.jsonl",
         "docs/d.csv",
         "docs/e.json",
         "docs/f.ndjson",

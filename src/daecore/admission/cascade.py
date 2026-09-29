@@ -87,7 +87,6 @@ from daecore.admission.student import (
 from daecore.config.schema import SOURCE_CONFIG_SCHEMA_VERSION
 from daecore.cpu_capacity import available_cpu_count
 from daecore.filesystem_walk import resolved_logical_path
-from daecore.json_records import iter_json_record_fields
 
 Verdict = Literal['admit', 'reject', 'unsure']
 
@@ -136,17 +135,7 @@ LINE_LENGTH_BUCKET: int = 4
 # content budget by selecting token-level head, middle, and tail regions. Both
 # limits live in `prototypes`; the token geometry is part of the vector-cache
 # key.
-# JSONL admission parses only complete records. A pathological single record is
-# skipped after this bound instead of retaining an unbounded line or embedding a
-# byte fragment. If no bounded complete record exists, the ordinary semantic
-# empty-sample rule admits and flags the file.
-JSONL_ADMISSION_RECORD_MAX_BYTES: int = 256 * 1024
-JSONL_ADMISSION_MAX_FIELDS: int = 64
-JSONL_ADMISSION_FIELD_MAX_CHARS: int = 256
-_JSONL_SUFFIXES: frozenset[str] = frozenset({'.jsonl', '.ndjson'})
-ADMISSION_SEMANTIC_SAMPLE_GEOMETRY = (
-    "head-half-middle-quarter-late-quarter-jsonl-record-v2"
-)
+ADMISSION_SEMANTIC_SAMPLE_GEOMETRY = "head-half-middle-quarter-late-quarter-v3"
 _MACHINE_LOG_LINE_RE = re.compile(
     r"(?:"
     r"\b\d+\s*/\s*\d+\b"
@@ -331,169 +320,6 @@ def _read_sample(path: Path, n_bytes: int, *, offset: int = 0) -> str | None:
     return raw.decode('utf-8', errors='replace')
 
 
-def _bounded_json_field_text(fields: tuple[str, ...], max_chars: int) -> str:
-    """Render flattened JSON fields without letting one value consume a region."""
-    parts: list[str] = []
-    used = 0
-    for field in fields:
-        field = field.strip()
-        if not field:
-            continue
-        if len(field) > JSONL_ADMISSION_FIELD_MAX_CHARS:
-            field = field[:JSONL_ADMISSION_FIELD_MAX_CHARS - 3] + '...'
-        separator = '\n' if parts else ''
-        remaining = max_chars - used - len(separator)
-        if remaining <= 0:
-            break
-        if len(field) > remaining:
-            field = (
-                field[:remaining - 3] + '...'
-                if remaining >= 4
-                else field[:remaining]
-            )
-        parts.append(separator + field)
-        used += len(separator) + len(field)
-        if used >= max_chars:
-            break
-    return ''.join(parts)
-
-
-class _JsonlAdmissionSampler:
-    """Select complete JSON object records around three byte regions.
-
-    The input still streams from byte zero so line boundaries are authoritative.
-    Only the record containing, or first valid record after, each target is
-    parsed. Oversized records are skipped rather than sampled as fragments.
-    """
-
-    def __init__(self, size: int, max_chars: int):
-        self._targets = (0, size // 2, (size * 3) // 4)
-        self._max_chars = max_chars
-        self._selected: dict[int, tuple[int, tuple[str, ...]]] = {}
-        self._line = bytearray()
-        self._line_oversized = False
-        self._line_start = 0
-        self._position = 0
-
-    def feed(self, block: bytes) -> None:
-        """Consume one sequential byte block."""
-        if len(self._selected) == len(self._targets):
-            self._position += len(block)
-            return
-        segment_start = 0
-        while True:
-            newline = block.find(b'\n', segment_start)
-            if newline < 0:
-                self._append(block[segment_start:])
-                break
-            self._append(block[segment_start:newline + 1])
-            line_end = self._position + newline + 1
-            self._finish_line(line_end)
-            self._line_start = line_end
-            if len(self._selected) == len(self._targets):
-                self._position += len(block)
-                return
-            segment_start = newline + 1
-        self._position += len(block)
-
-    def _append(self, segment: bytes) -> None:
-        if not segment or self._line_oversized:
-            return
-        if len(self._line) + len(segment) > JSONL_ADMISSION_RECORD_MAX_BYTES:
-            self._line.clear()
-            self._line_oversized = True
-            return
-        self._line.extend(segment)
-
-    def _finish_line(self, line_end: int) -> None:
-        raw = bytes(self._line)
-        oversized = self._line_oversized
-        self._line.clear()
-        self._line_oversized = False
-
-        pending = [
-            index
-            for index, target in enumerate(self._targets)
-            if index not in self._selected and target < line_end
-        ]
-        if not pending or oversized:
-            return
-        try:
-            record = json.loads(raw.strip().decode('utf-8-sig'))
-        except (json.JSONDecodeError, UnicodeError, RecursionError):
-            return
-        if not isinstance(record, dict):
-            return
-        fields = tuple(islice(
-            iter_json_record_fields(record),
-            JSONL_ADMISSION_MAX_FIELDS,
-        ))
-        if not any(field.strip() for field in fields):
-            return
-        selected = (self._line_start, fields)
-        for index in pending:
-            self._selected[index] = selected
-
-    def finish(self) -> str:
-        """Finish an unterminated last record and render the bounded sample."""
-        if self._line or self._line_oversized:
-            self._finish_line(self._position)
-
-        entries: list[tuple[int, int, tuple[str, ...]]] = []
-        seen_starts: set[int] = set()
-        for index in range(len(self._targets)):
-            selected = self._selected.get(index)
-            if selected is None:
-                continue
-            start, fields = selected
-            if start in seen_starts:
-                continue
-            seen_starts.add(start)
-            entries.append((index, start, fields))
-        if not entries:
-            return ''
-
-        separator = '\n[...]\n'
-        available = max(0, self._max_chars - len(separator) * (len(entries) - 1))
-        weights = [2 if index == 0 else 1 for index, _, _ in entries]
-        remaining_chars = available
-        remaining_weight = sum(weights)
-        rendered: list[str] = []
-        for entry, weight in zip(entries, weights, strict=True):
-            _, _, fields = entry
-            budget = (
-                remaining_chars
-                if weight == remaining_weight
-                else (remaining_chars * weight) // remaining_weight
-            )
-            rendered.append(_bounded_json_field_text(fields, budget))
-            remaining_chars -= budget
-            remaining_weight -= weight
-        return separator.join(text for text in rendered if text)[:self._max_chars]
-
-
-def _read_jsonl_admission_sample(path: Path, max_chars: int) -> str | None:
-    """Read a complete-record JSONL sample, or None on IO/race failure."""
-    try:
-        with path.open('rb') as stream:
-            before = os.fstat(stream.fileno())
-            sampler = _JsonlAdmissionSampler(before.st_size, max_chars)
-            position = 0
-            while block := stream.read(1024 * 1024):
-                sampler.feed(block)
-                position += len(block)
-            after = os.fstat(stream.fileno())
-    except OSError:
-        return None
-    if (
-        position != before.st_size
-        or after.st_size != before.st_size
-        or after.st_mtime_ns != before.st_mtime_ns
-    ):
-        return None
-    return sampler.finish()
-
-
 def _snapshot_candidate(candidate: Candidate, destination: Path | None) -> Candidate:
     """Capture samples, a full hash, and parser bytes from one stream."""
     max_chars = ADMISSION_SAMPLE_MAX_CHARS
@@ -522,35 +348,27 @@ def _snapshot_candidate_stream(
     """Read one already-open candidate stream exactly once."""
     before = os.fstat(stream.fileno())
     size = before.st_size
-    jsonl_sampler = (
-        _JsonlAdmissionSampler(size, max_chars)
-        if candidate.path.suffix.lower() in _JSONL_SUFFIXES
-        else None
-    )
     ranges: dict[str, tuple[int, int]] = {
         'sniff': (0, min(size, SNIFF_SAMPLE_BYTES)),
     }
-    if jsonl_sampler is None:
-        if size <= max_chars:
-            ranges['admission_head'] = (0, min(size, max_chars))
-        else:
-            head_chars = max_chars // 2
-            win_chars = max_chars // 4
-            ranges.update({
-                'admission_head': (0, min(size, head_chars)),
-                'admission_mid': (size // 2, min(size, size // 2 + win_chars)),
-                'admission_late': (
-                    (size * 3) // 4,
-                    min(size, (size * 3) // 4 + win_chars),
-                ),
-            })
+    if size <= max_chars:
+        ranges['admission_head'] = (0, min(size, max_chars))
+    else:
+        head_chars = max_chars // 2
+        win_chars = max_chars // 4
+        ranges.update({
+            'admission_head': (0, min(size, head_chars)),
+            'admission_mid': (size // 2, min(size, size // 2 + win_chars)),
+            'admission_late': (
+                (size * 3) // 4,
+                min(size, (size * 3) // 4 + win_chars),
+            ),
+        })
     captured = {name: bytearray() for name in ranges}
     digest = hashlib.sha256()
     position = 0
     while block := stream.read(1024 * 1024):
         digest.update(block)
-        if jsonl_sampler is not None:
-            jsonl_sampler.feed(block)
         if snapshot is not None:
             snapshot.write(block)
         block_end = position + len(block)
@@ -574,9 +392,7 @@ def _snapshot_candidate_stream(
         return bytes(captured.get(name, b'')).decode('utf-8', errors='replace')
 
     sniff_sample = _decode('sniff')
-    if jsonl_sampler is not None:
-        admission_sample = jsonl_sampler.finish()
-    elif size <= max_chars:
+    if size <= max_chars:
         admission_sample = _decode('admission_head')[:max_chars]
     else:
         windows = [
@@ -1058,10 +874,6 @@ def _read_admission_sample(path: Path) -> str | None:
     envelope. The admission teacher separately compacts the result across its
     head, middle, and tail to 512 exact model tokens.
 
-    JSONL uses complete object records around the same three regions, flattened
-    to bounded field/value text. It never embeds a fragment cut from the middle
-    of a record.
-
     None on an IO error -- the caller substitutes '' so a transiently unreadable
     file rides the uncertain/admit path rather than being dropped (fail-open).
 
@@ -1072,8 +884,6 @@ def _read_admission_sample(path: Path) -> str | None:
     file-level vector -- the whole point of interior windows.
     """
     max_chars = ADMISSION_SAMPLE_MAX_CHARS
-    if path.suffix.lower() in _JSONL_SUFFIXES:
-        return _read_jsonl_admission_sample(path, max_chars)
     try:
         size = path.stat().st_size
     except OSError:

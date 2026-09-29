@@ -24,9 +24,7 @@ PARSER_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
 )
 
 CONVENTION_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
-    MARKDOWN_DOCUMENT_SUFFIXES
-    | PLAINTEXT_DOCUMENT_SUFFIXES
-    | {".jsonl"}
+    MARKDOWN_DOCUMENT_SUFFIXES | PLAINTEXT_DOCUMENT_SUFFIXES
 )
 
 # Evaluation discovery deliberately adds human-readable logs while retaining

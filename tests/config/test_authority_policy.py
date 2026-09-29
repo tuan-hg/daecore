@@ -136,6 +136,17 @@ def test_policy_hash_includes_the_global_ignore_layer() -> None:
     )
 
 
+@pytest.mark.parametrize("field", ["CONVENTION_DOCUMENT_SUFFIXES", "EVALUATION_REPORT_SUFFIXES"])
+def test_shipped_discovery_rules_change_the_policy_identity(monkeypatch, field):
+    from daecore import document_formats
+
+    doc = _doc(BASE)
+    baseline = workspace_policy_hash(doc, 'ws-alpha')
+    monkeypatch.setattr(document_formats, field, getattr(document_formats, field) | {'.custom'})
+
+    assert workspace_policy_hash(doc, 'ws-alpha') != baseline
+
+
 def test_policy_hash_differs_per_workspace_and_flips_on_source_edit() -> None:
     doc = _doc(BASE)
     assert workspace_policy_hash(doc, 'ws-alpha') != workspace_policy_hash(

@@ -102,6 +102,22 @@ documents through the admission cascade. When it has declared sources:
   of the workspace through admission and ignore policy;
 - `discovery.cascade = false` indexes declared sources only.
 
+Automatic discovery considers Markdown and plain-text document formats. JSON,
+JSONL, NDJSON and CSV require an explicit source declaration, even inside a
+documentation directory. For example:
+
+```toml
+[[workspace."ws-example".sources]]
+name = "decisions"
+path = "records/decisions.jsonl"
+```
+
+After upgrading from a version that discovered JSONL automatically, the next
+sync removes undeclared JSONL from the index. Files remain on disk; declare a
+source to keep those records searchable.
+If this would empty the entire index, the existing empty-rebuild safeguard
+requires an explicit override before publication.
+
 Supported source fields are:
 
 | Field | Type | Meaning |

@@ -14,7 +14,6 @@
   "_win_move_file_ex"
  ],
  "daecore.admission.cascade": [
-  "_JsonlAdmissionSampler",
   "_decision_input_sha256",
   "_is_data_dump",
   "_is_machine_log_line",

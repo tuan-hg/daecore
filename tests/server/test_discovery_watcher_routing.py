@@ -225,7 +225,7 @@ def test_discovery_delta_preserves_declared_sources(tmp_path, monkeypatch):
 
 
 
-@pytest.mark.parametrize("name", ["data.csv", "records.ndjson"])
+@pytest.mark.parametrize("name", ["data.csv", "records.ndjson", "records.jsonl", "records.JSONL"])
 def test_watcher_keeps_supported_events(name):
     assert watcher._is_corpus_event_candidate(Path(name)) is True
 

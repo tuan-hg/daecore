@@ -434,7 +434,7 @@ def load_authority_document(path: Path | None = None) -> AuthorityDocument:
 
 
 POLICY_HASH_SCHEMA = 'daecore.workspace-policy.v2'
-GLOBAL_CORPUS_POLICY_SCHEMA = 'daecore.global-corpus-policy.v2'
+GLOBAL_CORPUS_POLICY_SCHEMA = 'daecore.global-corpus-policy.v3'
 GEOMETRY_IDENTITY_SCHEMA = 'daecore.authority-geometry.v2'
 
 
@@ -488,9 +488,18 @@ def _source_policy_payload(source: SourceConfig) -> dict:
 
 def _global_corpus_policy_payload(doc: AuthorityDocument) -> dict:
     """Normalized installation-wide settings that change persisted corpus."""
+    from daecore.document_formats import (
+        CONVENTION_DOCUMENT_SUFFIXES,
+        EVALUATION_REPORT_SUFFIXES,
+    )
+
     return {
         'schema': GLOBAL_CORPUS_POLICY_SCHEMA,
         'global_ignore': list(effective_global_ignore_patterns(doc)),
+        # A shipped discovery change must invalidate previously selected source
+        # manifests even when the operator's TOML has not changed.
+        'discovery_suffixes': sorted(CONVENTION_DOCUMENT_SUFFIXES),
+        'evaluation_report_suffixes': sorted(EVALUATION_REPORT_SUFFIXES),
     }
 
 

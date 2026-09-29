@@ -20,6 +20,28 @@ def test_document_formats_are_discoverable_and_parseable(tmp_path, suffix):
     assert suffix in PARSER_DOCUMENT_SUFFIXES
 
 
+@pytest.mark.parametrize("suffix", [".jsonl", ".JSONL", ".ndjson", ".json", ".csv"])
+def test_structured_records_require_a_declared_source(tmp_path, suffix):
+    from daecore.admission.cascade import classify_workspace
+    from daecore.admission.prototypes import RELEASE_BANDS
+
+    path = tmp_path / f"records{suffix}"
+    path.write_text('{"decision": "Retain the rollback package."}\n', encoding="utf-8")
+
+    candidate, exclusion = consider_discovery_file(tmp_path, path)
+
+    assert candidate is None
+    assert "unsupported discovery suffix" in exclusion.reason
+    assert suffix.lower() in PARSER_DOCUMENT_SUFFIXES
+
+    def unexpected_embed(_texts):
+        pytest.fail("declaration-only records must not reach admission inference")
+
+    report = classify_workspace(tmp_path, embed_fn=unexpected_embed, bands=RELEASE_BANDS)
+    assert report.admitted == ()
+    assert report.discovery_inventory.candidates == ()
+
+
 @pytest.mark.parametrize("suffix", [".adoc", ".org", ".rst"])
 def test_non_markdown_markup_uses_plaintext_dispatch(tmp_path, suffix):
     path = tmp_path / f"guide{suffix}"

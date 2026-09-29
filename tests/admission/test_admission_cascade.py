@@ -151,36 +151,6 @@ def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
     assert "docs/lessons.md" in {v.rel_path for v in report.admitted}
 
 
-def test_multi_ext_discovery_md_txt_jsonl(tmp_path):
-    # .md / .txt / .jsonl prose are all discoverable. With no Stage-2 model,
-    # dense JSONL fails open for review rather than being rejected by syntax.
-    prose = (
-        "# Glossary\n\nA careful prose document with several sentences of real\n"
-        "explanatory content spread across multiple lines of varying length.\n\n"
-        "It continues with a second paragraph to give the sniff enough signal.\n"
-    )
-    _write(tmp_path, "docs/notes.txt", prose)
-    _write(
-        tmp_path, "docs/qa.jsonl",
-        '{"q": "what is the retry policy and why does it use backoff with jitter"}\n'
-        '{"q": "another genuinely prose-shaped question with enough words here"}\n'
-        '"a bare string line, not an object, breaking json-per-line density"\n'
-        "Some trailing prose that is clearly not a JSON object at all here.\n",
-    )
-    _write(
-        tmp_path, "docs/dump.jsonl",
-        "\n".join(f'{{"k": {i}, "v": "x"}}' for i in range(30)),
-    )
-    report = classify_workspace(
-        tmp_path, embed_fn=None, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
-    )
-    admitted = {v.rel_path for v in report.admitted}
-    assert "docs/notes.txt" in admitted
-    assert "docs/qa.jsonl" in admitted
-    assert "docs/dump.jsonl" in admitted
-    assert "docs/dump.jsonl" in {v.rel_path for v in report.unsure}
-
-
 # ---------------------------------------------------------------------------
 # Aligned markdown tables must not read as a machine dump
 # ---------------------------------------------------------------------------
@@ -712,7 +682,7 @@ def test_format_report_surfaces_flagged_count_and_section():
         root=Path("."),
         admitted=(flagged_verdict, plain_admit),
         rejected=(FileVerdict(
-            "docs/junk.jsonl", "reject", "stage1", "matched configured ignore policy",
+            "docs/junk.txt", "reject", "stage1", "matched configured ignore policy",
         ),),
         unsure=(flagged_verdict,),
         walker_excluded=(),
@@ -780,7 +750,7 @@ def test_admission_evaluates_the_same_bytes_recorded_in_its_inventory(
 
     docs = tmp_path / 'docs'
     docs.mkdir()
-    guide = docs / 'guide.jsonl'
+    guide = docs / 'guide.md'
     original = '# Guide\n\nOperator-authored knowledge and procedure.\n'
     machine_dump = '\n'.join(
         f'{{"ts": {i}, "event": "generated"}}' for i in range(20)
@@ -804,7 +774,7 @@ def test_admission_evaluates_the_same_bytes_recorded_in_its_inventory(
     report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
     guide.write_text(original, encoding='utf-8')
 
-    assert 'docs/guide.jsonl' in report.admitted_paths
+    assert 'docs/guide.md' in report.admitted_paths
     assert report.discovery_inventory is not None
     assert report.discovery_inventory.candidates[0].sha256 == original_hash
 
@@ -818,11 +788,11 @@ def test_build_config_groups_by_dir_and_ext_and_pins_excludes():
         root=Path("."),
         admitted=(
             FileVerdict("docs/a.md", "admit", "stage1", "x"),
-            FileVerdict("docs/b.jsonl", "admit", "stage1", "x"),
+            FileVerdict("docs/b.txt", "admit", "stage1", "x"),
             FileVerdict("README.md", "admit", "stage1", "x"),
         ),
         rejected=(FileVerdict(
-            "docs/junk.jsonl", "reject", "stage1", "matched configured ignore policy",
+            "docs/junk.txt", "reject", "stage1", "matched configured ignore policy",
         ),),
         unsure=(),
         walker_excluded=(),
@@ -830,9 +800,9 @@ def test_build_config_groups_by_dir_and_ext_and_pins_excludes():
     data = build_config_data(report)
     assert data["schema_version"] == 1
     by_glob = {(s["path"], s["glob"]): s for s in data["sources"]}
-    # docs/*.jsonl source excludes the rejected jsonl, pinning the resolved set.
-    jsonl_src = by_glob[("docs", "*.jsonl")]
-    assert "docs/junk.jsonl" in jsonl_src["exclude_globs"]
+    # docs/*.txt source excludes the rejected text file, pinning the resolved set.
+    text_src = by_glob[("docs", "*.txt")]
+    assert "docs/junk.txt" in text_src["exclude_globs"]
     # Root .md -> top_level_md.
     assert ("." , "*.md") in by_glob
     assert by_glob[(".", "*.md")]["name"] == "top_level_md"
@@ -932,7 +902,7 @@ def test_deep_dir_two_extensions_survive_loader_parse(tmp_path):
         root=Path("."),
         admitted=(
             FileVerdict(f"{deep}/a.md", "admit", "stage1", "x"),
-            FileVerdict(f"{deep}/b.jsonl", "admit", "stage1", "x"),
+            FileVerdict(f"{deep}/b.txt", "admit", "stage1", "x"),
         ),
         rejected=(),
         unsure=(),
@@ -1021,7 +991,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
 
     A registered workspace with NO daecore.toml must still index its knowledge
     docs (convention discovery via the admission cascade), while an
-    operator-excluded JSONL file and a knowledge-shaped evaluation fixture are
+    operator-excluded text file and a knowledge-shaped evaluation fixture are
     filtered out.
     """
     from daecore.config import load_config
@@ -1035,10 +1005,10 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
         "section parser to index it as at least one genuine chunk of prose.\n",
         encoding="utf-8",
     )
-    # Valid JSONL syntax is not itself junk evidence. Pin this known telemetry
+    # JSON-shaped text is not itself junk evidence. Pin this known telemetry
     # path with the operator-authoritative exclusion mechanism (the workspace
     # stanza's ignore layer).
-    (docs / "telemetry.jsonl").write_text(
+    (docs / "telemetry.txt").write_text(
         "\n".join(f'{{"ts": {i}, "event": "x"}}' for i in range(40)),
         encoding="utf-8",
     )
@@ -1065,7 +1035,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
         stanza_bodies={
             "ws-a": (
                 '[workspace."ws-a".ignore]\n'
-                'patterns = ["docs/telemetry.jsonl"]'
+                'patterns = ["docs/telemetry.txt"]'
             ),
         },
     )
@@ -1078,7 +1048,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
     by_wsid = _chunks_by_workspace(cfg.index_path)
     assert by_wsid.get("ws-a", 0) >= 1, "toml-less workspace must index its docs"
 
-    # The junk .jsonl and the eval/ fixture must not have contributed chunks:
+    # The junk .txt and the eval/ fixture must not have contributed chunks:
     # the only indexed source_path should be the guide.
     from daecore import storage
     conn = storage.open_db_readonly(cfg.index_path, encryption_key=_INDEX_KEY)
@@ -1092,7 +1062,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
     finally:
         conn.close()
     joined = " ".join(paths)
-    assert "telemetry.jsonl" not in joined
+    assert "telemetry.txt" not in joined
     assert "fixture.md" not in joined
 
 

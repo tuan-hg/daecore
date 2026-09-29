@@ -376,7 +376,7 @@ The internal detected shapes are:
 | `dated_incidents` | `## YYYY-MM-DD - Title` headings + `- **Label:**` sub-bullets | one passage per bullet; recall preserves each selected passage |
 | `titled_sections` | H1 doc-title + H2 sections + optional YAML frontmatter | one chunk per section, all carrying the doc title and frontmatter date |
 | `sections` | Generic `## H2` markdown | one chunk per section + preamble |
-| `jsonl_records` | `.jsonl` files | one chunk per record |
+| `jsonl_records` | Declared `.jsonl` or `.ndjson` sources | one chunk per record |
 | `plaintext_blocks` | `.txt` and unrecognised formats | paragraph-split blocks |
 
 These shape identifiers are informational — they surface in diagnostics and parser traces, not in `daecore.toml`. Custom shape handlers can be added via `@register("name")` in `daecore/parsers/`.

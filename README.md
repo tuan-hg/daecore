@@ -383,7 +383,7 @@ The detected shapes (informational; not user-configurable) are:
 | `dated_incidents` | Dated `## YYYY-MM-DD - Title` headings with `- **Label:**` sub-bullets (e.g. error/incident logs) |
 | `titled_sections` | H1 doc-title + H2 sections, with optional YAML frontmatter (e.g. ADRs) |
 | `sections` | Generic `## H2` markdown (e.g. operational runbooks) |
-| `jsonl_records` | `.jsonl` files — one record per line |
+| `jsonl_records` | Declared `.jsonl` or `.ndjson` sources — one record per line |
 | `plaintext_blocks` | `.txt` and unrecognised formats — paragraph-chunked |
 
 For dated-entry files, `[sources.parser_options] labels = [...]` restricts which `TYPE` values are indexed. See [`docs/configuring.md`](docs/configuring.md) for source configuration.

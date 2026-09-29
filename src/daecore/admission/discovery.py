@@ -74,8 +74,8 @@ def _fallback_ignore_rules(repo_root: Path) -> list[tuple[bool, str]]:
 LARGE_CHANGELOG_BYTES: int = 100_000
 
 # Base extensions the walker considers indexable. The universal `auto` parser
-# detects each convention-safe file's shape (markdown variants / plain text /
-# JSONL) at index time. NDJSON, CSV, and ordinary JSON remain available to
+# detects each convention-safe file's shape (markdown variants or plain text)
+# at index time. JSONL, NDJSON, CSV, and ordinary JSON remain available to
 # explicit declared sources through that parser, but are intentionally not
 # swept by convention discovery: broad structured-data walking would pull
 # alternate streams, configuration, and machine datasets into ordinary
