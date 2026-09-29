@@ -919,15 +919,21 @@ class CmdUpdateFlowTests(unittest.TestCase):
     def test_bare_published_same_version_is_a_true_noop(self):
         self._assert_bare_published_same_version(io.StringIO())
 
-    def test_interactive_noop_ends_with_one_current_version_wordmark(self):
+    def test_interactive_noop_leaves_only_the_current_version_verdict(self):
+        import os
+
         from tests.cli.test_update_progress_composition import _InteractiveStream
+        from tests.term.shape import terminal_screen
 
         out = _InteractiveStream()
-        self._assert_bare_published_same_version(out)
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}):
+            self._assert_bare_published_same_version(out)
         rendered = out.getvalue()
-        self.assertEqual(rendered.count('D A E C'), 1)
-        self.assertLess(rendered.index('already up to date'), rendered.index('D A E C'))
-        self.assertIn('v1.2.3', rendered)
+        visible = terminal_screen(rendered)
+        self.assertEqual(len(visible), 1, visible)
+        self.assertIn('already up to date (v1.2.3)', visible[0])
+        self.assertNotIn('D A E C', rendered)
+        self.assertNotIn('Checking installed runtime', '\n'.join(visible))
 
     def _assert_bare_published_same_version(self, out):
         from daecore.daemon import update as au

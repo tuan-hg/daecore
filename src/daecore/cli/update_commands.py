@@ -1023,7 +1023,7 @@ def cmd_update(args) -> int:
         with ExitStack() as build_resources:
             rc = _cmd_update(
                 args, activate_flow=_activate_flow, update_lock=update_lock,
-                build_resources=build_resources,
+                build_resources=build_resources, finish_checking=preflight.close,
             )
         if rail is not None and not rail.finished:
             rail.finish(
@@ -1044,7 +1044,10 @@ def cmd_update(args) -> int:
             update_lock.release()
 
 
-def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitStack) -> int:
+def _cmd_update(
+    args, *, activate_flow=None, update_lock, build_resources: ExitStack,
+    finish_checking,
+) -> int:
     """Explicitly update Daecore side-by-side, then converge host templates.
 
     Side-by-side, never in place: the update runs FROM the current
@@ -1335,9 +1338,12 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
         and not profile_state_pending
         and not embedding_execution_change
     ):
-        term.summary('Daecore is already up to date', stream=sys.stdout)
-        if sys.stdout.isatty():
-            term.brand_banner(version=pre_installed_version, stream=sys.stdout)
+        finish_checking()
+        version = _human_version(pre_installed_version)
+        term.summary(
+            'Daecore is already up to date' + (f' (v{version})' if version else ''),
+            stream=sys.stdout,
+        )
         return exit_codes.OK
 
     if activate_flow is not None:
