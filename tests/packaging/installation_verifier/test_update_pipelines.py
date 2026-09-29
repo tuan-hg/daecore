@@ -222,6 +222,67 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
             conn.close()
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('defect', ['links', 'statuses', 'orphan_links', 'orphan_statuses'])
+@pytest.mark.parametrize('verify_vectors', [False, True])
+def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monkeypatch, defect, verify_vectors):
+    import dataclasses
+    import hashlib
+    from contextlib import closing
+
+    from installation_verifier import update_probe
+
+    from daecore import storage
+    from daecore.config.loader import load_config
+    from daecore.documents import outline_document
+    from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
+    from daecore.memory.index_projection import project_record
+    from daecore.memory.store import MemoryStore
+    from daecore.storage.documents import delete_memory_links, document_id
+    from daecore.time_utils import utc_now
+    from tests._authority_fixtures import write_authority
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    write_authority(home)
+    config = load_config()
+    text = '# Guide\n\nFollow these steps.\n'
+    record = make_record('See [the guide](docs/guide.md).')
+    record = dataclasses.replace(record, citations=[build_citation_entry(
+        source_record=record, target=CitationTarget(
+            id=document_id('ws-a', 'docs/guide.md'), content='', document=DocumentTarget(
+                scope='ws-a', path='docs/guide.md', outline=outline_document(text, markdown=True),
+                input_digest=hashlib.sha256(text.encode()).hexdigest(),
+            ),
+        ), source_quote=None, target_quote=None, now=utc_now(),
+    )])
+    with closing(MemoryStore(config)) as store:
+        set_exact_record_state(store, [record])
+    with closing(storage.open_db(config.index_path)) as conn:
+        storage.init_schema(conn, embed_dim=storage.infer_embed_dim(config.embedder_model))
+        project_record(conn, record, [0.125] * storage.infer_embed_dim(config.embedder_model))
+        conn.commit()
+    evidence = update_probe.snapshot(verify_vectors=verify_vectors)
+    assert evidence['memory_records'] == 1
+    assert evidence['projection_matches'] is True
+
+    if defect.startswith('orphan_'):
+        with closing(MemoryStore(config)) as store:
+            set_exact_record_state(store, [])
+    with closing(storage.open_db(config.index_path)) as conn:
+        if defect.startswith('orphan_'):
+            storage.delete_memory_chunk(conn, record.id)
+        if defect in {'links', 'orphan_statuses'}:
+            delete_memory_links(conn, record.id)
+        else:
+            conn.execute('DELETE FROM citation_statuses WHERE memory_id=?', (record.id,))
+        conn.commit()
+    assert update_probe.snapshot(verify_vectors=verify_vectors)['projection_matches'] is False
+
+
 def test_frozen_source_keeps_the_repeat_update_independent_of_checkout_edits(tmp_path):
     import hashlib
     import io

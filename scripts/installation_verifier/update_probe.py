@@ -38,7 +38,10 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
     from daecore.memory.reclassification import _existing_transition_store
     from daecore.reconcile import plan_current, stored_fingerprints_for
+    from daecore.storage.citation_reading import read_citation_status_keys
+    from daecore.storage.documents import read_memory_link_revisions
     from daecore.storage.index_generations import index_exists
+    from daecore.workspace.registry import load_registry_cached
 
     # The predecessor supplies content and identity evidence. Only the candidate
     # is checked against the current vector format; keep no old decoder here.
@@ -57,6 +60,8 @@ def _snapshot(*, probe_models, verify_vectors):
         corpus_atoms = []
         valid_corpus_vectors = 0 if verify_vectors else None
         memory_rows = {}
+        memory_links = {}
+        memory_statuses = {}
         embedding = {}
         if index_exists(config.index_path):
             conn = storage.open_db_readonly(config.index_path, allow_wal=True)
@@ -132,6 +137,8 @@ def _snapshot(*, probe_models, verify_vectors):
                         "SELECT * FROM chunk_parents WHERE memory_id IS NULL"
                     ))
                 )
+                memory_links = read_memory_link_revisions(conn)
+                memory_statuses = read_citation_status_keys(conn)
             finally:
                 conn.close()
         else:
@@ -155,9 +162,21 @@ def _snapshot(*, probe_models, verify_vectors):
                 }
             )
         current = {r.id: r for r in records if r.is_current}
-        projection_matches = memory_rows.keys() == current.keys() and all(
-            _projection_matches(r, memory_rows.get(r.id), dimensions=dimensions)
-            for r in current.values()
+        citation_roots = {
+            entry.workspace_id: entry.root_path
+            for entry in load_registry_cached().workspaces if entry.root_path
+        }
+        projection_matches = (
+            memory_rows.keys() == current.keys()
+            and not (memory_links.keys() | memory_statuses.keys()) - current.keys()
+            and all(
+                _projection_matches(
+                    record, memory_rows.get(record.id), memory_links.get(record.id, {}),
+                    memory_statuses.get(record.id, {}), dimensions=dimensions,
+                    citation_roots=citation_roots,
+                )
+                for record in current.values()
+            )
         )
         versions = (
             [r.classifier_version for r in records] + [r[3] for r in corpus] + parent_versions
