@@ -72,6 +72,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         from daecore.storage.index_generations import (
             BuildPriorityFenceError,
             GenerationActivationError,
+            GenerationCandidateExistsError,
             GenerationLeaseHeldError,
             GenerationSchemaError,
         )
@@ -111,6 +112,11 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
             stream=sys.stderr,
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)
+    elif isinstance(exc, GenerationCandidateExistsError):
+        term.step(
+            'fail', 'unfinished index build needs attention',
+            detail=str(exc), stream=sys.stderr,
+        )
     elif isinstance(exc, GenerationLeaseHeldError):
         term.step(
             'fail',

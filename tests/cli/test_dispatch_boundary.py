@@ -184,6 +184,33 @@ def test_authority_errors_are_designed_failures_without_a_crash_log(
     assert not (crash_home / 'cli-crash.log').exists()
 
 
+def test_unserved_candidate_is_a_clean_refusal_and_preserves_the_candidate(
+    crash_home, monkeypatch, capsys,
+):
+    from daecore.storage.index_generations import (
+        generation_path,
+        refuse_next_generation_candidate,
+    )
+
+    base = crash_home / 'index.db'
+    crash_home.mkdir()
+    candidate = generation_path(base, 1)
+    candidate.write_bytes(b'unfinished candidate evidence')
+
+    def refuse(_args):
+        refuse_next_generation_candidate(base)
+
+    code = _run_main_with(refuse, ['daecore', 'version'], monkeypatch)
+    err = capsys.readouterr().err
+    assert code == 1
+    assert 'unfinished index build' in err
+    assert 'daecore refresh --all' in err
+    assert 'unexpected error' not in err
+    assert 'Traceback' not in err
+    assert not (crash_home / 'cli-crash.log').exists()
+    assert candidate.read_bytes() == b'unfinished candidate evidence'
+
+
 @pytest.mark.parametrize(
     ('error_name', 'heading'),
     [
