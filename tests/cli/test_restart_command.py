@@ -93,12 +93,12 @@ class RestartFlowTests(unittest.TestCase):
             ),
         }
 
-    def _run(self, **kw):
+    def _run(self, *, handler=rc.cmd_restart, **kw):
         with tempfile.TemporaryDirectory() as tmp:
             patches = self._patches(tmp, **kw)
             mocks = {name: p.start() for name, p in patches.items()}
             try:
-                code = rc.cmd_restart(Namespace())
+                code = handler(Namespace())
             finally:
                 for p in patches.values():
                     p.stop()
@@ -150,6 +150,35 @@ class RestartFlowTests(unittest.TestCase):
         )
         mocks['_terminate_pid'].assert_called_once_with(4242)
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
+
+    def test_enable_composes_the_real_restart_and_preserves_its_refusals(self):
+        from types import SimpleNamespace
+
+        from daecore.cli.daemon_commands.lifecycle import cmd_enable
+
+        for alive, drain, spawn_ok in (
+            (True, 'accepted', True),
+            (False, 'accepted', True),
+            (True, 'unproven', True),
+            (True, 'refused', True),
+            (True, 'accepted', False),
+        ):
+            with self.subTest(alive=alive, drain=drain, spawn_ok=spawn_ok), mock.patch(
+                'daecore.sentinel.lifecycle.enable',
+                return_value=[SimpleNamespace(scope='user', status='noop')],
+            ):
+                code, calls = self._run(
+                    handler=cmd_enable, alive=alive, drain=drain, spawn_ok=spawn_ok,
+                )
+                self.assertEqual(code, 0 if drain == 'accepted' and spawn_ok else 1)
+                if alive and drain == 'accepted':
+                    calls['_terminate_pid'].assert_called_once_with(4242)
+                else:
+                    calls['_terminate_pid'].assert_not_called()
+                if drain == 'accepted':
+                    calls['_spawn_and_wait_with_backoff'].assert_called_once()
+                else:
+                    calls['_spawn_and_wait_with_backoff'].assert_not_called()
 
     def test_a_refused_replacement_leaves_the_newer_daemon_running(self):
         # The live daemon proved it is ahead of the runtime this restart would

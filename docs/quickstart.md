@@ -39,7 +39,7 @@ the explicit pinned command to run after the changelog is reviewed.
 
 An installation-wide disable does not block an explicit update. The updater
 may replace Daecore, refresh its owned agent connections, and apply required
-data changes, but it keeps the daemon stopped. `daecore enable` starts the
+data changes, but it keeps the daemon stopped. `daecore enable` restarts and verifies the
 updated version when normal operation is restored.
 
 Install resolves the machine's execution profile automatically — headless

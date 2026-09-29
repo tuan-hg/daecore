@@ -163,28 +163,38 @@ def test_disable_project_noop_does_not_touch_daemon(tmp_path, monkeypatch):
     assert calls == []
 
 
-def test_enable_user_transition_leaves_startup_to_the_next_demand(
+@pytest.mark.parametrize("sentinel_status", ["removed", "noop"])
+def test_enable_user_restarts_through_the_shared_restart_command(
     tmp_path, monkeypatch, capsys,
+    sentinel_status,
 ):
+    calls = []
     monkeypatch.setattr(
         "daecore.sentinel.lifecycle.is_disabled",
         lambda **_kwargs: False,
     )
     monkeypatch.setattr(
         "daecore.sentinel.lifecycle.enable",
-        lambda **_kwargs: [_sentinel_result(tmp_path, status="removed")],
+        lambda **_kwargs: calls.append("enable") or [_sentinel_result(tmp_path, status=sentinel_status)],
     )
+
+    def restart(_args, *, flow):
+        assert calls == ["enable"]
+        calls.append("restart")
+        flow.stage('verify', 'Verifying replacement daemon')
+        return exit_codes.OK
+
     monkeypatch.setattr(
-        'daecore.daemon.process_control.spawn_and_wait',
-        lambda *_a, **_k: pytest.fail('enable pre-started an unattached daemon'),
+        'daecore.cli.restart_commands.cmd_restart', restart,
     )
 
     code = daemon_commands.cmd_enable(_args(tmp_path))
 
     assert code == exit_codes.OK
+    assert calls == ["enable", "restart"]
     rendered = capsys.readouterr().out
-    assert "enabled" in rendered
-    assert "daemon healthy" not in rendered
+    assert "enabled; daemon restarted and verified" in rendered
+    assert "nothing changed" not in rendered
 
 
 @pytest.mark.parametrize(
@@ -203,9 +213,9 @@ def test_enable_user_transition_leaves_startup_to_the_next_demand(
             "removed",
             True,
             "Removing disabled state",
-            None,
-            None,
-            "enabled",
+            "Restarting daemon",
+            "started",
+            "enabled; daemon restarted and verified",
         ),
         (
             "disable",
@@ -254,7 +264,13 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
         f"daecore.sentinel.lifecycle.{verb}",
         sentinel_transition,
     )
-    if daemon_stage is not None:
+    if verb == "enable":
+        def restart(_args, *, flow):
+            daemon_transition()
+            return exit_codes.OK
+
+        monkeypatch.setattr('daecore.cli.restart_commands.cmd_restart', restart)
+    else:
         monkeypatch.setattr(
             daemon_commands,
             "_stop_daemon_for_lifecycle",
@@ -274,17 +290,81 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
         assert daemon_stage not in "\n".join(visible)
 
 
-def test_enable_user_noop_does_not_prestart_a_daemon(tmp_path, monkeypatch):
+def test_enable_restart_failure_reports_the_enabled_state(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
         "daecore.sentinel.lifecycle.enable",
         lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
     )
     monkeypatch.setattr(
-        'daecore.daemon.process_control.spawn_and_wait',
-        lambda *_a, **_k: pytest.fail('enable no-op pre-started a daemon'),
+        'daecore.cli.restart_commands.cmd_restart',
+        lambda *_a, **_k: exit_codes.FAILED,
     )
 
-    assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.OK
+    assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
+    output = capsys.readouterr().out
+    assert 'restart failed' in output
+    assert 'disabled sentinel is absent' in output
+    assert 'daemon restarted and verified' not in output
+
+
+def test_enable_does_not_restart_when_the_disabled_state_cannot_be_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.enable",
+        lambda **_kwargs: [_sentinel_result(tmp_path, status="error")],
+    )
+    monkeypatch.setattr(
+        'daecore.cli.restart_commands.cmd_restart',
+        lambda *_a, **_k: pytest.fail('restart ran after sentinel removal failed'),
+    )
+
+    assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
+
+
+def test_enable_preserves_a_concurrent_disable_before_restart(
+    tmp_path, monkeypatch, capsys, control_plane_authority,
+):
+    from daecore.daemon import process_control
+    from daecore.sentinel import lifecycle
+
+    lifecycle.disable(scope="user")
+
+    def endpoint():
+        # The real enable has removed the fence; a newer disable wins before
+        # the real restart guard can inspect it. No daemon may be contacted.
+        assert lifecycle.sentinel_state(scope="user") == "enabled"
+        lifecycle.disable(scope="user")
+        return "http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False
+
+    monkeypatch.setattr(process_control, "resolve_endpoint", endpoint)
+    monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: pytest.fail(
+        "restart contacted a daemon after a concurrent disable",
+    ))
+
+    assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
+    assert lifecycle.sentinel_state(scope="user") == "disabled"
+    output = capsys.readouterr().out
+    assert "startups are fenced" in output
+    assert "startups are unfenced" not in output
+    assert "daemon restarted and verified" not in output
+
+
+@pytest.mark.parametrize("final_state", ["disabled", "indeterminate"])
+def test_enable_checks_the_final_state_after_restart(tmp_path, monkeypatch, capsys, final_state):
+    from daecore.sentinel import lifecycle
+
+    state = ["enabled"]
+    monkeypatch.setattr(lifecycle, "sentinel_state", lambda **_kw: state[0])
+
+    def restart(_args, *, flow):
+        state[0] = final_state
+        return exit_codes.OK
+
+    monkeypatch.setattr("daecore.cli.restart_commands.cmd_restart", restart)
+
+    assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
+    output = capsys.readouterr().out
+    assert "daemon restarted and verified" not in output
+    assert "startups are unfenced" not in output
 
 
 def test_enable_project_transition_does_not_touch_singleton_daemon(
@@ -757,7 +837,7 @@ def test_stop_helper_leaves_a_pre_schema_pidfile_untouched(tmp_path, monkeypatch
 
 
 def test_disable_partial_failure_states_that_the_sentinel_already_holds(
-    tmp_path, monkeypatch, capsys,
+    tmp_path, monkeypatch, capsys, control_plane_authority,
 ):
     # The sentinel leg runs first and is durable. A bare "daemon pid X did not
     # terminate" reads as "disable did not work" and invites a retry of
@@ -765,10 +845,6 @@ def test_disable_partial_failure_states_that_the_sentinel_already_holds(
     monkeypatch.setattr(
         "daecore.sentinel.lifecycle.is_disabled",
         lambda **_kwargs: False,
-    )
-    monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
-        lambda **_kwargs: [_sentinel_result(tmp_path, status="created")],
     )
     monkeypatch.setattr(
         daemon_commands,
@@ -788,7 +864,7 @@ def test_disable_partial_failure_states_that_the_sentinel_already_holds(
 
 
 def test_disable_retry_partial_failure_also_states_the_sentinel_holds(
-    tmp_path, monkeypatch, capsys,
+    tmp_path, monkeypatch, capsys, control_plane_authority,
 ):
     # The likelier path after the incident: the operator re-runs `disable`,
     # the sentinel needs no change, and only the daemon leg fails again. That
@@ -797,10 +873,9 @@ def test_disable_retry_partial_failure_also_states_the_sentinel_holds(
         "daecore.sentinel.lifecycle.is_disabled",
         lambda **_kwargs: True,
     )
-    monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
-        lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
-    )
+    from daecore.sentinel.lifecycle import disable
+
+    disable(scope="user")
     monkeypatch.setattr(
         daemon_commands,
         "_stop_daemon_for_lifecycle",

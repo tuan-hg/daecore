@@ -35,8 +35,8 @@ def _render_lifecycle_results(
     """Render static sentinel results for a no-op transition.
 
     `daemon_result` carries a same-call shutdown reconciliation outcome for a
-    disabled-sentinel no-op (see `_reconcile_daemon_for_noop`). Enabling only
-    removes the fence; the next real demand owns daemon startup.
+    disabled-sentinel no-op (see `_reconcile_daemon_for_noop`). Installation
+    enable always uses the live transition and shared restart path.
     """
     if not results:
         term.summary('no applicable scope changed', stream=sys.stdout)
@@ -54,13 +54,11 @@ def _render_lifecycle_results(
             # reading as "disable never took effect".
             term.step(
                 'info', 'lifecycle state',
-                detail=_sentinel_held_note(
-                    action
-                ),
+                detail=_sentinel_held_note(),
                 stream=sys.stdout,
             )
             term.summary(
-                f'sentinel already {past}; daemon {daemon_action} failed',
+                f'daemon {daemon_action} failed; see lifecycle state above',
                 ok=False, stream=sys.stdout,
             )
             return exit_codes.FAILED
@@ -149,23 +147,22 @@ def _sentinel_transition_expected(
     )
 
 
-def _sentinel_held_note(action: str) -> str:
-    """State what the written sentinel already guarantees on a partial failure.
+def _sentinel_held_note() -> str:
+    """Observe the current fence; a concurrent toggle may supersede this call."""
+    from daecore.sentinel.lifecycle import sentinel_state
 
-    The sentinel leg runs first and is durable. When only the daemon leg
-    fails, a bare process-level error reads as "the command did not work" and
-    invites a second attempt at something already done, so the verdict has to
-    name the half that holds.
-    """
-    if action == 'disable':
+    state = sentinel_state(scope='user')
+    if state == 'disabled':
         return (
             'the disabled sentinel is in place; hooks, MCP, and daemon '
             'startups are fenced — only live-process shutdown is unconfirmed'
         )
-    return (
-        'the disabled sentinel is removed; hooks, MCP, and daemon startups '
-        'are unfenced — only the live daemon is unconfirmed'
-    )
+    if state == 'enabled':
+        return (
+            'the disabled sentinel is absent; hooks, MCP, and daemon startups '
+            'are unfenced — daemon health is unconfirmed'
+        )
+    return 'the disabled state could not be read; inspect `daecore status` and home permissions'
 
 
 def _finish_lifecycle_transition(
@@ -185,7 +182,7 @@ def _finish_lifecycle_transition(
     if daemon_result is not None and daemon_result.status == 'error':
         errors.append(daemon_result.detail)
         if sentinel_ok:
-            errors.append(_sentinel_held_note(action))
+            errors.append(_sentinel_held_note())
     if errors:
         flow.finish('failed', detail='; '.join(errors))
         return exit_codes.FAILED
@@ -205,6 +202,9 @@ def _finish_lifecycle_transition(
         return exit_codes.DRIFT
 
     changed_status = 'removed' if action == 'enable' else 'created'
+    if action == 'enable' and daemon_result is not None:
+        flow.finish('ready', detail='enabled; daemon restarted and verified')
+        return exit_codes.OK
     if not any(result.status == changed_status for result in results):
         flow.finish('complete', detail=f'already {past}; nothing changed')
         return exit_codes.OK
@@ -234,14 +234,15 @@ def _run_lifecycle_transition(
             results = transition()
 
         daemon_result = None
-        # Reconcile whenever THIS call touched user scope, not only when the
-        # sentinel value changed on this call: the live daemon does not
-        # continuously enforce the sentinel, so a user-scope result of
-        # 'noop' can still mean the daemon is out of sync with it (a prior
-        # invocation's stop/start leg failed after its sentinel write
-        # succeeded). `daemon_control` already checks live state first, so
-        # this is cheap when nothing actually needs to move.
-        if daemon_control is not None and any(
+        # A sentinel no-op still owns the daemon leg: disable repairs an
+        # incomplete shutdown, while enable explicitly requests a restart.
+        # Enable must not stop a live process when removing its startup fence
+        # failed. Disable still attempts shutdown even if writing the fence
+        # failed, so its two independently useful effects keep their semantics.
+        enable_failed = action == 'enable' and any(
+            result.status == 'error' for result in results
+        )
+        if daemon_control is not None and not enable_failed and any(
             result.scope == 'user' for result in results
         ):
             flow.stage('apply', daemon_stage, detail=daemon_stage_detail)
@@ -653,14 +654,13 @@ def cmd_disable(args):
 def cmd_enable(args):
     """Re-enable Daecore hooks + MCP server by removing the disable sentinel.
 
-    Bare form removes the installation-wide sentinel. It does not pre-start a
-    daemon with no attachment; the next MCP or daemon-backed CLI demand owns
-    startup. With a workspace selector, re-enables that workspace's registry
-    availability flag instead. Inverse of `daecore disable` and idempotent on
-    already-enabled scopes.
+    Bare form removes the installation-wide sentinel, then restarts and verifies
+    the daemon even when already enabled. With a workspace selector, re-enables
+    that workspace's registry availability flag instead.
     """
     if getattr(args, 'workspace', None):
         return _cmd_workspace_availability(args, disable=False)
+    from daecore.cli.restart_commands import cmd_restart
     from daecore.sentinel.lifecycle import enable as lifecycle_enable
 
     project_root = Path.cwd().resolve()
@@ -669,33 +669,27 @@ def cmd_enable(args):
     def _transition():
         return lifecycle_enable(scope=scope, project_root=project_root)
 
-    label = 'Enable Daecore'
-    transition_expected = _sentinel_transition_expected(
-        scope=scope,
-        project_root=project_root,
-        target_disabled=False,
-    )
-    if transition_expected:
-        return _run_lifecycle_transition(
-            label=label,
-            action='enable',
-            sentinel_stage='Removing disabled state',
-            daemon_stage='',
-            daemon_stage_detail='',
-            transition=_transition,
+    def _restart():
+        from daecore.sentinel.lifecycle import sentinel_state
+
+        with term.child_flow(stream=sys.stdout) as flow:
+            rc = cmd_restart(args, flow=flow)
+        if rc == exit_codes.OK and sentinel_state(scope='user') != 'enabled':
+            return DaemonControlResult(
+                'error', 'enable state changed or became unreadable during restart',
+            )
+        return DaemonControlResult(
+            'started' if rc == exit_codes.OK else 'error',
+            'daemon restarted and verified' if rc == exit_codes.OK else
+            'daemon restart failed; inspect the error above and retry `daecore enable`',
         )
 
-    results = _transition()
-    if any(result.status == 'removed' for result in results):
-        return _run_lifecycle_transition(
-            label=label,
-            action='enable',
-            sentinel_stage='Removing disabled state',
-            daemon_stage='',
-            daemon_stage_detail='',
-            transition=_transition,
-            results=results,
-        )
-    return _render_lifecycle_results(
-        label, results, action='enable', daemon_result=None,
+    return _run_lifecycle_transition(
+        label='Enable Daecore',
+        action='enable',
+        sentinel_stage='Removing disabled state',
+        daemon_stage='Restarting daemon',
+        daemon_stage_detail='waiting for verified health',
+        transition=_transition,
+        daemon_control=_restart,
     )

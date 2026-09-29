@@ -226,9 +226,6 @@ _SAFE_CONTROL_MUTATE: _CliSpec = {
     "claims": _claims((Authority.CONTROL_PLANE, Effect.MUTATE)),
     "safe": True,
 }
-_CONTROL_WRITE: _CliSpec = {
-    "claims": _claims((Authority.CONTROL_PLANE, Effect.MUTATE)),
-}
 _HOST_WRITE: _CliSpec = {
     "claims": _claims(
         (Authority.CONFIGURATION, Effect.MUTATE),
@@ -393,8 +390,15 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             ),
         },
     },
-    # Control-plane writers.
-    "enable": _CONTROL_WRITE,
+    # Bare enable lifts the fence, then replaces and verifies the daemon.
+    "enable": {
+        "claims": _claims(
+            (Authority.CONTROL_PLANE, Effect.MUTATE),
+            (Authority.RUNTIME, Effect.REPLACE),
+        ),
+        "resource": "heavy-io",
+        "recovery": RecoveryKind.RETRY_FROM_START,
+    },
     # Continuity transfer. The source reads its store and key custody and
     # uses the network; the destination mints its key custody on a fresh home,
     # observes emptiness, and listens. Publication itself is the separate
@@ -1092,7 +1096,10 @@ def _checked_while_disabled_policy(
 WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
     _checked_while_disabled_policy({
         # The fence owners themselves: without these the switch has no undo.
-        "daecore.cli.enable": WhileDisabledRule(_KILL_SWITCH_PERMITTED),
+        "daecore.cli.enable": WhileDisabledRule(_permits(
+            (Authority.CONTROL_PLANE, Effect.MUTATE),
+            (Authority.RUNTIME, Effect.REPLACE),
+        )),
         "daecore.cli.disable": WhileDisabledRule(_KILL_SWITCH_PERMITTED),
         # Reporting the state the fence put the installation in.
         "daecore.cli.status": WhileDisabledRule(_OBSERVE_PERMITTED),

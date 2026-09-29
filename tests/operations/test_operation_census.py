@@ -180,6 +180,7 @@ def test_lifecycle_toggle_descriptors_declare_control_plane_mutation() -> None:
         operation_type = CLI_ENTRYPOINT_OPERATION_TYPES[path][0]
         descriptor = OPERATION_REGISTRY[operation_type]
         assert descriptor.permits(Authority.CONTROL_PLANE, Effect.MUTATE)
+        assert descriptor.permits(Authority.RUNTIME, Effect.REPLACE) is (path == "enable")
 
 
 def test_absorb_has_one_permissioned_mutation_boundary() -> None:

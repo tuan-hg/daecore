@@ -266,7 +266,7 @@ def _wire_versioning_verbs(sub):
         help='Re-enable Daecore entirely, or enable one workspace',
         description=(
             'Without a workspace, restore the whole installation (removes the '
-            'disable sentinel; the next real demand starts the daemon). With a workspace '
+            'disable sentinel, then restart and verify the daemon even if already enabled). With a workspace '
             '(name, or NAME@SUFFIX when names collide), re-enable that workspace: a '
             'running daemon rescans it to catch up file changes; without one, '
             'the next daemon start sweeps it, or run `daecore refresh` there.'
