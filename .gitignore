@@ -128,6 +128,12 @@ eval/SUBAGENT-PROMPTS.md
 # eval/golden_set*.jsonl.
 eval/private/
 
+# Per-query model evaluation outputs live in private storage and Hugging Face.
+# Keep only concise summaries and serving qualification in source control.
+/eval/model_rollout/evidence/*.json
+!/eval/model_rollout/evidence/*-summary.json
+!/eval/model_rollout/evidence/serving-qualification.json
+
 # Root-level eval scratch (GATE pooling / adjudication temp files that land in
 # the repo root instead of eval/). Reference-only; never source for a pipeline.
 /pools_tmp_*.jsonl
