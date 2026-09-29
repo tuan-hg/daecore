@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from daecore.assurance.contracts import HealthContract
@@ -391,6 +392,26 @@ class RetrievalProvider:
             )
         )
         self._clock = clock
+
+    def evidence_changed_at(
+        self, counts: Mapping[str, int], reason_code: str | None,
+    ) -> datetime | None:
+        """Compare served identity only; never open or inspect the index here."""
+        generation = counts.get("generation")
+        if generation is None and reason_code not in {
+            "retrieval_generation_missing", "retrieval_not_initialized",
+        }:
+            # A pointer change cannot establish recovery from a provider error
+            # whose result was never attributed to an index generation.
+            return None
+        from daecore.storage.index_generations import capture_generation_snapshot
+
+        snapshot = capture_generation_snapshot(self._config.index_path)
+        if snapshot.generation == generation:
+            return None
+        if snapshot.generation is None or snapshot.pointer_created_at is None:
+            raise ValueError("recorded generation has no current serving pointer")
+        return datetime.fromtimestamp(snapshot.pointer_created_at, tz=UTC)
 
     def observe(self, health: HealthContract) -> ProviderResult:
         self._require_health(health)

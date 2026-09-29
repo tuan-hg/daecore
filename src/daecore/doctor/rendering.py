@@ -156,6 +156,9 @@ _REASON_MESSAGES = {
     "continuity_evidence_unavailable": "Tool-transport continuity could not be verified.",
     "continuity_shadow_pending": "A recent tool-transport handoff is still awaiting confirmation.",
     "deep_scan_busy": "Another complete diagnostic scan is already running.",
+    "evidence_changed": "The index changed; verification is pending.",
+    "evidence_recheck_overdue": "The index changed, but its verification is overdue.",
+    "evidence_subject_unavailable": "The active index could not be identified; its previous result no longer applies.",
     "evidence_missing": (
         "No current health proof has been recorded. This does not mean this component is broken."
     ),

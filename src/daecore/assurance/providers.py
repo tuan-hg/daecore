@@ -97,6 +97,14 @@ class ProviderResult:
 
 
 class AssuranceProvider(Protocol):
+    """Observe owned health; optionally expose bounded subject invalidation.
+
+    ``evidence_changed_at(counts, reason_code)`` may compare recorded evidence
+    with current identity metadata. It returns the aware replacement time or
+    None when unchanged, and raises when identity cannot be read. It must not
+    inspect corpus contents, run a probe, or write state.
+    """
+
     provider_id: str
     provider_version: str
 

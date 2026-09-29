@@ -37,18 +37,19 @@ class StandardDoctorRunner:
 
     def run(self) -> DoctorResult:
         started = self._clock()
-        observations = [
-            (health, self._monitor.snapshot(health.health_id))
-            for health in self._ordered_health()
-        ]
-        finding_rows = [
-            self._active_finding(health, snapshot)
-            for health, snapshot in observations
-        ]
-        self._ledger.verify_standard_projection_links(
-            snapshots=tuple(snapshot for _health, snapshot in observations),
-            findings=tuple(row for row in finding_rows if row is not None),
-        )
+        with self._ledger.standard_projection_snapshot():
+            observations = [
+                (health, self._monitor.recorded_snapshot(health.health_id))
+                for health in self._ordered_health()
+            ]
+            finding_rows = [
+                self._active_finding(health, snapshot)
+                for health, snapshot in observations
+            ]
+            self._ledger.verify_standard_projection_links(
+                snapshots=tuple(snapshot for _health, snapshot in observations),
+                findings=tuple(row for row in finding_rows if row is not None),
+            )
 
         checks = tuple(
             self._check_result(health, snapshot, finding_row)
@@ -74,6 +75,13 @@ class StandardDoctorRunner:
         snapshot: HealthSnapshot,
         finding_row: dict[str, Any] | None,
     ) -> CheckResult:
+        snapshot = self._monitor.apply_freshness(snapshot)
+        current = self._monitor.current_evidence(snapshot)
+        if current is not snapshot:
+            # The original observation and finding were verified above. They
+            # describe the old subject, not the replacement awaiting a check.
+            snapshot = current
+            finding_row = None
         findings: tuple[FindingResult, ...] = ()
         if finding_row is not None:
             payload = self._payload(finding_row)

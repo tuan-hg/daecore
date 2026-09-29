@@ -81,7 +81,7 @@ class CheckResult:
     @property
     def evidence_gap(self) -> bool:
         return self.verdict is DoctorVerdict.FAILED and self.reason_code in {
-            "evidence_missing", "evidence_stale",
+            "evidence_missing", "evidence_stale", "evidence_recheck_overdue",
         }
 
     def as_dict(self) -> dict[str, object]:

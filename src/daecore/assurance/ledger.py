@@ -6,6 +6,7 @@ import json
 import threading
 import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -1395,6 +1396,12 @@ class AssuranceLedger:
             "last_event_sequence": sequence,
             "payload": _canonical_json(payload),
         }
+
+    @contextmanager
+    def standard_projection_snapshot(self):
+        """Pin bounded Doctor rows and their sources across collection and verification."""
+        with self._lock, read_snapshot(self._connection()):
+            yield
 
     def verify_standard_projection_links(
         self,

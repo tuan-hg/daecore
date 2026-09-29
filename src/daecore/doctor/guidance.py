@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 _REASON_ACTIONS = {
+    "evidence_changed": "Wait for the background check, then run `daecore doctor` again.",
+    "evidence_recheck_overdue": "Run `daecore status` to check monitoring, or `daecore doctor --deep` to verify now.",
+    "evidence_subject_unavailable": "Run `daecore doctor --deep` to inspect the active index.",
     "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
     "acceleration_not_active": "Run `daecore update --accelerator auto`.",
     "assurance_integrity_failed": (

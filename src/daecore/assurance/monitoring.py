@@ -5,7 +5,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -76,6 +76,7 @@ class AssuranceMonitor:
         self._integrity_owner = integrity_owner
         self._last_attempt: dict[str, datetime] = {}
         self._ephemeral_pending: set[str] = set()
+        self._last_due_was_recheck = False
 
     def _now(self) -> datetime:
         value = self._clock()
@@ -172,7 +173,8 @@ class AssuranceMonitor:
     def _has_active_breach(self, scope_ref: str) -> bool:
         return self._ledger.has_active_breach(scope_ref)
 
-    def snapshot(self, health_id: str, *, now: datetime | None = None) -> HealthSnapshot:
+    def recorded_snapshot(self, health_id: str, *, now: datetime | None = None) -> HealthSnapshot:
+        """Read evidence before applying freshness or current-subject policy."""
         health = self._health(health_id)
         current_time = (now or self._now()).astimezone(UTC)
         intent = self._intent_status(health)
@@ -221,7 +223,16 @@ class AssuranceMonitor:
                 ),
                 current_time,
             )
-        current = self._snapshot_from_row(row)
+        return self._snapshot_from_row(row)
+
+    def apply_freshness(
+        self, current: HealthSnapshot, *, now: datetime | None = None,
+    ) -> HealthSnapshot:
+        """Apply age and breach policy without rereading the observation."""
+        health = self._health(current.health_id)
+        current_time = (now or self._now()).astimezone(UTC)
+        if current.event_sequence == 0:
+            return current
         if self._has_active_breach(current.scope_ref) and current.verdict in {
             ObservationVerdict.PASS,
             ObservationVerdict.WARN,
@@ -264,6 +275,12 @@ class AssuranceMonitor:
             current_time,
         )
 
+    def snapshot(self, health_id: str, *, now: datetime | None = None) -> HealthSnapshot:
+        current_time = (now or self._now()).astimezone(UTC)
+        return self.apply_freshness(
+            self.recorded_snapshot(health_id, now=current_time), now=current_time,
+        )
+
     @staticmethod
     def _snapshot_for_result(
         health: HealthContract,
@@ -283,9 +300,46 @@ class AssuranceMonitor:
             counts=result.counts,
         )
 
-    def due_health_ids(self, *, now: datetime | None = None) -> tuple[str, ...]:
+    def current_evidence(
+        self, snapshot: HealthSnapshot, *, now: datetime | None = None,
+    ) -> HealthSnapshot:
+        """Invalidate evidence for a replaced subject without observing or writing.
+
+        An optional feature-owned ``evidence_changed_at(counts, reason_code)`` reads only
+        bounded identity metadata: None means unchanged; an aware timestamp
+        dates the replacement. Unreadable identity must raise, never pass.
+        Callers must verify the original ledger projection before using this
+        display overlay. Findings remain durable until a real observation.
+        """
+        provider = self._providers.get(snapshot.provider_id)
+        changed_at = getattr(provider, "evidence_changed_at", None)
+        if changed_at is None or self._has_active_breach(snapshot.scope_ref):
+            return snapshot
+        current_time = (now or self._now()).astimezone(UTC)
+        health = self._health(snapshot.health_id)
+        try:
+            changed = changed_at(snapshot.counts, snapshot.reason_code)
+            if changed is None:
+                return snapshot
+            if changed.tzinfo is None or changed.utcoffset() is None or changed > current_time:
+                raise ValueError("invalid evidence subject change time")
+            age = (current_time - changed).total_seconds()
+            overdue = age > health.freshness.max_age_seconds + health.freshness.grace_seconds
+            verdict = ObservationVerdict.FAIL if overdue else ObservationVerdict.WARN
+            reason = "evidence_recheck_overdue" if overdue else "evidence_changed"
+        except Exception:
+            verdict = ObservationVerdict.FAIL
+            reason = "evidence_subject_unavailable"
+        return replace(
+            snapshot, verdict=verdict, reason_code=reason, counts={},
+            evidence_digest=_digest(snapshot.evidence_digest, reason),
+            evaluated_at=current_time, event_sequence=0,
+        )
+
+    def _due_checks(self, *, now: datetime | None = None) -> tuple[tuple[str, bool], ...]:
         current_time = (now or self._now()).astimezone(UTC)
         due: list[str] = []
+        changed_subjects: set[str] = set()
         pending = {
             str(row["health_id"])
             for row in self._ledger.schedule_states()
@@ -296,6 +350,10 @@ class AssuranceMonitor:
             if policy is None:
                 continue
             row = self._monitor_row(health.health_id)
+            if row is not None:
+                snapshot = self._snapshot_from_row(row)
+                if self.current_evidence(snapshot, now=current_time) is not snapshot:
+                    changed_subjects.add(health.health_id)
             last_attempt = self._last_attempt.get(health.health_id)
             if (
                 last_attempt is None
@@ -309,11 +367,22 @@ class AssuranceMonitor:
                 last_attempt = self._time(row["evaluated_at"], field="evaluated_at")
             if (
                 health.health_id in pending
+                or health.health_id in changed_subjects
                 or last_attempt is None
                 or (current_time - last_attempt).total_seconds() >= policy.cadence_seconds
             ):
                 due.append(health.health_id)
-        return tuple(sorted(due))
+        # Give a replacement the first available slot, but reserve the next
+        # for ordinary due work if publications keep arriving. One churned
+        # subject must not monopolize the daemon's single-check polls.
+        ordered = sorted(due, key=lambda health_id: (
+            (health_id in changed_subjects) == self._last_due_was_recheck,
+            health_id,
+        ))
+        return tuple((health_id, health_id in changed_subjects) for health_id in ordered)
+
+    def due_health_ids(self, *, now: datetime | None = None) -> tuple[str, ...]:
+        return tuple(health_id for health_id, _changed in self._due_checks(now=now))
 
     def run_due(
         self,
@@ -327,10 +396,14 @@ class AssuranceMonitor:
             or max_checks <= 0
         ):
             raise ValueError("max_checks must be positive")
-        due = self.due_health_ids()
+        due = self._due_checks()
         if max_checks is not None:
             due = due[:max_checks]
-        return tuple(self.run_health(health_id) for health_id in due)
+        results = []
+        for health_id, changed in due:
+            self._last_due_was_recheck = changed
+            results.append(self.run_health(health_id))
+        return tuple(results)
 
     def run_health(
         self,

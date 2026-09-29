@@ -9,13 +9,15 @@ A quick lookup for common errors. If your problem isn't here, run
 daecore doctor
 ```
 
-Runs the full check battery (Python version, SQLCipher, config, environment,
-embedder/reranker/classifier cache, the execution profile and its GPU
-runtime, index file, schema, index generations, keystore, residency, and
-more).
-Exits 1 when a blocking issue or required activation is present. The default
-view lists only findings that need attention, with an exact action where one is
-known; `--all` shows the complete checklist.
+Shows the latest recorded health checks across nine components, with details
+and next steps for anything needing attention. It does not rebuild the index
+or rerun expensive checks. Use `daecore doctor --deep` for a complete live check.
+
+Immediately after an index rebuild, Doctor may show **verification pending**
+while the background monitor checks the new generation. This replaces the old
+generation's result; it is not a reason to rebuild again. Run Doctor again after
+the check. If verification becomes overdue, inspect `daecore status` or run the
+Deep check. A failure found in the new generation still appears as a failure.
 
 ## Install / setup
 

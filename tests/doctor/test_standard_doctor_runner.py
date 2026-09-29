@@ -22,6 +22,12 @@ def _snapshot(health_id: str, provider_id: str, verdict, *, reason_code=None):
 
 class _Ledger:
     @staticmethod
+    def standard_projection_snapshot():
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+    @staticmethod
     def active_finding(_issue_key, _scope_ref):
         return None
 
@@ -35,6 +41,16 @@ class _Ledger:
         assert findings == ()
 
 
+class _UnchangedEvidence:
+    @staticmethod
+    def apply_freshness(snapshot):
+        return snapshot
+
+    @staticmethod
+    def current_evidence(snapshot):
+        return snapshot
+
+
 def test_standard_runner_reads_each_persisted_snapshot_once_and_never_repairs() -> None:
     from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.providers import ObservationVerdict
@@ -43,8 +59,8 @@ def test_standard_runner_reads_each_persisted_snapshot_once_and_never_repairs() 
     catalog = build_builtin_catalog()
     calls: list[str] = []
 
-    class Monitor:
-        def snapshot(self, health_id):
+    class Monitor(_UnchangedEvidence):
+        def recorded_snapshot(self, health_id):
             calls.append(health_id)
             health = catalog.health_contracts[health_id]
             return _snapshot(
@@ -70,8 +86,8 @@ def test_standard_runner_reports_unproven_persisted_evidence_as_failed() -> None
     catalog = build_builtin_catalog()
     failed_health = catalog.ordered_health_contracts[0]
 
-    class Monitor:
-        def snapshot(self, health_id):
+    class Monitor(_UnchangedEvidence):
+        def recorded_snapshot(self, health_id):
             health = catalog.health_contracts[health_id]
             failed = health_id == failed_health.health_id
             return _snapshot(

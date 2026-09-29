@@ -52,7 +52,10 @@ def _read_intents(home: Path, catalog: AssuranceCatalog) -> IntentRegistry:
 # disabled no daemon runs and no proof can be recorded, so these are explained
 # by the disable sentinel rather than by a fault. Every other reason keeps its
 # verdict: a disabled installation cannot hide a real fault.
-_UNPROVEN_REASONS = frozenset({"evidence_missing", "evidence_stale", "evidence_stale_grace"})
+_UNPROVEN_REASONS = frozenset({
+    "evidence_missing", "evidence_stale", "evidence_stale_grace",
+    "evidence_changed", "evidence_recheck_overdue",
+})
 
 
 def _installation_disabled(home: Path) -> bool:
