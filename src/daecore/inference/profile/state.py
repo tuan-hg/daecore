@@ -23,8 +23,8 @@ from daecore._exclusive_lock import LockHeldError, acquire_exclusive
 from daecore.inference.profile.contracts import (
     CPU_PROVIDER,
     CUDA_PROVIDER,
-    DML_PROVIDER,
     PROFILE_STATE_REPAIR,
+    VULKAN_PROVIDER,
     ExecutionProfile,
     ModelRole,
     ProfileStateError,
@@ -32,6 +32,7 @@ from daecore.inference.profile.contracts import (
 )
 from daecore.inference.profile.registry import (
     FLOOR_PROFILE,
+    SUPPORTED_MODES,
     get_profile,
 )
 
@@ -77,13 +78,16 @@ _SUSPECT_TOKENS = frozenset(
     {role.value for role in ModelRole} | {"profile"}
 )
 
-_MODES = ("auto", "cpu", "dml", "cuda")
+# DirectML records remain readable only for predecessor update and rollback.
+# No current profile or install plan can serve that mode.
+_MODES = ("auto", "cpu", "dml", "cuda", "vulkan")
 _SOURCES = ("auto", "explicit")
 
 _DISTRIBUTION_BY_MODE = {
     "cpu": "onnxruntime",
     "dml": "onnxruntime-directml",
     "cuda": "onnxruntime-gpu",
+    "vulkan": "onnxruntime-ep-webgpu",
 }
 
 
@@ -225,7 +229,7 @@ def _validate(payload: object) -> ProfileRecord:
             if role != ModelRole.RERANKING.value or realization is not None:
                 raise ValueError(f"roles[{role}] cannot be unserved")
         elif (
-            provider not in (CPU_PROVIDER, CUDA_PROVIDER, DML_PROVIDER)
+            provider not in (CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER, "DmlExecutionProvider")
             or not isinstance(realization, str) or not realization
         ):
             raise ValueError(f"roles[{role}] has an invalid provider or realization")
@@ -588,7 +592,7 @@ def build_activation_record(
     it with the floor profile is how a failed accelerated setup stays a
     visible, resumable outcome instead of a false success.
     """
-    if requested_mode not in _MODES:
+    if requested_mode not in SUPPORTED_MODES:
         raise ValueError(f"unsupported accelerator mode: {requested_mode}")
     if requested_source not in _SOURCES:
         raise ValueError(f"unsupported request source: {requested_source}")

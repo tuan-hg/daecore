@@ -180,11 +180,8 @@ def test_unconfigured_classifier_is_none_and_cached():
 
 
 def test_write_classifier_is_cpu_routed():
-    """The shared write classifier MUST pin CPU providers, not the GPU/DML
-    default: it is a process-wide singleton built on the warmup thread and run
-    from the drainer / public store.remember() on other threads, and DML
-    sessions are thread-affine (cross-thread run crashes the GPU). CPU is
-    thread-safe; the async write path makes its latency invisible."""
+    """Without a configured accelerated profile, writes use CPU and their own
+    placement role. Bulk classification must not determine this routing."""
     from daecore.inference.providers import write_classifier_providers
 
     captured: dict = {}

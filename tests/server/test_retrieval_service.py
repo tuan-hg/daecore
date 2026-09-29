@@ -474,7 +474,7 @@ def test_gpu_failure_without_a_safe_search_path_is_a_typed_refusal(monkeypatch):
     from daecore.server.search import service
 
     def unavailable(*args, **kwargs):
-        raise AcceleratorError('gpu_queue_timeout', provider='DmlExecutionProvider', operation='search admission')
+        raise AcceleratorError('gpu_queue_timeout', provider='WebGpuExecutionProvider', operation='search admission')
 
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(service, 'resolve_workspace_selection',
@@ -483,4 +483,4 @@ def test_gpu_failure_without_a_safe_search_path_is_a_typed_refusal(monkeypatch):
     monkeypatch.setattr(service, 'search_channels', unavailable)
     response = service.execute_search(RetrievalRequest.search('query', result_type='corpus')).response
     assert not response.ok and response.code == 'gpu_queue_timeout' and response.retryable
-    assert 'DmlExecutionProvider' in response.error
+    assert 'WebGpuExecutionProvider' in response.error

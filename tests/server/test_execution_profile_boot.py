@@ -40,10 +40,38 @@ def _providers(monkeypatch, values):
     monkeypatch.setattr("onnxruntime.get_available_providers", lambda: list(values))
     monkeypatch.setattr("onnxruntime.__version__", "1.24.4")
     monkeypatch.setattr("importlib.metadata.version", lambda _name: "1.24.4")
+    monkeypatch.setattr("onnxruntime.get_ep_devices", lambda: [])
+
+
+@pytest.mark.parametrize('plugin_version', ['0.4.0', '0.3.0', None])
+def test_boot_discovers_plugin_and_checks_its_own_version(profile_home, monkeypatch, plugin_version):
+    from importlib.metadata import PackageNotFoundError
+    from types import SimpleNamespace
+
+    _record('vulkan.r1')
+    _providers(monkeypatch, ['CPUExecutionProvider'])
+    queried = []
+    def version(name):
+        queried.append(name)
+        if name == 'onnxruntime-ep-webgpu':
+            if plugin_version is None:
+                raise PackageNotFoundError(name)
+            return plugin_version
+        return '1.24.4'
+    monkeypatch.setattr('importlib.metadata.version', version)
+    monkeypatch.setattr('daecore.inference.vulkan.registered_devices',
+                        lambda: [SimpleNamespace(ep_name='WebGpuExecutionProvider')])
+    transport._reassert_execution_profile()
+    record = execution_profile.load_state_strict()
+    assert {'onnxruntime', 'onnxruntime-ep-webgpu'} <= set(queried)
+    if plugin_version == '0.4.0':
+        assert record.suspect is None
+    else:
+        assert 'onnxruntime-ep-webgpu' in record.suspect['profile']['reason']
 
 
 def test_unrealized_recorded_mode_is_marked_suspect(profile_home, monkeypatch):
-    _record("dml.r2")
+    _record("vulkan.r1")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
     transport._reassert_execution_profile()
@@ -56,7 +84,7 @@ def test_unrealized_recorded_mode_is_marked_suspect(profile_home, monkeypatch):
 
 
 def test_realized_mode_clears_a_stale_boot_suspect(profile_home, monkeypatch):
-    _record("cpu.r2")
+    _record("cpu.r3")
     execution_profile.record_suspect("profile", "stale marker from a prior boot")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
@@ -66,7 +94,7 @@ def test_realized_mode_clears_a_stale_boot_suspect(profile_home, monkeypatch):
 
 
 def test_unknown_release_profile_is_reported_without_rewriting_update_metadata(profile_home, monkeypatch):
-    _record("cpu.r2")
+    _record("cpu.r3")
     path = execution_profile.state_path()
     payload = json.loads(path.read_text(encoding='utf-8'))
     payload['active_profile'] = 'earlier-release'
@@ -88,7 +116,7 @@ def test_role_scoped_suspect_survives_a_clean_boot(profile_home, monkeypatch):
     # Only the boot-scoped profile-wide marker clears on realization: a
     # steady-state role degradation (a retired reranker session) is not
     # disproven by the provider list existing.
-    _record("cpu.r2")
+    _record("cpu.r3")
     execution_profile.record_suspect(ModelRole.RERANKING, "device removed")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
@@ -99,22 +127,24 @@ def test_role_scoped_suspect_survives_a_clean_boot(profile_home, monkeypatch):
     assert "reranking" in record.suspect
 
 
+@pytest.mark.parametrize('provider', ['WebGpuExecutionProvider', 'DmlExecutionProvider'])
 def test_cpu_profile_refuses_an_accelerated_runtime_overlay(
-    profile_home, monkeypatch,
+    profile_home, monkeypatch, provider,
 ):
     # Runtime flavor is part of profile identity. Merely passing an explicit
-    # CPU chain would hide a DirectML overlay installed in the wrong order.
-    _record("cpu.r2")
+    # CPU chain would hide a plugin or a retired wheel in the wrong runtime.
+    _record("cpu.r3")
+    execution_profile.record_suspect('profile', 'previous overlay mismatch')
     _providers(
         monkeypatch,
-        ["DmlExecutionProvider", "AzureExecutionProvider",
+        [provider, "AzureExecutionProvider",
          "CPUExecutionProvider"],
     )
 
     transport._reassert_execution_profile()
 
     marker = execution_profile.load_state().record.suspect['profile']
-    assert 'realizes DmlExecutionProvider' in marker['reason']
+    assert f'realizes {provider}' in marker['reason']
 
 
 def test_two_degraded_scopes_coexist_and_clear_independently(
@@ -122,7 +152,7 @@ def test_two_degraded_scopes_coexist_and_clear_independently(
 ):
     from daecore.inference.profile import circuit
 
-    _record("dml.r2")
+    _record("vulkan.r1")
     execution_profile.record_suspect(ModelRole.RERANKING, "device removed")
     execution_profile.record_suspect(
         ModelRole.CORPUS_EMBEDDING, "allocator exhausted",
@@ -139,7 +169,7 @@ def test_two_degraded_scopes_coexist_and_clear_independently(
 
 
 def test_uninspectable_runtime_is_itself_suspect(profile_home, monkeypatch):
-    _record("dml.r2")
+    _record("vulkan.r1")
 
     def explode():
         raise RuntimeError("DLL load failed")
@@ -158,7 +188,7 @@ def test_unconfigured_installation_boots_without_writing_state(
 ):
     _providers(
         monkeypatch,
-        ["DmlExecutionProvider", "CPUExecutionProvider"],
+        ["WebGpuExecutionProvider", "CPUExecutionProvider"],
     )
 
     transport._reassert_execution_profile()
@@ -167,11 +197,11 @@ def test_unconfigured_installation_boots_without_writing_state(
 
 
 def test_health_snapshot_renders_and_never_raises(profile_home, monkeypatch):
-    _record("dml.r2")
+    _record("vulkan.r1")
 
     snapshot = transport._execution_profile_health()
 
-    assert snapshot["active_profile"] == "dml.r2"
+    assert snapshot["active_profile"] == "vulkan.r1"
     assert snapshot["roles"]["reranking"]["served"] is True
 
     monkeypatch.setattr(

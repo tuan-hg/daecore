@@ -77,7 +77,7 @@ def test_declared_file_has_no_conflicting_discovery_reject(tmp_path, monkeypatch
         },
     )
 
-    config = _resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    config = _resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert config is not None
     assert not any(row.rel_path == "dump.txt" for row in config.admission_report.rejected)

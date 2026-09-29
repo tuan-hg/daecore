@@ -5,13 +5,13 @@
     "payload_sha256": "bfef44f7cca2090cfc12f3b96e0c3aca2a159e323e4129723adbd8b309339040",
     "train_identity_sha256": "4c6a4a94689c9c5cc104631dcf3a380199fcf551ce3fe7f94115d882159a79c2"
   },
-  "payload_sha256": "933fb37a6832de31c06904346fdff67a7c34b01f369900e19e784ce77550ef9f",
+  "payload_sha256": "1550cd3862d76fe3aaa672dbef5b12626e8228733f8802b492bade57f7e97fea",
   "qualification": {
     "qualified": true,
     "reports": {
       "stage2_qualification": "de32a6a7ee2260fc03ce707727a897fe93389567be191dbc1f915fa3e3a2e258",
       "stage2_runtime_qualification": "0e4f7d0ca976e9d14657461803f72fbf0f2043fda8942ab8269a63bf28469099",
-      "stage3_support_qualification": "b27f3479ce7f616f1d041fb7cc39319606a93ae1bab285200078288c5bc92d0e"
+      "stage3_support_qualification": "7ab81b50baa4dc83bbd7b902d81aba5fd16f355e65a25be45f34f3ceebe678fe"
     },
     "stage2": {
       "gates": {
@@ -52,11 +52,11 @@
       "adopted": true,
       "excl_lo": -0.2,
       "false_knowledge_exclusions": 0,
-      "junk_exclusions": 392,
-      "junk_rows": 392,
+      "junk_exclusions": 168,
+      "junk_rows": 170,
       "junk_support_min": 0.56,
-      "knowledge_rows": 5913,
-      "model_id": "daecore/embeddinggemma-300m-memory-ft-v1",
+      "knowledge_rows": 509,
+      "model_id": "daecore/embeddinggemma-300m-memory-ft-v2",
       "prototype_sha256": "62ad6ff5286d738e8033536d1d91a35841f3741422d113226f50863ad26c36fe"
     }
   },

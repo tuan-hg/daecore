@@ -253,7 +253,7 @@ def test_pre_admission_ignores_profile_for_a_different_embedder(
         "load_residency_profile",
         lambda _path: ResidencyProfile(
             version=1,
-            perf_sig="retired/model|seq512|dml|classifier",
+            perf_sig="retired/model|seq512|vulkan|classifier",
             coresident_proven=True,
             measured_at=1.0,
         ),

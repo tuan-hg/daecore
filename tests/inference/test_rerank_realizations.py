@@ -22,20 +22,21 @@ def shared_bundle(tmp_path, monkeypatch):
     monkeypatch.delenv("DAECORE_MODELS_READ_ONLY", raising=False)
     primary = next(iter(reranker.RERANK_BUNDLE_SPECS.values()))
     cuda = primary.realizations[0]
-    directml = dataclasses.replace(
-        cuda, onnx_file="model.directml.onnx", precision="fp32",
-        required_provider="DmlExecutionProvider",
-        runtime_requirement="onnxruntime-directml==1.24.4",
+    vulkan = dataclasses.replace(
+        cuda, onnx_file="model.vulkan.onnx", precision="fp32",
+        required_provider="WebGpuExecutionProvider",
+        runtime_requirement="onnxruntime==1.24.4",
+        plugin_requirement="onnxruntime-ep-webgpu==0.4.0",
         geometry=dataclasses.replace(cuda.geometry, max_rows=8),
     )
     tokenizer = build_pair_tokenizer(tmp_path / "tokenizer.json")
     content_sha, template_sha = tokenizer_identity_fingerprints(tokenizer)
     files = {
-        "model.onnx": b"cuda graph", "model.directml.onnx": b"directml graph",
+        "model.onnx": b"cuda graph", "model.vulkan.onnx": b"vulkan graph",
         "model.onnx.data": b"one shared weight file", "tokenizer.json": tokenizer.read_bytes(),
     }
     spec = dataclasses.replace(
-        primary, revision="f" * 40, realizations=(cuda, directml),
+        primary, revision="f" * 40, realizations=(cuda, vulkan),
         artifacts=tuple(ArtifactFile(name, name, hashlib.sha256(data).hexdigest(), len(data))
                         for name, data in files.items()),
         content_tokenizer_sha256=content_sha, pair_template_sha256=template_sha,
@@ -76,7 +77,7 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     assert sorted(downloads) == sorted(files)
     assert owned == [spec.managed_bundle(), spec.managed_bundle()]
     assert sessions[0]["onnx_dir"] == sessions[1]["onnx_dir"] == spec.managed_bundle().dir()
-    assert [session["weights_name"] for session in sessions] == ["model.onnx", "model.directml.onnx"]
+    assert [session["weights_name"] for session in sessions] == ["model.onnx", "model.vulkan.onnx"]
     assert [session["geometry"].max_rows for session in sessions] == [16, 8]
     assert results[0].model_manifest_sha256 == results[1].model_manifest_sha256
     assert results[0].ranking_contract_sha256 == results[1].ranking_contract_sha256
@@ -84,10 +85,10 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     for result, realization in zip(results, spec.realizations, strict=True):
         assert result.serving_realization_sha256 == spec.serving_identity(realization)["sha256"]
 
-    monkeypatch.setattr("daecore.inference.providers.rerank_providers", lambda: ["DmlExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setattr("daecore.inference.providers.rerank_providers", lambda: ["WebGpuExecutionProvider", "CPUExecutionProvider"])
     config = SimpleNamespace(reranker_model=spec.bundle_id)
     status = reranker_status(config)
-    assert status.ready and status.applicable and status.realization == "dml-fp32"
+    assert status.ready and status.applicable and status.realization == "vulkan-fp32"
     progress_paths = []
     progress_seen = threading.Event()
 
@@ -121,7 +122,7 @@ def test_ambiguous_or_unbound_realizations_are_refused_before_staging(shared_bun
     with pytest.raises(ValueError, match="does not belong"):
         spec.serving_identity(dataclasses.replace(spec.realizations[0], onnx_file="other.onnx"))
 
-    broken = dataclasses.replace(spec, artifacts=tuple(a for a in spec.artifacts if a.local_path != "model.directml.onnx"))
+    broken = dataclasses.replace(spec, artifacts=tuple(a for a in spec.artifacts if a.local_path != "model.vulkan.onnx"))
     monkeypatch.setattr(reranker, "_stage_rerank_bundle", lambda *_a, **_kw: pytest.fail("must not stage an unbound graph"))
     with pytest.raises(ValueError, match="absent from the registered manifest"):
-        reranker._construct_registered(broken, ["DmlExecutionProvider", "CPUExecutionProvider"])
+        reranker._construct_registered(broken, ["WebGpuExecutionProvider", "CPUExecutionProvider"])

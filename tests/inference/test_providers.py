@@ -54,24 +54,24 @@ class _IsolatedHome(unittest.TestCase):
 
 
 class RecordedProfileSelectionTests(_IsolatedHome):
-    def test_dml_record_drives_every_placement(self):
-        self._activate("dml.r2")
+    def test_vulkan_record_drives_every_placement(self):
+        self._activate("vulkan.r1")
         self.assertEqual(
             _embedder_providers(),
-            ["DmlExecutionProvider", "CPUExecutionProvider"],
+            ["WebGpuExecutionProvider", "CPUExecutionProvider"],
         )
         self.assertEqual(
             rerank_providers(),
-            ["DmlExecutionProvider", "CPUExecutionProvider"],
+            ["WebGpuExecutionProvider", "CPUExecutionProvider"],
         )
         self.assertEqual(
             bulk_classifier_providers(),
-            ["DmlExecutionProvider", "CPUExecutionProvider"],
+            ["WebGpuExecutionProvider", "CPUExecutionProvider"],
         )
         self.assertEqual(query_path_providers(), ["CPUExecutionProvider"])
 
     def test_cuda_record_accelerates_embedding_and_reranking(self):
-        self._activate("cuda-hybrid.r2")
+        self._activate("cuda-hybrid.r3")
         self.assertEqual(_embedder_providers(), ["CUDAExecutionProvider", "CPUExecutionProvider"])
         self.assertEqual(
             rerank_providers(),

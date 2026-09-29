@@ -353,7 +353,7 @@ class SemanticSearcher:
         self._reranker_warm_lock = threading.Lock()
         self._reranker_active = 0
         # True only after one successful inference, not merely session
-        # construction. DirectML can defer substantial graph/provider work to
+        # construction. Vulkan can defer substantial graph/provider work to
         # the first run, so object residency alone is not a truthful warmth
         # signal.
         self._reranker_warmed = False

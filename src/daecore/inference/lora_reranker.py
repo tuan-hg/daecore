@@ -28,7 +28,7 @@ from daecore.filesystem_walk import physical_path
 from daecore.inference._locked_session import LockedSession
 from daecore.inference.accelerator import (
     CUDA_RUNTIME_REQUIREMENT,
-    DML_RUNTIME_REQUIREMENT,
+    ONNX_RUNTIME_BASE_REQUIREMENT,
 )
 from daecore.inference.accelerator_worker import (
     AcceleratorWorkerCrashed,
@@ -69,6 +69,7 @@ from daecore.inference.sequence_budget import (
     tokenizer_identity_fingerprints,
     tokenizer_post_processor_fingerprint,
 )
+from daecore.inference.vulkan import VULKAN_RUNTIME_REQUIREMENT
 from daecore.model_ids import RERANKER_MODEL_ID
 from daecore.observability import profile_io as _profile_io
 from daecore.work import replace_file
@@ -406,7 +407,6 @@ class LoraOnnxReranker:
                     seconds = elapsed if isinstance(elapsed, float) else _time.perf_counter() - tick
                     if plan.ran_like_overflow(len(indices), tokens, seconds):
                         plan.note_overflow(len(indices), tokens)
-                    plan.note_completed_batch(len(indices), tokens)
                 for index, score in zip(indices, scores, strict=True):
                     restored[index] = score
                 del pending[:len(indices)]
@@ -418,7 +418,7 @@ def _gpu_dispatch_available(providers) -> bool:
     """True if the requested provider list includes a GPU provider."""
     if not providers:
         return False
-    return any(p in providers for p in ("DmlExecutionProvider", "CUDAExecutionProvider"))
+    return any(p in providers for p in ("WebGpuExecutionProvider", "CUDAExecutionProvider"))
 
 
 def _identity_with_sha256(material: dict[str, object]) -> dict[str, object]:
@@ -441,6 +441,7 @@ class RerankRealization:
     runtime_requirement: str
     geometry: RealizationGeometry
     include_cpu_control_provider: bool = False
+    plugin_requirement: str = ""
 
     @property
     def local_onnx_file(self) -> str:
@@ -451,7 +452,7 @@ class RerankRealization:
         """Short realization key for status output, e.g. ``cuda-fp16``."""
         provider = {
             "CUDAExecutionProvider": "cuda",
-            "DmlExecutionProvider": "dml",
+            "WebGpuExecutionProvider": "vulkan",
             "CPUExecutionProvider": "cpu",
         }.get(self.required_provider, self.required_provider.lower())
         return f"{provider}-{self.precision}"
@@ -511,6 +512,8 @@ class RerankBundleSpec:
                 "precision": realization.precision,
                 "required_provider": realization.required_provider,
                 "runtime_requirement": realization.runtime_requirement,
+                **({"plugin_requirement": realization.plugin_requirement}
+                   if realization.plugin_requirement else {}),
             }
         )
 
@@ -548,7 +551,7 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
     RERANKER_MODEL_ID: RerankBundleSpec(
         bundle_id=RERANKER_MODEL_ID,
         hf_repo="Daecore/ettin-150m-memory-reranker-ft-v1",
-        revision="2e1d6d0bef0e3a1a801496fac1fbb9c0d87effd4",
+        revision="ee1b1445d91b4fe177d348b23a3c232d799d52d0",
         realizations=(RerankRealization(
             onnx_file="model.onnx",
             precision="fp16",
@@ -561,11 +564,12 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
                 reference_ms_per_row=47,
             ),
         ), RerankRealization(
-            onnx_file="model.directml.onnx",
+            onnx_file="model.vulkan.onnx",
             precision="fp32",
-            required_provider="DmlExecutionProvider",
+            required_provider="WebGpuExecutionProvider",
             include_cpu_control_provider=True,
-            runtime_requirement=DML_RUNTIME_REQUIREMENT,
+            runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
+            plugin_requirement=VULKAN_RUNTIME_REQUIREMENT,
             geometry=RealizationGeometry(
                 max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=8,
                 session_bytes=1024 << 20, bytes_per_row_token=512 << 10,
@@ -574,52 +578,40 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
         )),
         artifacts=(
             ArtifactFile(
-                source_path="model.onnx",
-                local_path="model.onnx",
-                source_sha256="7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073",
-                download_bytes=2231565,
+                'model.onnx', 'model.onnx',
+                '7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073', 2231565,
             ),
             ArtifactFile(
-                source_path="model.onnx.data",
-                local_path="model.onnx.data",
-                source_sha256="78ddab681c2f506d62bbcd475fec5c10c62d867ed60d97a0170828efaff5bdde",
-                download_bytes=299270144,
+                'model.onnx.data', 'model.onnx.data',
+                '78ddab681c2f506d62bbcd475fec5c10c62d867ed60d97a0170828efaff5bdde', 299270144,
             ),
             ArtifactFile(
-                source_path="model.directml.onnx",
-                local_path="model.directml.onnx",
-                source_sha256="05abdc03628b599712a993381919aef1e22fcc5ad6384608abc2e069c402e369",
-                download_bytes=2242802,
+                'model.vulkan.onnx', 'model.vulkan.onnx',
+                'cf27725a15982be3a0c329aec48486e5e048de5b4d3028f0cf88915eafa79b40', 2243288,
             ),
             ArtifactFile(
-                source_path="serving.directml.json",
-                local_path="serving.directml.json",
-                source_sha256="7a43e53663efc6e82db9b29a13fa3775a35d73bd6731e1163601f8f36748925f",
-                download_bytes=711,
+                'serving.vulkan.json', 'serving.vulkan.json',
+                '908e092f9c2197fe1028ece2aa8aa142dc088528dacc7237b25c81bfdd44a837', 946,
             ),
             ArtifactFile(
-                source_path="config.json",
-                local_path="config.json",
-                source_sha256="a897acffc99f97238bb5bc0e1bccd6b7fe8fdfebe1450d4db3a9ab026cce6795",
-                download_bytes=2020,
+                'config.json', 'config.json',
+                'a897acffc99f97238bb5bc0e1bccd6b7fe8fdfebe1450d4db3a9ab026cce6795', 2020,
             ),
             ArtifactFile(
-                source_path="serving.json",
-                local_path="serving.json",
-                source_sha256="381c2fba69bd65cd1e90eac10b4048f1bcaac35f77bac358709194e05432f742",
-                download_bytes=704,
+                'serving.json', 'serving.json',
+                '381c2fba69bd65cd1e90eac10b4048f1bcaac35f77bac358709194e05432f742', 704,
             ),
             ArtifactFile(
-                source_path="tokenizer.json",
-                local_path="tokenizer.json",
-                source_sha256="6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
-                download_bytes=3583228,
+                'tokenizer.json', 'tokenizer.json',
+                '6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30', 3583228,
             ),
             ArtifactFile(
-                source_path="tokenizer_config.json",
-                local_path="tokenizer_config.json",
-                source_sha256="49f7e9eb9f8224fb11a34784684bfff2dd896f5f7941be3b56f5be54b194685d",
-                download_bytes=488,
+                'tokenizer_config.json', 'tokenizer_config.json',
+                '49f7e9eb9f8224fb11a34784684bfff2dd896f5f7941be3b56f5be54b194685d', 488,
+            ),
+            ArtifactFile(
+                'vulkan-derivation.json', 'vulkan-derivation.json',
+                'e3b08005807fb6b9974d327fa8db1d90df317109879762be55397d8a4c42baa3', 972,
             ),
         ),
         max_seq_len=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
@@ -878,7 +870,7 @@ def _construct_registered(
         if observed_version != expected_version:
             provider_mode = {
                 "CUDAExecutionProvider": "cuda",
-                "DmlExecutionProvider": "dml",
+                "WebGpuExecutionProvider": "vulkan",
             }.get(realization.required_provider)
             repair = (
                 f"daecore update --accelerator {provider_mode}"

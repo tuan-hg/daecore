@@ -10,7 +10,7 @@ from daecore.inference.profile.contracts import ModelRole, RolePlacement
 from daecore.inference.profile.incidents import CAMPAIGN_BATCHES, ProviderCircuits
 
 CUDA = 'CUDAExecutionProvider'
-DML = 'DmlExecutionProvider'
+VULKAN = 'WebGpuExecutionProvider'
 CPU = 'CPUExecutionProvider'
 ROLE = ModelRole.BULK_CLASSIFICATION
 
@@ -345,12 +345,12 @@ def test_a_second_fault_counts_an_incident_and_falls_through_to_the_next_tier(mo
 
 def test_a_non_retryable_fault_falls_through_at_once(monkeypatch, circuits):
     rebuilds: list = []
-    classifier = _classifier(monkeypatch, [DML, CPU], rebuilds=rebuilds)
+    classifier = _classifier(monkeypatch, [VULKAN, CPU], rebuilds=rebuilds)
     probs = _faulting([RuntimeError('Could not find an implementation for GatherElements')])
     with pytest.raises(cc._SessionReplaced):
         classifier._run_direct(probs, ['a'])
     assert rebuilds == [CPU]
-    assert circuits.snapshot_all()[f'{ROLE.value}:{DML}']['incidents_in_window'] == 1
+    assert circuits.snapshot_all()[f'{ROLE.value}:{VULKAN}']['incidents_in_window'] == 1
     assert classifier._run_direct(probs, ['a'])[0]
 
 
@@ -415,7 +415,7 @@ class TestTiers:
     REALIZATIONS = (
         ClassifierRealization(CPU, 'g-cpu'),
         ClassifierRealization(CUDA, 'g-cuda'),
-        ClassifierRealization(DML, 'g-dml'),
+        ClassifierRealization(VULKAN, 'g-vulkan'),
     )
 
     def _instance(self, providers=None, role=ROLE) -> FacetClassifier:
@@ -434,15 +434,15 @@ class TestTiers:
         ))
 
     def test_tiers_follow_the_placement_fallbacks_and_end_on_cpu(self, monkeypatch):
-        self._placement(monkeypatch, ('g-dml', 'g-cpu'))
-        monkeypatch.setattr('onnxruntime.get_available_providers', lambda: [CUDA, DML, CPU])
-        assert self._instance()._provider_tiers([CUDA, CPU]) == [CUDA, DML, CPU]
+        self._placement(monkeypatch, ('g-vulkan', 'g-cpu'))
+        monkeypatch.setattr('onnxruntime.get_available_providers', lambda: [CUDA, VULKAN, CPU])
+        assert self._instance()._provider_tiers([CUDA, CPU]) == [CUDA, VULKAN, CPU]
 
     def test_an_unloadable_tier_is_dropped_with_a_note(self, monkeypatch, capsys):
-        self._placement(monkeypatch, ('g-dml',))
+        self._placement(monkeypatch, ('g-vulkan',))
         monkeypatch.setattr('onnxruntime.get_available_providers', lambda: [CUDA, CPU])
         assert self._instance()._provider_tiers([CUDA, CPU]) == [CUDA, CPU]
-        assert 'fallback tier DmlExecutionProvider is not loadable in this runtime' in capsys.readouterr().err
+        assert 'fallback tier WebGpuExecutionProvider is not loadable in this runtime' in capsys.readouterr().err
 
     def test_the_lead_is_never_dropped_for_loadability(self, monkeypatch, capsys):
         """A lead this runtime cannot load fails at construction with the real
@@ -450,7 +450,7 @@ class TestTiers:
         replaced by CPU under a message naming it a fallback."""
         self._placement(monkeypatch, ('g-cpu',))
         monkeypatch.setattr('onnxruntime.get_available_providers', lambda: [CPU])
-        assert self._instance()._provider_tiers([DML, CPU]) == [DML, CPU]
+        assert self._instance()._provider_tiers([VULKAN, CPU]) == [VULKAN, CPU]
         assert capsys.readouterr().err == ''
 
     def test_explicit_providers_never_fall_through_beyond_cpu(self):

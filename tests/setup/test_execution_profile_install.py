@@ -62,7 +62,7 @@ def record(selected):
 
 
 @pytest.mark.parametrize(
-    "profile_id,available", [("dml.r2", False), ("dml.r2", True), ("cpu.r2", False)]
+    "profile_id,available", [("vulkan.r1", False), ("vulkan.r1", True), ("cpu.r3", False)]
 )
 def test_preparation_resolves_one_profile_without_applying_it(
     install_project, install_commands, monkeypatch, profile_id, available
@@ -89,11 +89,11 @@ def test_available_cpu_profile_is_recorded_when_the_approved_plan_is_applied(
     assert result.exit_code == 0
     active = profile.active_profile()
     assert active.provenance == "record"
-    assert active.profile.profile_id == "cpu.r2"
+    assert active.profile.profile_id == "cpu.r3"
     assert active.record.acceleration_unfinished is None
 
 
-@pytest.mark.parametrize("profile_id", ["dml.r2", "cpu.r2"])
+@pytest.mark.parametrize("profile_id", ["vulkan.r1", "cpu.r3"])
 def test_activation_uses_update_after_base_work_and_verifies_its_persisted_result(
     apply_install_plan,
     install_project,
@@ -154,7 +154,7 @@ def test_unfinished_acceleration_keeps_cpu_and_requires_real_readiness(
     monkeypatch,
     mode,
 ):
-    select(monkeypatch, "dml.r2")
+    select(monkeypatch, "vulkan.r1")
     monkeypatch.setattr(
         "daecore.inference.accelerator.verify_runtime_provider",
         lambda *_a: (False, "missing provider"),
@@ -178,8 +178,8 @@ def test_unfinished_acceleration_keeps_cpu_and_requires_real_readiness(
         )
     _, result = apply_install_plan(accelerator="auto")
     active = profile.active_profile()
-    assert active.profile.profile_id == "cpu.r2"
-    assert active.record.acceleration_unfinished["profile"] == "dml.r2"
+    assert active.profile.profile_id == "cpu.r3"
+    assert active.record.acceleration_unfinished["profile"] == "vulkan.r1"
     assert result.exit_code == (1 if mode == "dead-daemon" else 4)
     assert result.readiness.verified is (mode != "dead-daemon")
     if mode != "dead-daemon":
@@ -199,21 +199,21 @@ def test_resolution_fault_reports_unfinished_cpu_instead_of_hiding_it(
     assert result.exit_code == 4
     assert result.readiness.verified
     assert "runtime unavailable" in result.readiness.detail
-    assert profile.active_profile().profile.profile_id == "cpu.r2"
+    assert profile.active_profile().profile.profile_id == "cpu.r3"
 
 
 def test_unsupported_explicit_profile_refuses_before_any_plan_application(
     install_project, install_commands, monkeypatch, capsys
 ):
     def refuse(*_a, **_kw):
-        raise profile.ProfileNotSupported("cuda", "no NVIDIA GPU detected", ("cpu", "dml"))
+        raise profile.ProfileNotSupported("cuda", "no NVIDIA GPU detected", ("cpu", "vulkan"))
 
     monkeypatch.setattr("daecore.inference.profile.resolve_requested", refuse)
     with pytest.raises(InstallPreparationError) as failure:
         with prepared(install_project, accelerator="cuda"):
             pytest.fail("unsupported profile was prepared")
     assert failure.value.exit_code == 2
-    assert "supported modes here: cpu, dml" in capsys.readouterr().err
+    assert "supported modes here: cpu, vulkan" in capsys.readouterr().err
     assert profile.active_profile().provenance == "unconfigured"
     assert install_commands["calls"] == []
 
@@ -226,7 +226,7 @@ def test_update_origin_is_carried_or_reported_as_unfinished(
     monkeypatch,
     origin,
 ):
-    selected = select(monkeypatch, "dml.r2")
+    selected = select(monkeypatch, "vulkan.r1")
     monkeypatch.setattr(
         "daecore.inference.accelerator.verify_runtime_provider",
         lambda *_a: (False, "missing provider"),
@@ -255,13 +255,13 @@ def test_update_origin_is_carried_or_reported_as_unfinished(
     else:
         assert commands == []
         assert result.exit_code == 4
-        assert "daecore update --source <local-tree> --accelerator dml" in result.readiness.detail
+        assert "daecore update --source <local-tree> --accelerator vulkan" in result.readiness.detail
 
 
 def test_failed_pending_rebuild_preserves_the_recorded_candidate(
     apply_install_plan, install_project, install_commands, monkeypatch
 ):
-    selected = select(monkeypatch, "dml.r2")
+    selected = select(monkeypatch, "vulkan.r1")
     candidate = install_project.parent / "candidate"
     monkeypatch.setattr(
         "daecore.inference.accelerator.verify_runtime_provider",

@@ -14,9 +14,9 @@ doesn't, [open an issue](https://github.com/tuan-hg/daecore/issues).
   runtime and can require several gigabytes
 
 GPU is optional for retrieval — the CPU execution profile serves fusion-only
-retrieval and says so. DirectML accelerates large cold rebuilds; DirectML and
+retrieval and says so. Vulkan accelerates large cold rebuilds; Vulkan and
 CUDA both accelerate the registered reranker. CUDA uses its fixed FP16
-reranker graph; DirectML uses the measured FP32 graph. Both share the same
+reranker graph; Vulkan uses the measured FP32 graph. Both share the same
 stored weights and adjust their batches to available memory.
 
 ## Install
@@ -44,7 +44,7 @@ updated version when normal operation is restored.
 
 Install resolves the machine's execution profile automatically — headless
 installs included: the CUDA hybrid on Windows or Linux x64 with supported
-NVIDIA hardware, DirectML on Windows x64 with a supported AMD or Intel GPU,
+NVIDIA hardware, Vulkan on Windows or Linux x64 with a supported AMD or Intel GPU,
 CPU everywhere else. Every required model bundle is downloaded, verified, and
 probed before the install reports ready, so first use never starts a hidden
 download. A working accelerated runtime is preserved:
@@ -62,7 +62,7 @@ managed update path:
 
 ```bash
 daecore update --accelerator auto  # re-resolve for this machine
-daecore update --accelerator dml   # DirectML, including reranking
+daecore update --accelerator vulkan   # Vulkan, including reranking
 daecore update --accelerator cuda  # NVIDIA CUDA
 daecore update --accelerator cpu   # decline acceleration
 ```
@@ -409,7 +409,7 @@ The endpoint owner must start it and manage its residency.
 Startup readiness includes model warm-up. When the active execution profile
 serves recall models, the daemon opens the installed bundles, pays provider
 first-run work (including the reranker's registered maximum-shape batch on
-DirectML or CUDA), and reports ready only once the first recall can succeed
+Vulkan or CUDA), and reports ready only once the first recall can succeed
 without a retry. Startup never downloads or stages model assets: a required
 bundle that is missing fails readiness with a `daecore models prepare`
 repair instead of a silent network fetch. An installation with no prepared

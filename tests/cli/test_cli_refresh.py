@@ -83,11 +83,11 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
     monkeypatch.setattr(
         indexer,
         "_embedder_providers",
-        lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+        lambda: ["WebGpuExecutionProvider", "CPUExecutionProvider"],
     )
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice",
-        lambda: "GPU acceleration ready (DirectML)",
+        lambda: "GPU acceleration ready (Vulkan)",
     )
     monkeypatch.setattr(
         "daecore.inference.accelerator.detect_accelerator_status",
@@ -137,7 +137,7 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
     assert "900 vectors already durable" in out
     assert "semantic contract validation" in out
     # The compute row is terse: provider — device, nothing else.
-    assert "DirectML — GPU 0: Synthetic RTX" in out
+    assert "Vulkan — GPU 0: Synthetic RTX" in out
     assert "80 fewer chunks than the served corpus" in out
     assert "docs/large.md (700)" in out
 
@@ -1210,12 +1210,12 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
 # Daemon notice tests (Edit 1: tail of cmd_refresh)
 # ---------------------------------------------------------------------------
 
-def _make_alive_snap(accel_label: str = 'DirectML', port: int = 7424) -> dict:
+def _make_alive_snap(accel_label: str = 'Vulkan', port: int = 7424) -> dict:
     """Minimal build_snapshot return dict with alive=True."""
     return {
         'alive': True,
         'port': port,
-        'accelerator': {'label': accel_label, 'providers': ['DmlExecutionProvider']},
+        'accelerator': {'label': accel_label, 'providers': ['WebGpuExecutionProvider']},
         'models_warm': True,
         # other keys are not read by cmd_refresh tail
     }
@@ -1254,7 +1254,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         "daecore.daemon.status.build_snapshot",
-        lambda **_kw: _make_alive_snap(accel_label='DirectML', port=7424),
+        lambda **_kw: _make_alive_snap(accel_label='Vulkan', port=7424),
     )
     from daecore.cli import restart_commands
     restart_calls = []

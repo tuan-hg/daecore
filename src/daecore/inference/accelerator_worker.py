@@ -68,7 +68,7 @@ class AcceleratorWorkerCrashed(AcceleratorWorkerError):
 
 
 def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
-    """Worker loss invalidates proxies; DirectML/Vulkan OOM also rebuilds sessions."""
+    """Worker loss invalidates proxies; Vulkan OOM also rebuilds sessions."""
     from daecore.inference.batch_geometry import is_capacity_refusal
 
     if provider not in GPU_PROVIDERS:
@@ -76,7 +76,7 @@ def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
     if isinstance(exc, AcceleratorWorkerCrashed):
         return True
     preflight = isinstance(exc, AcceleratorError) and exc.preflight_refusal
-    return provider in {'DmlExecutionProvider', 'WebGpuExecutionProvider'} and is_capacity_refusal(exc) and not preflight
+    return provider == 'WebGpuExecutionProvider' and is_capacity_refusal(exc) and not preflight
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,8 +362,6 @@ def _handle_worker_request(
             rows, tokens = ids.shape
             resident.plan.require_capacity(rows, tokens, _memory(resident.provider))
         outputs = resident.session.run(output_names, feeds)
-        if resident.plan is not None:
-            resident.plan.note_completed_batch(rows, tokens)
         return {'outputs': outputs, 'native_seconds': resident.session.last_run_seconds}
 
     if operation == "session_memory":

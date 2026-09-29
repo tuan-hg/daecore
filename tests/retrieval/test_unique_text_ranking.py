@@ -26,7 +26,7 @@ def _search(native_text_searcher, selection=None):
     return native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], selection=selection)
 
 
-@pytest.mark.parametrize('provider', ['CUDAExecutionProvider', 'DmlExecutionProvider'])
+@pytest.mark.parametrize('provider', ['CUDAExecutionProvider', 'WebGpuExecutionProvider'])
 def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher, provider):
     from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID

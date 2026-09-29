@@ -36,7 +36,7 @@ def _load(root: Path, toml: str = _BASE_TOML):
 def test_effective_max_seq_reads_spec_for_known_model():
     from daecore.inference.model.registry import get_embed_spec
 
-    model = 'daecore/embeddinggemma-300m-memory-ft-v1'
+    model = 'daecore/embeddinggemma-300m-memory-ft-v2'
     spec = get_embed_spec(model)
     assert spec is not None
     assert _schema._effective_embedder_max_seq(model) == spec.max_seq_len

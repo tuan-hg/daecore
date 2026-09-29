@@ -42,39 +42,39 @@ MACOS = _hw('darwin', 'ARM64', False, None)
 @pytest.mark.parametrize(
     ('snapshot', 'expected'),
     [
-        (WIN_NVIDIA, 'cuda-hybrid.r2'),
-        (WIN_AMD, 'dml.r2'),
-        (WIN_INTEL, 'dml.r2'),
-        (WIN_VIRTUAL, 'cpu.r2'),
-        (WIN_NO_GPU, 'cpu.r2'),
-        (WIN_ARM, 'cpu.r2'),
-        (LINUX_NVIDIA, 'cuda-hybrid.r2'),
-        (LINUX_NO_GPU, 'cpu.r2'),
-        (LINUX_ARM_NVIDIA, 'cpu.r2'),
-        (MACOS, 'cpu.r2'),
+        (WIN_NVIDIA, 'cuda-hybrid.r3'),
+        (WIN_AMD, 'vulkan.r1'),
+        (WIN_INTEL, 'vulkan.r1'),
+        (WIN_VIRTUAL, 'cpu.r3'),
+        (WIN_NO_GPU, 'cpu.r3'),
+        (WIN_ARM, 'cpu.r3'),
+        (LINUX_NVIDIA, 'cuda-hybrid.r3'),
+        (LINUX_NO_GPU, 'cpu.r3'),
+        (LINUX_ARM_NVIDIA, 'cpu.r3'),
+        (MACOS, 'cpu.r3'),
     ],
 )
 def test_automatic_resolution_is_deterministic(snapshot, expected):
     assert profile.resolve_auto(snapshot).profile.profile_id == expected
 
 
-def test_windows_nvidia_auto_selects_cuda_and_directml_stays_explicit():
+def test_windows_nvidia_auto_selects_cuda_and_vulkan_stays_explicit():
     """Resolution is vendor-based: NVIDIA hardware selects the CUDA profile
-    on Windows as on Linux, DirectML remains an explicit choice there."""
-    assert profile.resolve_auto(WIN_NVIDIA).profile.profile_id == 'cuda-hybrid.r2'
-    explicit = profile.resolve_requested('dml', WIN_NVIDIA)
-    assert explicit.profile.profile_id == 'dml.r2'
-    assert profile.supported_modes(WIN_NVIDIA) == ('auto', 'cpu', 'dml', 'cuda')
+    on Windows as on Linux, Vulkan remains an explicit choice there."""
+    assert profile.resolve_auto(WIN_NVIDIA).profile.profile_id == 'cuda-hybrid.r3'
+    explicit = profile.resolve_requested('vulkan', WIN_NVIDIA)
+    assert explicit.profile.profile_id == 'vulkan.r1'
+    assert profile.supported_modes(WIN_NVIDIA) == ('auto', 'cpu', 'vulkan', 'cuda')
 
 
 @pytest.mark.parametrize(
     ('snapshot', 'mode'),
     [
-        (LINUX_NO_GPU, 'dml'),
+        (LINUX_NO_GPU, 'vulkan'),
         (LINUX_NO_GPU, 'cuda'),
-        (WIN_NO_GPU, 'dml'),
+        (WIN_NO_GPU, 'vulkan'),
         (MACOS, 'cuda'),
-        (WIN_ARM, 'dml'),
+        (WIN_ARM, 'vulkan'),
     ],
 )
 def test_unsupported_explicit_overrides_are_refused_with_the_supported_list(
@@ -88,7 +88,7 @@ def test_unsupported_explicit_overrides_are_refused_with_the_supported_list(
 
 def test_explicit_cpu_is_supported_everywhere():
     for snapshot in (WIN_NVIDIA, LINUX_NO_GPU, MACOS, WIN_ARM):
-        assert profile.resolve_requested('cpu', snapshot).profile.profile_id == 'cpu.r2'
+        assert profile.resolve_requested('cpu', snapshot).profile.profile_id == 'cpu.r3'
 
 
 class TestPersistedState:
@@ -96,8 +96,8 @@ class TestPersistedState:
         record = profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.r2'),
-            runtime_target='daecore-1.0+dml',
+            profile=profile.get_profile('vulkan.r1'),
+            runtime_target='daecore-1.0+vulkan',
             onnx_runtime_version='1.24.4',
             selection_reason='test',
             verification_detail='test',
@@ -107,15 +107,15 @@ class TestPersistedState:
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'record'
         corpus = profile.placement(ModelRole.CORPUS_EMBEDDING, tmp_path)
-        assert corpus.provider == 'DmlExecutionProvider'
-        assert corpus.realization == 'fp32-dml'
+        assert corpus.provider == 'WebGpuExecutionProvider'
+        assert corpus.realization == 'fp32-vulkan'
         assert profile.placement(
             ModelRole.QUERY_EMBEDDING, tmp_path,
         ).provider_chain == ('CPUExecutionProvider',)
 
     def test_missing_state_is_the_visible_unconfigured_floor(self, tmp_path):
         active = profile.active_profile(tmp_path)
-        assert active.profile.profile_id == 'cpu.r2'
+        assert active.profile.profile_id == 'cpu.r3'
         assert active.provenance == 'unconfigured'
         assert active.repair == 'daecore update --accelerator auto'
         assert profile.load_state_strict(tmp_path) is None
@@ -127,7 +127,7 @@ class TestPersistedState:
         profile.invalidate_cache()
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
-        assert active.profile.profile_id == 'cpu.r2'
+        assert active.profile.profile_id == 'cpu.r3'
         with pytest.raises(profile.ProfileStateError, match='--accelerator auto'):
             profile.load_state_strict(tmp_path)
 
@@ -168,7 +168,7 @@ class TestPersistedState:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.r2'),
+            profile=profile.get_profile('vulkan.r1'),
             runtime_target=None,
             onnx_runtime_version='1.24.4',
             selection_reason='test',
@@ -183,7 +183,7 @@ class TestPersistedState:
 
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
-        assert active.profile.profile_id == 'cpu.r2'
+        assert active.profile.profile_id == 'cpu.r3'
 
     @pytest.mark.parametrize(
         ('field', 'mutate'),
@@ -195,12 +195,12 @@ class TestPersistedState:
     def test_invalid_nested_state_is_corrupt(self, tmp_path, field, mutate):
         profile.write_activation(
             requested_mode='auto', requested_source='auto',
-            profile=profile.get_profile('dml.r2'), runtime_target=None,
+            profile=profile.get_profile('vulkan.r1'), runtime_target=None,
             onnx_runtime_version='1.24.4', selection_reason='test',
             verification_detail='test', home=tmp_path,
         )
         profile.record_pending(
-            profile=profile.get_profile('cpu.r2'), runtime_target='candidate',
+            profile=profile.get_profile('cpu.r3'), runtime_target='candidate',
             reason='change', served_generation=1, home=tmp_path,
         )
         profile.record_suspect(ModelRole.RERANKING, 'fault', tmp_path)
@@ -216,15 +216,15 @@ class TestPersistedState:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.r2'),
-            runtime_target='daecore-1.0+dml',
+            profile=profile.get_profile('vulkan.r1'),
+            runtime_target='daecore-1.0+vulkan',
             onnx_runtime_version='1.24.4',
             selection_reason='test',
             verification_detail='test',
             home=tmp_path,
         )
         profile.record_pending(
-            profile=profile.get_profile('cpu.r2'),
+            profile=profile.get_profile('cpu.r3'),
             runtime_target='daecore-1.1',
             reason='corpus-execution-change',
             served_generation=7,
@@ -247,9 +247,9 @@ class TestPersistedState:
             runtime_target=None,
             onnx_runtime_version='1.24.4',
             selection_reason='windows x64 with supported GPU',
-            verification_detail='DirectML overlay install failed',
+            verification_detail='Vulkan overlay install failed',
             acceleration_unfinished={
-                'profile': 'dml.r2',
+                'profile': 'vulkan.r1',
                 'reason': 'network unreachable',
                 'repair': 'daecore update --accelerator auto',
                 'recorded_at': '2026-08-21T00:00:00+00:00',
@@ -258,14 +258,14 @@ class TestPersistedState:
         )
         assert record.verification['result'] == 'unfinished'
         snapshot = profile.status_snapshot(tmp_path, include_live=False)
-        assert snapshot['acceleration_unfinished']['profile'] == 'dml.r2'
+        assert snapshot['acceleration_unfinished']['profile'] == 'vulkan.r1'
 
     def test_restore_and_remove_round_trip(self, tmp_path):
         record = profile.write_activation(
-            requested_mode='dml',
+            requested_mode='vulkan',
             requested_source='explicit',
-            profile=profile.get_profile('dml.r2'),
-            runtime_target='daecore-1.0+dml',
+            profile=profile.get_profile('vulkan.r1'),
+            runtime_target='daecore-1.0+vulkan',
             onnx_runtime_version='1.24.4',
             selection_reason='test',
             verification_detail='test',
@@ -276,7 +276,7 @@ class TestPersistedState:
         profile.restore_record(record, tmp_path)
         restored = profile.active_profile(tmp_path)
         assert restored.provenance == 'record'
-        assert restored.profile.profile_id == 'dml.r2'
+        assert restored.profile.profile_id == 'vulkan.r1'
 
     def test_a_staged_candidate_realizes_the_pending_profile_only_inside_itself(
         self, tmp_path, monkeypatch,
@@ -286,22 +286,22 @@ class TestPersistedState:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.r2'),
-            runtime_target='daecore-1.0+dml',
+            profile=profile.get_profile('vulkan.r1'),
+            runtime_target='daecore-1.0+vulkan',
             onnx_runtime_version='1.24.4',
             selection_reason='test',
             verification_detail='test',
             home=tmp_path,
         )
         profile.record_pending(
-            profile=profile.get_profile('cuda-hybrid.r2'),
+            profile=profile.get_profile('cuda-hybrid.r3'),
             runtime_target=str(candidate),
             reason='corpus-execution-change',
             served_generation=None,
             home=tmp_path,
         )
         # Every ordinary process keeps the authoritative old profile...
-        assert profile.active_profile(tmp_path).profile.profile_id == 'dml.r2'
+        assert profile.active_profile(tmp_path).profile.profile_id == 'vulkan.r1'
         # ...while a process whose interpreter lives inside the staged
         # candidate realizes the pending profile — that is the "rebuild
         # through the candidate" mechanism.
@@ -309,7 +309,7 @@ class TestPersistedState:
         profile.invalidate_cache()
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'pending-candidate'
-        assert active.profile.profile_id == 'cuda-hybrid.r2'
+        assert active.profile.profile_id == 'cuda-hybrid.r3'
 
 
 class TestCircuitBreaker:
@@ -374,7 +374,7 @@ class TestCircuitBreaker:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.r2'),
+            profile=profile.get_profile('vulkan.r1'),
             runtime_target=None,
             onnx_runtime_version='1.24.4',
             selection_reason='test',
@@ -396,7 +396,7 @@ class TestCircuitBreaker:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.r2'),
+            profile=profile.get_profile('vulkan.r1'),
             runtime_target=None,
             onnx_runtime_version='1.24.4',
             selection_reason='test',

@@ -3,7 +3,7 @@ import pytest
 
 from daecore.inference.assurance_provider import _profile_placement_failure
 
-ACCELERATED = ['DmlExecutionProvider', 'CUDAExecutionProvider']
+ACCELERATED = ['WebGpuExecutionProvider', 'CUDAExecutionProvider']
 
 
 def _event(provider: str, op_name: str) -> dict:

@@ -26,7 +26,7 @@ from daecore.cli import exit_codes  # noqa: E402
 from daecore.inference.model.cache import CacheCollectionReport  # noqa: E402
 
 _CONFIG = SimpleNamespace(
-    embedder_model='daecore/embeddinggemma-300m-memory-ft-v1',
+    embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
     reranker_model='daecore/ettin-150m-memory-reranker-ft-v1',
 )
 

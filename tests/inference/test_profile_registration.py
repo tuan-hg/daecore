@@ -51,10 +51,10 @@ def test_update_preserves_the_recorded_accelerator_without_loading_old_models(tm
 def test_current_profile_update_preserves_selection_metadata(tmp_path):
     from daecore.inference.profile import select_update_target
 
-    _record(tmp_path, registry.DML_PROFILE)
+    _record(tmp_path, registry.VULKAN_PROFILE)
     record = state.load_state_strict(tmp_path)
     selected, mode, source, reason = select_update_target(None, record, None)
-    assert selected is registry.DML_PROFILE
+    assert selected is registry.VULKAN_PROFILE
     assert (mode, source, reason) == (record.requested_mode, record.requested_source, record.selection_reason)
 
 

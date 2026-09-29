@@ -43,7 +43,7 @@ def test_discovery_read_and_build_use_the_same_embedder_threshold_identity(tmp_p
     monkeypatch.setattr(admission, 'classify_workspace', lambda root, **kwargs: calls.append(kwargs))
     for enabled in (False, True):
         _classify_discovery_workspace(
-            tmp_path, embedder_model='daecore/embeddinggemma-300m-memory-ft-v1',
+            tmp_path, embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
             embed_for_admission=enabled, task_message='admission check', persistent_admission_cache=True,
             reuse_admission_decisions=True, embed_lease=None, ignore_rules=None, policy_hash='policy',
         )
@@ -192,7 +192,7 @@ def test_config_discovery_field_has_safe_default_for_bare_construction():
         repo_root=Path("."),
         config_path=None,
         index_path=Path("./index.db"),
-        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         reranker_model="y",
         sources=(),
     )
@@ -214,7 +214,7 @@ def test_hybrid_default_cascade_admits_both_lanes(tmp_path, monkeypatch):
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "STRAY.md", _STRAY_PROSE)  # not covered by the stanza source
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files, "declared source must still resolve"
@@ -233,7 +233,7 @@ def test_hybrid_no_discovery_table_still_defaults_cascade_on(tmp_path, monkeypat
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "STRAY.md", _STRAY_PROSE)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     assert cfg.discovery.cascade is True
     files = {p for p in _collect_source_files(cfg)}
@@ -262,7 +262,7 @@ def test_cascade_false_declared_lane_only_and_never_invokes_cascade(tmp_path, mo
         return real(*args, **kwargs)
 
     with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
-        cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+        cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert cfg is not None
     assert cfg.discovery.cascade is False
@@ -286,7 +286,7 @@ def test_sourceless_stanza_is_discovery_only(tmp_path, monkeypatch):
     repo = _stanza_workspace(monkeypatch, tmp_path)
     _write(repo, "docs/a.md", _PROSE_A)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files
@@ -308,7 +308,7 @@ def test_repo_local_config_files_are_inert(tmp_path, monkeypatch):
         'schema_version = 1\n\n[[sources]]\nname = "other"\npath = "elsewhere"\n',
     )
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files, (
@@ -341,7 +341,7 @@ def test_declared_source_indexes_through_ignore_policy(tmp_path, monkeypatch, ca
     _write(repo, "docs/keep.md", _PROSE_A)
     _write(repo, "docs/scratch.md", _PROSE_B)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "keep.md").resolve() in files
@@ -366,7 +366,7 @@ def test_global_ignore_layer_governs_discovery_lane(tmp_path, monkeypatch):
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "STRAY.md", _STRAY_PROSE)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files
@@ -387,7 +387,7 @@ def test_exclude_globs_carve_out_declared_source_files(tmp_path, monkeypatch):
     _write(repo, "docs/keep.md", _PROSE_A)
     _write(repo, "docs/scratch.md", _PROSE_B)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "keep.md").resolve() in files
@@ -403,7 +403,7 @@ def test_empty_ignore_policy_does_not_touch_declared_sources(tmp_path, monkeypat
     )
     _write(repo, "docs/a.md", _PROSE_A)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files
@@ -429,7 +429,7 @@ def test_cross_lane_source_name_collision_resolved(tmp_path, monkeypatch):
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "docs/notes.txt", _PROSE_B)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
 
     names = [s.name for s in cfg.sources]
@@ -466,7 +466,7 @@ def test_skip_discovery_lane_flag_bypasses_merge_directly(tmp_path, monkeypatch)
 
     with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
         cfg = indexer._resolve_workspace_config(
-            _entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1", skip_discovery_lane=True,
+            _entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", skip_discovery_lane=True,
         )
 
     assert cfg is not None
@@ -558,7 +558,7 @@ def test_hybrid_default_does_not_load_embedder(tmp_path, monkeypatch):
             return_value=_AbstainingStudent(),
         ),
     ):
-        cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+        cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert cfg is not None
     assert calls["n"] == 0, "default (no embed_for_admission) must never load a model"
@@ -590,7 +590,7 @@ def test_hybrid_build_path_loads_embedder_once(tmp_path, monkeypatch):
         ),
     ):
         cfg = indexer._resolve_workspace_config(
-            _entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v1", embed_for_admission=True,
+            _entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", embed_for_admission=True,
         )
 
     assert cfg is not None
@@ -615,7 +615,7 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
     / `_DIM=8` used by the embed-gating tests above, which never touch real
     storage): `build_global_index` sizes the vector table from
     `storage.infer_embed_dim(cfg.embedder_model)` -- the DEFAULT model here,
-    daecore/embeddinggemma-300m-memory-ft-v1 -- regardless of what the mock actually
+    daecore/embeddinggemma-300m-memory-ft-v2 -- regardless of what the mock actually
     returns, so an 8-dim vector would raise a dimension mismatch on insert.
     """
     import os

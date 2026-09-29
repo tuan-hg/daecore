@@ -110,8 +110,8 @@ FACET_HYPOTHESES: dict[str, str] = {
 PREMISE_CHARS = 1100
 MAX_LEN = 320
 # Rows per forward pass of the legacy pairwise NLI path and of a lead with no
-# registered realization, swept on 8 GB DirectML for the retired 320-token NLI
-# bundle. The pinned realizations carry their own row policy: an accelerated
+# registered realization. The pinned GLiClass realizations carry their own
+# row policy: an accelerated
 # one plans against the live device budget, the CPU one serves single rows.
 BATCH_SIZE = 48
 # How long a capacity refusal keeps an accelerated primary off before it is
@@ -875,51 +875,49 @@ class ClassifierBundleSpec:
 
 
 # The single bundle daecore stages for the classifier: the five-facet GLiClass
-# single-pass bundle, qualified on CPU, CUDA, and DirectML and published once
-# at an immutable revision (2026-09-06). Pins are immutable: the revision is a
+# single-pass bundle with unchanged learned weights and a CUDA/Vulkan graph.
+# Pins are immutable: the revision is a
 # commit SHA (not `main`), and every artifact carries its exact byte count and
 # sha256 so a corrupt copy is never trusted. The fifth file binds the
 # architecture, prompts, calibration, and both threshold tables; the nominee
 # receipt binds it by canonical JSON hash.
 #
 # The realizations are the provider qualification evidence of that exact
-# graph on the 8 GB reference card: the resident session cost, the marginal
+# graph on the 8 GB reference card: the resident session allowance, the marginal
 # device cost per row per padded token at the 768-token ceiling, and the warm
-# per-row time at that ceiling. Throughput is flat from four rows upward on
-# both accelerators and DirectML's per-shape compilation grows with rows, so
-# eight rows is the ceiling by design and four the floor for an unreadable
-# budget. The CPU realization serves one row per pass (see
+# per-row time at that ceiling. Both accelerators cap batches at eight rows;
+# fresh GPU admission permits only one row when capacity is unknown.
+# The CPU realization serves one row per pass (see
 # ``ClassifierRealization``).
 CLASSIFIER_BUNDLE = ClassifierBundleSpec(
     bundle_id='daecore/classifier',
     hf_repo='Daecore/gliclass-std-base-v3-5facet-qint8-v2',
-    revision='8ac074c0fc0dc90911ea552c5b30ae3574168fd9',
+    revision='53b5e08867ff92abd5515a267184fdfbe83a9708',
     onnx_file='model.onnx',
     artifacts=(
         ArtifactFile(
             'model.onnx', 'model.onnx',
-            '690e50920e7780db5ecd14e4b209f0d3c86199214063e8bb59d399c93861324c',
-            452_812_018,
+            '7e9b7e37afc06a23a89ba064e1255363cdc3140ff4b2823f5dae5865945621dc', 452831012,
         ),
         ArtifactFile(
             'tokenizer.json', 'tokenizer.json',
-            '519648948c4c59da1af88f2cf2c8b4f84417b5c673981bc9809abf84cda1b7cc',
-            8_649_234,
+            '519648948c4c59da1af88f2cf2c8b4f84417b5c673981bc9809abf84cda1b7cc', 8649234,
         ),
         ArtifactFile(
             'config.json', 'config.json',
-            '9bad60c87ac3e047bc838ca7e6897a6fe265180eeffce4e62aabc1e9c828d606',
-            2_118,
+            '9bad60c87ac3e047bc838ca7e6897a6fe265180eeffce4e62aabc1e9c828d606', 2118,
         ),
         ArtifactFile(
             'tokenizer_config.json', 'tokenizer_config.json',
-            '9d5220b355d2cb9a7df69deccca45509ce1c9a857990fb1047c48403b0f6ddfb',
-            1_692,
+            '9d5220b355d2cb9a7df69deccca45509ce1c9a857990fb1047c48403b0f6ddfb', 1692,
         ),
         ArtifactFile(
-            ARTIFACT_METADATA_FILENAME, ARTIFACT_METADATA_FILENAME,
-            '00d8c3b36be47f96ddd113bd6ddbf525c3599de27064c68ef7a1aacf4c0408e5',
-            2_596,
+            'classifier-metadata.json', 'classifier-metadata.json',
+            '736d8b615fb8c4bd7cc36d1c2e0e86bbe096d63dc373d047ca75af9cc6119a11', 2674,
+        ),
+        ArtifactFile(
+            'vulkan-derivation.json', 'vulkan-derivation.json',
+            '472be46b2c127c4bf38dcf1db3d5dfe65672a6ea66164677d91a2cbb2d05ee70', 5782,
         ),
     ),
     classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2',
@@ -941,11 +939,11 @@ CLASSIFIER_BUNDLE = ClassifierBundleSpec(
             ),
         ),
         ClassifierRealization(
-            'DmlExecutionProvider', 'gliclass-fp32-dml',
+            'WebGpuExecutionProvider', 'gliclass-fp32-vulkan',
             RealizationGeometry(
-                max_tokens=GLICLASS_MAX_LEN, floor_rows=4, max_rows=8,
-                session_bytes=481 * 1024 * 1024, bytes_per_row_token=378_000,
-                reference_ms_per_row=71.0,
+                max_tokens=GLICLASS_MAX_LEN, floor_rows=1, max_rows=8,
+                session_bytes=1024 << 20, bytes_per_row_token=512 << 10,
+                reference_ms_per_row=150.0,
             ),
         ),
     ),
@@ -1136,7 +1134,7 @@ class FacetClassifier:
         self._backend: str | None = backend
         # Explicit ONNX execution providers, or None for the active profile's
         # placement of `role` (the write role follows its own placement: CUDA
-        # under the CUDA profile, CPU under DirectML whose worker serialises
+        # under the CUDA profile, CPU under Vulkan whose worker serialises
         # every caller).
         self._providers = providers
         # The placement role this instance serves: it selects the provider
@@ -1302,7 +1300,7 @@ class FacetClassifier:
         # Longest-in-batch padding, snapped to multiples of 32 tokens: batches
         # arrive length-sorted (see classify_batch), so free-running pad
         # lengths would present ~one new (batch, seq) input shape per batch
-        # and DirectML JIT-compiles kernels per shape. Snapping bounds the
+        # and Vulkan JIT-compiles kernels per shape. Snapping bounds the
         # shape count at MAX_LEN/32 while short batches stay cheap. Padding is
         # attention-masked, so logits — and the pinned tau tables — are
         # unchanged.
@@ -1339,9 +1337,9 @@ class FacetClassifier:
         over-plan is refused rather than paged; a realization without a
         budget serves its fixed rows. A
         qualified accelerated realization owns its own retry (one whole-batch
-        retry on a rebuilt session, then fallthrough), so the DirectML
+        retry on a rebuilt session, then fallthrough), so the Vulkan
         worker's crash retry is disabled for it: one retry, one owner.
-        DirectML construction and execution live in the crash-contained
+        Vulkan construction and execution live in the crash-contained
         worker; LockedSession still serializes any local unknown provider.
         The log floor stays at ERROR, scoped to this session: the previous
         DeBERTa-v3 bundle emitted ~70 benign constant-folding WARNINGs per
@@ -1525,8 +1523,7 @@ class FacetClassifier:
         placement's ``fallback_realizations`` mapped through this instance's
         realizations, in order; CPU is the terminal floor whether
         or not the placement lists it. A fallback tier whose provider this
-        runtime cannot load (DirectML under the CUDA distribution, whose
-        worker needs its own runtime) is dropped with a note, never
+        runtime cannot load is dropped with a note, never
         silently. The lead is never dropped: a lead this runtime cannot load
         fails at session construction with the real error, which boot
         already reports as a suspect profile.
@@ -1913,11 +1910,6 @@ class FacetClassifier:
                 pending.difference_update(idxs)
                 done += 1
                 if geometry is not None and padded is not None:
-                    # A same-tier retry may have built a new geometry. Credit
-                    # the session that answered, not its retired predecessor.
-                    active_geometry = self._geometry
-                    if active_geometry is not None:
-                        active_geometry.note_completed_batch(len(idxs), padded)
                     if queue and geometry.ran_like_overflow(len(idxs), padded, seconds):
                         geometry.note_overflow(len(idxs), padded)
                         queue = plan(geometry, fixed_rows)

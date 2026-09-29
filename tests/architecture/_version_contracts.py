@@ -629,7 +629,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
 
 
 ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
-    'embeddinggemma-300m-memory-ft-v1-fp32.query-fp32.v1': 'current',
+    'embeddinggemma-300m-memory-ft-v2-fp32.query-fp32.v1': 'current',
     'daecore.acceleration-assurance.v1': 'assurance-maintenance',
     'daecore.admission-decision-input.v1': 'retrieval-evaluation',
     'daecore.admission-decision-route.v1': 'retrieval-evaluation',
@@ -665,7 +665,7 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
 }
 
 ANONYMOUS_IDENTITY_TEST_OWNERS: dict[str, str] = {
-    'embeddinggemma-300m-memory-ft-v1-fp32.query-fp32.v1': 'tests/inference/test_release_models.py',
+    'embeddinggemma-300m-memory-ft-v2-fp32.query-fp32.v1': 'tests/inference/test_release_models.py',
     'daecore.embed-model.v1': 'tests/inference/test_model_registry.py',
     'daecore.model-artifact-manifest.v1': 'tests/inference/test_model_assets.py',
     'daecore.model-bundle-verified.v2': 'tests/inference/test_model_assets.py',
@@ -772,11 +772,11 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     }),
     **_literal_group(disposition='retrieval-evaluation', rows={
         "src/daecore/inference/classifier.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,
-        "src/daecore/inference/classifier.py:constructor:revision='8ac074c0fc0dc90911ea552c5b30ae3574168fd9'": 1,
+        "src/daecore/inference/classifier.py:constructor:revision='53b5e08867ff92abd5515a267184fdfbe83a9708'": 1,
         "src/daecore/inference/classifier.py:default:classifier_version=''": 1,
-        "src/daecore/inference/lora_reranker.py:constructor:revision='2e1d6d0bef0e3a1a801496fac1fbb9c0d87effd4'": 1,
-        "src/daecore/inference/model/registry.py:constructor:revision='d4b3438923217e05c2ff7b85de77e74ea99be4f6'": 1,
-        "src/daecore/inference/profile/registry.py:constructor:revision='d4b3438923217e05c2ff7b85de77e74ea99be4f6'": 1,
+        "src/daecore/inference/lora_reranker.py:constructor:revision='ee1b1445d91b4fe177d348b23a3c232d799d52d0'": 1,
+        "src/daecore/inference/model/registry.py:constructor:revision='7063b48dac136d56bb6152f5b4fa1a4a9174f8a2'": 1,
+        "src/daecore/inference/profile/registry.py:constructor:revision='7063b48dac136d56bb6152f5b4fa1a4a9174f8a2'": 1,
     }),
     **_literal_group(disposition='source-sync', rows={
         'src/daecore/cli/retrieval_commands/refresh.py:writer:schema_version=1': 4,

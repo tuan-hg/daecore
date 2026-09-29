@@ -126,7 +126,7 @@ class RerankStagingTests(unittest.TestCase):
 
     def test_realizations_coexist_instead_of_overwriting(self):
         # The retired flat layout kept ONE graph per bundle dir and unlinked
-        # the superseded one on every provider switch, so flipping CUDA↔DML
+        # the superseded one on every provider switch, so flipping CUDA↔VULKAN
         # cost a full re-download. Realization-addressed bundles retain both.
         int8 = self.spec
         fp16 = _fixture_spec(onnx_file="onnx/model_fp16.onnx")

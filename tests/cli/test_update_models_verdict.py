@@ -24,5 +24,5 @@ def test_provider_install_failure_keeps_the_actionable_pip_detail(monkeypatch):
     monkeypatch.setattr(package_install.subprocess, 'run', fail_install)
     with pytest.raises(RuntimeError, match="No matching distribution found"):
         accelerator.ensure_runtime_provider(
-            accelerator.runtime_install_plan("dml"), python_executable="candidate-python"
+            accelerator.runtime_install_plan("vulkan"), python_executable="candidate-python"
         )

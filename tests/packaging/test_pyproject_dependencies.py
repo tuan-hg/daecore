@@ -110,7 +110,7 @@ def test_retired_optional_runtime_surfaces_are_absent() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
     extras = data['project'].get('optional-dependencies', {})
-    assert {'gpu-directml', 'gpu-cuda', 'ui'}.isdisjoint(extras)
+    assert {'gpu-vulkan', 'gpu-cuda', 'ui'}.isdisjoint(extras)
 
 
 def test_canonical_source_paths_json_is_included_in_wheel_artifacts() -> None:
@@ -158,5 +158,5 @@ def test_readme_documents_canonical_install_and_language_limit() -> None:
     assert 'daecore install --host detected --yes' in text
     assert 'Language note: the release uses the fine-tuned Gemma embedder and Ettin' in text
     assert 'English-focused' in text
-    assert 'daecore/embeddinggemma-300m-memory-ft-v1' in text
+    assert 'daecore/embeddinggemma-300m-memory-ft-v2' in text
     assert 'daecore/ettin-150m-memory-reranker-ft-v1' in text

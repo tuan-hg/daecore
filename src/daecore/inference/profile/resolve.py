@@ -83,7 +83,7 @@ def _applicability(
         and _machine_family(hardware.machine) not in supported_families
     ):
         return f"requires a {'/'.join(m.lower() for m in profile.supported_machines)} machine"
-    if profile.gpu_requirement == "dx12":
+    if profile.gpu_requirement == "vulkan":
         if not hardware.gpu_detected:
             return "no GPU detected"
         if hardware.gpu_vendor not in ("nvidia", "amd", "intel"):
@@ -98,7 +98,7 @@ def supported_modes(hardware: HardwareSnapshot | None = None) -> tuple[str, ...]
     """Explicit modes this machine can serve, always including ``auto``/``cpu``."""
     snapshot = hardware or probe_hardware()
     modes = ["auto", "cpu"]
-    for mode in ("dml", "cuda"):
+    for mode in ("vulkan", "cuda"):
         if _applicability(profile_for_mode(mode), snapshot) is None:
             modes.append(mode)
     return tuple(modes)
@@ -108,27 +108,27 @@ def resolve_auto(hardware: HardwareSnapshot | None = None) -> Resolution:
     """The release's automatic selection order, vendor-based and never a benchmark.
 
     Windows and Linux x64 with supported NVIDIA hardware resolve to the CUDA
-    profile; Windows x64 with a supported AMD or Intel GPU resolves to
-    DirectML; everything else — no GPU, unsupported vendors, Windows ARM,
+    profile; Windows or Linux x64 with a supported AMD or Intel GPU resolves to
+    Vulkan; everything else — no GPU, unsupported vendors, Windows ARM,
     macOS — resolves to CPU. Each mode maps to its currently selectable
     profile, so a newly qualified profile re-points the mode without changing
     what existing installations recorded.
     """
     snapshot = hardware or probe_hardware()
     cuda = profile_for_mode("cuda")
-    dml = profile_for_mode("dml")
+    vulkan = profile_for_mode("vulkan")
     if _applicability(cuda, snapshot) is None:
         return Resolution(
             profile=cuda,
             reason=f"{snapshot.platform} x64 with NVIDIA GPU ({snapshot.gpu_detail})",
         )
-    if _applicability(dml, snapshot) is None:
+    if _applicability(vulkan, snapshot) is None:
         return Resolution(
-            profile=dml,
-            reason=f"windows x64 with supported GPU ({snapshot.gpu_detail})",
+            profile=vulkan,
+            reason=f"{snapshot.platform} x64 with supported GPU ({snapshot.gpu_detail})",
         )
     if snapshot.platform == "win32":
-        detail = _applicability(dml, snapshot)
+        detail = _applicability(vulkan, snapshot)
     elif snapshot.platform == "linux":
         detail = _applicability(cuda, snapshot)
     else:
@@ -175,6 +175,8 @@ def select_update_target(accelerator, profile_record, pre_python):
     machine supports (``auto`` re-resolves from hardware). An ordinary update
     preserves the recorded accelerator and selects this release's models.
     The persisted record is the authority, never a fresh hardware probe.
+    DirectML intent from a supported predecessor maps to Vulkan here; it is
+    not an option accepted by the current CLI or ordinary profile resolver.
     Without a record the
     mode the active runtime realizes is adopted once, as an explicit
     migration, after which the record is authoritative.
@@ -183,11 +185,23 @@ def select_update_target(accelerator, profile_record, pre_python):
     from daecore.inference.accelerator import detect_runtime_mode
 
     if accelerator:
+        if accelerator == 'dml':
+            accelerator = 'vulkan'
         resolution = execution_profile.resolve_requested(accelerator)
         return resolution.profile, accelerator, 'explicit', resolution.reason
     if profile_record is not None:
-        requested_mode = profile_record.requested_mode
+        requested_mode = (
+            'vulkan' if profile_record.requested_mode == 'dml'
+            else profile_record.requested_mode
+        )
         requested_source = profile_record.requested_source
+        if profile_record.mode == 'dml':
+            target = execution_profile.profile_for_mode('vulkan')
+            return (
+                target, requested_mode,
+                requested_source,
+                f'{profile_record.active_profile} replaced by {target.profile_id}; DirectML retired',
+            )
         target_profile = execution_profile.get_profile(
             profile_record.active_profile,
         )
@@ -203,6 +217,11 @@ def select_update_target(accelerator, profile_record, pre_python):
             profile_record.selection_reason,
         )
     adopted_mode = detect_runtime_mode(pre_python)
+    if adopted_mode == 'dml':
+        return (
+            execution_profile.profile_for_mode('vulkan'), 'auto', 'auto',
+            'adopted the DirectML predecessor as Vulkan; DirectML retired',
+        )
     return (
         execution_profile.profile_for_mode(adopted_mode), 'auto', 'auto',
         f'adopted from the active runtime ({adopted_mode})',

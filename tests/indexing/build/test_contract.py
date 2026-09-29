@@ -16,7 +16,7 @@ from tests._helpers.build_contract import make_build_semantic_contract
 
 def _semantic_contract() -> BuildSemanticContract:
     return make_build_semantic_contract(
-        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         embedder_dim=768,
         embedder_max_seq=1024,
         embedder_artifacts=(ArtifactDigest("model.onnx", "2" * 64),),
@@ -85,10 +85,10 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
         replace(contract, precision="float16-le"),
         replace(contract, encrypted_index=False),
         replace(contract, embed_compat_contract="other-contract.v1"),
-        replace(contract, corpus_embed_provider="DmlExecutionProvider"),
-        replace(contract, corpus_embed_realization="int8-dml"),
+        replace(contract, corpus_embed_provider="WebGpuExecutionProvider"),
+        replace(contract, corpus_embed_realization="int8-vulkan"),
         replace(contract, query_embed_realization="fp32-cpu"),
-        replace(contract, execution_profile="dml.r2"),
+        replace(contract, execution_profile="vulkan.r1"),
     )
 
     assert all(candidate.sha256 != contract.sha256 for candidate in changed)

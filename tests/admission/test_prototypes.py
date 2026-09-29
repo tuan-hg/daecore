@@ -143,7 +143,7 @@ def test_band_uncertain_strictly_between_thresholds(bands):
 def test_shipped_thresholds_match_routed_evaluation_contracts():
     """Each embedder's support guard is bound to its governed aggregate evidence."""
     assert RELEASE_BANDS == AdmissionBands(-0.15, -0.200, 0.56)
-    assert admission_bands('daecore/embeddinggemma-300m-memory-ft-v1') is RELEASE_BANDS
+    assert admission_bands('daecore/embeddinggemma-300m-memory-ft-v2') is RELEASE_BANDS
     with pytest.raises(ValueError):
         admission_bands('Alibaba-NLP/gte-modernbert-base')
     with pytest.raises(ValueError):

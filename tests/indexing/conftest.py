@@ -19,7 +19,7 @@ import pytest
 from daecore.inference.accelerator import MemorySnapshot
 
 # Large enough that decide() reads CORESIDENT with headroom to spare, and that a
-# free-derived DML cap never shrinks a tier cap in tests that don't pin it.
+# memory-derived cap never shrinks a tier cap in tests that don't pin it.
 ROOMY_SNAPSHOT = MemorySnapshot(
     vram_total_mb=49152.0,
     vram_free_mb=40960.0,

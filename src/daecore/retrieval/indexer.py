@@ -495,7 +495,7 @@ LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
 
 # Per-chunk ingest throughput telemetry (`daecore_meta.ingest_perf`), read by
 # the doctor's `ingest-perf` check to catch silent throughput regressions
-# (DirectML spilling to CPU, provider/driver fallback, governor throttling).
+# (Vulkan spilling to CPU, provider/driver fallback, governor throttling).
 INGEST_PERF_META = 'ingest_perf'
 # Segments smaller than this are dropped: ms/chunk over a handful of chunks is
 # model-warmup noise, not throughput signal.
@@ -511,7 +511,7 @@ def _ingest_perf_sig(embedder_model: str, classifier=None) -> str:
     # what embedding actually runs on — a sig that says 'cuda' while the int8
     # graph runs CPU would baseline the wrong stack.
     provs = _embed_providers_for_model(embedder_model) or []
-    kind = 'dml' if 'DmlExecutionProvider' in provs else (
+    kind = 'vulkan' if 'WebGpuExecutionProvider' in provs else (
         'cuda' if 'CUDAExecutionProvider' in provs else 'cpu')
     clf_ver = str(getattr(classifier, 'version', None) or '-')
     return f'{embedder_model}|seq{_embedder_seq_len(embedder_model)}|{kind}|{clf_ver}'
@@ -806,7 +806,7 @@ def make_embedder(
     constructor call (the opaque part inside fastembed).
     The `factory_call` stage is the one to watch on cold disk
     — observed 1234s on Win11 reconnect 2026-05-09, even with CPU-only
-    `query_path_providers()` (DirectML JIT not in play).
+    `query_path_providers()` (no GPU compilation involved).
     """
     t_total = time.perf_counter()
     _emit_embed_init('entry')
@@ -836,7 +836,7 @@ def make_embedder(
     specific_path = register_embed_model(effective)
     t = time.perf_counter()
     # The managed encoder uses the shared resident-session factory: bounded
-    # threads, idle spinning disabled, and DirectML isolated in its worker.
+    # threads, idle spinning disabled, and Vulkan isolated in its worker.
     from daecore.inference.providers import resident_intra_op_threads
     threads = (
         intra_op_threads
@@ -929,9 +929,8 @@ def make_admission_embedder(*, model_id: str):
 class _BuildEmbedderLease:
     """Build-local deterministic-admission and dense embedder sessions.
 
-    Stage-3 admission is CPU-only because the registered int8 graph is not
-    numerically repeatable on DirectML near a hard decision boundary. Dense
-    corpus embedding retains the configured GPU-first provider list. Both are
+    Stage-3 admission uses the CPU execution qualified for its fixed thresholds.
+    Dense corpus embedding retains the configured provider list. Both are
     lazy and build-local; callers release the admission session before dense
     embedding, so the two sessions need not coexist.
     """
@@ -5616,7 +5615,7 @@ def _build_workspace_rows_into(
 
             perf_embed_s = 0.0
             if needs:
-                # Longest-first for homogeneous adaptive-DML batches; order-free
+                # Longest-first for homogeneous adaptive batches; order-free
                 # (results keyed by chunk id). Mirrors the global core.
                 needs.sort(
                     key=lambda j: len(ded_chunks[j].get('content') or ''),

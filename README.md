@@ -25,10 +25,10 @@ search box.
 
 ## What's in the box
 
-- **Hybrid retrieval pipeline** — BM25 (Tantivy) + dense + RRF fusion, with local cross-encoder rerank on by default under CUDA and DirectML (disable with `DAECORE_RERANK_MODE=off`; the CPU profile preserves fusion order and reports it). The shared SQLCipher index is published as verified immutable generations behind an atomic pointer. Automatic source sync is on by default: the daemon watches registered corpus sources and consented native-memory mirrors, recovers edits and deletions across a daemon replacement, and applies changes through bounded queues. `daecore sync` performs a complete cache-aware catch-up; `--auto`, `--off`, and `sync status` control or inspect the installation-wide policy without disabling MCP. `daecore refresh` remains the explicit rebuild/repair surface: it reuses compatible work normally and automatically selects an all-workspace cold build when staged model or index geometry makes reuse unsafe. Explicit `daecore refresh --all --cold` forces the same clean-room path for repair even when geometry did not require it. No cloud, no API keys, no recurring cost at query time.
+- **Hybrid retrieval pipeline** — BM25 (Tantivy) + dense + RRF fusion, with local cross-encoder rerank on by default under CUDA and Vulkan (disable with `DAECORE_RERANK_MODE=off`; the CPU profile preserves fusion order and reports it). The shared SQLCipher index is published as verified immutable generations behind an atomic pointer. Automatic source sync is on by default: the daemon watches registered corpus sources and consented native-memory mirrors, recovers edits and deletions across a daemon replacement, and applies changes through bounded queues. `daecore sync` performs a complete cache-aware catch-up; `--auto`, `--off`, and `sync status` control or inspect the installation-wide policy without disabling MCP. `daecore refresh` remains the explicit rebuild/repair surface: it reuses compatible work normally and automatically selects an all-workspace cold build when staged model or index geometry makes reuse unsafe. Explicit `daecore refresh --all --cold` forces the same clean-room path for repair even when geometry did not require it. No cloud, no API keys, no recurring cost at query time.
 - **Fixed, hand-built MCP recall surface** — `recall` (one relevance pass over source documents and generated memory together, returned as one flat packet in one shared order, with a `focus` that shapes presentation without touching the query, candidates, scores, or source wording), `timeline` (date-ordered topic evolution, matching every query word, any of them, or an exact phrase), `recent_context` (zero-query recency: most-recently-modified across corpus and written + imported memory, derived excluded, paged), and `inspect` (resolve one exact returned id into its retained evidence). The recall surface is deliberately fixed; adding a `[[sources]]` entry feeds ingestion, not the tool list. The agent asks the question it actually has and picks the operation by what kind of answer it needs — relevance, chronology, recency, or one exact record.
 - **Bounded local ranking** — BM25 and dense retrieval share one eligibility rule and collapse identical passage text before fusion. Every relevance query uses the same shared 50-candidate cross-encoder pass when the configured reranker is available, regardless of punctuation or guessed query shape. An unavailable reranker, the CPU fusion-only profile, or explicit `DAECORE_RERANK_MODE=off` preserves fusion order and reports that posture.
-- **Adaptive result count** — a fixed relevance calibration selects an unchanged prefix of 3–20 results for MCP recall or 3–10 for CLI search when at least three candidates exist. Below-threshold additions are marked best available and earn no lifecycle credit. Missing calibration or degraded ranking returns at most three without a confidence claim; an empty candidate set stays empty. The packaged mappings bind to the release CUDA and DirectML models and ranking pipeline.
+- **Adaptive result count** — a fixed relevance calibration selects an unchanged prefix of 3–20 results for MCP recall or 3–10 for CLI search when at least three candidates exist. Below-threshold additions are marked best available and earn no lifecycle credit. Missing calibration or degraded ranking returns at most three without a confidence claim; an empty candidate set stays empty. The packaged mappings bind to the release CUDA and Vulkan models and ranking pipeline.
 - **Inspectable evidence** — `daecore search -v QUERY` shows the exact served ranking identity, and `daecore search --inspect REF` expands one returned `mem_`, `imp_`, or `corp_` id without rerunning relevance. MCP `inspect` uses that same read-only inspection owner.
 - **Typed evidence identity** — every durable reference states its owner:
   `mem_` for Daecore-owned memory, `imp_` for imported source-owned memory,
@@ -117,10 +117,10 @@ by the release, not by per-install configuration.
 <summary>GPU acceleration and execution profiles</summary>
 
 Daecore runs one release-registered **execution profile** per installation:
-CPU, DirectML, or CUDA. A new install resolves the supported profile for the
+CPU, Vulkan, or CUDA. A new install resolves the supported profile for the
 machine automatically — headless installs included — with fixed rules:
 Windows or Linux x64 with supported NVIDIA hardware gets CUDA,
-Windows x64 with a supported AMD or Intel GPU gets DirectML, and everything
+Windows or Linux x64 with a supported AMD or Intel GPU gets Vulkan, and everything
 else (no GPU, Windows ARM, macOS today) gets CPU. Every required model bundle is
 downloaded, verified, and probed before the install reports ready. The base
 install finishes its approved work before replacing its own runtime; a corpus
@@ -132,13 +132,13 @@ downloads, and names the one repair: `daecore update --accelerator auto`.
 Pass `daecore install --accelerator cpu` to decline acceleration explicitly.
 
 CUDA accelerates Gemma embedding, Ettin reranking, and both GLiClass
-classification roles. DirectML accelerates bulk Gemma embedding and GLiClass
+classification roles. Vulkan accelerates bulk Gemma embedding and GLiClass
 classification, plus Ettin reranking with a separate FP32 graph sharing the CUDA
 weights. Query embedding and asynchronous write classification use CPU. The CPU
 profile skips Ettin, with that fact attached to search results.
 
 Each installation uses one accelerator runtime plus CPU support. Choosing
-DirectML does not also install CUDA. Installation and update notices explain the
+Vulkan does not also install CUDA. Installation and update notices explain the
 actual role placements and recommend CUDA on compatible NVIDIA hardware.
 
 Batches follow available memory within the model's qualified limits. Accelerator
@@ -153,7 +153,7 @@ daecore update
 
 # Change the profile only when intended:
 daecore update --accelerator auto  # re-resolve for this machine
-daecore update --accelerator dml   # Windows DirectML
+daecore update --accelerator vulkan   # Vulkan
 daecore update --accelerator cuda  # NVIDIA CUDA
 daecore update --accelerator cpu   # decline acceleration
 ```
@@ -392,7 +392,7 @@ See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional 
 
 ## Architecture (one-paragraph)
 
-Local corpus → parser → a shared SQLCipher index with compact vectors and encrypted Tantivy keyword data. An atomic pointer selects the published index generation. Queries use BM25 + dense RRF fusion, then the default-on cross-encoder reranker under CUDA and DirectML; `DAECORE_RERANK_MODE=off` disables it, while CPU preserves fusion order and reports that posture. Every index generation uses a domain-separated installation key. Generated memory is canonical in one installation-global SQLCipher `store.enc` database and projected into the shared index. The English-focused release stack is fixed: `daecore/embeddinggemma-300m-memory-ft-v1` for embedding, `daecore/ettin-150m-memory-reranker-ft-v1` for reranking, and the registered Daecore classifier bundle. Model changes ship as a tested Daecore release rather than a per-install configuration choice.
+Local corpus → parser → a shared SQLCipher index with compact vectors and encrypted Tantivy keyword data. An atomic pointer selects the published index generation. Queries use BM25 + dense RRF fusion, then the default-on cross-encoder reranker under CUDA and Vulkan; `DAECORE_RERANK_MODE=off` disables it, while CPU preserves fusion order and reports that posture. Every index generation uses a domain-separated installation key. Generated memory is canonical in one installation-global SQLCipher `store.enc` database and projected into the shared index. The English-focused release stack is fixed: `daecore/embeddinggemma-300m-memory-ft-v2` for embedding, `daecore/ettin-150m-memory-reranker-ft-v1` for reranking, and the registered Daecore classifier bundle. Model changes ship as a tested Daecore release rather than a per-install configuration choice.
 
 Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

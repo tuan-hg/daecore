@@ -47,7 +47,7 @@ the index is building until a valid generation is ready; health stays available.
 
 `daecore.inference.profile` is the one authority for where the three
 release-fixed model roles execute. Each installation runs exactly one
-release-registered profile — CPU, DirectML, or CUDA — recorded in
+release-registered profile — CPU, Vulkan, or CUDA — recorded in
 a content-free `~/.daecore/execution-profile.json` written atomically by
 install/update. Product code never infers placement from
 `onnxruntime.get_available_providers()` or install order: the record is the
@@ -58,10 +58,10 @@ and Doctor.
 A profile places five roles separately: corpus embedding, query embedding,
 reranking, bulk classification, and asynchronous write classification. CUDA
 serves all five roles on the GPU, with CPU limited to qualified shape/control
-work and the classifier's explicit fault fallback. DirectML accelerates bulk
+work and the classifier's explicit fault fallback. Vulkan accelerates bulk
 Gemma embedding, classification, and Ettin reranking; query embedding and write
 classification use CPU. Ettin shares one weight file between its fast CUDA
-FP16 graph and its DirectML FP32 graph. The CPU profile preserves fusion order
+FP16 graph and its Vulkan FP32 graph. The CPU profile preserves fusion order
 and exposes that state in the result packet.
 
 The managed embedding and reranking adapters share the classifier's resource
@@ -86,7 +86,7 @@ exclude queue wait and belong to the calling thread. CPU native calls remain
 concurrent. Input order is restored after grouping, and a failed window cannot
 publish duplicated partial results.
 
-CUDA and DirectML sessions use one shared child-process mechanism. Each process
+CUDA and Vulkan sessions use one shared child-process mechanism. Each process
 owns one worker for its selected GPU provider; CPU sessions stay local. The
 worker has no durable authority or public listener and exits with its parent.
 Immediately before model allocation and each native batch, it checks current
@@ -94,7 +94,7 @@ device/process capacity against the registered memory geometry. Missing or
 incomplete readings permit one conservative row; they do not imply exhaustion.
 Native-only probes avoid a slow subprocess or stale admission reading.
 CUDA also checks native driver memory when it can identify the same adapter;
-on a single NVIDIA adapter, DirectML combines that physical reading with its
+on a single NVIDIA adapter, Vulkan combines that physical reading with its
 process budget. This catches graphics allocations omitted by CUDA's Windows
 reading without guessing device identity on a multi-GPU host.
 Missing readings preserve learned geometry; a conservative retry

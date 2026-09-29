@@ -267,7 +267,7 @@ class BackendSelectionTests(unittest.TestCase):
 
 
 class OnnxConstructionBoundaryTests(unittest.TestCase):
-    def test_directml_classifier_uses_the_isolated_session_constructor(self):
+    def test_vulkan_classifier_uses_the_isolated_session_constructor(self):
         captured = {}
 
         class _Tokenizer:
@@ -287,7 +287,7 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
         class _Session:
             @staticmethod
             def get_providers():
-                return ['DmlExecutionProvider', 'CPUExecutionProvider']
+                return ['WebGpuExecutionProvider', 'CPUExecutionProvider']
 
             def device_memory(self):
                 return None
@@ -310,7 +310,7 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
             classifier._architecture = cc.ARCHITECTURE_NLI_PAIR
             classifier._max_length = cc.MAX_LEN
             classifier._providers = [
-                'DmlExecutionProvider',
+                'WebGpuExecutionProvider',
                 'CPUExecutionProvider',
             ]
             classifier._session = None
@@ -342,11 +342,11 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
 
         self.assertEqual(captured['path'], model_dir / 'model.onnx')
         self.assertEqual(captured['providers'], [
-            'DmlExecutionProvider',
+            'WebGpuExecutionProvider',
             'CPUExecutionProvider',
         ])
         self.assertEqual(captured['log_severity_level'], 3)
-        # The pinned DirectML realization plans its batches against the
+        # The pinned Vulkan realization plans its batches against the
         # worker's device budget and owns its own retry. The same qualified
         # geometry must reach final worker-side admission.
         self.assertEqual(captured['geometry'], classifier._geometry.geometry)

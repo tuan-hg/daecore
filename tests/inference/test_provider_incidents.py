@@ -175,7 +175,7 @@ def test_cached_absence_cannot_hide_a_later_stat_permission_error(tmp_path, monk
 def test_providers_and_roles_have_independent_circuits(circuits):
     circuits.note_incident(ROLE, CUDA, 'a')
     circuits.note_incident(ROLE, CUDA, 'b')
-    assert circuits.decide(ROLE, 'DmlExecutionProvider').use == USE_PRIMARY
+    assert circuits.decide(ROLE, 'WebGpuExecutionProvider').use == USE_PRIMARY
     assert circuits.decide(ModelRole.WRITE_CLASSIFICATION, CUDA).use == USE_PRIMARY
 
 

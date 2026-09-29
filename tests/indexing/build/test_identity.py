@@ -78,7 +78,7 @@ def test_semantic_contract_hashes_model_and_tokenizer_bytes(tmp_path: Path) -> N
     tokenizer = bundle / "tokenizer.json"
     tokenizer.write_bytes(b"tokenizer-v1")
     config = SimpleNamespace(
-        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
     )
 
     first = semantic_contract_for_build(
@@ -116,7 +116,7 @@ def test_semantic_contract_does_not_hash_arbitrary_source_files(
     bundle.mkdir()
     (bundle / "model.onnx").write_bytes(b"model")
     config = SimpleNamespace(
-        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
     )
     original_digest = build_identity._file_sha256
 

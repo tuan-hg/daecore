@@ -48,7 +48,7 @@ def test_workspace_resolution_propagates_invalid_authority(
     (home / "daecore.toml").write_bytes(b"\xff")
 
     with pytest.raises(AuthorityConfigError):
-        indexer._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+        indexer._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
 
 def test_policy_revision_drift_between_hybrid_lanes_aborts_resolution(
@@ -75,7 +75,7 @@ def test_policy_revision_drift_between_hybrid_lanes_aborts_resolution(
         workspace_resolution, "_discovery_lane_report", _stale_policy_report
     )
     with pytest.raises(indexer.DiscoveryInputsChangedError, match="changed"):
-        indexer._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+        indexer._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
 
 def test_repo_daecoreignore_directory_is_inert(tmp_path):

@@ -141,8 +141,8 @@ def _render_refresh_preflight(
         selected == "CPUExecutionProvider"
         and raw_selected not in ("", "CPUExecutionProvider")
     )
-    if selected == "DmlExecutionProvider":
-        compute = f"DirectML — {device}" if device else "DirectML"
+    if selected == "WebGpuExecutionProvider":
+        compute = f"Vulkan — {device}" if device else "Vulkan"
     elif selected == "CUDAExecutionProvider":
         compute = f"CUDA — {device}" if device else "CUDA"
     elif demoted:
@@ -161,7 +161,7 @@ def _render_refresh_preflight(
     else:
         compute = "CPU"
     term.step(
-        "warn" if (device and not selected.startswith(("Dml", "CUDA"))) else "info",
+        "warn" if (device and not selected.startswith(("WebGpu", "CUDA"))) else "info",
         "indexing compute",
         detail=compute,
         stream=sys.stdout,

@@ -328,7 +328,7 @@ def _decision(
 
 def embedder_target_for_providers(providers) -> str:
     """Classify requested ONNX providers as accelerator-backed or CPU-only."""
-    accelerated = {"DmlExecutionProvider", "CUDAExecutionProvider"}
+    accelerated = {"WebGpuExecutionProvider", "CUDAExecutionProvider"}
     return "accelerator" if accelerated.intersection(providers or ()) else "cpu"
 
 

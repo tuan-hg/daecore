@@ -2,30 +2,30 @@
   "calibrations": [
     {
       "binding": {
-        "model_sha256": "ebaa0caf8e761bafd18686990983092c4de9e2f5e9f687245b65ad476c8d76ba",
-        "pipeline_sha256": "dfb737d10249895e3badccbcd1a2c21ed4a882f200586cebb9a2d2b91368a0b5",
-        "runtime_sha256": "218c61b2591774e33f8957d1ce96ef06b1ad80298f3f99bda2002f64f082cfef"
+        "model_sha256": "aa00304adf03c8bf8b49df659306dc7668024099b328924bc764d4c0de730864",
+        "pipeline_sha256": "1660adadcd123e8d6ef8f329b6b45651319edc00a77912308ec8977ec3fe9550",
+        "runtime_sha256": "8f94ce4b56ddf2fed6492a3759b03d34cf27231f1c8574b8bdfef939d7e3c4c9"
       },
       "coefficients": [
-        0.617763333720995,
-        -5.417695094061216
+        0.6331044047433784,
+        -5.437398186072474
       ],
-      "data_sha256": "6ef305bdbc5796d66c67a8504ad3c2497f958286cf7f5198739fe2a41809e088",
+      "data_sha256": "b36b16b31e29b05bc22d21dc78c07676b80ca75a98e28ef9c6db00bd200eb41a",
       "policy": "relevance-threshold",
       "policy_sha256": "77187fe8695066a690caf307b242634f926c24b0b02669799056febcf7df3c1d",
       "schema": 3
     },
     {
       "binding": {
-        "model_sha256": "ebaa0caf8e761bafd18686990983092c4de9e2f5e9f687245b65ad476c8d76ba",
-        "pipeline_sha256": "dfb737d10249895e3badccbcd1a2c21ed4a882f200586cebb9a2d2b91368a0b5",
+        "model_sha256": "aa00304adf03c8bf8b49df659306dc7668024099b328924bc764d4c0de730864",
+        "pipeline_sha256": "1660adadcd123e8d6ef8f329b6b45651319edc00a77912308ec8977ec3fe9550",
         "runtime_sha256": "bb87e78ec567a2b9f4a12860df1c91152edaf5b8bf1bd7f7777232fba9507b55"
       },
       "coefficients": [
-        0.617763333720995,
-        -5.417695094061216
+        0.6326019480737345,
+        -5.431286478154741
       ],
-      "data_sha256": "6ef305bdbc5796d66c67a8504ad3c2497f958286cf7f5198739fe2a41809e088",
+      "data_sha256": "8c188e7c58c4baa74caaaf65b3b630746016b319689860f11c16d3703010c237",
       "policy": "relevance-threshold",
       "policy_sha256": "77187fe8695066a690caf307b242634f926c24b0b02669799056febcf7df3c1d",
       "schema": 3

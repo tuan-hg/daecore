@@ -464,7 +464,7 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
 
 # Execution reserve subtracted from the tool deadline to size the readiness
 # wait: enough of the budget must remain for the recall body itself. Cached
-# session opens measure in the low seconds on CPU/DirectML/CUDA, so a default
+# session opens measure in the low seconds on CPU/Vulkan/CUDA, so a default
 # 30 s deadline leaves a 20 s wait that covers an ordinary cached warm-up
 # without ever hiding a download (daemon model opens are read-only).
 _WARM_WAIT_RESERVE_SEC = 10.0

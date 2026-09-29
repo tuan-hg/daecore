@@ -57,11 +57,11 @@ def _hammer(wrapped, n=8):
         t.join()
 
 
-def test_dml_session_is_serialized():
-    sess = _FakeSession(['DmlExecutionProvider', 'CPUExecutionProvider'])
+def test_vulkan_session_is_serialized():
+    sess = _FakeSession(['WebGpuExecutionProvider', 'CPUExecutionProvider'])
     wrapped = LockedSession(sess)
     _hammer(wrapped)
-    assert sess._peak == 1, f"DML run() must serialize, saw peak={sess._peak}"
+    assert sess._peak == 1, f"VULKAN run() must serialize, saw peak={sess._peak}"
 
 
 def test_cpu_session_runs_concurrently():
@@ -130,11 +130,10 @@ class _SharedMeterSession:
         return ['ok']
 
 
-@pytest.mark.parametrize('provider', ['DmlExecutionProvider', 'CUDAExecutionProvider'])
+@pytest.mark.parametrize('provider', ['WebGpuExecutionProvider', 'CUDAExecutionProvider'])
 def test_two_accelerator_sessions_are_serialized_cross_session(provider):
-    # DML is unsafe across DIFFERENT sessions on one device, so two distinct
-    # DML LockedSessions must share ONE lock and never overlap. A per-session
-    # lock would let them run concurrently (combined peak 2) and crash the GPU.
+    # Separate sessions share the device admission gate so their memory peaks
+    # cannot overlap. Per-session locks would violate this resource policy.
     meter = {'active': 0, 'peak': 0, 'lock': threading.Lock()}
     a = LockedSession(_SharedMeterSession([provider, 'CPUExecutionProvider'], meter))
     b = LockedSession(_SharedMeterSession([provider, 'CPUExecutionProvider'], meter))
@@ -150,7 +149,7 @@ def test_two_accelerator_sessions_are_serialized_cross_session(provider):
         t.start()
     for t in ts:
         t.join()
-    assert meter['peak'] == 1, f"cross-session DML must serialize, saw peak={meter['peak']}"
+    assert meter['peak'] == 1, f"cross-session VULKAN must serialize, saw peak={meter['peak']}"
 
 
 def test_native_timing_excludes_waiting_for_the_shared_gate(monkeypatch):
@@ -205,7 +204,7 @@ def test_non_run_attributes_delegate():
 
 
 def test_run_returns_underlying_result():
-    sess = _FakeSession(['DmlExecutionProvider'])
+    sess = _FakeSession(['WebGpuExecutionProvider'])
     wrapped = LockedSession(sess)
     assert wrapped.run(None, {}) == ['ok']
 

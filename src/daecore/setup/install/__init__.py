@@ -38,12 +38,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         '--accelerator',
-        choices=('auto', 'cpu', 'dml', 'cuda'),
+        choices=('auto', 'cpu', 'vulkan', 'cuda'),
         default='auto',
         help=(
             'Execution profile for this installation. auto (default) selects '
             'the supported profile for this machine — including unattended '
-            'installs; cpu/dml/cuda choose one explicitly. If accelerated '
+            'installs; cpu/vulkan/cuda choose one explicitly. If accelerated '
             'setup cannot complete, the installation keeps its safe active '
             'profile (CPU on a new install) and reports acceleration as '
             'unfinished with the exact repair command.'

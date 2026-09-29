@@ -231,14 +231,14 @@ def _wire_versioning_verbs(sub):
         help='Install from a local source tree instead of the published package',
     )
     update_p.add_argument(
-        '--accelerator', choices=('auto', 'cuda', 'dml', 'cpu'),
+        '--accelerator', choices=('auto', 'cuda', 'vulkan', 'cpu'),
         help='Change the execution profile: auto re-resolves the supported '
-             'profile for this machine; cuda/dml/cpu select one explicitly. '
+             'profile for this machine; cuda/vulkan/cpu select one explicitly. '
              'The candidate runtime is built, provider-verified, and its '
-             'models prepared BEFORE activation; a change that alters '
-             'embedding compatibility stays pending until `daecore refresh` '
-             'rebuilds the index. Without this flag the recorded '
-             'profile is preserved.',
+             'models prepared before activation. Update rebuilds incompatible '
+             'vectors and verifies convergence before completing. Without this '
+             'flag the recorded mode is preserved, except that retired '
+             'DirectML installations migrate to Vulkan.',
     )
     update_p.add_argument(
         '--no-restart', action='store_true', dest='no_restart',

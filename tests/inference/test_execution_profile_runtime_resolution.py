@@ -21,17 +21,17 @@ def test_runtime_identity_reads_mode_and_version_from_one_process():
         assert accelerator.inspect_runtime_identity('python') == ('cuda', '1.24.4')
 
 
-def test_explicit_cpu_profile_replaces_a_directml_runtime(tmp_path, monkeypatch):
+def test_explicit_cpu_profile_replaces_a_vulkan_runtime(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     profile.invalidate_cache()
     profile.write_activation(
         requested_mode='cpu', requested_source='explicit',
-        profile=profile.get_profile('cpu.r2'), runtime_target=None,
+        profile=profile.get_profile('cpu.r3'), runtime_target=None,
         onnx_runtime_version='1.24.4', selection_reason='test',
         verification_detail='test',
     )
     status = AcceleratorStatus(
-        providers=('DmlExecutionProvider', 'CPUExecutionProvider'),
+        providers=('WebGpuExecutionProvider', 'CPUExecutionProvider'),
         gpu_hardware_detected=True,
         gpu_hardware_detail='AMD Radeon RX 7800 XT',
         platform='win32',
@@ -50,7 +50,7 @@ def test_cuda_profile_placements_route_through_the_preload(monkeypatch):
         SimpleNamespace(preload_dlls=lambda directory=None: calls.append(directory)),
     )
     monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
-    cuda = profile.get_profile("cuda-hybrid.r2")
+    cuda = profile.get_profile("cuda-hybrid.r3")
     monkeypatch.setattr(providers, "placement", cuda.placement)
 
     for resolver in (providers.rerank_providers, providers.bulk_classifier_providers,

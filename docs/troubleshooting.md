@@ -78,7 +78,7 @@ A mapping for one provider is never borrowed by another.
 ### `pip install` resolves multiple ONNX Runtime packages together
 
 **Cause:** `fastembed` depends on the CPU distribution name
-`onnxruntime`, while DirectML/CUDA wheels ship parallel packages that
+`onnxruntime`, while the CUDA wheel ships a parallel package that
 provide the same import module. Removing CPU `onnxruntime` entirely makes
 the GPU provider work but leaves Python package metadata broken.
 
@@ -92,20 +92,25 @@ To select the execution profile explicitly, use the managed update path:
 
 ```bash
 daecore update --accelerator auto  # re-resolve for this machine
-daecore update --accelerator dml   # Windows DirectML
+daecore update --accelerator vulkan # Vulkan on Windows/Linux x64
 daecore update --accelerator cuda  # NVIDIA CUDA
 ```
 
 Verify with `daecore status` for the bounded serving posture and `daecore
 doctor --verbose` for the exact execution-profile evidence. Doctor names the
 active profile. Ettin serves with CUDA's `cuda-fp16` realization or the qualified
-DirectML graph. CPU-only profiles preserve fused order without Ettin reranking
+Vulkan graph. CPU-only profiles preserve fused order without Ettin reranking
 and report that state in the result packet. A later plain `onnxruntime` install that shadows
-the DirectML/CUDA distribution is a distinct Doctor finding
+the CUDA distribution is a distinct Doctor finding
 (`runtime_provider_shadowed`) with the same repair. The transition verifies
 the replacement runtime in a fresh interpreter and prepares its models
 before activation; if anything fails, the previous runtime, its models, and
 the profile record remain active and untouched.
+
+Vulkan uses the CPU ONNX Runtime package plus a separately versioned native
+WebGPU plugin, explicitly configured for Vulkan. An unavailable plugin is also
+reported as an unfinished accelerator setup; use the same managed update to
+repair it. Existing DirectML installations migrate to Vulkan during update.
 
 ### Doctor shows a pending profile transition, or dense results disappeared after an accelerator change
 

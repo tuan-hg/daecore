@@ -35,7 +35,7 @@ def model_home(monkeypatch, tmp_path):
 
 def test_cpu_fallback_policy_changes_the_serving_identity() -> None:
     realization = _fixture_realization(
-        required_provider="DmlExecutionProvider",
+        required_provider="WebGpuExecutionProvider",
         include_cpu_control_provider=False,
     )
     strict = dataclasses.replace(_fixture_spec(), realizations=(realization,))

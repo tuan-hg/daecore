@@ -1178,7 +1178,7 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
         # BUILD path; the signature-fold / recall / watcher callers resolve
         # without it. This test pins the model memoization ON that opt-in path.
         cfg = indexer._autodetect_workspace_config(
-            repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v1", embed_for_admission=True,
+            repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", embed_for_admission=True,
         )
 
     assert cfg is not None, "autodetect must build a config for a toml-less repo"
@@ -1225,7 +1225,7 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
 
     with mock.patch.object(indexer, "make_embedder", side_effect=_factory):
         # Default path (embed_for_admission omitted) -- the hot-path callers.
-        cfg = indexer._autodetect_workspace_config(repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+        cfg = indexer._autodetect_workspace_config(repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert cfg is not None, "autodetect must still build a config (fail-open admit)"
     assert calls["n"] == 0, (

@@ -22,7 +22,7 @@ def test_corpus_realization_changes_vector_reuse_identity():
     cuda = make_build_semantic_contract(
         corpus_embed_provider='CUDAExecutionProvider',
         corpus_embed_realization='fp32-cuda',
-        execution_profile='cuda-hybrid.r2',
+        execution_profile='cuda-hybrid.r3',
     )
 
     assert cpu.embed_compat_contract == cuda.embed_compat_contract

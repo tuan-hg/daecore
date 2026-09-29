@@ -411,38 +411,38 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     def test_matching_provider_with_wrong_runtime_contract_is_rebuilt(self):
         rc, _calls = self._run_full(
-            accelerator='dml',
-            runtime_mode='dml',
+            accelerator='vulkan',
+            runtime_mode='vulkan',
             provider_results=((False, 'wrong runtime version'), (True, '')),
             current_runtime_name='daecore-9.9.9',
         )
 
         self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9+dml'])
+        self.assertEqual(self._install_versions, ['9.9.9+vulkan'])
 
     def test_explicit_accelerator_repairs_an_unprobeable_active_runtime(self):
         rc, _calls = self._run_full(
-            accelerator='dml',
+            accelerator='vulkan',
             runtime_mode_error=RuntimeError('onnxruntime cannot import'),
             provider_results=((False, 'onnxruntime cannot import'), (True, '')),
         )
 
         self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9+dml'])
+        self.assertEqual(self._install_versions, ['9.9.9+vulkan'])
 
     def test_broken_active_flavor_rebuilds_into_a_fresh_sibling(self):
         rc, _calls = self._run_full(
-            accelerator='dml',
-            runtime_mode='dml',
+            accelerator='vulkan',
+            runtime_mode='vulkan',
             provider_results=((False, 'wrong runtime version'), (True, '')),
-            current_runtime_name='daecore-9.9.9+dml',
+            current_runtime_name='daecore-9.9.9+vulkan',
         )
 
         self.assertEqual(rc, 0)
         # The active directory cannot be rebuilt in place; the sibling takes
         # the shortest suffix so the deepest installed file stays inside the
         # classic Windows path limit.
-        self.assertEqual(self._install_versions, ['9.9.9+dml.r1'])
+        self.assertEqual(self._install_versions, ['9.9.9+vulkan.r1'])
 
     def test_stale_inactive_flavor_is_reclaimed_and_rebuilt_under_its_name(self):
         # A directory left by an interrupted or failed attempt is removed and
@@ -450,14 +450,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # expectation, which accumulated abandoned copies and pushed the
         # candidate past the Windows path limit.
         rc, _calls = self._run_full(
-            accelerator='dml',
+            accelerator='vulkan',
             provider_results=((False, 'wrong runtime version'), (True, '')),
             current_runtime_name='daecore-9.9.8',
-            occupied_target_name='daecore-9.9.9+dml',
+            occupied_target_name='daecore-9.9.9+vulkan',
         )
 
         self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9+dml'])
+        self.assertEqual(self._install_versions, ['9.9.9+vulkan'])
 
     def test_restart_and_skip_model_choices_ride_the_activation_request(self):
         # Daemon restart and model preparation are the owner's to perform;
@@ -822,8 +822,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     def test_unrecorded_profile_and_missing_index_stamps_stay_owned_by_the_candidate(self):
         rc, _calls = self._run_full(
-            runtime_mode='dml',
-            current_runtime_name='daecore-9.9.8+dml',
+            runtime_mode='vulkan',
+            current_runtime_name='daecore-9.9.8+vulkan',
             provider_results=((True, 'provider execution probe'),),
             profile_record=False,
             served_compat_contract=up._UNREADABLE_EMBEDDING_IDENTITY,
@@ -946,7 +946,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         execution_profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=execution_profile.get_profile('cpu.r2'),
+            profile=execution_profile.get_profile('cpu.r3'),
             runtime_target=str(active),
             onnx_runtime_version='1.24.4',
             selection_reason='seeded for the noop case',

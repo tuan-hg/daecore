@@ -474,7 +474,7 @@ class TestHealthSnapshotVisibilityFields:
         calls = []
 
         class _Status:
-            accelerated_providers = ['DmlExecutionProvider']
+            accelerated_providers = ['WebGpuExecutionProvider']
 
         def _counting():
             calls.append(1)
@@ -488,7 +488,7 @@ class TestHealthSnapshotVisibilityFields:
         first = server_daemon._accelerator_info_cached()
         second = server_daemon._build_health_snapshot()['accelerator']
         assert len(calls) == 1  # detected once, cached for the second call
-        assert first == second == {'providers': ['DmlExecutionProvider'], 'label': 'DirectML'}
+        assert first == second == {'providers': ['WebGpuExecutionProvider'], 'label': 'Vulkan'}
 
     def test_accelerator_is_dict_with_label_and_providers_on_success(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)

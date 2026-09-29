@@ -1478,7 +1478,7 @@ _LAST_INDEX_DURATION_CACHE_LOCK = threading.Lock()
 _LAST_INDEX_DURATION_CACHE_KEY: tuple[str, int] | None = None
 _LAST_INDEX_DURATION_CACHE_VALUE: float | None = None
 _ACCEL_LABELS = {
-    'DmlExecutionProvider': 'DirectML',
+    'WebGpuExecutionProvider': 'Vulkan',
     'CUDAExecutionProvider': 'CUDA',
     'ROCMExecutionProvider': 'ROCm',
     'CoreMLExecutionProvider': 'CoreML',
@@ -1550,7 +1550,9 @@ def _reassert_execution_profile() -> None:
 
         import onnxruntime as ort
 
-        providers = tuple(ort.get_available_providers())
+        from daecore.inference.accelerator import available_provider_names, runtime_install_plan
+
+        providers = available_provider_names()
     except Exception as exc:  # noqa: BLE001 — an unreadable runtime is itself suspect
         execution_profile.record_suspect(
             'profile',
@@ -1567,16 +1569,19 @@ def _reassert_execution_profile() -> None:
         mismatches.append(
             f'ONNX Runtime is {ort.__version__}, expected {expected_version}'
         )
-    expected_distribution = str(record.active_runtime['distribution'])
-    try:
-        distribution_version = metadata.version(expected_distribution)
-    except metadata.PackageNotFoundError:
-        mismatches.append(f'{expected_distribution} is not installed')
-    else:
-        if distribution_version != expected_version:
+    plan = runtime_install_plan(active.profile.mode)
+    for requirement in plan.install_requirements:
+        distribution, required_version = requirement.rsplit('==', 1)
+        distribution = distribution.split('[', 1)[0]
+        try:
+            distribution_version = metadata.version(distribution)
+        except metadata.PackageNotFoundError:
+            mismatches.append(f'{distribution} is not installed')
+            continue
+        if distribution_version != required_version:
             mismatches.append(
-                f'{expected_distribution} is {distribution_version}, '
-                f'expected {expected_version}'
+                f'{distribution} is {distribution_version}, '
+                f'expected {required_version}'
             )
     recorded_target = record.active_runtime.get('runtime_target')
     if recorded_target is not None:
@@ -1589,16 +1594,18 @@ def _reassert_execution_profile() -> None:
         if not target_matches:
             mismatches.append('this process is not running from the recorded runtime')
     # The runtime flavor is part of the profile identity, not merely an
-    # available option. CPU, DirectML, and CUDA packages share one import
-    # namespace; exact lead-provider equality catches an overlay installed in
+    # available option. CPU and CUDA wheels share an import namespace; Vulkan
+    # is registered separately. Exact lead-provider equality catches an overlay installed in
     # the wrong order instead of accepting whichever extra provider appears.
     expected_lead = {
         'cpu': 'CPUExecutionProvider',
         'cuda': 'CUDAExecutionProvider',
-        'dml': 'DmlExecutionProvider',
+        'vulkan': 'WebGpuExecutionProvider',
     }[active.profile.mode]
     realized_lead = (
         'CUDAExecutionProvider' if 'CUDAExecutionProvider' in providers
+        else 'WebGpuExecutionProvider' if 'WebGpuExecutionProvider' in providers
+        # Recognize the retired wheel as a mismatch, never as a CPU runtime.
         else 'DmlExecutionProvider' if 'DmlExecutionProvider' in providers
         else 'CPUExecutionProvider' if 'CPUExecutionProvider' in providers
         else None
@@ -1873,7 +1880,7 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
         'embedder': _embedder_resident,
         # The reranker is owned by SemanticSearcher but initializes and primes
         # independently. A resident session alone cannot claim warmth because
-        # DirectML can defer material work until first inference.
+        # Vulkan can defer material work until first inference.
         'reranker': _reranker_resident,
         # Compatibility/readiness component. It is not counted as an inference
         # model by the human formatter.

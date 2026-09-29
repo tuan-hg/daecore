@@ -56,14 +56,14 @@ def _accelerated_provider() -> str | None:
     provider that actually runs local accelerated compute makes this an
     equivalence test worth running.
     """
-    try:
-        import onnxruntime as ort
+    from daecore.inference.accelerator import available_provider_names
 
-        available = set(ort.get_available_providers())
-    except Exception:  # noqa: BLE001 - unavailable runtime just means skip
+    try:
+        available = set(available_provider_names())
+    except ImportError:
         return None
     for provider in (
-        "DmlExecutionProvider",
+        "WebGpuExecutionProvider",
         "CUDAExecutionProvider",
         "ROCMExecutionProvider",
     ):
@@ -72,7 +72,7 @@ def _accelerated_provider() -> str | None:
     return None
 
 
-def test_classifier_cpu_and_accelerated_agree_on_contract():
+def test_classifier_cpu_and_accelerated_agree_on_contract(request):
     """Behavior: CPU and accelerated execution of the classifier
     yield identical facet label SETS and posteriors within tolerance on the same
     inputs — the evidence that the residency CPU-classifier fallback is contract-
@@ -94,16 +94,14 @@ def test_classifier_cpu_and_accelerated_agree_on_contract():
     accel_clf = cc.load_default(providers=[provider, "CPUExecutionProvider"])
     if cpu_clf is None or accel_clf is None:
         pytest.skip("classifier bundle not staged")
+    request.addfinalizer(cpu_clf.release)
+    request.addfinalizer(accel_clf.release)
 
-    # CPU must classify (it is the always-available baseline). An accelerated
-    # session-build failure on exotic hardware is a skip, not a suite failure —
-    # this is evidence, not a hardware gate.
+    # Once the runtime and bundle are available, execution failure or a CPU
+    # fallback cannot stand in for successful accelerator evidence.
     cpu_stamps = cpu_clf.classify_batch(SECTIONS)
-    try:
-        accel_stamps = accel_clf.classify_batch(SECTIONS)
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"accelerated classifier ({provider}) could not run: "
-                    f"{type(exc).__name__}: {exc}")
+    accel_stamps = accel_clf.classify_batch(SECTIONS)
+    assert accel_clf._session.get_providers()[0] == provider
 
     assert len(cpu_stamps) == len(accel_stamps) == len(SECTIONS)
 

@@ -11,9 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from daecore.inference.vulkan import VULKAN_PROVIDER
+
 CPU_PROVIDER = "CPUExecutionProvider"
 CUDA_PROVIDER = "CUDAExecutionProvider"
-DML_PROVIDER = "DmlExecutionProvider"
 
 
 class ModelRole(str, Enum):
@@ -99,7 +100,7 @@ class EmbeddingCompatibilityContract:
 class ExecutionProfile:
     """One release-registered execution profile.
 
-    ``mode`` is the operator-facing accelerator choice (``cpu`` | ``dml`` |
+    ``mode`` is the operator-facing accelerator choice (``cpu`` | ``vulkan`` |
     ``cuda``) and keys the fixed runtime install plan; ``profile_id`` is the
     versioned registry identity recorded in persisted state and index
     metadata. The two are distinct so a future release can re-point a mode at
@@ -114,7 +115,7 @@ class ExecutionProfile:
     embedding_compatibility: EmbeddingCompatibilityContract
     supported_platforms: tuple[str, ...]
     supported_machines: tuple[str, ...]
-    gpu_requirement: str | None  # None | 'dx12' | 'nvidia'
+    gpu_requirement: str | None  # None | 'vulkan' | 'nvidia'
 
     def placement(self, role: ModelRole) -> RolePlacement:
         for candidate in self.placements:
@@ -186,7 +187,7 @@ PROFILE_STATE_REPAIR = "daecore update --accelerator auto"
 __all__ = [
     "CPU_PROVIDER",
     "CUDA_PROVIDER",
-    "DML_PROVIDER",
+    "VULKAN_PROVIDER",
     "PROFILE_STATE_REPAIR",
     "EmbeddingCompatibilityContract",
     "ExecutionProfile",

@@ -29,7 +29,7 @@ def _ensure_cuda_ready(providers: list[str]) -> list[str]:
     packages only after ``onnxruntime.preload_dlls()`` adds their directories
     to the process DLL search path; without it, CUDA session creation fails
     on Windows with a missing ``cublasLt64_12.dll`` even though every wheel
-    is installed. Runs once per process; CPU/DirectML wheels do not expose
+    is installed. Runs once per process; CPU runtimes do not expose
     the hook and need no preload. Failures stay silent here — session
     creation surfaces the real error to its caller.
     """
@@ -64,8 +64,7 @@ def _role_chain(role: ModelRole) -> list[str]:
 def _embedder_providers() -> list[str]:
     """Providers for bulk corpus/document embedding (indexer and deltas).
 
-    The active profile's corpus placement: CUDA under the CUDA profile,
-    CPU under the CPU and DirectML profiles. Graph exclusions also apply
+    The active profile's corpus placement: CUDA, Vulkan, or CPU. Graph exclusions also apply
     to explicit provider requests at construction.
     """
     return _role_chain(ModelRole.CORPUS_EMBEDDING)
@@ -103,11 +102,9 @@ def bulk_classifier_providers() -> list[str]:
 def write_classifier_providers() -> list[str]:
     """Providers for asynchronous durable-memory classification.
 
-    This route is separate from bulk ingest because the long-lived write
-    classifier crosses worker threads: CUDA sessions are thread-safe and the
-    CUDA profile serves writes there, DirectML's worker serialises every
-    caller and keeps writes on CPU. Callers ask the named role instead of
-    borrowing another route.
+    CUDA serves this role on the device. The Vulkan profile keeps individual
+    writes on CPU so they need not wait behind bulk GPU work. Callers ask the
+    named role instead of borrowing another route.
     """
     return _role_chain(ModelRole.WRITE_CLASSIFICATION)
 
@@ -215,9 +212,6 @@ def resident_session_options(
     so.inter_op_num_threads = 1
     so.add_session_config_entry('session.intra_op.allow_spinning', '0')
     so.add_session_config_entry('session.inter_op.allow_spinning', '0')
-    if providers and providers[0] == 'DmlExecutionProvider':
-        so.enable_mem_pattern = False
-        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     if log_severity_level is not None:
         so.log_severity_level = log_severity_level
     return so

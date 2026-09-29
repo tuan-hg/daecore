@@ -80,8 +80,8 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
             realizations=(dataclasses.replace(
                 spec.realizations[0],
                 precision="fp32",
-                required_provider="DmlExecutionProvider",
-                runtime_requirement="onnxruntime-directml==1.24.4",
+                required_provider="WebGpuExecutionProvider",
+                runtime_requirement="onnxruntime-ep-webgpu==0.4.0",
                 geometry=dataclasses.replace(spec.realizations[0].geometry, max_rows=1),
             ),),
         )

@@ -211,7 +211,7 @@ class ReembedOnlyTests(unittest.TestCase):
         self.addCleanup(bundle_patch.stop)
 
     def _build_minimal_config(self, repo_root: Path, db_path: Path,
-                              model: str = 'daecore/embeddinggemma-300m-memory-ft-v1'):
+                              model: str = 'daecore/embeddinggemma-300m-memory-ft-v2'):
         from daecore.config import DEFAULT_RERANKER_MODEL, Config
         return Config(
             repo_root=repo_root,
@@ -352,7 +352,7 @@ class ReembedOnlyTests(unittest.TestCase):
                     np.testing.assert_array_equal(actual, expected)
                 # Embedder meta now reflects the swap.
                 self.assertEqual(storage.get_meta(conn, 'embedder_model'),
-                                 'daecore/embeddinggemma-300m-memory-ft-v1')
+                                 'daecore/embeddinggemma-300m-memory-ft-v2')
                 self.assertEqual(storage.get_meta(conn, 'embedder_dim'), '768')
                 fingerprint = storage.get_meta(
                     conn,
@@ -1007,7 +1007,7 @@ class EmbedProviderFilterTests(unittest.TestCase):
         from daecore.retrieval import indexer as ix
 
         filtered = ix._embed_providers_for_model(
-            'daecore/embeddinggemma-300m-memory-ft-v1',
+            'daecore/embeddinggemma-300m-memory-ft-v2',
             ['CUDAExecutionProvider', 'CPUExecutionProvider'],
         )
         self.assertEqual(filtered, ['CUDAExecutionProvider', 'CPUExecutionProvider'])

@@ -27,7 +27,7 @@ class FailSafeFloorTests(_IsolatedHome):
         execution_profile.invalidate_cache()
         runtime = mock.Mock()
         runtime.get_available_providers.return_value = [
-            "CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider",
+            "CUDAExecutionProvider", "WebGpuExecutionProvider", "CPUExecutionProvider",
         ]
         with mock.patch.dict(sys.modules, {"onnxruntime": runtime}):
             self.assertEqual(_embedder_providers(), ["CPUExecutionProvider"])
@@ -38,7 +38,7 @@ class FailSafeFloorTests(_IsolatedHome):
         self.assertEqual(active.repair, "daecore update --accelerator auto")
 
     def test_unknown_recorded_profile_is_corrupt_and_serves_the_floor(self):
-        self._activate("cpu.r2")
+        self._activate("cpu.r3")
         payload = execution_profile.load_state().record.payload()
         payload["active_profile"] = "coreml.v9"
         execution_profile.state_path().write_text(json.dumps(payload), encoding="utf-8")

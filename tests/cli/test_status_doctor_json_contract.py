@@ -48,7 +48,7 @@ def _status_snapshot() -> SystemStatusSnapshot:
             attachments={"keep_running": False},
             readiness={"phase": "ready", "posture": "model-free"},
             locked=False,
-            execution_profile={"active_profile": "cpu.r2"},
+            execution_profile={"active_profile": "cpu.r3"},
         ),
         runtime=RuntimeStatus(state="up", repair_needed=False, rollback_error=None),
         sync=SyncStatus(automatic=True, source="default", error=None),
@@ -143,7 +143,7 @@ def test_status_human_view_uses_the_same_snapshot(capsys) -> None:
     assert "index generation" in output
     assert "index rebuild" in output
     assert "pending" in output
-    assert "cpu.r2" in output
+    assert "cpu.r3" in output
     assert "status ready" in output
     assert summary.call_args.kwargs["ok"] is True
 

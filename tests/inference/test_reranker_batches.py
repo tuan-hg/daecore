@@ -109,18 +109,18 @@ def test_single_pair_memory_failure_is_visible(reranker):
     assert reranker.calls == [(1, 1)]
 
 
-def test_directml_plans_from_worker_memory_and_bounds_probe_frequency(reranker, monkeypatch):
-    reranker._provider = 'DmlExecutionProvider'
+def test_vulkan_plans_from_worker_memory_and_bounds_probe_frequency(reranker, monkeypatch):
+    reranker._provider = 'WebGpuExecutionProvider'
     clock = [100.0]
     probes = []
 
     def worker_memory():
         probes.append('worker')
-        return DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30, None,
+        return DeviceMemory('WebGpuExecutionProvider', 'worker', 8 << 30, None,
                             7 << 30, 7 << 30 if len(probes) == 1 else 0, ('dxgi',))
 
     def parent_memory(*_args):
-        pytest.fail('the parent process does not own DirectML allocations')
+        pytest.fail('the parent process does not own Vulkan allocations')
 
     reranker.session.device_memory = worker_memory
     monkeypatch.setattr(module, 'device_memory', parent_memory)
@@ -137,7 +137,7 @@ def test_directml_plans_from_worker_memory_and_bounds_probe_frequency(reranker, 
 
 def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
     build_pair_tokenizer(tmp_path / 'tokenizer.json')
-    memory = DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30, None, 7 << 30, 0, ('dxgi',))
+    memory = DeviceMemory('WebGpuExecutionProvider', 'worker', 8 << 30, None, 7 << 30, 0, ('dxgi',))
     probes, providers = [], []
 
     def worker_memory():
@@ -149,37 +149,37 @@ def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
         return SimpleNamespace(get_inputs=lambda: [], device_memory=worker_memory)
 
     monkeypatch.setattr(module, 'create_resident_session', session)
-    monkeypatch.setattr(module, 'device_memory', lambda *_args: pytest.fail('DirectML memory belongs to its worker'))
+    monkeypatch.setattr(module, 'device_memory', lambda *_args: pytest.fail('Vulkan memory belongs to its worker'))
     model = module.LoraOnnxReranker(
-        tmp_path, providers=['CPUExecutionProvider', 'DmlExecutionProvider'],
-        required_provider='DmlExecutionProvider', include_cpu_control_provider=True,
+        tmp_path, providers=['CPUExecutionProvider', 'WebGpuExecutionProvider'],
+        required_provider='WebGpuExecutionProvider', include_cpu_control_provider=True,
         geometry=RealizationGeometry(max_tokens=512, floor_rows=1, max_rows=8,
                                      session_bytes=64 << 20, bytes_per_row_token=1024, reference_ms_per_row=1),
     )
     model._observe_budget()
     assert probes == ['worker']
-    assert providers == [['DmlExecutionProvider', 'CPUExecutionProvider']]
+    assert providers == [['WebGpuExecutionProvider', 'CPUExecutionProvider']]
 
 
 @pytest.mark.parametrize('fault', ['crash', 'allocation', 'repeated-crash'])
-def test_directml_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkeypatch, fault):
+def test_vulkan_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkeypatch, fault):
     from daecore.inference.accelerator_worker import AcceleratorWorkerCrashed
 
-    reranker._provider = 'DmlExecutionProvider'
-    reranker._providers = ['DmlExecutionProvider', 'CPUExecutionProvider']
+    reranker._provider = 'WebGpuExecutionProvider'
+    reranker._providers = ['WebGpuExecutionProvider', 'CPUExecutionProvider']
     reranker.weights_path = 'qualified.onnx'
-    reranker.required_provider = 'DmlExecutionProvider'
+    reranker.required_provider = 'WebGpuExecutionProvider'
     reranker.include_cpu_control_provider = True
     closed = []
     created = []
     run = reranker.session.run
     def memory(**_kwargs):
-        return DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30, None, 7 << 30, 0, ('dxgi',))
+        return DeviceMemory('WebGpuExecutionProvider', 'worker', 8 << 30, None, 7 << 30, 0, ('dxgi',))
 
     def fail(_names, _feeds):
         if fault != 'allocation':
             raise AcceleratorWorkerCrashed(exit_code=99, operation='run_session')
-        raise RuntimeError('DML E_OUTOFMEMORY')
+        raise RuntimeError('VULKAN E_OUTOFMEMORY')
 
     def replacement(_path, **kwargs):
         created.append(kwargs)

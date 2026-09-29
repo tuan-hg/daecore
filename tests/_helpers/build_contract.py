@@ -50,7 +50,7 @@ def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
         "corpus_embed_provider": "CPUExecutionProvider",
         "corpus_embed_realization": "int8-cpu",
         "query_embed_realization": "int8-cpu",
-        "execution_profile": "cpu.r2",
+        "execution_profile": "cpu.r3",
     }
     values.update(overrides)
     return BuildSemanticContract(**values)

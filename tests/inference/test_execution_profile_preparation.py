@@ -27,7 +27,7 @@ def test_accelerated_classifier_also_probes_the_cpu_write_path(
     )
     monkeypatch.setattr(
         'daecore.inference.providers.bulk_classifier_providers',
-        lambda: ['DmlExecutionProvider', 'CPUExecutionProvider'],
+        lambda: ['WebGpuExecutionProvider', 'CPUExecutionProvider'],
     )
     monkeypatch.setattr(
         'daecore.inference.assurance_provider.placement_failure',
@@ -37,7 +37,7 @@ def test_accelerated_classifier_also_probes_the_cpu_write_path(
     prepare_mod.prepare_classifier()
 
     assert probed == [
-        ('DmlExecutionProvider', 'CPUExecutionProvider'),
+        ('WebGpuExecutionProvider', 'CPUExecutionProvider'),
         ('CPUExecutionProvider',),
     ]
 
@@ -99,7 +99,7 @@ def test_prepare_embedder_probes_both_contract_realizations(
     )
     monkeypatch.setattr(
         providers, '_embedder_providers',
-        lambda: ['DmlExecutionProvider', 'CPUExecutionProvider'],
+        lambda: ['WebGpuExecutionProvider', 'CPUExecutionProvider'],
     )
     probed = []
     monkeypatch.setattr(
@@ -109,9 +109,9 @@ def test_prepare_embedder_probes_both_contract_realizations(
     prepare_mod.prepare_embedder('release/embedder')
     # The accelerated corpus chain is proved by the same placement probe the
     # reranker uses, whichever accelerator leads it.
-    assert probed == [('DmlExecutionProvider', 'CPUExecutionProvider')]
+    assert probed == [('WebGpuExecutionProvider', 'CPUExecutionProvider')]
     assert constructed == [
-        ('DmlExecutionProvider', 'CPUExecutionProvider'),
+        ('WebGpuExecutionProvider', 'CPUExecutionProvider'),
         ('CPUExecutionProvider',),
     ]
 

@@ -53,7 +53,7 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         store = MemoryStore(_config(Path(td)))
         store.remember(
-            'The CUDA reranker needs the same CPU shape allowance as DirectML.',
+            'The CUDA reranker needs the same CPU shape allowance as Vulkan.',
             now=now,
         )
         def unused_events_read(*_args, **_kwargs):

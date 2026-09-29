@@ -129,7 +129,9 @@ def _validate_request(request, *, executing: bool = False) -> None:
     for name in ("skip_models", "restart_daemon", "explicit_accelerator"):
         if type(request[name]) is not bool:
             raise RuntimeError(f"update option {name} is invalid")
-    if request["requested_mode"] not in ("auto", "cpu", "cuda", "dml"):
+    # Protocol 1 predecessors can publish an immutable DirectML request.
+    # Selection translates it; changing the request would break its digest.
+    if request["requested_mode"] not in ("auto", "cpu", "cuda", "vulkan", "dml"):
         raise RuntimeError("update accelerator mode is invalid")
     if request["requested_source"] not in ("auto", "explicit"):
         raise RuntimeError("update accelerator source is invalid")

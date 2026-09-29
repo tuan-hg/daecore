@@ -32,7 +32,7 @@ def test_accelerator_probe_runs_once_under_contention(monkeypatch):
     first_inside = threading.Event()
 
     class _Status:
-        accelerated_providers = ('DmlExecutionProvider',)
+        accelerated_providers = ('WebGpuExecutionProvider',)
 
     def slow_detect():
         calls.append(time.monotonic())
@@ -57,5 +57,5 @@ def test_accelerator_probe_runs_once_under_contention(monkeypatch):
 
     assert len(calls) == 1, f'probe ran {len(calls)} times; must run once'
     assert results[0] == results[1] == {
-        'providers': ['DmlExecutionProvider'], 'label': 'DirectML',
+        'providers': ['WebGpuExecutionProvider'], 'label': 'Vulkan',
     }

@@ -65,11 +65,11 @@ from daecore.memory.validation import validate_record as _validate_record
 #
 # The write classifier follows the active profile's write-classification
 # placement: CUDA under the CUDA profile (thread-safe sessions; about 20 ms a
-# section against 331 ms on CPU), CPU under DirectML (its worker is
-# thread-affine and serialises every caller) and on CPU-only hosts. Inference
+# section against 331 ms on CPU), CPU under Vulkan to keep individual writes
+# independent of bulk GPU work, and CPU on CPU-only hosts. Inference
 # completes before the canonical writer lock is taken, so its latency is
 # visible to this remember call but never blocks another store writer. The
-# qualified accelerators agree with the CPU reference to 2e-6 in posterior; a
+# qualified accelerators agree with the CPU reference to 5.7e-6 in posterior; a
 # restamp under the same profile runs the same realization.
 _write_classifier = None
 _write_classifier_loaded = False
@@ -102,11 +102,8 @@ def _get_write_classifier():
         from daecore.inference.providers import write_classifier_providers
         # The role's placement chooses the provider. This singleton is built
         # on the warmup thread and run from the drainer / the public
-        # store.remember() API on other threads, which is why only a
-        # thread-safe provider is ever placed here: DirectML sessions are
-        # thread-affine + device-serialized, so a cross-thread run crashes
-        # the GPU (0xc0000374) and a lock cannot fix affinity (empirically:
-        # DML here segfaults, CPU and CUDA do not).
+        # store.remember() API on other threads. Eager construction below
+        # prevents concurrent first calls from building duplicate sessions.
         clf = None
         try:
             from daecore.inference.profile import ModelRole

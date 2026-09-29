@@ -19,7 +19,7 @@ from daecore.inference.execution import AcceleratorError
 from daecore.time_utils import utc_now
 
 # The CPU work an accelerated realization may borrow. ONNX Runtime keeps a
-# graph's shape assembly and mask construction on CPU under DirectML and CUDA
+# graph's shape assembly and mask construction on CPU under Vulkan and CUDA
 # alike: on both release reranker graphs it is the same 97 nodes (Concat,
 # Gather, Unsqueeze, Equal, Where) over int64/bool vectors of at most five
 # elements, whatever the sequence length. The proof bounds what a CPU node
@@ -191,9 +191,8 @@ def placement_failure(
     staging. ``providers`` defaults to CPU; deep probes pass the active
     profile's per-role chain so the proof covers the realized route. The
     WHOLE probe — session construction included — runs under the shared
-    device serialization, which locks for providers that are not
-    concurrent-safe (DirectML), so an in-daemon DirectML probe never overlaps
-    a live serving session's ``Run()``. The gate is reentrant within the
+    device serialization, so a GPU probe never overlaps a live serving
+    session's ``Run()``. The gate is reentrant within the
     owning thread. A probe that cannot run at all — a graph that will
     not open, a session that will not build — and a provider that did not
     load are reported as that rather than as misplaced work, so the message
@@ -816,7 +815,7 @@ class AccelerationProvider:
                 counts,
             )
         required = {
-            "dml": "DmlExecutionProvider",
+            "vulkan": "WebGpuExecutionProvider",
             "cuda": "CUDAExecutionProvider",
         }.get(active.profile.mode)
         if required is not None:

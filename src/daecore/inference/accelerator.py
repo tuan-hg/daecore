@@ -1,6 +1,6 @@
 """Accelerator runtime detection and operator guidance.
 
-ONNX Runtime CPU, CUDA, and DirectML wheels all expose the same
+ONNX Runtime CPU and CUDA wheels expose the same
 ``onnxruntime`` import package. That makes GPU acceleration a runtime
 environment concern, not a normal Python dependency toggle: installing
 ``fastembed`` pulls the CPU wheel, while accelerated wheels must be
@@ -17,6 +17,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from daecore.inference.vulkan import VULKAN_PROVIDER, VULKAN_RUNTIME_REQUIREMENT
 from daecore.subprocesses import no_window_kwargs
@@ -28,10 +29,7 @@ CUDA_RUNTIME_REQUIREMENT = f"onnxruntime-gpu[cuda,cudnn]=={ONNX_RUNTIME_VERSION}
 # The base wheel must match every accelerated overlay. These distributions
 # share the ``onnxruntime`` import namespace, so mixed versions leave the
 # realized native package dependent on install order alone.
-# DirectML serves the release classifier under its own execution profile.
-DML_RUNTIME_REQUIREMENT = f"onnxruntime-directml=={ONNX_RUNTIME_VERSION}"
 _ACCEL_PROVIDER_LABELS = {
-    "DmlExecutionProvider": "DirectML",
     VULKAN_PROVIDER: "Vulkan",
     "CUDAExecutionProvider": "CUDA",
     "ROCMExecutionProvider": "ROCm",
@@ -97,16 +95,6 @@ _RUNTIME_INSTALL_PLANS = {
         install_requirements=(
             ONNX_RUNTIME_BASE_REQUIREMENT,
             CUDA_RUNTIME_REQUIREMENT,
-        ),
-    ),
-    "dml": RuntimeInstallPlan(
-        provider_mode="dml",
-        label="DirectML",
-        provider="DmlExecutionProvider",
-        runtime_version=ONNX_RUNTIME_VERSION,
-        install_requirements=(
-            ONNX_RUNTIME_BASE_REQUIREMENT,
-            DML_RUNTIME_REQUIREMENT,
         ),
     ),
     "vulkan": RuntimeInstallPlan(
@@ -175,7 +163,7 @@ def _onnx_providers() -> tuple[tuple[str, ...], str | None]:
     return result
 
 
-def _available_provider_names() -> tuple[str, ...]:
+def available_provider_names() -> tuple[str, ...]:
     """Native capabilities, including the separately registered Vulkan plugin.
 
     This discovers a provider, not a usable GPU or model. Runtime and graph
@@ -203,8 +191,8 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
                 [
                     sys.executable,
                     "-c",
-                    "import json; from daecore.inference.accelerator import _available_provider_names;"
-                    "print(json.dumps(_available_provider_names()))",
+                    "import json; from daecore.inference.accelerator import available_provider_names;"
+                    "print(json.dumps(available_provider_names()))",
                 ],
                 capture_output=True,
                 text=True,
@@ -221,7 +209,7 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
         except (OSError, subprocess.SubprocessError, ValueError):
             pass  # fall through to the in-process read
     try:
-        return _available_provider_names(), None
+        return available_provider_names(), None
     except Exception as exc:  # noqa: BLE001
         return (), f"{type(exc).__name__}: {exc}"
 
@@ -288,6 +276,20 @@ def detect_gpu_hardware() -> tuple[bool, str | None]:
     windows_gpu = _windows_video_controller()
     if windows_gpu:
         return True, windows_gpu
+    if sys.platform == 'linux':
+        # DRM identifies render-capable adapters without an optional utility
+        # or importing an inference runtime. Device creation still qualifies
+        # the driver before any accelerated profile can be activated.
+        try:
+            vendors = {
+                path.read_text(encoding='ascii').strip().lower()
+                for path in Path('/sys/class/drm').glob('renderD*/device/vendor')
+            }
+        except OSError:
+            vendors = set()
+        for pci_id, vendor in (('0x10de', 'NVIDIA'), ('0x1002', 'AMD'), ('0x8086', 'Intel')):
+            if pci_id in vendors:
+                return True, f'{vendor} GPU (Linux DRM)'
     return False, None
 
 
@@ -565,7 +567,6 @@ def _detect_shadowed_provider_package(
 
     for package, provider in (
         ('onnxruntime-ep-webgpu', VULKAN_PROVIDER),
-        ('onnxruntime-directml', 'DmlExecutionProvider'),
         ('onnxruntime-gpu', 'CUDAExecutionProvider'),
     ):
         try:
@@ -621,11 +622,11 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
         # Supported DirectML predecessors do not contain the plugin loader.
         # This read-only capability fallback ends when those upgrade baselines retire.
         "try:\n"
-        "    from daecore.inference.accelerator import _available_provider_names\n"
+        "    from daecore.inference.accelerator import available_provider_names\n"
         "except ImportError:\n"
-        "    _available_provider_names = ort.get_available_providers\n"
+        "    available_provider_names = ort.get_available_providers\n"
         "print(json.dumps({\n"
-        "    'providers': list(_available_provider_names()),\n"
+        "    'providers': list(available_provider_names()),\n"
         "    'version': ort.__version__,\n"
         "}))\n"
     )
@@ -693,20 +694,21 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
     providers = tuple(status.providers)
     realized = (
         "CUDAExecutionProvider" if "CUDAExecutionProvider" in providers
-        else "DmlExecutionProvider" if "DmlExecutionProvider" in providers
+        else VULKAN_PROVIDER if VULKAN_PROVIDER in providers
         else "CPUExecutionProvider" if "CPUExecutionProvider" in providers
         else None
     )
-    if active.provenance == "record" and active.record is not None:
+    if active.record is not None:
         requested = active.record.requested_mode
+        if requested == 'dml':
+            requested = 'vulkan'
     else:
         # Without a record the mode a healthy accelerated runtime already
         # realizes is adopted — the same rule the updater applies — so an
-        # installed DirectML runtime on NVIDIA hardware is preserved, not
-        # nagged towards the automatic choice.
+        # installed Vulkan runtime on NVIDIA hardware is preserved.
         realized_mode = {
             "CUDAExecutionProvider": "cuda",
-            "DmlExecutionProvider": "dml",
+            VULKAN_PROVIDER: "vulkan",
         }.get(realized or "")
         requested = (
             realized_mode
@@ -769,7 +771,7 @@ def verify_runtime_provider(
         "for package, expected in expected_distributions.items():",
         "    actual = metadata.version(package)",
         "    assert actual == expected, (package, actual, expected)",
-        "discover = getattr(runtime_accelerator, '_available_provider_names', None)",
+        "discover = getattr(runtime_accelerator, 'available_provider_names', None)",
         "arguments = getattr(runtime_providers, 'session_arguments', None)",
         # This verifier also probes supported predecessor interpreters before
         # an update. Their core-provider API predates the Vulkan helpers.
@@ -933,7 +935,7 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
             for provider in status.accelerated_providers
         ]
         ready = f"GPU acceleration ready ({', '.join(labels)})"
-        mode = "cuda" if "CUDAExecutionProvider" in status.accelerated_providers else "dml"
+        mode = "cuda" if "CUDAExecutionProvider" in status.accelerated_providers else "vulkan"
         return f"{ready}. {model_runtime_notice(mode, gpu_detail=status.gpu_hardware_detail)}"
     if status.import_error:
         return (
@@ -945,8 +947,8 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
 
 __all__ = [
     "AcceleratorStatus",
+    "available_provider_names",
     "CUDA_RUNTIME_REQUIREMENT",
-    "DML_RUNTIME_REQUIREMENT",
     "ONNX_RUNTIME_BASE_REQUIREMENT",
     "ONNX_RUNTIME_VERSION",
     "MemorySnapshot",

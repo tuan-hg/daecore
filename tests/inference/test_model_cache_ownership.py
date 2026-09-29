@@ -170,7 +170,7 @@ def test_failed_ownership_publication_degrades_prepare_and_skips_collection(
     model_home, monkeypatch,
 ) -> None:
     config = SimpleNamespace(
-        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         reranker_model="daecore/ettin-150m-memory-reranker-ft-v1",
     )
     monkeypatch.setattr(prepare_mod, "prepare_embedder", lambda _model: None)

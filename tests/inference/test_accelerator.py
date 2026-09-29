@@ -13,7 +13,7 @@ if str(SRC) not in sys.path:
 
 def test_windows_nvidia_hardware_with_cpu_runtime_recommends_cuda():
     """Resolution is vendor-based: NVIDIA hardware selects the CUDA profile
-    on Windows as on Linux; DirectML stays an explicit choice there."""
+    on Windows as on Linux; Vulkan stays an explicit choice there."""
     from daecore.inference.accelerator import (
         AcceleratorStatus,
         choose_runtime_install,
@@ -55,14 +55,14 @@ def test_linux_nvidia_cpu_runtime_recommends_cuda():
     assert plan.provider_mode == "cuda"
 
 
-def test_directml_on_nvidia_is_preserved():
+def test_vulkan_on_nvidia_is_preserved():
     from daecore.inference.accelerator import (
         AcceleratorStatus,
         choose_runtime_install,
     )
 
     status = AcceleratorStatus(
-        providers=("DmlExecutionProvider", "CPUExecutionProvider"),
+        providers=("WebGpuExecutionProvider", "CPUExecutionProvider"),
         gpu_hardware_detected=True,
         gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
         platform="win32",
@@ -71,7 +71,7 @@ def test_directml_on_nvidia_is_preserved():
     assert choose_runtime_install(status) is None
 
 
-def test_directml_on_non_nvidia_accelerated_machine_plans_nothing():
+def test_vulkan_on_non_nvidia_accelerated_machine_plans_nothing():
     # A non-NVIDIA machine with an accelerated provider is already on its
     # best runtime — no switch is offered.
     from daecore.inference.accelerator import (
@@ -80,7 +80,7 @@ def test_directml_on_non_nvidia_accelerated_machine_plans_nothing():
     )
 
     status = AcceleratorStatus(
-        providers=("DmlExecutionProvider", "CPUExecutionProvider"),
+        providers=("WebGpuExecutionProvider", "CPUExecutionProvider"),
         gpu_hardware_detected=True,
         gpu_hardware_detail="AMD Radeon RX 7800 XT",
         platform="win32",
@@ -112,7 +112,7 @@ def test_install_hint_names_only_the_managed_provider_switch():
 def test_azure_stub_provider_is_not_counted_as_acceleration():
     # ONNX Runtime >=1.20 ships AzureExecutionProvider in the default list; it
     # is a cloud-endpoint stub, not local GPU compute. It must NOT register as
-    # acceleration, else the real DirectML install is silently skipped.
+    # acceleration, else the real Vulkan install is silently skipped.
     from daecore.inference.accelerator import AcceleratorStatus, choose_runtime_install
 
     status = AcceleratorStatus(
@@ -132,16 +132,16 @@ def test_real_accelerator_still_counts():
     from daecore.inference.accelerator import AcceleratorStatus
 
     status = AcceleratorStatus(
-        providers=("DmlExecutionProvider", "AzureExecutionProvider", "CPUExecutionProvider"),
+        providers=("WebGpuExecutionProvider", "AzureExecutionProvider", "CPUExecutionProvider"),
         gpu_hardware_detected=True,
         gpu_hardware_detail="Radeon",
         platform="win32",
     )
-    assert status.accelerated_providers == ("DmlExecutionProvider",)
+    assert status.accelerated_providers == ("WebGpuExecutionProvider",)
     assert status.cpu_only_runtime is False
 
 
-def test_directml_plan_names_the_managed_recovery_command():
+def test_vulkan_plan_names_the_managed_recovery_command():
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 
     notice = accelerator_notice(AcceleratorStatus(
@@ -152,28 +152,28 @@ def test_directml_plan_names_the_managed_recovery_command():
     ))
 
     assert notice is not None
-    assert "DirectML" in notice
-    assert "daecore update --accelerator dml" in notice
+    assert "Vulkan" in notice
+    assert "daecore update --accelerator vulkan" in notice
     assert "pip install" not in notice
     assert "Indexing will use CPU" in notice
     assert "Reranking is off in the CPU runtime" in notice
 
 
-def test_directml_on_nvidia_reports_placements_and_recommends_cuda():
+def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda():
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 
     notice = accelerator_notice(AcceleratorStatus(
-        providers=("DmlExecutionProvider", "CPUExecutionProvider"),
+        providers=("WebGpuExecutionProvider", "CPUExecutionProvider"),
         gpu_hardware_detected=True,
         gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
         platform="win32",
     ))
 
     assert notice is not None
-    assert "GPU acceleration ready (DirectML)" in notice
-    assert "Embedding: DirectML" in notice
-    assert "Classification: DirectML for bulk, CPU for writes" in notice
-    assert "Reranking: DirectML" in notice
+    assert "GPU acceleration ready (Vulkan)" in notice
+    assert "Embedding: Vulkan" in notice
+    assert "Classification: Vulkan for bulk, CPU for writes" in notice
+    assert "Reranking: Vulkan" in notice
     assert "CUDA is recommended on this NVIDIA GPU" in notice
     assert "query embedding and memory-write classification" in notice
     assert "daecore update --accelerator cuda" in notice
@@ -236,9 +236,9 @@ def test_model_notice_does_not_recommend_cuda_on_amd_or_unknown_hardware():
     from daecore.inference.accelerator import model_runtime_notice
 
     for hardware in ("AMD Radeon RX 7800 XT", None):
-        notice = model_runtime_notice("dml", gpu_detail=hardware)
-        assert "Embedding: DirectML" in notice
-        assert "Reranking: DirectML" in notice
+        notice = model_runtime_notice("vulkan", gpu_detail=hardware)
+        assert "Embedding: Vulkan" in notice
+        assert "Reranking: Vulkan" in notice
         assert "CUDA" not in notice
 
 

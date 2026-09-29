@@ -10,7 +10,7 @@ from daecore.inference.device_memory import DeviceMemory
 from daecore.inference.model.registry import EMBED_MODEL_SPECS
 
 
-@pytest.fixture(params=['DmlExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider'])
+@pytest.fixture(params=['WebGpuExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider'])
 def planned(monkeypatch, request):
     class Encoder:
         calls = []
@@ -80,7 +80,7 @@ def test_planned_embedding_is_bounded_and_restores_input_order(planned):
 def test_oom_rebuilds_before_retrying_smaller_batches_without_duplicate_rows(planned):
     planned.model.fail_over = 2
     assert list(planned.embed(['1', '2', '3', '4', '5', '6'])) == [1, 2, 3, 4, 5, 6]
-    assert planned.model.rebuilds == planned.model.closed == int(planned._provider == 'DmlExecutionProvider')
+    assert planned.model.rebuilds == planned.model.closed == int(planned._provider == 'WebGpuExecutionProvider')
     assert len(planned.model.calls[0]) == 4
     assert all(len(call) <= 2 for call in planned.model.calls[1:])
 
@@ -90,16 +90,16 @@ def test_single_row_failure_propagates_and_never_emits_partial_window(planned):
     values = planned.embed(['1', '2'], batch_size=2)
     with pytest.raises(RuntimeError, match='out of memory.*Free'):
         next(values)
-    assert planned.model.rebuilds == int(planned._provider == 'DmlExecutionProvider')
+    assert planned.model.rebuilds == int(planned._provider == 'WebGpuExecutionProvider')
 
 
 def test_provider_requires_measured_batch_geometry():
     spec = replace(next(iter(EMBED_MODEL_SPECS.values())), batch_geometry=())
     with pytest.raises(ValueError, match='qualified batch geometry'):
-        embedding.ManagedTextEmbedding(spec, providers=['DmlExecutionProvider'], threads=1, specific_model_path='absent')
+        embedding.ManagedTextEmbedding(spec, providers=['WebGpuExecutionProvider'], threads=1, specific_model_path='absent')
 
 
-@pytest.mark.parametrize('planned', ['DmlExecutionProvider'], indirect=True)
+@pytest.mark.parametrize('planned', ['WebGpuExecutionProvider'], indirect=True)
 def test_worker_crash_rebuilds_once_and_a_repeat_failure_escapes(planned):
     planned.model.crashes = 1
     assert list(planned.embed(['1', '2', '3'])) == [1, 2, 3]
@@ -118,7 +118,7 @@ def test_foreign_error_is_not_retried(planned):
     assert len(planned.model.calls) == 1
 
 
-@pytest.mark.parametrize('planned', ['DmlExecutionProvider', 'CUDAExecutionProvider'], indirect=True)
+@pytest.mark.parametrize('planned', ['WebGpuExecutionProvider', 'CUDAExecutionProvider'], indirect=True)
 @pytest.mark.parametrize('code,expected', [('gpu_capacity_unknown', [4, 1, 1, 1, 1]),
                                          ('gpu_memory_insufficient', [4, 2, 2])])
 def test_admission_pressure_limits_the_request_without_retraining_shared_geometry(planned, monkeypatch, code, expected):

@@ -101,7 +101,7 @@ def test_admission_gets_bulk_threads_and_pinned_batch_geometry() -> None:
         mock.patch.object(indexer, "query_path_providers", side_effect=AssertionError("admission must not use the query GPU route")),
     ):
         result = indexer.make_admission_embedder(
-            model_id="daecore/embeddinggemma-300m-memory-ft-v1",
+            model_id="daecore/embeddinggemma-300m-memory-ft-v2",
         )
 
     assert captured["providers"] == ["CPUExecutionProvider"]

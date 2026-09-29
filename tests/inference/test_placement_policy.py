@@ -1,6 +1,6 @@
 """An accelerated realization may borrow CPU only for tiny shape/control work.
 
-DirectML and CUDA both leave shape assembly and mask construction on CPU. The
+Vulkan and CUDA both leave shape assembly and mask construction on CPU. The
 proof keeps that an allowance, never a whole-graph fallback, and candidate
 preparation runs it on the exact graph and chain a realization serves.
 """
@@ -19,7 +19,7 @@ from daecore.inference.assurance_provider import (
     accelerator_label,
 )
 
-DML = 'DmlExecutionProvider'
+VULKAN = 'WebGpuExecutionProvider'
 CUDA = 'CUDAExecutionProvider'
 ROCM = 'ROCMExecutionProvider'
 CPU = 'CPUExecutionProvider'
@@ -43,7 +43,7 @@ def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch
 
 @pytest.mark.parametrize('provider,realization,filename', [
     (CUDA, 'cuda-fp16', 'model.onnx'),
-    (DML, 'dml-fp32', 'model.directml.onnx'),
+    (VULKAN, 'vulkan-fp32', 'model.vulkan.onnx'),
 ])
 def test_deep_inspection_selects_the_serving_graph_from_a_shared_bundle(
     tmp_path, monkeypatch, provider, realization, filename,
@@ -51,7 +51,7 @@ def test_deep_inspection_selects_the_serving_graph_from_a_shared_bundle(
     from daecore.inference.lora_reranker import RERANKER_MODEL_ID
     from daecore.inference.model.status import RoleStatus
 
-    for graph in ('model.onnx', 'model.directml.onnx'):
+    for graph in ('model.onnx', 'model.vulkan.onnx'):
         (tmp_path / graph).write_bytes(b'graph')
     status = RoleStatus(
         'reranker', RERANKER_MODEL_ID, 'managed', True, 'ready',
@@ -61,7 +61,7 @@ def test_deep_inspection_selects_the_serving_graph_from_a_shared_bundle(
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: [provider, CPU])
     monkeypatch.setattr(assurance_provider, '_embedder_anchor', lambda _model: None)
     monkeypatch.setattr('daecore.inference.classifier._resolve_model_dir', lambda: None)
-    config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v1',
+    config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
                              reranker_model=RERANKER_MODEL_ID)
     inventory = SimpleNamespace(reranker_applicable=True, classifier_ready=False)
 
@@ -99,14 +99,14 @@ def _activation_event(op_name: str) -> dict:
     }
 
 
-@pytest.mark.parametrize('accelerated', [DML, CUDA])
+@pytest.mark.parametrize('accelerated', [VULKAN, CUDA])
 def test_profile_requires_real_work_on_the_accelerated_provider(accelerated):
     assert _profile_placement_failure([_shape_event('Concat')], accelerated) == (
         f'no node ran on {accelerated}'
     )
 
 
-@pytest.mark.parametrize('accelerated', [DML, CUDA])
+@pytest.mark.parametrize('accelerated', [VULKAN, CUDA])
 def test_profile_allows_tiny_shape_ops_beside_accelerated_compute(accelerated):
     assert _profile_placement_failure([
         _event(accelerated, 'MatMul'),
@@ -115,7 +115,7 @@ def test_profile_allows_tiny_shape_ops_beside_accelerated_compute(accelerated):
     ], accelerated) is None
 
 
-@pytest.mark.parametrize('accelerated', [DML, CUDA])
+@pytest.mark.parametrize('accelerated', [VULKAN, CUDA])
 def test_profile_rejects_substantive_cpu_compute(accelerated):
     assert _profile_placement_failure([
         _event(accelerated, 'MatMul'),
@@ -124,16 +124,16 @@ def test_profile_rejects_substantive_cpu_compute(accelerated):
 
 
 def test_profile_rejects_work_on_a_provider_outside_the_proved_chain():
-    """DirectML nodes prove nothing about a CUDA chain, and vice versa."""
-    assert _profile_placement_failure([_event(DML, 'MatMul')], CUDA) == (
-        f'MatMul ran on {DML}, outside the proved chain'
+    """Vulkan nodes prove nothing about a CUDA chain, and vice versa."""
+    assert _profile_placement_failure([_event(VULKAN, 'MatMul')], CUDA) == (
+        f'MatMul ran on {VULKAN}, outside the proved chain'
     )
 
 
 def test_every_accelerated_lead_provider_is_profiled():
     """An accelerator the label table does not know must fail the proof
     loudly, never skip it."""
-    assert _placement_profiled_provider([DML, CPU]) == DML
+    assert _placement_profiled_provider([VULKAN, CPU]) == VULKAN
     assert _placement_profiled_provider([CUDA, CPU]) == CUDA
     assert _placement_profiled_provider([ROCM, CPU]) == ROCM
     assert _placement_profiled_provider([CPU]) is None
@@ -141,7 +141,7 @@ def test_every_accelerated_lead_provider_is_profiled():
 
 
 def test_labels_come_from_the_shared_provider_table():
-    assert accelerator_label(DML) == 'DirectML'
+    assert accelerator_label(VULKAN) == 'Vulkan'
     assert accelerator_label(CUDA) == 'CUDA'
     assert accelerator_label(ROCM) == 'ROCm'
     assert accelerator_label('FutureExecutionProvider') == 'Future'
@@ -179,6 +179,10 @@ class _FakeOptions:
     def add_session_config_entry(self, key, value):
         self.entries[key] = value
 
+    def add_provider_for_devices(self, devices, options):
+        self.devices = devices
+        self.device_options = options
+
 
 def _fake_ort(monkeypatch, tmp_path, *, realized, events):
     """A stand-in ``onnxruntime`` whose session realizes ``realized``."""
@@ -186,6 +190,8 @@ def _fake_ort(monkeypatch, tmp_path, *, realized, events):
 
     options = _FakeOptions()
     constructed = []
+    device = SimpleNamespace(ep_name=VULKAN)
+    monkeypatch.setattr('daecore.inference.vulkan.registered_devices', lambda: [device])
 
     def session_options(**kwargs):
         options.log_severity_level = kwargs.get('log_severity_level')
@@ -201,7 +207,7 @@ def _fake_ort(monkeypatch, tmp_path, *, realized, events):
     class _Ort:
         @staticmethod
         def InferenceSession(path, sess_options=None, providers=None):  # noqa: N802
-            constructed.append((Path(path), sess_options, list(providers)))
+            constructed.append((Path(path), sess_options, list(providers) if providers else None))
             return _FakeSession(realized, events, Path(sess_options.profile_file_prefix).parent)
 
     return _Ort, np, options, constructed
@@ -216,8 +222,8 @@ def test_a_provider_that_did_not_load_is_an_environment_fault(
         monkeypatch, tmp_path, realized=[CPU], events=[_event(CPU, 'MatMul')],
     )
 
-    assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML, CPU]) == (
-        f"{DML} did not load; the session fell back to ['{CPU}']"
+    assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [VULKAN, CPU]) == (
+        f"{VULKAN} did not load; the session fell back to ['{CPU}']"
     )
 
 
@@ -227,10 +233,10 @@ def test_a_strict_chain_is_proved_with_cpu_fallback_disabled(
     """A realization without a CPU allowance serves from a session that
     refuses to build when any node needs CPU; the proof is no looser."""
     ort, np, options, _constructed = _fake_ort(
-        monkeypatch, tmp_path, realized=[DML], events=[_event(DML, 'MatMul')],
+        monkeypatch, tmp_path, realized=[VULKAN], events=[_event(VULKAN, 'MatMul')],
     )
 
-    assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML]) is None
+    assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [VULKAN]) is None
     assert options.entries == {'session.disable_cpu_ep_fallback': '1'}
     assert options.log_severity_level == 3 and options.enable_profiling is True
     assert not Path(options.profile_file_prefix).parent.exists()
@@ -243,13 +249,13 @@ def test_a_fault_after_the_graph_ran_is_a_reason_not_a_traceback(
     like a fault before the run, so the session is released and the temp
     directory can drop instead of a traceback keeping both alive."""
     ort, np, _options, _constructed = _fake_ort(
-        monkeypatch, tmp_path, realized=[DML], events=[_event(DML, 'MatMul')],
+        monkeypatch, tmp_path, realized=[VULKAN], events=[_event(VULKAN, 'MatMul')],
     )
     monkeypatch.setattr(
         _FakeSession, 'run', lambda self, names, feeds: [np.array(['text'])],
     )
 
-    reason = _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML])
+    reason = _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [VULKAN])
     assert reason is not None
     assert reason.startswith('the probe could not run: ValueError')
     assert not Path(_options.profile_file_prefix).parent.exists()
@@ -259,13 +265,15 @@ def test_a_chain_with_a_cpu_allowance_keeps_fallback_enabled(
     monkeypatch, tmp_path,
 ):
     ort, np, options, constructed = _fake_ort(
-        monkeypatch, tmp_path, realized=[DML, CPU],
-        events=[_event(DML, 'MatMul'), _shape_event('Concat')],
+        monkeypatch, tmp_path, realized=[VULKAN, CPU],
+        events=[_event(VULKAN, 'MatMul'), _shape_event('Concat')],
     )
 
-    assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML, CPU]) is None
+    assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [VULKAN, CPU]) is None
     assert options.entries == {}
-    assert constructed[0][2] == [DML, CPU]
+    assert constructed[0][2] is None
+    assert options.devices[0].ep_name == VULKAN
+    assert options.device_options['dawnBackendType'] == 'Vulkan'
 
 
 def test_deep_inspection_carries_each_failing_role_with_its_reason(
@@ -336,7 +344,7 @@ def _serve(monkeypatch, required: str | None, *, cpu_allowance=True, failure=Non
     return probes
 
 
-@pytest.mark.parametrize('required', [DML, CUDA, ROCM])
+@pytest.mark.parametrize('required', [VULKAN, CUDA, ROCM])
 def test_prepare_reranker_proves_the_declared_chain_on_the_served_graph(
     monkeypatch, required,
 ):
@@ -374,7 +382,7 @@ def test_prepare_reranker_skips_the_proof_for_a_cpu_only_realization(monkeypatch
 
 
 @pytest.mark.parametrize(
-    'required, label', [(DML, 'DirectML'), (CUDA, 'CUDA'), (ROCM, 'ROCm')],
+    'required, label', [(VULKAN, 'Vulkan'), (CUDA, 'CUDA'), (ROCM, 'ROCm')],
 )
 def test_prepare_reranker_refuses_with_the_probe_reason(
     monkeypatch, required, label,

@@ -656,7 +656,7 @@ def test_embedder_target_is_derived_from_requested_execution_providers():
         ["AzureExecutionProvider", "CPUExecutionProvider"]
     ) == "cpu"
     assert residency_module.embedder_target_for_providers(
-        ["DmlExecutionProvider", "CPUExecutionProvider"]
+        ["WebGpuExecutionProvider", "CPUExecutionProvider"]
     ) == "accelerator"
     assert residency_module.embedder_target_for_providers(
         ["CUDAExecutionProvider", "CPUExecutionProvider"]

@@ -130,10 +130,9 @@ dependencies = [
     # provider before first use.
     "onnxruntime==1.24.4",
 ]
-# Accelerated variants write the same import namespace as the pinned CPU
-# runtime, so only `daecore update --accelerator <mode>` installs them: it
-# builds a fresh runtime, installs the fixed base then the provider overlay,
-# and proves the realized provider before activation.
+# CUDA replaces the CPU runtime's import namespace; Vulkan adds a separate
+# plugin. `daecore update --accelerator <mode>` prepares either combination in
+# a fresh runtime and proves the realized provider before activation.
 #
 # Keyword search ships in daecore-core. Scipy is used only by evaluation
 # and belongs in the [eval] extras.

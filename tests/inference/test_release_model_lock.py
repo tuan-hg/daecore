@@ -39,7 +39,7 @@ def test_configuration_cannot_select_model_bytes(tmp_path, body) -> None:
 @pytest.mark.parametrize(
     'table',
     (
-        '[embedder]\nmodel = "daecore/embeddinggemma-300m-memory-ft-v1"',
+        '[embedder]\nmodel = "daecore/embeddinggemma-300m-memory-ft-v2"',
         '[reranker]\nmodel = "daecore/ettin-150m-memory-reranker-ft-v1"',
     ),
 )

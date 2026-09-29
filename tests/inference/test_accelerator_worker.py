@@ -39,14 +39,15 @@ def test_native_constructor_refuses_silent_provider_substitution(identity_model)
             )
 
 
-def test_native_directml_metadata_round_trips_through_the_worker(identity_model):
+def test_native_vulkan_metadata_round_trips_through_the_worker(identity_model):
     import numpy as np
-    import onnxruntime as ort
 
-    if 'DmlExecutionProvider' not in ort.get_available_providers():
-        pytest.skip('requires the DirectML runtime')
+    from daecore.inference.accelerator import available_provider_names
+
+    if 'WebGpuExecutionProvider' not in available_provider_names():
+        pytest.skip('requires the Vulkan runtime')
     session = worker.create_resident_session(
-        identity_model, providers=['DmlExecutionProvider', 'CPUExecutionProvider'],
+        identity_model, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'],
     )
     try:
         options = session.get_provider_options()
@@ -95,10 +96,10 @@ def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch)
     monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(InferenceSession=lambda *_a, **_k: session))
     monkeypatch.setattr(worker, '_build_session_options', lambda _options, _providers: None)
     sessions = {}
-    with pytest.raises(RuntimeError, match='DmlExecutionProvider did not load'):
+    with pytest.raises(RuntimeError, match='CUDAExecutionProvider did not load'):
         worker._handle_worker_request(
             {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'create_session', 'session_id': 's',
-             'model_path': str(model.resolve()), 'providers': ['DmlExecutionProvider', 'CPUExecutionProvider'],
+             'model_path': str(model.resolve()), 'providers': ['CUDAExecutionProvider', 'CPUExecutionProvider'],
              'options': {}, 'geometry': None},
             sessions=sessions,
         )
@@ -193,7 +194,7 @@ def _memory_after_ready(connection) -> None:
         message = connection.recv()
         if message.get('operation') == 'shutdown':
             return
-        result = worker._handle_worker_request(message, sessions={'s': SimpleNamespace(provider='DmlExecutionProvider')})
+        result = worker._handle_worker_request(message, sessions={'s': SimpleNamespace(provider='WebGpuExecutionProvider')})
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'], 'ok': True, 'result': result})
 
 
@@ -208,7 +209,7 @@ def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_re
         proxy._generation = generation
         proxy._state_lock = threading.RLock()
         proxy._operation_timeout_sec = 5.0
-        proxy._requested_providers = ['DmlExecutionProvider']
+        proxy._requested_providers = ['WebGpuExecutionProvider']
         reading = proxy.device_memory()
         assert int(reading.adapter) == client._process.pid != os.getpid()
         assert reading.process_used_bytes == 5000
@@ -320,7 +321,7 @@ def test_worker_arms_read_only_models_before_publication(monkeypatch) -> None:
     assert calls[-1] == ("close", None)
 
 
-def test_directml_session_options_are_sequential_and_disable_memory_patterns(
+def test_worker_session_options_preserve_thread_and_fallback_policy(
     monkeypatch,
 ) -> None:
     class _Options:
@@ -342,10 +343,10 @@ def test_directml_session_options_are_sequential_and_disable_memory_patterns(
         "disable_cpu_fallback": True,
         "log_severity_level": 3,
         "intra_op_threads": 2,
-    }, ['DmlExecutionProvider'])
+    }, ['WebGpuExecutionProvider'])
 
-    assert options.enable_mem_pattern is False
-    assert options.execution_mode == 'sequential'
+    assert options.intra_op_num_threads == 2
+    assert options.log_severity_level == 3
     assert options.entries == {
         "session.disable_cpu_ep_fallback": "1",
         "session.intra_op.allow_spinning": "0",
@@ -353,7 +354,7 @@ def test_directml_session_options_are_sequential_and_disable_memory_patterns(
     }
 
 
-@pytest.mark.parametrize('provider', ['DmlExecutionProvider', 'CUDAExecutionProvider'])
+@pytest.mark.parametrize('provider', ['WebGpuExecutionProvider', 'CUDAExecutionProvider'])
 def test_accelerator_constructor_selects_the_isolated_proxy(monkeypatch, provider) -> None:
     captured = {}
     sentinel = object()
@@ -400,8 +401,8 @@ def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch) -> N
             if operation == "create_session":
                 self.generation += 1
                 return ({
-                    "providers": ["DmlExecutionProvider"],
-                    "provider_options": {"DmlExecutionProvider": {}},
+                    "providers": ["WebGpuExecutionProvider"],
+                    "provider_options": {"WebGpuExecutionProvider": {}},
                     "inputs": [],
                     "outputs": [],
                 }, self.generation)
@@ -419,7 +420,7 @@ def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch) -> N
     monkeypatch.setattr(worker, "_CLIENT", _Client())
     session = worker.AcceleratorSession(
         "model.onnx",
-        providers=["DmlExecutionProvider"],
+        providers=["WebGpuExecutionProvider"],
     )
 
     assert session.run(None, {}) == ["scores"]
@@ -453,8 +454,8 @@ def test_fail_fast_session_surfaces_a_worker_crash_without_recreating(
             calls.append((operation, timeout_sec, start))
             if operation == "create_session":
                 return ({
-                    "providers": ["DmlExecutionProvider"],
-                    "provider_options": {"DmlExecutionProvider": {}},
+                    "providers": ["WebGpuExecutionProvider"],
+                    "provider_options": {"WebGpuExecutionProvider": {}},
                     "inputs": [],
                     "outputs": [],
                 }, self.generation)
@@ -469,7 +470,7 @@ def test_fail_fast_session_surfaces_a_worker_crash_without_recreating(
     monkeypatch.setattr(worker, "_CLIENT", _Client())
     session = worker.AcceleratorSession(
         "model.onnx",
-        providers=["DmlExecutionProvider"],
+        providers=["WebGpuExecutionProvider"],
         retry_on_crash=False,
         operation_timeout_sec=10.0,
     )

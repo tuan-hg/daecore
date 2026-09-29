@@ -6,7 +6,7 @@ kind, never by the operator name that raised it:
 - ``capacity`` — the device refused an allocation; the batch geometry
   shrinks and retries, and no provider incident is counted;
 - ``retryable`` — the provider runtime faulted (a crashed worker, a CUDA or
-  DirectML device error, a broken pipe); the whole batch is retried once on
+  Vulkan device error, a broken pipe); the whole batch is retried once on
   a rebuilt session, then falls through the qualified provider order and
   counts one incident;
 - ``non_retryable`` — the provider cannot execute this graph at all (an
@@ -40,7 +40,7 @@ _NON_RETRYABLE_MARKERS = (
     'no such file',
 )
 _RETRYABLE_MARKERS = (
-    'cuda', 'cudnn', 'cublas', 'device', 'dxgi', 'directml', 'dml', 'driver', 'hung', 'removed',
+    'cuda', 'cudnn', 'cublas', 'device', 'dxgi', 'driver', 'hung', 'removed',
     'reset', 'worker', 'pipe', 'timed out', 'timeout', 'ep_fail', 'provider',
 )
 

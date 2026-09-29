@@ -45,10 +45,10 @@ class _RoleEncoder(CustomTextEmbedding):
         tokenizer, special_token_to_id = load_tokenizer(model_dir=model_dir)
         spec = self.input_spec
         # The passage tokenizer retains the constructor/padding controls used
-        # by admission and DirectML. Queries own a separate fixed tokenizer;
+        # by admission and Vulkan. Queries own a separate fixed tokenizer;
         # configure replacements completely before publishing either tokenizer.
         tokenizer.enable_truncation(max_length=spec.max_seq_len)
-        if providers[0] == "DmlExecutionProvider":
+        if providers[0] == "WebGpuExecutionProvider":
             tokenizer.enable_padding(
                 **{**tokenizer.padding, "pad_to_multiple_of": PAD_MULTIPLE}
             )
@@ -155,7 +155,7 @@ class ManagedTextEmbedding:
                             raise RuntimeError('Embedding ran out of memory for one passage. Free memory and retry.') from exc
                         else:
                             raise
-                        # DirectML can leave an OOM session unusable. Rebuild it
+                        # Vulkan can leave an OOM session unusable. Rebuild it
                         # before retrying the same unpublished rows at a safe size.
                         if needs_session_rebuild(exc, self._provider):
                             self.model.model.close()
@@ -169,7 +169,6 @@ class ManagedTextEmbedding:
                         raise RuntimeError("embedding batch returned the wrong number of vectors")
                     if plan.ran_like_overflow(len(group), tokens, seconds):
                         plan.note_overflow(len(group), tokens)
-                    plan.note_completed_batch(len(group), tokens)
                     for index, value in zip(group, values, strict=True):
                         results[index] = value
                     del pending[:len(group)]

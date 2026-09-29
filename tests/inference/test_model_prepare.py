@@ -28,7 +28,7 @@ def model_home(monkeypatch, tmp_path):
 @pytest.fixture
 def config():
     return SimpleNamespace(
-        embedder_model='daecore/embeddinggemma-300m-memory-ft-v1',
+        embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
         reranker_model='daecore/ettin-150m-memory-reranker-ft-v1',
     )
 
@@ -233,13 +233,13 @@ def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypat
 
     monkeypatch.setattr(
         providers, 'rerank_providers',
-        lambda: ['DmlExecutionProvider', 'CPUExecutionProvider'],
+        lambda: ['WebGpuExecutionProvider', 'CPUExecutionProvider'],
     )
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     prepare_mod.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
     assert calls['constructed'] == (
         'daecore/ettin-150m-memory-reranker-ft-v1',
-        ('DmlExecutionProvider', 'CPUExecutionProvider'),
+        ('WebGpuExecutionProvider', 'CPUExecutionProvider'),
     )
     assert calls['warmup_batch'] == 4
     assert calls['rerank'] == ('q', 4, 4)

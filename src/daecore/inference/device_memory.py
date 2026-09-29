@@ -27,10 +27,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from daecore.inference.vulkan import VULKAN_PROVIDER
+
 CPU_PROVIDER = 'CPUExecutionProvider'
 CUDA_PROVIDER = 'CUDAExecutionProvider'
-DML_PROVIDER = 'DmlExecutionProvider'
-VULKAN_PROVIDER = 'WebGpuExecutionProvider'
 
 _NVIDIA_VENDOR_ID = 0x10DE
 _SOFTWARE_VENDOR_ID = 0x1414  # Microsoft Basic Render Driver
@@ -97,7 +97,7 @@ def device_memory(provider: str, *, max_age_seconds: float = _CACHE_SECONDS) -> 
     final GPU admission passes zero to obtain a fresh native reading. No probe
     launches a subprocess or reuses an old reading to admit an allocation.
     """
-    if provider not in (CPU_PROVIDER, CUDA_PROVIDER, DML_PROVIDER, VULKAN_PROVIDER):
+    if provider not in (CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER):
         return None
     now = time.monotonic()
     with _lock:
@@ -132,7 +132,7 @@ def _probe(provider: str) -> DeviceMemory | None:
     if provider == CUDA_PROVIDER:
         # CUDA's Windows reading can omit memory held by other graphics APIs.
         # Bound it by the driver picture as well, when adapter identity is
-        # unambiguous. Never initialize CUDA for a DirectML session.
+        # unambiguous. Never initialize CUDA for a Vulkan session.
         devices = [row for row in (_guarded(_cudart_reading, provider),
                                    _guarded(_nvml_reading, provider)) if row is not None]
     if process is None and not devices:
@@ -271,9 +271,8 @@ def _single_dxgi_hardware_adapter(factory) -> bool:
 def _dxgi_reading(provider: str) -> DeviceMemory | None:
     """This process's WDDM budget on the adapter ``provider`` executes on.
 
-    DirectML executes on the first hardware adapter DXGI enumerates (its
-    default device index); CUDA on Windows executes on the first NVIDIA
-    adapter. Software adapters never qualify.
+    Vulkan uses this reading only when there is a single hardware adapter;
+    CUDA uses the first NVIDIA adapter. Software adapters never qualify.
     """
     if os.name != 'nt':
         return None
@@ -317,10 +316,10 @@ def _dxgi_reading(provider: str) -> DeviceMemory | None:
                 finally:
                     _release(adapter3)
                 # With one NVIDIA adapter, the vendor match binds NVML to
-                # this DirectML device without waking CUDA or guessing an
+                # this Vulkan device without waking CUDA or guessing an
                 # ordinal across two APIs. Other adapters use their OS budget.
                 physical = (_guarded(_nvml_reading, provider)
-                            if provider in (DML_PROVIDER, VULKAN_PROVIDER) and desc.VendorId == _NVIDIA_VENDOR_ID else None)
+                            if provider == VULKAN_PROVIDER and desc.VendorId == _NVIDIA_VENDOR_ID else None)
                 return DeviceMemory(
                     provider=provider,
                     adapter=str(desc.Description),
@@ -440,7 +439,6 @@ def reset_cache_for_tests() -> None:
 __all__ = [
     'CPU_PROVIDER',
     'CUDA_PROVIDER',
-    'DML_PROVIDER',
     'DeviceMemory',
     'device_memory',
     'reset_cache_for_tests',

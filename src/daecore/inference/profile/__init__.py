@@ -28,8 +28,8 @@ from daecore.inference.profile import circuit, incidents
 from daecore.inference.profile.contracts import (
     CPU_PROVIDER,
     CUDA_PROVIDER,
-    DML_PROVIDER,
     PROFILE_STATE_REPAIR,
+    VULKAN_PROVIDER,
     EmbeddingCompatibilityContract,
     ExecutionProfile,
     HardwareSnapshot,
@@ -168,7 +168,7 @@ __all__ = [
     'select_update_target',
     "CPU_PROVIDER",
     "CUDA_PROVIDER",
-    "DML_PROVIDER",
+    "VULKAN_PROVIDER",
     "COMPATIBILITY_CONTRACTS",
     "FLOOR_PROFILE",
     "PROFILES",

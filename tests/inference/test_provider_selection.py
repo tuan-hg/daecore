@@ -111,13 +111,13 @@ def test_non_cuda_selections_never_touch_the_preload_hook(preload_recorder):
         "CPUExecutionProvider",
     ]
     assert providers._ensure_cuda_ready(
-        ["DmlExecutionProvider", "CPUExecutionProvider"],
-    ) == ["DmlExecutionProvider", "CPUExecutionProvider"]
+        ["WebGpuExecutionProvider", "CPUExecutionProvider"],
+    ) == ["WebGpuExecutionProvider", "CPUExecutionProvider"]
     assert preload_recorder == []
 
 
 def test_a_runtime_without_the_hook_degrades_silently(monkeypatch):
-    # CPU and DirectML wheels ship no preload_dlls; selection must not crash.
+    # CPU and Vulkan wheels ship no preload_dlls; selection must not crash.
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace())
     monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
 

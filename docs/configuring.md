@@ -245,7 +245,7 @@ The three model roles are fixed by each Daecore release; model/provider
 artifacts cannot be substituted through configuration or environment
 variables, even by repeating the release model ID. The one operator choice is the execution
 profile (`daecore install --accelerator` / `daecore update --accelerator
-auto|cpu|dml|cuda`), which selects among release-registered profiles only.
+auto|cpu|vulkan|cuda`), which selects among release-registered profiles only.
 Automatic synchronization is controlled
 installation-wide with `daecore sync --auto` or `daecore sync --off`.
 Owned-memory lifecycle is derived from creation, qualifying response returns, and

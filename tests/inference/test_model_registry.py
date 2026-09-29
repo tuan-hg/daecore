@@ -27,7 +27,7 @@ if str(SRC) not in sys.path:
 from daecore.inference.model import assets as ma  # noqa: E402
 from daecore.inference.model import registry as mr  # noqa: E402
 
-MODEL = "daecore/embeddinggemma-300m-memory-ft-v1"
+MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
 
 _RAW_TC = json.dumps({"model_max_length": 512, "pad_token": "[PAD]"}).encode("utf-8")
 
@@ -496,11 +496,11 @@ class PrepareEmbedderWiringTests(unittest.TestCase):
 class ProviderFilterTests(unittest.TestCase):
     """`filter_embed_providers` — the registered graph's provider exclusions."""
 
-    def test_registered_graph_keeps_directml(self):
+    def test_registered_graph_keeps_vulkan(self):
         filtered = mr.filter_embed_providers(
-            MODEL, ["DmlExecutionProvider", "CPUExecutionProvider"],
+            MODEL, ["WebGpuExecutionProvider", "CPUExecutionProvider"],
         )
-        self.assertEqual(filtered, ["DmlExecutionProvider", "CPUExecutionProvider"])
+        self.assertEqual(filtered, ["WebGpuExecutionProvider", "CPUExecutionProvider"])
 
     def test_registered_graph_keeps_cuda(self):
         filtered = mr.filter_embed_providers(
@@ -511,7 +511,7 @@ class ProviderFilterTests(unittest.TestCase):
         )
 
     def test_unknown_model_passes_through_unchanged(self):
-        providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
+        providers = ["WebGpuExecutionProvider", "CPUExecutionProvider"]
         self.assertEqual(
             mr.filter_embed_providers("BAAI/bge-small-en-v1.5", providers),
             providers,
@@ -522,10 +522,10 @@ class ProviderFilterTests(unittest.TestCase):
 
         # Every provider excluded -> CPU floor, never an empty list (an
         # empty providers list would make ORT pick its own default).
-        spec = replace(mr.get_embed_spec(MODEL), unsupported_providers=("DmlExecutionProvider",))
+        spec = replace(mr.get_embed_spec(MODEL), unsupported_providers=("WebGpuExecutionProvider",))
         with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
             self.assertEqual(
-                mr.filter_embed_providers(MODEL, ["DmlExecutionProvider"]),
+                mr.filter_embed_providers(MODEL, ["WebGpuExecutionProvider"]),
                 ["CPUExecutionProvider"],
             )
 
@@ -534,7 +534,7 @@ class ProviderFilterTests(unittest.TestCase):
         self.assertEqual(spec.unsupported_providers, ())
         self.assertEqual(
             {provider for provider, _ in spec.batch_geometry},
-            {"CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"},
+            {"CPUExecutionProvider", "CUDAExecutionProvider", "WebGpuExecutionProvider"},
         )
 
 

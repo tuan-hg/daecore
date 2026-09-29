@@ -13,7 +13,7 @@ def test_runtime_fields_come_from_the_single_health_response(tmp_path, monkeypat
             "version": "test",
             "drain": {"state": "active"},
             "models_warm": True,
-            "accelerator": {"label": "DirectML"},
+            "accelerator": {"label": "Vulkan"},
             "attachments": {"keep_running": False},
             "readiness": {"phase": "ready", "posture": "full"},
             "execution_profile": {"mode": "gpu"},
@@ -24,7 +24,7 @@ def test_runtime_fields_come_from_the_single_health_response(tmp_path, monkeypat
 
     snapshot = build_snapshot(daecore_home=tmp_path)
     assert snapshot["models_warm"] is True
-    assert snapshot["accelerator"]["label"] == "DirectML"
+    assert snapshot["accelerator"]["label"] == "Vulkan"
     assert snapshot["attachments"] == {"keep_running": False}
     assert snapshot["readiness"]["phase"] == "ready"
     assert snapshot["execution_profile"]["mode"] == "gpu"

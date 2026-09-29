@@ -9,7 +9,7 @@ import pytest
 from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
 from daecore.inference.lora_reranker import RerankerProviderUnavailable
 from daecore.inference.profile import circuit
-from daecore.inference.profile.registry import CPU_PROFILE, CUDA_PROFILE, DML_PROFILE
+from daecore.inference.profile.registry import CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE
 from tests.retrieval.test_searcher import searcher
 
 
@@ -34,7 +34,7 @@ def _empty_searcher():
     return instance
 
 
-@pytest.mark.parametrize('profile', [CUDA_PROFILE, DML_PROFILE], ids=lambda profile: profile.mode)
+@pytest.mark.parametrize('profile', [CUDA_PROFILE, VULKAN_PROFILE], ids=lambda profile: profile.mode)
 def test_provider_failure_warns_and_keeps_fusion_order(profile):
     instance = _empty_searcher()
     with mock.patch(
@@ -160,12 +160,12 @@ def test_warmup_cannot_block_request_completion_or_revive_a_retired_session():
     assert instance._reranker_active == 0 and instance.reranker_status == 'fallback'
 
 
-def test_directml_allocation_failure_retires_a_poisoned_session_without_a_provider_incident():
+def test_vulkan_allocation_failure_retires_a_poisoned_session_without_a_provider_incident():
     from daecore.inference.execution import AcceleratorError
     from daecore.inference.profile import ModelRole
 
     instance = _empty_searcher()
-    instance._reranker = session = mock.Mock(_provider='DmlExecutionProvider')
+    instance._reranker = session = mock.Mock(_provider='WebGpuExecutionProvider')
     instance._reranker_failed(session, AcceleratorError('gpu_allocation_failed', fault_kind='capacity'))
     assert instance._reranker is None
     snapshot = circuit.snapshot(ModelRole.RERANKING)
@@ -218,7 +218,7 @@ def test_mid_rerank_execution_failure_returns_the_existing_fusion_order(native_t
     assert 'returning fusion-order candidates' in stderr.getvalue()
 
 
-@pytest.mark.parametrize('profile', [CUDA_PROFILE, DML_PROFILE], ids=lambda profile: profile.mode)
+@pytest.mark.parametrize('profile', [CUDA_PROFILE, VULKAN_PROFILE], ids=lambda profile: profile.mode)
 def test_a_new_searcher_reads_the_rerank_placement_from_the_profile(profile):
     """A searcher republished after an index swap has not run
     `prepare_reranker`; it must still answer the warm-admission gate."""

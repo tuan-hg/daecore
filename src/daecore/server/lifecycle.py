@@ -550,7 +550,7 @@ class ServingContext:
         # bare index.db, so a raw Path(db_path).exists() gate would always be False
         # once a build has gone generational.
         # parallel=None reuses the daemon-owned model route (the persistent
-        # DirectML worker or the in-process CPU session). parallel=1 would spawn a
+        # Vulkan worker or the in-process CPU session). parallel=1 would spawn a
         # new fastembed worker PER record (subprocess + ONNX reload each time) and,
         # fatally for custom
         # encoders like gte — the worker can't see the runtime add_custom_model

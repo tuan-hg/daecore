@@ -8,7 +8,7 @@ from __future__ import annotations
 from daecore.inference.profile.contracts import (
     CPU_PROVIDER,
     CUDA_PROVIDER,
-    DML_PROVIDER,
+    VULKAN_PROVIDER,
     EmbeddingCompatibilityContract,
     ExecutionProfile,
     ModelRole,
@@ -19,24 +19,24 @@ from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
 CLASSIFIER_BUNDLE_ID = "daecore/classifier"
 CLASSIFY_GLICLASS_CPU = "gliclass-fp32-cpu"
 CLASSIFY_GLICLASS_CUDA = "gliclass-fp32-cuda"
-CLASSIFY_GLICLASS_DML = "gliclass-fp32-dml"
+CLASSIFY_GLICLASS_VULKAN = "gliclass-fp32-vulkan"
 EMBED_GEMMA_FP32_CUDA = "fp32-cuda"
 EMBED_GEMMA_FP32_CPU = "fp32-cpu"
-EMBED_GEMMA_FP32_DML = "fp32-dml"
+EMBED_GEMMA_FP32_VULKAN = "fp32-vulkan"
 RERANK_ETTIN_FP16_CUDA = "cuda-fp16"
-RERANK_ETTIN_FP32_DML = "dml-fp32"
+RERANK_ETTIN_FP32_VULKAN = "vulkan-fp32"
 
-GEMMA_FP32_QUERY_FP32_V1 = EmbeddingCompatibilityContract(
-    contract_id="embeddinggemma-300m-memory-ft-v1-fp32.query-fp32.v1",
+GEMMA_FP32_QUERY_FP32_V2 = EmbeddingCompatibilityContract(
+    contract_id="embeddinggemma-300m-memory-ft-v2-fp32.query-fp32.v1",
     model_id=EMBEDDER_MODEL_ID,
-    revision="d4b3438923217e05c2ff7b85de77e74ea99be4f6",
+    revision="7063b48dac136d56bb6152f5b4fa1a4a9174f8a2",
     onnx_file="model.onnx",
-    approved_corpus_realizations=(EMBED_GEMMA_FP32_CUDA, EMBED_GEMMA_FP32_CPU, EMBED_GEMMA_FP32_DML),
+    approved_corpus_realizations=(EMBED_GEMMA_FP32_CUDA, EMBED_GEMMA_FP32_CPU, EMBED_GEMMA_FP32_VULKAN),
     approved_query_realizations=(EMBED_GEMMA_FP32_CUDA, EMBED_GEMMA_FP32_CPU),
 )
 
 
-COMPATIBILITY_CONTRACTS = {GEMMA_FP32_QUERY_FP32_V1.contract_id: GEMMA_FP32_QUERY_FP32_V1}
+COMPATIBILITY_CONTRACTS = {GEMMA_FP32_QUERY_FP32_V2.contract_id: GEMMA_FP32_QUERY_FP32_V2}
 
 
 def _placements(
@@ -117,19 +117,19 @@ _RERANK_ETTIN_NOT_SERVED = RolePlacement(
     detail="no qualified CPU Ettin realization; search serves fusion order with flagged results",
 )
 
-_RERANK_ETTIN_DML = RolePlacement(
+_RERANK_ETTIN_VULKAN = RolePlacement(
     role=ModelRole.RERANKING,
-    provider=DML_PROVIDER,
-    provider_chain=(DML_PROVIDER, CPU_PROVIDER),
-    realization=RERANK_ETTIN_FP32_DML,
+    provider=VULKAN_PROVIDER,
+    provider_chain=(VULKAN_PROVIDER, CPU_PROVIDER),
+    realization=RERANK_ETTIN_FP32_VULKAN,
     model_id=RERANKER_MODEL_ID,
-    detail="Ettin DirectML FP32 realization; shared weights; CPU shape/control allowance; no qualified fallback tier",
+    detail="Ettin Vulkan FP32 realization; shared weights; CPU shape/control allowance; no qualified fallback tier",
 )
 
-_GEMMA_QUERY_CPU_DETAIL = "single query vector; fp32 CPU realization, parity-qualified against CUDA and DirectML"
+_GEMMA_QUERY_CPU_DETAIL = "single query vector; fp32 CPU realization, parity-qualified against CUDA and Vulkan"
 
 CPU_PROFILE = ExecutionProfile(
-    profile_id="cpu.r2",
+    profile_id="cpu.r3",
     mode="cpu",
     label="CPU",
     placements=_placements(
@@ -144,41 +144,41 @@ CPU_PROFILE = ExecutionProfile(
         bulk_classify_realization=CLASSIFY_GLICLASS_CPU,
         write_classify_realization=CLASSIFY_GLICLASS_CPU,
     ),
-    embedding_compatibility=GEMMA_FP32_QUERY_FP32_V1,
+    embedding_compatibility=GEMMA_FP32_QUERY_FP32_V2,
     supported_platforms=(),
     supported_machines=(),
     gpu_requirement=None,
 )
 
-DML_PROFILE = ExecutionProfile(
-    profile_id="dml.r2",
-    mode="dml",
-    label="DirectML",
+VULKAN_PROFILE = ExecutionProfile(
+    profile_id="vulkan.r1",
+    mode="vulkan",
+    label="Vulkan",
     placements=_placements(
-        corpus_provider=DML_PROVIDER,
-        corpus_chain=(DML_PROVIDER, CPU_PROVIDER),
-        corpus_realization=EMBED_GEMMA_FP32_DML,
+        corpus_provider=VULKAN_PROVIDER,
+        corpus_chain=(VULKAN_PROVIDER, CPU_PROVIDER),
+        corpus_realization=EMBED_GEMMA_FP32_VULKAN,
         query_realization=EMBED_GEMMA_FP32_CPU,
         query_detail=_GEMMA_QUERY_CPU_DETAIL,
-        rerank=_RERANK_ETTIN_DML,
-        bulk_classify_provider=DML_PROVIDER,
-        bulk_classify_chain=(DML_PROVIDER, CPU_PROVIDER),
-        bulk_classify_realization=CLASSIFY_GLICLASS_DML,
+        rerank=_RERANK_ETTIN_VULKAN,
+        bulk_classify_provider=VULKAN_PROVIDER,
+        bulk_classify_chain=(VULKAN_PROVIDER, CPU_PROVIDER),
+        bulk_classify_realization=CLASSIFY_GLICLASS_VULKAN,
         bulk_classify_fallbacks=(CLASSIFY_GLICLASS_CPU,),
         write_classify_realization=CLASSIFY_GLICLASS_CPU,
         write_classify_detail=(
-            "asynchronous write classification; CPU because the DirectML "
-            "worker serialises every caller"
+            "asynchronous write classification; CPU keeps individual writes "
+            "independent of bulk GPU work"
         ),
     ),
-    embedding_compatibility=GEMMA_FP32_QUERY_FP32_V1,
-    supported_platforms=("win32",),
-    supported_machines=("AMD64",),
-    gpu_requirement="dx12",
+    embedding_compatibility=GEMMA_FP32_QUERY_FP32_V2,
+    supported_platforms=("win32", "linux"),
+    supported_machines=("AMD64", "X86_64"),
+    gpu_requirement="vulkan",
 )
 
 CUDA_PROFILE = ExecutionProfile(
-    profile_id="cuda-hybrid.r2",
+    profile_id="cuda-hybrid.r3",
     mode="cuda",
     label="CUDA",
     placements=_placements(
@@ -204,18 +204,18 @@ CUDA_PROFILE = ExecutionProfile(
             "and the resident session fits the device budget"
         ),
     ),
-    embedding_compatibility=GEMMA_FP32_QUERY_FP32_V1,
+    embedding_compatibility=GEMMA_FP32_QUERY_FP32_V2,
     supported_platforms=("win32", "linux"),
     supported_machines=("AMD64", "X86_64"),
     gpu_requirement="nvidia",
 )
 
 PROFILES: dict[str, ExecutionProfile] = {
-    p.profile_id: p for p in (CPU_PROFILE, DML_PROFILE, CUDA_PROFILE)
+    p.profile_id: p for p in (CPU_PROFILE, VULKAN_PROFILE, CUDA_PROFILE)
 }
 _PROFILE_BY_MODE = {p.mode: p for p in PROFILES.values()}
 FLOOR_PROFILE = CPU_PROFILE
-SUPPORTED_MODES = ("auto", "cpu", "dml", "cuda")
+SUPPORTED_MODES = ("auto", "cpu", "vulkan", "cuda")
 
 
 def get_profile(profile_id: str) -> ExecutionProfile | None:

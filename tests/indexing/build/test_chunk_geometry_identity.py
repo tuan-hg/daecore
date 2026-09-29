@@ -167,7 +167,7 @@ def test_semantic_contract_binds_explicit_embedding_contract_version(
     bundle = tmp_path / "embedder"
     bundle.mkdir()
     (bundle / "model.onnx").write_bytes(b"model")
-    config = SimpleNamespace(embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
+    config = SimpleNamespace(embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     import daecore.inference
 
     monkeypatch.setattr(daecore.inference, "EMBEDDING_CONTRACT_VERSION", 1)

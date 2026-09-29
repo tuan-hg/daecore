@@ -3,7 +3,7 @@
 CUDA sessions return unused arena regions after each batch. Running another
 model during that release can stall every stream; this shared gate keeps the
 three models within the same device budget. CPU calls remain concurrent.
-CUDA and DirectML serving sessions share an isolated worker and this batch gate.
+CUDA and Vulkan serving sessions share an isolated worker and this batch gate.
 """
 from __future__ import annotations
 

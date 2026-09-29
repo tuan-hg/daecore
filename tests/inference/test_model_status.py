@@ -17,7 +17,7 @@ from daecore.inference.model.status import (
     reranker_status,
 )
 
-_DEFAULT_EMBEDDER = 'daecore/embeddinggemma-300m-memory-ft-v1'
+_DEFAULT_EMBEDDER = 'daecore/embeddinggemma-300m-memory-ft-v2'
 _DEFAULT_RERANKER = 'daecore/ettin-150m-memory-reranker-ft-v1'
 
 
@@ -135,7 +135,7 @@ def test_reranker_reports_the_selected_realization(model_home, config, monkeypat
     assert record.applicable
     assert record.realization == 'cuda-fp16'
     assert record.state == 'missing' and not record.ready
-    assert record.expected_download_bytes == 307_331_662
+    assert record.expected_download_bytes == 307_333_355
 
 
 def test_reranker_applicability_fails_closed_when_the_chain_breaks(
@@ -160,7 +160,7 @@ def test_reranker_applicability_matches_serving_realizations(monkeypatch) -> Non
         return reranker_applicable(_DEFAULT_RERANKER)
 
     assert not _with('CPUExecutionProvider')
-    assert _with('DmlExecutionProvider', 'CPUExecutionProvider')
+    assert _with('WebGpuExecutionProvider', 'CPUExecutionProvider')
     assert _with('CUDAExecutionProvider', 'CPUExecutionProvider')
     # Unregistered ids stay applicable: applicability can never excuse a
     # bundle the registry does not describe.

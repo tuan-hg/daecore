@@ -14,7 +14,7 @@ from daecore.inference.sequence_budget import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL = "daecore/embeddinggemma-300m-memory-ft-v1"
+MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
 
 
 class SpecConsistencyTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class SpecConsistencyTests(unittest.TestCase):
 
     def test_release_revision_and_content_tokenizer_are_pinned(self):
         spec = mr.EMBED_MODEL_SPECS[MODEL]
-        self.assertEqual(spec.revision, "d4b3438923217e05c2ff7b85de77e74ea99be4f6")
+        self.assertEqual(spec.revision, "7063b48dac136d56bb6152f5b4fa1a4a9174f8a2")
         self.assertEqual(spec.content_tokenizer_sha256, "fd0ed01e5ece1180b4ab14645493e7df6b18906717ace3075fafa53b35928b76")
 
     def test_embedder_fingerprint_changes_with_registered_artifacts(self):

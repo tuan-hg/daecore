@@ -43,8 +43,8 @@ from daecore.retrieval.indexer import (  # noqa: E402
 from daecore.storage.index_generations import index_exists  # noqa: E402
 from daecore.workspace.registry import Registry, WorkspaceEntry  # noqa: E402
 
-# Default model is daecore/embeddinggemma-300m-memory-ft-v1 → 768d
-_MODEL = "daecore/embeddinggemma-300m-memory-ft-v1"
+# Default model is daecore/embeddinggemma-300m-memory-ft-v2 → 768d
+_MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
 _DIM = storage.infer_embed_dim(_MODEL)
 
 

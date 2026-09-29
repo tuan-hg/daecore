@@ -17,7 +17,7 @@ def test_runtime_mode_uses_realized_provider_and_prefers_cuda():
         stdout=json.dumps(
             {
                 "providers": [
-                    "DmlExecutionProvider",
+                    "WebGpuExecutionProvider",
                     "CUDAExecutionProvider",
                     "CPUExecutionProvider",
                 ],
@@ -34,7 +34,7 @@ def test_runtime_mode_uses_realized_provider_and_prefers_cuda():
 def test_fixed_provider_plans_own_install_and_verification_contracts():
     cpu = accelerator.runtime_install_plan("cpu")
     cuda = accelerator.runtime_install_plan("cuda")
-    dml = accelerator.runtime_install_plan("dml")
+    vulkan = accelerator.runtime_install_plan("vulkan")
 
     assert cpu.provider == "CPUExecutionProvider"
     assert cpu.install_requirements == ("onnxruntime==1.24.4",)
@@ -45,12 +45,12 @@ def test_fixed_provider_plans_own_install_and_verification_contracts():
         "onnxruntime-gpu[cuda,cudnn]==1.24.4",
     )
     assert cuda.runtime_version == "1.24.4"
-    assert dml.provider == "DmlExecutionProvider"
-    assert dml.install_requirements == (
+    assert vulkan.provider == "WebGpuExecutionProvider"
+    assert vulkan.install_requirements == (
         "onnxruntime==1.24.4",
-        "onnxruntime-directml==1.24.4",
+        "onnxruntime-ep-webgpu==0.4.0",
     )
-    assert dml.runtime_version == "1.24.4"
+    assert vulkan.runtime_version == "1.24.4"
 
 
 def test_cpu_recovery_hint_names_only_the_managed_switch():
@@ -62,7 +62,7 @@ def test_cpu_recovery_hint_names_only_the_managed_switch():
 
 
 def test_candidate_gate_installs_then_proves_the_exact_provider():
-    plan = accelerator.runtime_install_plan("dml")
+    plan = accelerator.runtime_install_plan("vulkan")
     installed: list[str] = []
 
     with mock.patch.object(
@@ -78,20 +78,20 @@ def test_candidate_gate_installs_then_proves_the_exact_provider():
 
     assert installed == [
         "onnxruntime==1.24.4",
-        "onnxruntime-directml==1.24.4",
+        "onnxruntime-ep-webgpu==0.4.0",
     ]
     assert verify.call_count == 2
 
 
 def test_candidate_gate_refuses_an_unverified_provider_and_names_recovery():
-    plan = accelerator.runtime_install_plan("dml")
+    plan = accelerator.runtime_install_plan("vulkan")
 
     with mock.patch.object(
         accelerator,
         "verify_runtime_provider",
         return_value=(False, "provider fell back to CPU"),
     ):
-        with pytest.raises(RuntimeError, match=r"daecore update --accelerator dml"):
+        with pytest.raises(RuntimeError, match=r"daecore update --accelerator vulkan"):
             accelerator.ensure_runtime_provider(
                 plan,
                 python_executable="C:/candidate/python.exe",
@@ -100,7 +100,7 @@ def test_candidate_gate_refuses_an_unverified_provider_and_names_recovery():
 
 
 def test_provider_verifier_checks_version_and_disables_cpu_fallback():
-    plan = accelerator.runtime_install_plan("dml")
+    plan = accelerator.runtime_install_plan("vulkan")
     completed = SimpleNamespace(returncode=0, stdout="", stderr="")
 
     with mock.patch.object(
@@ -114,14 +114,14 @@ def test_provider_verifier_checks_version_and_disables_cpu_fallback():
         ) == (True, "")
 
     script = run.call_args.args[0][2]
-    assert "onnxruntime-directml" in script
+    assert "onnxruntime-ep-webgpu" in script
     assert "1.24.4" in script
     assert "session.disable_cpu_ep_fallback" in script
     assert "arguments([target_provider], options=options)" in script
     assert "assert selected == target_provider" in script
 
 
-@pytest.mark.parametrize('mode,partial', [('cpu', False), ('cuda', False), ('dml', False), ('vulkan', False), ('cpu', True)])
+@pytest.mark.parametrize('mode,partial', [('cpu', False), ('cuda', False), ('vulkan', False), ('vulkan', False), ('cpu', True)])
 def test_verifier_executes_against_predecessor_exports_and_refuses_unsupported_vulkan(monkeypatch, mode, partial):
     import importlib.metadata
 
@@ -155,7 +155,7 @@ def test_verifier_executes_against_predecessor_exports_and_refuses_unsupported_v
     for name in ('accelerator', 'providers'):
         old = ModuleType(f'daecore.inference.{name}')
         if partial and name == 'accelerator':
-            old._available_provider_names = runtime.get_available_providers
+            old.available_provider_names = runtime.get_available_providers
         monkeypatch.setitem(sys.modules, old.__name__, old)
         monkeypatch.setattr(inference, name, old)
     if mode == 'vulkan' or partial:

@@ -1,22 +1,12 @@
 """Pure leaves of the residency-into-build integration.
 
-These are the fiddly, mutation-tested pieces the kernel composes: the
-free-derived DirectML embed cap, the coresident perf-regression predicate, the
-build-local embedder lease, and the classifier session release. Every test here
+These cover the coresident perf-regression predicate, the build-local embedder
+lease, and the classifier session release. Every test here
 is host-independent (no probe, no GPU, no real model) and pins one fault model.
 """
 from __future__ import annotations
 
 from daecore.retrieval import indexer
-
-# --------------------------------------------------------------------------
-# _auto_dml_embed_cap_free: free-reading shrinks the VRAM-tier cap, never raises
-# --------------------------------------------------------------------------
-
-
-# --------------------------------------------------------------------------
-# _resolve_dml_embed_cap: pin/disable stay probe-free; auto folds in the free read
-# --------------------------------------------------------------------------
 
 
 # --------------------------------------------------------------------------
@@ -64,7 +54,7 @@ class TestBuildEmbedderLease:
         monkeypatch,
         *,
         model_id="daecore/embed",
-        providers=("DmlExecutionProvider",),
+        providers=("WebGpuExecutionProvider",),
         cpu_batch_cap=None,
     ):
         made: list = []
@@ -102,11 +92,11 @@ class TestBuildEmbedderLease:
 
     def test_identity_is_threaded_to_make_embedder(self, monkeypatch):
         lease, made = self._lease(
-            monkeypatch, model_id="daecore/x", providers=("DmlExecutionProvider",),
+            monkeypatch, model_id="daecore/x", providers=("WebGpuExecutionProvider",),
         )
         lease.session()
         assert made[0].model_id == "daecore/x"
-        assert made[0].providers == ["DmlExecutionProvider"]
+        assert made[0].providers == ["WebGpuExecutionProvider"]
 
     def test_constrained_cpu_cap_is_threaded_to_make_embedder(self, monkeypatch):
         lease, made = self._lease(

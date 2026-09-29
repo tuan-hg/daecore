@@ -59,7 +59,7 @@ def _lease(monkeypatch):
     monkeypatch.setattr(indexer, "make_embedder", _fake_make)
     return indexer._BuildEmbedderLease(
         model_id="daecore/embed",
-        providers=("DmlExecutionProvider",),
+        providers=("WebGpuExecutionProvider",),
     ), made
 
 
@@ -77,7 +77,7 @@ def test_admission_uses_a_distinct_bounded_cpu_session(monkeypatch) -> None:
 
     dense = lease.session()
     assert dense is made[1]
-    assert made[1].providers == ["DmlExecutionProvider"]
+    assert made[1].providers == ["WebGpuExecutionProvider"]
     assert made[1].model.tokenizer.truncation is None
 
 

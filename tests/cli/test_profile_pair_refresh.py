@@ -70,7 +70,7 @@ def test_parent_completion_launches_vector_rebuild_through_candidate(
     candidate.mkdir(parents=True)
     monkeypatch.setattr(
         'daecore.daemon.activation.plan_pending_completion',
-        lambda: SimpleNamespace(candidate=candidate, profile_id='dml.r2', mode='dml'),
+        lambda: SimpleNamespace(candidate=candidate, profile_id='vulkan.r1', mode='vulkan'),
     )
     monkeypatch.setattr(
         'daecore.inference.profile.active_profile',
@@ -105,7 +105,7 @@ def test_parent_preserves_a_successful_partial_candidate_verdict(
     candidate.mkdir()
     monkeypatch.setattr(
         'daecore.daemon.activation.plan_pending_completion',
-        lambda: SimpleNamespace(candidate=candidate, profile_id='dml.r2'),
+        lambda: SimpleNamespace(candidate=candidate, profile_id='vulkan.r1'),
     )
     monkeypatch.setattr(
         'daecore.daemon.status.build_snapshot', lambda: {'alive': True},
@@ -130,7 +130,7 @@ def test_parent_recovery_restores_the_predecessor_and_keeps_candidate_pending(
     journals = iter((None, SimpleNamespace(daemon_was_running=False)))
     monkeypatch.setattr(activation, 'read_transition_journal', lambda: next(journals))
     monkeypatch.setattr(activation, 'plan_pending_completion', lambda: SimpleNamespace(
-        candidate=isolated_home / 'candidate', profile_id='dml.r2',
+        candidate=isolated_home / 'candidate', profile_id='vulkan.r1',
     ))
     monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': False})
     monkeypatch.setattr(
@@ -160,7 +160,7 @@ def test_parent_refuses_completion_when_prior_daemon_state_is_unknown(
     candidate.mkdir()
     monkeypatch.setattr(
         'daecore.daemon.activation.plan_pending_completion',
-        lambda: SimpleNamespace(candidate=candidate, profile_id='dml.r2'),
+        lambda: SimpleNamespace(candidate=candidate, profile_id='vulkan.r1'),
     )
     monkeypatch.setattr(
         'daecore.daemon.status.build_snapshot',
@@ -201,7 +201,7 @@ def test_journaled_candidate_recovery_does_not_restart_the_daemon_twice(
     journals = iter((None, SimpleNamespace(daemon_was_running=True)))
     monkeypatch.setattr(activation, 'read_transition_journal', lambda: next(journals))
     monkeypatch.setattr(activation, 'plan_pending_completion', lambda: SimpleNamespace(
-        candidate=isolated_home / 'candidate', profile_id='dml.r2',
+        candidate=isolated_home / 'candidate', profile_id='vulkan.r1',
     ))
     monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': True})
     monkeypatch.setattr(
@@ -226,7 +226,7 @@ def test_candidate_failure_before_journaling_restores_prior_service(
     isolated_home, monkeypatch, restarted,
 ):
     monkeypatch.setattr(activation, 'plan_pending_completion', lambda: SimpleNamespace(
-        candidate=isolated_home / 'candidate', profile_id='dml.r2',
+        candidate=isolated_home / 'candidate', profile_id='vulkan.r1',
     ))
     monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': True})
     commands = []
@@ -254,7 +254,7 @@ def test_cold_refresh_refuses_to_waste_work_while_transition_is_pending(
     candidate.mkdir()
     monkeypatch.setattr(
         'daecore.daemon.activation.plan_pending_completion',
-        lambda: SimpleNamespace(candidate=candidate, profile_id='dml.r2'),
+        lambda: SimpleNamespace(candidate=candidate, profile_id='vulkan.r1'),
     )
 
     assert refresh._maybe_complete_pending_profile_transition(
@@ -292,7 +292,7 @@ def test_journaled_transition_blocks_refresh_and_points_at_update(
             daemon_was_running=False,
             old_runtime_target=None,
             new_runtime_target=str(pending),
-            new_record=_record('cpu.r2', str(pending)).payload(),
+            new_record=_record('cpu.r3', str(pending)).payload(),
             previous_record=None,
         ),
     )
@@ -323,10 +323,10 @@ class _PairFixture:
         self.new_index = home / 'index.db.gen-0008'
         self.old_index.touch()
         self.new_index.touch()
-        self.previous = _record('cpu.r2', str(self.old_runtime))
+        self.previous = _record('cpu.r3', str(self.old_runtime))
         profile.restore_record(self.previous)
         profile.record_pending(
-            profile=profile.get_profile('dml.r2'),
+            profile=profile.get_profile('vulkan.r1'),
             runtime_target=str(self.new_runtime),
             reason='corpus-execution-change',
             served_generation=7,
@@ -345,8 +345,8 @@ class _PairFixture:
             candidate=self.new_runtime,
             candidate_version='1.1.0',
             update_state=daemon_update.update_state_payload(candidate_update),
-            profile_id='dml.r2',
-            mode='dml',
+            profile_id='vulkan.r1',
+            mode='vulkan',
             requested_mode='auto',
             requested_source='auto',
             selection_reason='test pair',
@@ -443,7 +443,7 @@ def test_pair_activation_journals_both_pointers_before_moving_either(
     assert pair.events.index(('runtime', pair.new_runtime)) < pair.events.index(
         ('index', pair.base, pair.new_index),
     )
-    assert profile.active_profile().profile.profile_id == 'dml.r2'
+    assert profile.active_profile().profile.profile_id == 'vulkan.r1'
 
     assert session.verify_or_rollback()
 
@@ -540,7 +540,7 @@ def test_failed_verification_restores_both_pointers_and_the_record(
 
     assert runtime_mod.current_target() == pair.old_runtime.resolve()
     assert pair.pointer.path == pair.old_index
-    assert profile.active_profile().profile.profile_id == 'cpu.r2'
+    assert profile.active_profile().profile.profile_id == 'cpu.r3'
     # The candidate was started and rejected; the predecessor was started and
     # proved before the failure could be called restored.
     assert pair.restarts == [
@@ -564,7 +564,7 @@ def test_abandoned_activation_restores_and_restarts_the_previous_daemon(
 
     assert runtime_mod.current_target() == pair.old_runtime.resolve()
     assert pair.pointer.path == pair.old_index
-    assert profile.active_profile().profile.profile_id == 'cpu.r2'
+    assert profile.active_profile().profile.profile_id == 'cpu.r3'
     assert pair.restarts == [_candidate_exe(pair.old_runtime)]
     assert activation.read_transition_journal() is None
 

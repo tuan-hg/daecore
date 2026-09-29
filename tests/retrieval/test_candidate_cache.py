@@ -285,7 +285,7 @@ def test_health_distinguishes_cache_hits_from_native_reranking(native_text_searc
     monkeypatch.setattr(rolling, 'RERANK_ATTEMPTS', rolling.RollingWindow())
     monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
     monkeypatch.setattr(searcher, '_reranker_session', lambda: nullcontext((reranker, None)))
-    monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v1')
+    monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v2')
     successes = []
     monkeypatch.setattr(searcher, '_reranker_succeeded', successes.append)
     for _ in range(2):
@@ -308,7 +308,7 @@ def test_a_changed_dense_head_requires_a_new_calibration_binding(native_text_sea
     _put(searcher, 'a.md', 'unchanged scoring pair')
     reranker = _Reranker()
     monkeypatch.setattr(searcher, '_reranker_session', lambda: nullcontext((reranker, None)))
-    monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v1')
+    monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v2')
     monkeypatch.setattr(searcher, '_reranker_succeeded', lambda _session: None)
     before = searcher.hybrid_search('q', [1., 0., 0.]).calibration_binding
     monkeypatch.setattr(dense, '_HEAD_LADDER', ((250_000, 1600),))
@@ -332,7 +332,7 @@ def test_concurrent_index_writes_do_not_repeat_or_starve_reranking(native_text_s
 
     reranker = WritingReranker()
     monkeypatch.setattr(searcher, '_reranker_session', lambda: nullcontext((reranker, None)))
-    monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v1')
+    monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v2')
     monkeypatch.setattr(searcher, '_reranker_succeeded', lambda _session: None)
     assert len(searcher.hybrid_search('anchor', [1., 0., 0.])) == 1
     assert len(searcher.hybrid_search('anchor', [1., 0., 0.])) == 2

@@ -672,7 +672,7 @@ def test_different_graph_manifests_never_share_a_directory(
             for item in primary.artifacts
         ),
     )
-    dml = ManagedBundle(
+    vulkan = ManagedBundle(
         bundle='test-reranker', hf_repo=primary.hf_repo,
         revision=primary.revision,
         artifacts=tuple(
@@ -687,10 +687,10 @@ def test_different_graph_manifests_never_share_a_directory(
     stage_managed_bundle(cuda, quiet=True)
     monkeypatch.setattr(
         'huggingface_hub.hf_hub_download',
-        _fake_download({item.source_path: b'y' * 8 for item in dml.artifacts}),
+        _fake_download({item.source_path: b'y' * 8 for item in vulkan.artifacts}),
     )
-    stage_managed_bundle(dml, quiet=True)
-    assert bundle_ready(cuda) and bundle_ready(dml)
+    stage_managed_bundle(vulkan, quiet=True)
+    assert bundle_ready(cuda) and bundle_ready(vulkan)
 
 
 # --- Locking ---------------------------------------------------------------

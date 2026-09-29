@@ -441,14 +441,15 @@ def test_the_bundle_derives_qualified_providers_from_its_realizations():
     )
     assert spec.qualified_providers == ('CPUExecutionProvider', 'CUDAExecutionProvider')
     assert spec.realization_for('CUDAExecutionProvider').geometry is GEOMETRY
-    assert spec.realization_for('DmlExecutionProvider') is None
+    assert spec.realization_for('WebGpuExecutionProvider') is None
     assert cc.CLASSIFIER_BUNDLE.qualified_providers == (
-        'CPUExecutionProvider', 'CUDAExecutionProvider', 'DmlExecutionProvider',
+        'CPUExecutionProvider', 'CUDAExecutionProvider', 'WebGpuExecutionProvider',
     )
     assert cc.CLASSIFIER_BUNDLE.realization_for('CPUExecutionProvider').geometry is None
-    for provider in ('CUDAExecutionProvider', 'DmlExecutionProvider'):
+    for provider in ('CUDAExecutionProvider', 'WebGpuExecutionProvider'):
         geometry = cc.CLASSIFIER_BUNDLE.realization_for(provider).geometry
-        assert (geometry.floor_rows, geometry.max_rows, geometry.max_tokens) == (4, 8, cc.GLICLASS_MAX_LEN)
+        floor = 4 if provider == 'CUDAExecutionProvider' else 1
+        assert (geometry.floor_rows, geometry.max_rows, geometry.max_tokens) == (floor, 8, cc.GLICLASS_MAX_LEN)
 
 
 class TestProviderEntries:
@@ -465,8 +466,8 @@ class TestProviderEntries:
         })]
 
     def test_other_providers_pass_through_unchanged(self):
-        assert provider_entries(['DmlExecutionProvider', 'CPUExecutionProvider'], cuda_memory_limit_bytes=5) == [
-            'DmlExecutionProvider', 'CPUExecutionProvider',
+        assert provider_entries(['WebGpuExecutionProvider', 'CPUExecutionProvider'], cuda_memory_limit_bytes=5) == [
+            'WebGpuExecutionProvider', 'CPUExecutionProvider',
         ]
 
     def test_a_non_positive_limit_is_refused(self):

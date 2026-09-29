@@ -1,6 +1,6 @@
 """Cost-weighted ingest progress keeps ETA honest on longest-first rebuilds.
 
-The embed pass intentionally runs longest chunks first so DirectML sees
+The embed pass intentionally runs longest chunks first so Vulkan sees
 homogeneous batches. A raw item-count bar then samples the most expensive 4% of
 the corpus first and extrapolates a pessimistic whole-run ETA. These tests pin
 the progress accounting to estimated compute cost rather than raw item count.
