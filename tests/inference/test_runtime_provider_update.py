@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -116,7 +117,55 @@ def test_provider_verifier_checks_version_and_disables_cpu_fallback():
     assert "onnxruntime-directml" in script
     assert "1.24.4" in script
     assert "session.disable_cpu_ep_fallback" in script
-    assert "providers=[target_provider]" in script
+    assert "arguments([target_provider], options=options)" in script
+    assert "assert selected == target_provider" in script
+
+
+@pytest.mark.parametrize('mode,partial', [('cpu', False), ('cuda', False), ('dml', False), ('vulkan', False), ('cpu', True)])
+def test_verifier_executes_against_predecessor_exports_and_refuses_unsupported_vulkan(monkeypatch, mode, partial):
+    import importlib.metadata
+
+    import numpy as np
+
+    import daecore.inference as inference
+
+    plan = accelerator.runtime_install_plan(mode)
+    with mock.patch.object(accelerator.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+        assert accelerator.verify_runtime_provider(plan)[0]
+    script = run.call_args.args[0][2]
+    options = SimpleNamespace(add_session_config_entry=lambda *_: None)
+    session = SimpleNamespace(get_providers=lambda: [plan.provider],
+                              get_inputs=lambda: [SimpleNamespace(name='input')],
+                              run=lambda *_: [np.ones((3, 4, 5))])
+    native_calls = []
+
+    def construct(*args, **kwargs):
+        native_calls.append(kwargs)
+        return session
+
+    runtime = ModuleType('onnxruntime')
+    runtime.__version__ = '1.24.4'
+    runtime.get_available_providers = lambda: [plan.provider, 'CPUExecutionProvider']
+    runtime.SessionOptions = lambda: options
+    runtime.InferenceSession = construct
+    runtime.preload_dlls = lambda **_: None
+    monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
+    monkeypatch.setitem(sys.modules, 'onnxruntime.datasets', SimpleNamespace(get_example=lambda _: 'sigmoid.onnx'))
+    monkeypatch.setattr(importlib.metadata, 'version', lambda name: '0.4.0' if name == 'onnxruntime-ep-webgpu' else '1.24.4')
+    for name in ('accelerator', 'providers'):
+        old = ModuleType(f'daecore.inference.{name}')
+        if partial and name == 'accelerator':
+            old._available_provider_names = runtime.get_available_providers
+        monkeypatch.setitem(sys.modules, old.__name__, old)
+        monkeypatch.setattr(inference, name, old)
+    if mode == 'vulkan' or partial:
+        message = 'Incomplete provider helpers' if partial else 'Vulkan helpers are unavailable'
+        with pytest.raises(AssertionError, match=message):
+            exec(script, {})
+        assert not native_calls
+    else:
+        exec(script, {})
+        assert native_calls == [{'sess_options': options, 'providers': [plan.provider]}]
 
 
 @pytest.mark.parametrize('healthy', [False, True])

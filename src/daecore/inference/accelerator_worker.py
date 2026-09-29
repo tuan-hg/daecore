@@ -68,7 +68,7 @@ class AcceleratorWorkerCrashed(AcceleratorWorkerError):
 
 
 def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
-    """Worker loss invalidates all proxies; only DirectML OOM needs a new session."""
+    """Worker loss invalidates proxies; DirectML/Vulkan OOM also rebuilds sessions."""
     from daecore.inference.batch_geometry import is_capacity_refusal
 
     if provider not in GPU_PROVIDERS:
@@ -76,7 +76,7 @@ def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
     if isinstance(exc, AcceleratorWorkerCrashed):
         return True
     preflight = isinstance(exc, AcceleratorError) and exc.preflight_refusal
-    return provider == 'DmlExecutionProvider' and is_capacity_refusal(exc) and not preflight
+    return provider in {'DmlExecutionProvider', 'WebGpuExecutionProvider'} and is_capacity_refusal(exc) and not preflight
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,7 +303,7 @@ def _handle_worker_request(
             RealizationGeometry,
             SessionGeometry,
         )
-        from daecore.inference.providers import _ensure_cuda_ready, provider_entries
+        from daecore.inference.providers import _ensure_cuda_ready, session_arguments
 
         _ensure_cuda_ready(providers)
         geometry = message['geometry']
@@ -316,8 +316,10 @@ def _handle_worker_request(
 
         session = ort.InferenceSession(
             str(model_path),
-            sess_options=_build_session_options(message["options"], providers),
-            providers=provider_entries(providers, cuda_memory_limit_bytes=plan.memory_limit_bytes() if plan else None),
+            **session_arguments(
+                providers, options=_build_session_options(message["options"], providers),
+                cuda_memory_limit_bytes=plan.memory_limit_bytes() if plan else None,
+            ),
         )
         _bind_session_provider(session, providers)
         if plan is not None:

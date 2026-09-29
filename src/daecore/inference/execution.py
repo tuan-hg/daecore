@@ -16,7 +16,7 @@ AVAILABILITY_WAIT_SECONDS = 2.0
 NATIVE_OPERATION_SECONDS = 30.0
 RESPONSE_RESERVE_SECONDS = 0.5
 _INTERACTIVE_BURST = 4
-GPU_PROVIDERS = frozenset({'CUDAExecutionProvider', 'DmlExecutionProvider'})
+GPU_PROVIDERS = frozenset({'CUDAExecutionProvider', 'DmlExecutionProvider', 'WebGpuExecutionProvider'})
 TEMPORARY_ACCELERATOR_CODES = frozenset({
     'gpu_memory_insufficient', 'gpu_capacity_unknown', 'gpu_allocation_failed',
     'gpu_queue_timeout', 'gpu_request_deadline', 'gpu_availability_timeout',

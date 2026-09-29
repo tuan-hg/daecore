@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from daecore.inference.vulkan import VULKAN_PROVIDER, VULKAN_RUNTIME_REQUIREMENT
 from daecore.subprocesses import no_window_kwargs
 
 _CPU_PROVIDER = "CPUExecutionProvider"
@@ -31,6 +32,7 @@ CUDA_RUNTIME_REQUIREMENT = f"onnxruntime-gpu[cuda,cudnn]=={ONNX_RUNTIME_VERSION}
 DML_RUNTIME_REQUIREMENT = f"onnxruntime-directml=={ONNX_RUNTIME_VERSION}"
 _ACCEL_PROVIDER_LABELS = {
     "DmlExecutionProvider": "DirectML",
+    VULKAN_PROVIDER: "Vulkan",
     "CUDAExecutionProvider": "CUDA",
     "ROCMExecutionProvider": "ROCm",
     "CoreMLExecutionProvider": "CoreML",
@@ -107,6 +109,13 @@ _RUNTIME_INSTALL_PLANS = {
             DML_RUNTIME_REQUIREMENT,
         ),
     ),
+    "vulkan": RuntimeInstallPlan(
+        provider_mode="vulkan",
+        label="Vulkan",
+        provider=VULKAN_PROVIDER,
+        runtime_version=ONNX_RUNTIME_VERSION,
+        install_requirements=(ONNX_RUNTIME_BASE_REQUIREMENT, VULKAN_RUNTIME_REQUIREMENT),
+    ),
 }
 
 
@@ -166,6 +175,27 @@ def _onnx_providers() -> tuple[tuple[str, ...], str | None]:
     return result
 
 
+def _available_provider_names() -> tuple[str, ...]:
+    """Native capabilities, including the separately registered Vulkan plugin.
+
+    This discovers a provider, not a usable GPU or model. Runtime and graph
+    execution checks remain authoritative before activation.
+    """
+    import onnxruntime as ort
+
+    providers = list(ort.get_available_providers())
+    try:
+        from daecore.inference.vulkan import registered_devices
+
+        registered_devices()
+    except Exception:  # diagnostics name an installed but unavailable plugin below
+        pass
+    else:
+        if VULKAN_PROVIDER not in providers:
+            providers.append(VULKAN_PROVIDER)
+    return tuple(providers)
+
+
 def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
     if "onnxruntime" not in sys.modules:
         try:
@@ -173,8 +203,8 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
                 [
                     sys.executable,
                     "-c",
-                    "import json, onnxruntime;"
-                    "print(json.dumps(onnxruntime.get_available_providers()))",
+                    "import json; from daecore.inference.accelerator import _available_provider_names;"
+                    "print(json.dumps(_available_provider_names()))",
                 ],
                 capture_output=True,
                 text=True,
@@ -191,11 +221,7 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
         except (OSError, subprocess.SubprocessError, ValueError):
             pass  # fall through to the in-process read
     try:
-        import onnxruntime as ort
-    except Exception as exc:  # noqa: BLE001 - surfaced as diagnostic text
-        return (), f"{type(exc).__name__}: {exc}"
-    try:
-        return tuple(ort.get_available_providers()), None
+        return _available_provider_names(), None
     except Exception as exc:  # noqa: BLE001
         return (), f"{type(exc).__name__}: {exc}"
 
@@ -538,6 +564,7 @@ def _detect_shadowed_provider_package(
     from importlib import metadata
 
     for package, provider in (
+        ('onnxruntime-ep-webgpu', VULKAN_PROVIDER),
         ('onnxruntime-directml', 'DmlExecutionProvider'),
         ('onnxruntime-gpu', 'CUDAExecutionProvider'),
     ):
@@ -591,8 +618,14 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
     probe = (
         "import json\n"
         "import onnxruntime as ort\n"
+        # Supported DirectML predecessors do not contain the plugin loader.
+        # This read-only capability fallback ends when those upgrade baselines retire.
+        "try:\n"
+        "    from daecore.inference.accelerator import _available_provider_names\n"
+        "except ImportError:\n"
+        "    _available_provider_names = ort.get_available_providers\n"
         "print(json.dumps({\n"
-        "    'providers': ort.get_available_providers(),\n"
+        "    'providers': list(_available_provider_names()),\n"
         "    'version': ort.__version__,\n"
         "}))\n"
     )
@@ -627,6 +660,8 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
         raise RuntimeError("active ONNX runtime returned an invalid provider list") from exc
     if "CUDAExecutionProvider" in providers:
         return "cuda", version
+    if VULKAN_PROVIDER in providers:
+        return "vulkan", version
     if "DmlExecutionProvider" in providers:
         return "dml", version
     if _CPU_PROVIDER in providers:
@@ -723,6 +758,8 @@ def verify_runtime_provider(
         "import sys",
         "import numpy as np",
         "import onnxruntime as ort",
+        "from daecore.inference import accelerator as runtime_accelerator",
+        "from daecore.inference import providers as runtime_providers",
         "from onnxruntime.datasets import get_example",
         f"target_provider = {plan.provider!r}",
         f"expected_runtime_version = {plan.runtime_version!r}",
@@ -732,13 +769,21 @@ def verify_runtime_provider(
         "for package, expected in expected_distributions.items():",
         "    actual = metadata.version(package)",
         "    assert actual == expected, (package, actual, expected)",
-        "available = ort.get_available_providers()",
-        "selected = (",
-        "    'CUDAExecutionProvider' if 'CUDAExecutionProvider' in available",
-        "    else 'DmlExecutionProvider' if 'DmlExecutionProvider' in available",
-        "    else 'CPUExecutionProvider' if 'CPUExecutionProvider' in available",
-        "    else None",
-        ")",
+        "discover = getattr(runtime_accelerator, '_available_provider_names', None)",
+        "arguments = getattr(runtime_providers, 'session_arguments', None)",
+        # This verifier also probes supported predecessor interpreters before
+        # an update. Their core-provider API predates the Vulkan helpers.
+        # Retire this read-only branch with those upgrade baselines.
+        "predecessor = discover is None and arguments is None",
+        "if predecessor:",
+        f"    assert target_provider != {VULKAN_PROVIDER!r}, 'Vulkan helpers are unavailable'",
+        "    available = ort.get_available_providers()",
+        "else:",
+        "    assert callable(discover) and callable(arguments), 'Incomplete provider helpers'",
+        "    available = discover()",
+        "selected = next((provider for provider in (",
+        f"    'CUDAExecutionProvider', {VULKAN_PROVIDER!r}, 'DmlExecutionProvider', 'CPUExecutionProvider'",
+        ") if provider in available), None)",
         "assert selected == target_provider, (available, target_provider)",
         "preload = getattr(ort, 'preload_dlls', None)",
         "if target_provider == 'CUDAExecutionProvider' and callable(preload):",
@@ -747,10 +792,11 @@ def verify_runtime_provider(
         "options = ort.SessionOptions()",
         "if target_provider != 'CPUExecutionProvider':",
         "    options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')",
+        "session_kwargs = ({'sess_options': options, 'providers': [target_provider]} if predecessor",
+        "                  else arguments([target_provider], options=options))",
         "session = ort.InferenceSession(",
         "    get_example('sigmoid.onnx'),",
-        "    sess_options=options,",
-        "    providers=[target_provider],",
+        "    **session_kwargs,",
         ")",
         "providers = session.get_providers()",
         "assert providers and providers[0] == target_provider, providers",

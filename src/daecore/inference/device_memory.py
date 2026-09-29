@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 CPU_PROVIDER = 'CPUExecutionProvider'
 CUDA_PROVIDER = 'CUDAExecutionProvider'
 DML_PROVIDER = 'DmlExecutionProvider'
+VULKAN_PROVIDER = 'WebGpuExecutionProvider'
 
 _NVIDIA_VENDOR_ID = 0x10DE
 _SOFTWARE_VENDOR_ID = 0x1414  # Microsoft Basic Render Driver
@@ -96,7 +97,7 @@ def device_memory(provider: str, *, max_age_seconds: float = _CACHE_SECONDS) -> 
     final GPU admission passes zero to obtain a fresh native reading. No probe
     launches a subprocess or reuses an old reading to admit an allocation.
     """
-    if provider not in (CPU_PROVIDER, CUDA_PROVIDER, DML_PROVIDER):
+    if provider not in (CPU_PROVIDER, CUDA_PROVIDER, DML_PROVIDER, VULKAN_PROVIDER):
         return None
     now = time.monotonic()
     with _lock:
@@ -237,6 +238,36 @@ def _release(obj: ctypes.c_void_p) -> None:
             pass
 
 
+def _single_dxgi_hardware_adapter(factory) -> bool:
+    """Whether an independently selected Vulkan device has one possible DXGI peer.
+
+    The WebGPU plugin does not expose the chosen adapter LUID. With multiple
+    hardware adapters, a DXGI ordinal is not evidence of that device's budget.
+    Unknown memory keeps serving on its conservative one-row plan.
+    """
+    enum_adapters = _com_method(factory, 12, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p))
+    count = 0
+    index = 0
+    while True:
+        adapter = ctypes.c_void_p()
+        result = enum_adapters(factory, index, ctypes.byref(adapter))
+        if result < 0:
+            return result == ctypes.c_int32(0x887A0002).value and count == 1  # DXGI_ERROR_NOT_FOUND
+        if not adapter:
+            return False
+        index += 1
+        try:
+            desc = _DXGI_ADAPTER_DESC1()
+            if _com_method(adapter, 10, ctypes.POINTER(_DXGI_ADAPTER_DESC1))(adapter, ctypes.byref(desc)) < 0:
+                return False
+            if not (desc.Flags & _DXGI_ADAPTER_FLAG_SOFTWARE or desc.VendorId == _SOFTWARE_VENDOR_ID):
+                count += 1
+                if count > 1:
+                    return False
+        finally:
+            _release(adapter)
+
+
 def _dxgi_reading(provider: str) -> DeviceMemory | None:
     """This process's WDDM budget on the adapter ``provider`` executes on.
 
@@ -254,6 +285,8 @@ def _dxgi_reading(provider: str) -> DeviceMemory | None:
     if create(ctypes.byref(_GUID.of(_IID_IDXGIFactory1)), ctypes.byref(factory)) < 0 or not factory:
         return None
     try:
+        if provider == VULKAN_PROVIDER and not _single_dxgi_hardware_adapter(factory):
+            return None
         enum_adapters = _com_method(factory, 12, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p))
         index = 0
         while True:
@@ -287,7 +320,7 @@ def _dxgi_reading(provider: str) -> DeviceMemory | None:
                 # this DirectML device without waking CUDA or guessing an
                 # ordinal across two APIs. Other adapters use their OS budget.
                 physical = (_guarded(_nvml_reading, provider)
-                            if provider == DML_PROVIDER and desc.VendorId == _NVIDIA_VENDOR_ID else None)
+                            if provider in (DML_PROVIDER, VULKAN_PROVIDER) and desc.VendorId == _NVIDIA_VENDOR_ID else None)
                 return DeviceMemory(
                     provider=provider,
                     adapter=str(desc.Description),

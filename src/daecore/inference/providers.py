@@ -257,6 +257,28 @@ def provider_entries(
     return entries
 
 
+def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_bytes=None) -> dict:
+    """Construct sessions with the provider API that actually binds their route.
+
+    Plugin devices are configured on SessionOptions. Passing a providers list
+    as well makes ORT discard that configuration and can silently build CPU.
+    Both serving and placement proofs use this boundary.
+    """
+    from daecore.inference.vulkan import VULKAN_PROVIDER, configure_session
+
+    if VULKAN_PROVIDER not in providers:
+        return {'sess_options': options,
+                'providers': provider_entries(providers, cuda_memory_limit_bytes=cuda_memory_limit_bytes)}
+    if providers not in ([VULKAN_PROVIDER], [VULKAN_PROVIDER, 'CPUExecutionProvider']):
+        raise ValueError('Vulkan must be the lead provider with only CPU shape/control allowance')
+    if options is None:
+        options = resident_session_options(providers=providers)
+    if 'CPUExecutionProvider' not in providers:
+        options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')
+    configure_session(options)
+    return {'sess_options': options}
+
+
 __all__ = [
     '_embedder_providers',
     'admission_intra_op_threads',
@@ -266,5 +288,6 @@ __all__ = [
     'rerank_providers',
     'resident_intra_op_threads',
     'resident_session_options',
+    'session_arguments',
     'write_classifier_providers',
 ]

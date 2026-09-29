@@ -42,6 +42,8 @@ _OUT_OF_MEMORY_MARKERS = (
     'cudnn_status_alloc_failed',
     'cublas_status_alloc_failed',
     'bad allocation',
+    'vk_error_out_of_device_memory',
+    'vk_error_out_of_host_memory',
 )
 
 

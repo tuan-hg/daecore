@@ -269,7 +269,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
                 options.add_session_config_entry(
                     'session.disable_cpu_ep_fallback', '1',
                 )
-        from daecore.inference.providers import provider_entries
+        from daecore.inference.providers import session_arguments
 
         session = None
         profile_path = None
@@ -279,8 +279,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
                 # so the proof covers the numerics the product serves.
                 session = ort.InferenceSession(
                     str(path),
-                    sess_options=options,
-                    providers=provider_entries(chain),
+                    **session_arguments(chain, options=options),
                 )
                 if accelerated is not None:
                     # ONNX Runtime builds a working CPU session when a provider
