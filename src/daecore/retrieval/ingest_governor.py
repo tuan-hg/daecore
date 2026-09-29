@@ -77,6 +77,7 @@ class _IngestRamGovernor:
         self._max_waits = max(1, int(max_waits))
         self._sleep_s = max(0.0, float(sleep_s))
         self._note_fn = note_fn
+        self._classify_pressure = False
 
     def _safe_pct(self):
         try:
@@ -148,14 +149,16 @@ class _IngestRamGovernor:
                 return
             if pct >= self.shrink_at:
                 self._emit_note(f'throttling · RAM {pct:.0f}% · pacing classify')
-                # gc on every pressured iteration is INTENTIONAL here: pace() never
-                # resizes the batch (no resident-bound crawl risk), runs per
-                # classify-batch (not the tight embed-batch loop), and is bounded
-                # by max_waits -- unlike before_batch(), which guards gc behind
-                # `if shrank:` to avoid a full-heap scan at the floor.
-                gc.collect()
+                # With no resize, repeatedly collecting the same live heap
+                # cannot release it. Try once per pressure episode; retain
+                # the bounded yields and re-arm only after real headroom.
+                if not self._classify_pressure:
+                    gc.collect()
+                    self._classify_pressure = True
                 if self._sleep_s:
                     _t.sleep(self._sleep_s)
                 continue
+            if pct < self.grow_at:
+                self._classify_pressure = False
             self._emit_note('')  # healthy RAM: clear any throttle notice
             return

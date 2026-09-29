@@ -37,6 +37,25 @@ def _chunk(source: str, source_path: str, content: str) -> dict:
     }
 
 
+def test_frontmatter_reads_a_bounded_head_of_a_large_file(tmp_path):
+    import tracemalloc
+
+    path = tmp_path / "large.md"
+    content = "---\ntype: decision\n---\n" + "é" * (4 * 1024 * 1024)
+    path.write_text(content, encoding="utf-8")
+    config = _config(tmp_path)
+    indexer._doc_frontmatter(config, "missing.md", {})  # Exclude first-import allocations.
+    tracemalloc.start()
+    try:
+        frontmatter, head = indexer._doc_frontmatter(config, "large.md", {})
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert frontmatter == {"type": "decision"}
+    assert head == content[:4096]
+    assert peak < 2 * 1024 * 1024  # Reading the whole 8 MiB file exceeds this.
+
+
 FACETS = ("trap", "decision", "constraint", "mechanism", "procedure")
 
 

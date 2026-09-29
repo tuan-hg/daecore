@@ -428,6 +428,16 @@ def _config_revision_gate(
     return None
 
 
+def logical_section_key(source_path, section_path, unique_id) -> tuple:
+    """Identity shared by in-memory grouping and the durable facet work order."""
+    section = (section_path or '').strip()
+    if not section:
+        return ('\x00solo', unique_id)
+    if _BARE_PART_RE.match(section):
+        return (source_path, '\x00preamble')
+    return (source_path, _PART_SUFFIX_RE.sub('', section))
+
+
 def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
     """Regroup `(part N/M)` chunk fragments of one section into a logical unit.
 
@@ -455,13 +465,7 @@ def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
     groups: dict[object, list[dict]] = {}
     order: list[object] = []
     for i, chunk in enumerate(chunks):
-        sp = (chunk.get('section_path') or '').strip()
-        if not sp:
-            key: object = ('\x00solo', i)                       # no section → own unit
-        elif _BARE_PART_RE.match(sp):
-            key = (chunk.get('source_path'), '\x00preamble')    # no-heading split fragments
-        else:
-            key = (chunk.get('source_path'), _PART_SUFFIX_RE.sub('', sp))
+        key = logical_section_key(chunk.get('source_path'), chunk.get('section_path'), i)
         if key not in groups:
             groups[key] = []
             order.append(key)
@@ -1606,9 +1610,8 @@ def _doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tu
         snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
         if snapshot_store is not None:
             source = snapshot_store.snapshot_for(config.repo_root, source) or source
-        head = source.read_text(
-            encoding='utf-8', errors='replace',
-        )[:4096]
+        with source.open(encoding='utf-8', errors='replace') as stream:
+            head = stream.read(4096)
         fm = _fc.parse_frontmatter(head)
     except OSError:
         fm, head = {}, ''

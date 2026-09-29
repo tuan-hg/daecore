@@ -193,6 +193,37 @@ class GovernorFreezeGuardTests(unittest.TestCase):
             self.assertEqual(gc_collect.call_count, calls_at_floor,
                              'gc.collect must not re-run once pinned at the floor')
 
+    def test_classification_collects_once_until_pressure_recedes(self):
+        import gc
+
+        pressure = [96.0]
+        collections = []
+        governor = _IngestRamGovernor(64, cap_pct=95, ram_pct_fn=lambda: pressure[0],
+                                     max_waits=3, sleep_s=0)
+
+        def observed(phase, info):
+            if phase == 'stop' and info['generation'] == 2:
+                collections.append(info['collected'])
+
+        gc.callbacks.append(observed)
+        try:
+            for _ in range(5):
+                governor.pace()
+            self.assertEqual(len(collections), 1)
+            pressure[0] = 94.0  # Minor fluctuation is not recovery.
+            governor.pace()
+            pressure[0] = 96.0
+            governor.pace()
+            self.assertEqual(len(collections), 1)
+            pressure[0] = 80.0
+            governor.pace()
+            pressure[0] = 96.0
+            governor.pace()
+            self.assertEqual(len(collections), 2)
+            self.assertEqual(governor.batch_size, 64)
+        finally:
+            gc.callbacks.remove(observed)
+
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()

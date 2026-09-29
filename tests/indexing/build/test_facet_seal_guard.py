@@ -54,7 +54,7 @@ def test_classify_sweep_refuses_to_seal_with_unprocessed_rows(
         # Simulate a work-set bug: the sweep iterator yields nothing while a
         # NULL row exists.
         monkeypatch.setattr(
-            facets, "_iter_unprocessed_file_batches", lambda _conn: iter(()),
+            facets, "_iter_unprocessed_batches", lambda _conn: (row for row in ()),
         )
 
         with pytest.raises(BuildStateIntegrityError, match="refusing to seal"):

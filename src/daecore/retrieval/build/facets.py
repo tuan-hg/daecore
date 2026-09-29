@@ -15,8 +15,8 @@ two bounded sweeps over the candidate:
 `content_type IS NULL` marks a row the pass has not processed: every
 processed row receives at least the observation default, so the work set is
 recomputed from the candidate itself and a resumed pass re-plans only
-unprocessed files. Batches always extend to whole source files so a logical
-section's `(part N/M)` fragments and an overflow parent's passages are never
+unprocessed rows. Batches extend only to complete logical sections so their
+`(part N/M)` fragments and an overflow parent's passages are never
 split across batches. Each batch commits durably and is a cooperative
 cancellation boundary.
 """
@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 
 from daecore import storage
@@ -40,9 +41,9 @@ from daecore.retrieval.build.state import (
 from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.storage.schema import FACET_PROVENANCE_KEYS, FACET_STAMP_COLUMNS, digest_bytes
 
-# One planning batch targets this many rows but always extends to the end of
-# the current source file (see module docstring).
+# A batch can exceed this target only to finish one logical section.
 FACET_BATCH_ROW_BUDGET = 480
+_FACET_ORDER_TABLE = "build_missing_facet_order"
 
 _ROW_COLUMNS = (
     "id, source, source_path, section_path, content_ref, metadata, "
@@ -217,75 +218,98 @@ def _row_dict(table: str, row) -> dict:
     }
 
 
-def _fetch_file_rows(
-    conn: sqlite3.Connection,
-    batch_files: list[tuple[str | None, str | None]],
-) -> list[dict]:
+def _fetch_facet_rows(conn, headers) -> list[dict]:
+    """Hydrate only this window; even a large section uses bounded SQL lists."""
+    from daecore.storage.index_payloads import hydrate_text_rows
+
     rows: list[dict] = []
-    for workspace_id, source_path in batch_files:
-        for table in ("chunks", "chunk_parents"):
-            predicate = "memory_id IS NULL AND " if table == "chunks" else ""
-            ws_clause = (
-                "workspace_id = ?" if workspace_id is not None
-                else "workspace_id IS NULL"
-            )
-            sp_clause = (
-                "source_path = ?" if source_path is not None
-                else "source_path IS NULL"
-            )
-            params = tuple(
-                p for p in (workspace_id, source_path) if p is not None
-            )
+    for table in ("chunks", "chunk_parents"):
+        ids = [row["row_id"] for row in headers if row["row_table"] == table]
+        for offset in range(0, len(ids), FACET_BATCH_ROW_BUDGET):
+            window = ids[offset:offset + FACET_BATCH_ROW_BUDGET]
+            placeholders = ",".join("?" for _ in window)
             fetched = conn.execute(
                 f"SELECT {_ROW_COLUMNS} FROM {table} "
-                f"WHERE {predicate}content_type IS NULL "
-                f"AND {ws_clause} AND {sp_clause} ORDER BY id",
-                params,
+                f"WHERE id IN ({placeholders}) ORDER BY id", window,
             ).fetchall()
-            from daecore.storage.index_payloads import hydrate_text_rows
-
+            if len(fetched) != len(window):
+                raise BuildStateIntegrityError("facet work order lost a staged row")
             rows.extend(_row_dict(table, r) for r in hydrate_text_rows(conn, fetched))
     return rows
 
 
-def _iter_unprocessed_file_batches(conn: sqlite3.Connection):
-    """Yield batches of unprocessed row dicts, always in whole source files.
+def _prepare_facet_order(conn) -> None:
+    """Snapshot pending identities without loading their passage text.
 
-    The distinct file list is snapshotted ONCE, then walked exactly once —
-    never re-polled. Sweep 1 deliberately leaves model-pending rows NULL, so
-    a re-polling loop would revisit their files forever; the single pass
-    guarantees termination for both sweeps regardless of what gets stamped.
-    One batch targets FACET_BATCH_ROW_BUDGET rows but never splits a file;
-    row text is hydrated per batch, so only the compact (workspace, path,
-    count) file list is ever memory-resident.
+    A TEMP order survives batch commits without keeping a SELECT open, which
+    would prevent WAL checkpoints. It is connection-local, never published.
+    Sweep 1 deliberately leaves model work NULL: freezing identities once
+    prevents those deferred rows from being visited repeatedly.
     """
-    files = conn.execute(
-        "SELECT workspace_id, source_path, SUM(n) AS n FROM ("
-        "  SELECT workspace_id, source_path, COUNT(*) AS n FROM chunks"
-        "  WHERE memory_id IS NULL AND content_type IS NULL"
-        "  GROUP BY workspace_id, source_path"
-        "  UNION ALL"
-        "  SELECT workspace_id, source_path, COUNT(*) AS n FROM chunk_parents"
-        "  WHERE content_type IS NULL"
-        "  GROUP BY workspace_id, source_path"
-        ") GROUP BY workspace_id, source_path "
-        "ORDER BY workspace_id, source_path",
-    ).fetchall()
-    batch_files: list[tuple[str | None, str | None]] = []
-    budget = 0
-    for row in files:
-        batch_files.append((row["workspace_id"], row["source_path"]))
-        budget += int(row["n"])
-        if budget >= FACET_BATCH_ROW_BUDGET:
-            rows = _fetch_file_rows(conn, batch_files)
-            batch_files = []
-            budget = 0
-            if rows:
-                yield rows
-    if batch_files:
-        rows = _fetch_file_rows(conn, batch_files)
-        if rows:
-            yield rows
+    from daecore.retrieval.indexer import logical_section_key
+
+    def group_key(workspace, path, section, identity):
+        # File locality keeps per-window frontmatter/date caches useful even
+        # for standalone records, whose logical key intentionally omits a path.
+        return json.dumps((workspace, path, logical_section_key(path, section, identity)))
+
+    if conn.in_transaction:
+        raise BuildStateIntegrityError("facet planning requires a committed candidate")
+    conn.execute(f"CREATE TEMP TABLE {_FACET_ORDER_TABLE} ("
+                 "sequence INTEGER PRIMARY KEY, row_table TEXT NOT NULL, "
+                 "row_id TEXT NOT NULL, group_key TEXT NOT NULL)")
+    conn.create_function("daecore_facet_group", 4, group_key, deterministic=True)
+    try:
+        conn.execute(
+            f"INSERT INTO {_FACET_ORDER_TABLE} (row_table, row_id, group_key) "
+            "SELECT 'chunks', c.id, daecore_facet_group(c.workspace_id, "
+            "CASE WHEN p.id IS NULL THEN c.source_path ELSE p.source_path END, "
+            "CASE WHEN p.id IS NULL THEN c.section_path ELSE p.section_path END, "
+            "COALESCE(p.id, c.id)) FROM chunks c "
+            "LEFT JOIN chunk_parents p ON p.id=c.parent_id "
+            "WHERE c.memory_id IS NULL AND c.content_type IS NULL UNION ALL "
+            "SELECT 'chunk_parents', id, "
+            "daecore_facet_group(workspace_id, source_path, section_path, id) "
+            "FROM chunk_parents WHERE content_type IS NULL ORDER BY 3, 1, 2"
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.create_function("daecore_facet_group", 4, None)
+
+
+def _iter_unprocessed_batches(conn: sqlite3.Connection):
+    """Bound hydrated rows by the target plus the largest logical section.
+
+    Related fragments and parents with their children remain in one durable
+    transaction. Independent records in the same file no longer extend it.
+    Closed metadata pages allow each yielded batch to commit and checkpoint.
+    """
+    try:
+        _prepare_facet_order(conn)
+        after = 0
+        batch = []
+        while True:
+            page = conn.execute(
+                f"SELECT sequence, row_table, row_id, group_key FROM {_FACET_ORDER_TABLE} "
+                "WHERE sequence > ? ORDER BY sequence LIMIT ?",
+                (after, FACET_BATCH_ROW_BUDGET),
+            ).fetchall()
+            if not page:
+                break
+            for row in page:
+                if (len(batch) >= FACET_BATCH_ROW_BUDGET
+                        and row["group_key"] != batch[-1]["group_key"]):
+                    yield _fetch_facet_rows(conn, batch)
+                    batch = []
+                batch.append(row)
+            after = page[-1]["sequence"]
+        if batch:
+            yield _fetch_facet_rows(conn, batch)
+    finally:
+        conn.execute(f"DROP TABLE IF EXISTS temp.{_FACET_ORDER_TABLE}")
 
 
 def _partition_rows(
@@ -430,7 +454,7 @@ def _process_batch(
     run_classify,
     now_epoch: int,
 ) -> tuple[int, int, int]:
-    """Plan/stamp one whole-file batch inside a single durable transaction.
+    """Plan/stamp one section-preserving batch in a durable transaction.
 
     With `defer_model_sections`, sections that need the model (and passages
     inheriting from a model-pending parent) are left entirely NULL for the
@@ -527,7 +551,7 @@ def _process_batch(
             for row in orphans:
                 source = _hydrate_stamped_parent(conn, row["parent_id"])
                 if source is None:
-                    # The parent is neither in this whole-file batch (it would
+                    # The parent is neither in this section batch (it would
                     # be NULL and fetched) nor stamped in the candidate — the
                     # row cannot be given a canonical facet.
                     raise BuildStateIntegrityError(
@@ -571,29 +595,30 @@ def prepare_missing_facets(
         )
         return result
     now_epoch = int(time.time())
-    for rows in _iter_unprocessed_file_batches(conn):
-        reused, deterministic, model_sections = _process_batch(
-            conn,
-            rows,
-            serving=serving,
-            root_config=root_config,
-            workspaces=workspaces,
-            contract=contract,
-            classifier=classifier,
-            reuse_inference_artifacts=reuse_inference_artifacts,
-            checkpoint_cadence=checkpoint_cadence,
-            defer_model_sections=True,
-            run_classify=None,
-            now_epoch=now_epoch,
-        )
-        result.reused += reused
-        result.deterministic += deterministic
-        result.model_sections += model_sections
-        if cancel_requested():
-            raise BuildCancelled(
-                "build cancelled after a durable facet batch; "
-                "candidate remains resumable"
+    with closing(_iter_unprocessed_batches(conn)) as batches:
+        for rows in batches:
+            reused, deterministic, model_sections = _process_batch(
+                conn,
+                rows,
+                serving=serving,
+                root_config=root_config,
+                workspaces=workspaces,
+                contract=contract,
+                classifier=classifier,
+                reuse_inference_artifacts=reuse_inference_artifacts,
+                checkpoint_cadence=checkpoint_cadence,
+                defer_model_sections=True,
+                run_classify=None,
+                now_epoch=now_epoch,
             )
+            result.reused += reused
+            result.deterministic += deterministic
+            result.model_sections += model_sections
+            if cancel_requested():
+                raise BuildCancelled(
+                    "build cancelled after a durable facet batch; "
+                    "candidate remains resumable"
+                )
     return result
 
 
@@ -620,29 +645,30 @@ def classify_missing_facets(
     if read_stage(conn, "facets") is not None:
         return classified
     now_epoch = int(time.time())
-    for rows in _iter_unprocessed_file_batches(conn):
-        _reused, _deterministic, model = _process_batch(
-            conn,
-            rows,
-            serving=None,
-            root_config=root_config,
-            workspaces=workspaces,
-            contract=contract,
-            classifier=classifier,
-            # Sweep 1 already stamped every no-model section; anything still
-            # NULL is model work, so nothing defers here.
-            reuse_inference_artifacts=False,
-            checkpoint_cadence=checkpoint_cadence,
-            defer_model_sections=False,
-            run_classify=run_classify,
-            now_epoch=now_epoch,
-        )
-        classified += model
-        if cancel_requested():
-            raise BuildCancelled(
-                "build cancelled after a durable facet batch; "
-                "candidate remains resumable"
+    with closing(_iter_unprocessed_batches(conn)) as batches:
+        for rows in batches:
+            _reused, _deterministic, model = _process_batch(
+                conn,
+                rows,
+                serving=None,
+                root_config=root_config,
+                workspaces=workspaces,
+                contract=contract,
+                classifier=classifier,
+                # Sweep 1 already stamped every no-model section; anything still
+                # NULL is model work, so nothing defers here.
+                reuse_inference_artifacts=False,
+                checkpoint_cadence=checkpoint_cadence,
+                defer_model_sections=False,
+                run_classify=run_classify,
+                now_epoch=now_epoch,
             )
+            classified += model
+            if cancel_requested():
+                raise BuildCancelled(
+                    "build cancelled after a durable facet batch; "
+                    "candidate remains resumable"
+                )
     remaining = count_unprocessed_rows(conn)
     if remaining:
         raise BuildStateIntegrityError(
