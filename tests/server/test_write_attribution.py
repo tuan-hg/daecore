@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
@@ -216,16 +217,12 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
 
 
 def _host_ctx(tool, arguments, *, model='gpt-6-astra', turn='turn-1', agent=None):
-    from daecore import relay
+    from tests.relay.test_authoring import forwarded
 
     payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'mcp__daecore__' + tool,
                'tool_input': arguments, 'model': model, 'session_id': 'host-thread',
                'turn_id': turn, 'tool_use_id': 'call-' + turn, 'agent_id': agent}
-    output = relay._authoring_hook(payload, 'codex')
-    frame = {'id': 1, 'method': 'tools/call', 'params': {
-        'name': tool, 'arguments': output['hookSpecificOutput']['updatedInput'],
-    }}
-    relay._stamp_transport_meta(frame, episode='relay-connection')
+    frame = forwarded(payload)
     assert frame['params']['arguments'] == arguments
     ctx = _codex_ctx()
     ctx.request_context = SimpleNamespace(meta=frame['params']['_meta'])
@@ -259,6 +256,9 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
     ctx = _host_ctx(operation, kwargs) if host_evidence else _codex_ctx()
     if host_evidence:
         ctx.request_context.meta['daecore/authoring']['report']['host'] = host_evidence
+        # The real relay now supplies its episode; capture it before the write.
+        expected_episode = ctx.request_context.meta['daecore/episode']
+        assert UUID(expected_episode).version == 4
     before = {e.event_id for e in store.list_events()}
     packet = _packet(tools[operation].fn(**kwargs, ctx=ctx))
     assert packet['ok'], packet
@@ -275,7 +275,7 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
         if host_evidence:
             assert evidence['host_report']['host'] == host_evidence
             assert evidence['host_report']['session_id'] == 'host-thread'
-            assert event.metadata['session'] == 'relay-connection'
+            assert event.metadata['session'] == expected_episode
 
 
 def test_switch_does_not_relabel_a_retried_write_but_next_write_uses_new_model(tools):

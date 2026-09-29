@@ -590,6 +590,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         disposition='external', test_owner=None, rows={
             'src/daecore/inference/accelerator.py:ONNX_RUNTIME_VERSION':
                 'dependency.onnxruntime',
+            'src/daecore/inference/vulkan.py:VULKAN_PLUGIN_VERSION':
+                'dependency.onnxruntime-webgpu-plugin',
             'src/daecore/relay.py:_MCP_PROTOCOL_VERSION':
                 'external.mcp-host-protocol',
             'src/daecore/relay.py:_DAEMON_MCP_PROTOCOL_VERSION':

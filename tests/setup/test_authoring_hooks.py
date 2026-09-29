@@ -15,6 +15,15 @@ from daecore.setup.merge.types import MergeAction, SetupError
 from tests.relay.test_authoring import hook_payload
 
 
+def rendered_codex_hook_command():
+    import tomllib
+
+    params = rendering.build_render_params(daecore_version='0.2.0')
+    template = (template_root() / 'codex/config.toml.patch').read_text(encoding='utf-8')
+    config = tomllib.loads(rendering.render(template, params))
+    return config['hooks']['PreToolUse'][0]['hooks'][0]['command']
+
+
 def test_claude_hook_setup_refresh_and_removal_preserve_user_hooks():
     host, directory = 'claude', 'claude-code'
     params = rendering.build_render_params(daecore_version='0.2.0')
@@ -119,7 +128,7 @@ def test_rendered_hook_command_runs_with_piped_unicode_input_without_daemon(monk
     # Use the actual native-free source script as the temporary stable target.
     monkeypatch.setattr(rendering, 'relay_script_path', lambda: Path(relay.__file__))
     monkeypatch.setattr(rendering, '_base_python_executable', lambda: sys.executable)
-    command = rendering._authoring_hook_command('codex')
+    command = rendered_codex_hook_command()
     completed = subprocess.run(command, shell=True, input=json.dumps(hook_payload(), ensure_ascii=False),
                                text=True, encoding='utf-8', capture_output=True, timeout=5)
     assert completed.returncode == 0, completed.stderr
@@ -176,7 +185,7 @@ def test_rendered_hook_after_rollback_does_not_launch_an_old_relay(monkeypatch, 
     # A host's working directory must not become part of the bootstrap's
     # stdlib import path, including when a project deliberately shadows it.
     (tmp_path / 'pathlib.py').write_text("raise RuntimeError('workspace import must not run')\n")
-    completed = subprocess.run(rendering._authoring_hook_command('codex'), shell=True,
+    completed = subprocess.run(rendered_codex_hook_command(), shell=True,
                                input=json.dumps(hook_payload()), text=True, encoding='utf-8',
                                capture_output=True, timeout=5, cwd=tmp_path)
     assert completed.returncode == 0 and not completed.stderr

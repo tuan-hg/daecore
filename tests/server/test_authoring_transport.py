@@ -7,10 +7,9 @@ from mcp.client import Client
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.shared.exceptions import MCPError
 
-from daecore import relay
 from daecore.server import tool_runtime
 from daecore.server.attribution import resolve_model_attribution
-from tests.relay.test_authoring import hook_payload
+from tests.relay.test_authoring import hook_payload, run_authoring_hook
 
 
 @pytest.mark.parametrize('mode', ['legacy', '2026-07-28'])
@@ -29,7 +28,7 @@ def test_hook_envelope_survives_old_relay_through_real_sdk_ingress(monkeypatch, 
         return {'query': query}
 
     tool_runtime.harden_registered_tool_arguments(app)
-    arguments = relay._authoring_hook(hook_payload(), 'codex')['hookSpecificOutput']['updatedInput']
+    arguments = run_authoring_hook(hook_payload())['hookSpecificOutput']['updatedInput']
 
     async def run():
         async with Client(app, mode=mode, read_timeout_seconds=5) as client:
