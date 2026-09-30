@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a clearer classifier name (2026-09-30).**
+  The public package is now `Daecore/gliclass-knowledge-classifier-v2`.
+  The Hub rename preserves its history; the pinned model, five labels,
+  calibration and thresholds are unchanged.
+
 - **Changed: compact IDs in MCP responses (2026-09-26).**
   Tools show 16 hexadecimal characters after each ID's prefix, extending
   colliding IDs until the displayed choices differ. Evidence text, source

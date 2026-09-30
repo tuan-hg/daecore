@@ -891,7 +891,7 @@ class ClassifierBundleSpec:
 # ``ClassifierRealization``).
 CLASSIFIER_BUNDLE = ClassifierBundleSpec(
     bundle_id='daecore/classifier',
-    hf_repo='Daecore/gliclass-std-base-v3-5facet-qint8-v2',
+    hf_repo='Daecore/gliclass-knowledge-classifier-v2',
     revision='53b5e08867ff92abd5515a267184fdfbe83a9708',
     onnx_file='model.onnx',
     artifacts=(

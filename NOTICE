@@ -29,7 +29,7 @@ They are not part of this source distribution; each is fetched from its
 public repository at the exact revision pinned in the source and verified by
 checksum before use. Their licenses accompany them in their repositories.
 
-- Daecore/gliclass-std-base-v3-5facet-qint8-v2 (Apache License 2.0), the
+- Daecore/gliclass-knowledge-classifier-v2 (Apache License 2.0), the
   five-facet memory classifier. A modified derivative of
   knowledgator/gliclass-base-v3.0 (Apache License 2.0), which builds on
   microsoft/deberta-v3-base (MIT License): fine-tuned, exported to ONNX, and
