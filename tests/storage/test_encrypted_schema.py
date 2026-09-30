@@ -17,7 +17,7 @@ from daecore.storage.encrypted_schema import (
     validate_encrypted_schema,
 )
 
-pytestmark = pytest.mark.usefixtures("canonical_store_authority")
+pytestmark = [pytest.mark.usefixtures("canonical_store_authority"), pytest.mark.ci]
 
 
 def _connection() -> sqlite3.Connection:

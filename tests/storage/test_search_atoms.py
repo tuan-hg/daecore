@@ -9,6 +9,8 @@ from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.index_payloads import payloads
 from daecore.storage.schema import PROJECTION_VERSION
 
+pytestmark = pytest.mark.ci
+
 
 @pytest.fixture
 def index(tmp_path):

@@ -295,10 +295,62 @@ def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> 
     assert ".[dev]'" in body
     for absent in ('torch', 'onnx', 'eval,training', 'download.pytorch.org'):
         assert absent not in body, f'the contracts job still installs {absent}'
-    assert 'tests/architecture tests/packaging' in body
-    assert 'test_current_event_writers_pass_whole_home_verification' in body
+    # The contract selection is a marker, so a test keeps its CI coverage when
+    # a layout change moves it.
+    assert re.search(r'pytest tests -m ci\b', body)
     assert 'daecore verify' not in body and 'tests/fixtures/event-home' not in body
     assert re.search(r'pytest tests/ -m smoke', body)
+
+
+# Test modules outside tests/architecture and tests/packaging that the
+# contracts job selects through their own `pytest.mark.ci`, by file name so a
+# move keeps them: a lost mark would silently drop them from every push.
+CI_MARKED_MODULES = frozenset({
+    'test_backup_encrypted_cleanup.py',
+    'test_contracts_catalog.py',
+    'test_deferred_classification.py',
+    'test_durable_file.py',
+    'test_encrypted_open.py',
+    'test_encrypted_schema.py',
+    'test_meta_store.py',
+    'test_projection_outbox_retry_policy.py',
+    'test_projection_transactions.py',
+    'test_reader_admission.py',
+    'test_search_atoms.py',
+    'test_semconv.py',
+    'test_shared_generations.py',
+    'test_sqlite_identity.py',
+})
+
+
+def test_the_contract_modules_keep_their_ci_mark() -> None:
+    marked_directories = {REPO / 'tests' / 'architecture', REPO / 'tests' / 'packaging'}
+    marked = set()
+    for path in (REPO / 'tests').rglob('test_*.py'):
+        if marked_directories.intersection(path.parents) or '__pycache__' in path.parts:
+            continue
+        text = path.read_text(encoding='utf-8')
+        if 'mark.ci' in text and any(
+            isinstance(node, ast.Attribute) and ast.unparse(node) == 'pytest.mark.ci'
+            for node in ast.walk(ast.parse(text))
+        ):
+            marked.add(path.name)
+    assert marked == CI_MARKED_MODULES
+
+
+def test_the_event_convention_contract_runs_in_the_contracts_job() -> None:
+    tree = ast.parse((REPO / 'tests' / 'observability' / 'test_semconv.py').read_text(encoding='utf-8'))
+    contract = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == 'test_current_event_writers_pass_whole_home_verification'
+    )
+    assert 'pytest.mark.ci' in {ast.unparse(decorator) for decorator in contract.decorator_list}
+
+
+def test_packaging_tests_carry_the_ci_marker(request) -> None:
+    """tests/packaging/conftest.py marks this whole directory for the contracts job."""
+    assert request.node.get_closest_marker('ci') is not None
 
 
 def test_native_builds_follow_native_changes(test_workflow, core_build_workflow) -> None:

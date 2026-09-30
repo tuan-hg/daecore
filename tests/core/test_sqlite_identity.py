@@ -11,6 +11,8 @@ from daecore.sqlite_identity import (
     semantic_database_digest,
 )
 
+pytestmark = pytest.mark.ci
+
 
 @pytest.mark.parametrize('read_fails', [False, True])
 def test_nested_read_neither_commits_nor_discards_caller_writes(tmp_path, read_fails):

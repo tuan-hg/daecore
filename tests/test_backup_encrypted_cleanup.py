@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures("offline_store_replacement_authority")
+pytestmark = [pytest.mark.usefixtures("offline_store_replacement_authority"), pytest.mark.ci]
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='requires the real Windows publication primitive')

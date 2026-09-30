@@ -23,7 +23,7 @@ from tests._helpers.memory_state import set_exact_record_state
 NOW = datetime(2026, 9, 17, tzinfo=UTC)
 KEY = b'C' * 32
 
-pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]
 
 
 @pytest.fixture

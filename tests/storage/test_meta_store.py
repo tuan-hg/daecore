@@ -14,7 +14,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]
 
 
 class MetaStoreTests(unittest.TestCase):

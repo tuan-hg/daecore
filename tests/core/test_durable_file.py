@@ -4,6 +4,8 @@ import pytest
 
 from daecore import _durable_file as files
 
+pytestmark = pytest.mark.ci
+
 
 def test_directory_flush_failure_preserves_replacement_and_closes_descriptor(tmp_path, monkeypatch):
     source, destination = tmp_path / 'staged', tmp_path / 'published'

@@ -4,6 +4,8 @@ import importlib.util
 
 import pytest
 
+pytestmark = pytest.mark.ci
+
 
 def _contracts():
     assert importlib.util.find_spec("daecore.assurance") is not None

@@ -11,7 +11,7 @@ from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
 from daecore.storage.read_pool import ReadPool
 from tests._helpers.records import make_created_event, make_record
 
-pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]
 KEY = b'a' * 32
 
 

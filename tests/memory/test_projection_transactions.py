@@ -7,7 +7,7 @@ from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.storage.encrypted import open_encrypted_db
 from tests.memory.test_projection_outbox import _event, _record
 
-pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]
 
 
 class _CommitFault:

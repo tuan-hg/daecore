@@ -16,6 +16,8 @@ from daecore.storage.shared_generations import sweep_retained_root
 from daecore.storage.shared_objects import SharedObjects
 from tests.storage.test_search_atoms import _put
 
+pytestmark = pytest.mark.ci
+
 KEY = b'g' * 32
 
 
