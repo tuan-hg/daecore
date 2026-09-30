@@ -293,7 +293,12 @@ def test_a_name_that_is_no_module_fails(tmp_path, monkeypatch, body):
     ('from .impl import *\n', True),
     ('from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    gone = 1\n', False),
     ('def helper():\n    gone = 1\n', False),
-], ids=['assigned', 'imported', 'in-try', 'module-getattr', 'star', 'typing-only', 'local'])
+    ('gone: int = 1\n', True),
+    ('gone: int\n', False),
+], ids=[
+    'assigned', 'imported', 'in-try', 'module-getattr', 'star', 'typing-only', 'local',
+    'annotated-value', 'annotation-only',
+])
 def test_a_from_import_needs_the_name_bound_in_that_module(tmp_path, monkeypatch, init, bound):
     files = {
         '__init__.py': '', 'pkg/__init__.py': init, 'pkg/impl.py': 'thing = 1\n',

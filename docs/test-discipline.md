@@ -164,8 +164,9 @@ the matching profile through `scripts/verify_installation.py`:
   hardware-residency gate, the verifier first proves a public memory write,
   follows the printed public `refresh` repair, requires a positive served chunk
   count, and only then proves memory readback.
-  Before promotion, the profile forces a rollback at each boundary before the
-  update's decision: the candidate is killed there, and the configuration gains
+  Before promotion, the profile forces a rollback at four boundaries before the
+  update's decision (checkpoint sealed, projection converged, runtime selected,
+  data verified): the candidate is killed there, and the configuration gains
   a comment so the candidate cannot certify itself. Recovery starts from a
   request through the command the host is configured with (the stable relay);
   when the server it starts cannot recover the update and the relay prints

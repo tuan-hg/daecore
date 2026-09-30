@@ -1129,9 +1129,10 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     assert rows[-1][1]['data']['managed_runtime_fingerprint'] == 'f' * 32
 
 
-@pytest.mark.parametrize(
-    'defect', ['update_failed', 'no_selection', 'other_payload', 'other_core', 'seed_daemon'],
-)
+@pytest.mark.parametrize('defect', [
+    'update_failed', 'no_selection', 'other_payload', 'other_core', 'no_files', 'no_expected_payload',
+    'seed_daemon',
+])
 def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_path, monkeypatch, defect):
     """A rollback restores ``runtime/current``, so the predecessor must be selected there."""
     calls = []
@@ -1143,6 +1144,13 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
         # Same package payload, but not the compiled core the seed was checked with.
         core='e' * 64 if defect == 'other_core' else 'c' * 64,
     )
+    if defect == 'no_files':
+        # Two empty file sets are equal; that must not pass as the same runtime.
+        monkeypatch.setattr(scenarios, 'installed_package_digests', lambda _root: {})
+    elif defect == 'no_expected_payload':
+        # An unreadable manifest must not match a runtime whose payload is unreadable too.
+        monkeypatch.setattr(scenarios, '_manifest_payload_identity', lambda _manifest: None)
+        monkeypatch.setattr(scenarios, '_installed_payload_identity', lambda _python: None)
 
     class Drive:
         box = SimpleNamespace(

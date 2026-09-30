@@ -92,6 +92,7 @@ class _Drive:
         self.changed_restart_returncode = 1
         self.result_detail = 'RuntimeError: configuration changed during update; candidate cannot be certified'
         self.result_request_sha256 = REQUEST_SHA256
+        self.result_id = None
         self.child_exit = 97
         self.decided = False
         self.journals = iter(JOURNAL_IDS)
@@ -121,7 +122,7 @@ class _Drive:
         if status != 'committed':
             self._write('state', {'schema': 1, 'decision': 'rollback'})
         self._write('result', {
-            'id': self.journal, 'request_sha256': self.result_request_sha256,
+            'id': self.result_id or self.journal, 'request_sha256': self.result_request_sha256,
             'status': status, 'detail': self.result_detail, 'daemon_restarted': False,
         })
         return True
@@ -299,7 +300,7 @@ def test_the_configuration_is_restored_when_a_host_request_raises(rehearsal):
     'committed_while_changed', 'restored_while_changed', 'served_while_changed',
     'remedy_succeeded_while_changed', 'never_decided',
     'relay_failed_otherwise_while_changed', 'relay_failed_otherwise_once_exact',
-    'rolled_forward', 'remedy_failed', 'not_served', 'result_for_another_request',
+    'rolled_forward', 'remedy_failed', 'not_served', 'result_for_another_request', 'result_for_another_id',
     'rolled_back_for_another_cause', 'rolled_back_at_preparation',
     'candidate_still_active', 'pointer_deleted', 'another_runtime_selected',
     'payload_mismatch', 'no_expected_payload', 'state_changed', 'candidate_daemon', 'stale_relay',
@@ -340,6 +341,9 @@ def test_a_drill_fails_unless_the_predecessor_is_fully_restored(rehearsal, monke
         drive.decided = True
     elif defect == 'result_for_another_request':
         drive.result_request_sha256 = 'f' * 64
+    elif defect == 'result_for_another_id':
+        # The same request bytes under another journal id are another request.
+        drive.result_id = 'f' * 32
     elif defect == 'rolled_back_for_another_cause':
         drive.result_detail = 'RuntimeError: candidate models failed verification'
     elif defect == 'rolled_back_at_preparation':
@@ -482,6 +486,19 @@ def test_the_baseline_must_reproduce_the_installed_runtime(tmp_path, installed, 
     name, fields = rows[0]
     assert name == 'baseline_matches_installed_runtime' and fields['status'] == status
     assert fields['data']['installed_runtime'] == 'daecore-0.2.0+src1234'
+
+
+@pytest.mark.parametrize('files', [
+    {},
+    {'_daecore_entry.py': _BASELINE['_daecore_entry.py'], 'daecore/__init__.py': b'VERSION = 1\n'},
+], ids=['nothing-installed', 'no-compiled-core'])
+def test_an_identical_but_incomplete_runtime_does_not_match(tmp_path, files):
+    # Equal on both sides, yet nothing proves the compiled core the operator loads.
+    drive, rows = _baseline_drive(tmp_path, files)
+    runtime = _runtime(tmp_path / 'installed' / 'daecore-0.2.0+src1234', files)
+
+    assert scenarios.record_baseline_matches_installed_runtime(drive, runtime) is False
+    assert rows[0][1]['status'] == STATUS_FAILED
 
 
 def test_only_the_update_profile_takes_an_installed_runtime(verify_installation, tmp_path):

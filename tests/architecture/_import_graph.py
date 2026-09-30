@@ -121,7 +121,10 @@ def _module_bindings(path: Path) -> frozenset[str] | None:
             elif isinstance(node, ast.Assign):
                 for target in node.targets:
                     _bind_targets(target, names)
-            elif isinstance(node, ast.AnnAssign | ast.AugAssign):
+            elif isinstance(node, ast.AugAssign) or (
+                isinstance(node, ast.AnnAssign) and node.value is not None
+            ):
+                # A bare annotation (``name: int``) binds nothing at run time.
                 _bind_targets(node.target, names)
             elif isinstance(node, ast.If):
                 if not ((_is_type_checking(node.test) or walk(node.body)) and walk(node.orelse)):

@@ -357,9 +357,10 @@ def _applies_ci_mark(tree: ast.Module) -> bool:
     ('import pytest\npytestmark: list = [pytest.mark.ci]\n', True),
     ('import pytest\n@pytest.mark.ci\ndef test_one():\n    pass\n', True),
     ('import pytest\nclass TestGroup:\n    @pytest.mark.ci\n    def test_one(self):\n        pass\n', True),
+    ('import pytest\n@pytest.mark.ci\nclass TestGroup:\n    def test_one(self):\n        pass\n', True),
     ('import pytest\nmarks = pytest.mark.ci\n', False),
     ('import pytest\n@pytest.mark.ci\ndef helper():\n    pass\n', False),
-], ids=['pytestmark', 'pytestmark-list', 'annotated', 'test', 'test-method', 'other-name', 'helper'])
+], ids=['pytestmark', 'pytestmark-list', 'annotated', 'test', 'test-method', 'test-class', 'other-name', 'helper'])
 def test_a_ci_mark_counts_only_where_pytest_applies_it(source, applied) -> None:
     assert _applies_ci_mark(ast.parse(source)) is applied
 
