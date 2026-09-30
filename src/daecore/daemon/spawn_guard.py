@@ -13,16 +13,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from daecore.daemon.lifecycle_gate import (
-    LifecycleGateError,
-    LifecycleMode,
-    MaintenanceDecision,
-    read_lifecycle_decision,
-)
 from daecore.daemon.uninstall_transaction import (
     RecoveryResult,
     completed_uninstall_allows_install_start,
     recover_uninstall_transaction,
+)
+from daecore.lifecycle_gate import (
+    LifecycleGateError,
+    LifecycleMode,
+    MaintenanceDecision,
+    read_lifecycle_decision,
 )
 from daecore.relay import maintenance_refusal
 

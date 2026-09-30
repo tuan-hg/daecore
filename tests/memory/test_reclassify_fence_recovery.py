@@ -73,7 +73,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
     )
     monkeypatch.setattr(memory, '_corpus_reclassify_scope', lambda *_a, **_k: ([], 0))
     monkeypatch.setattr(
-        'daecore.daemon.filelock.acquire_held_lock',
+        'daecore.held_lock.acquire_held_lock',
         lambda _path: nullcontext(),
     )
     monkeypatch.setattr(
@@ -147,7 +147,7 @@ def test_recovery_refuses_an_obligation_that_reappears_before_return(
     )
     monkeypatch.setattr("daecore.memory.store.MemoryStore", lambda _cfg, **_kwargs: store)
     monkeypatch.setattr(
-        "daecore.daemon.filelock.acquire_held_lock",
+        "daecore.held_lock.acquire_held_lock",
         lambda _path: nullcontext(),
     )
     monkeypatch.setattr(

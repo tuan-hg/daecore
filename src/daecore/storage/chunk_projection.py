@@ -9,6 +9,7 @@ import json
 import math
 import sqlite3
 
+from daecore import chunk_identity
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.storage.documents import document_schema_faults, init_document_schema
 from daecore.storage.model_policy import EMBED_DIM
@@ -46,16 +47,8 @@ def chunk_id(
     section_path: str | None = None,
     workspace_id: str | None = None,
 ) -> str:
-    """Storage facade over the geometry identity function.
-
-    Lazy delegation, not a module-level import: loading daecore.chunking
-    initializes its geometry module, which itself imports storage.schema —
-    the bottom storage layer must not load the chunking compute layer at
-    import time (see resolve_chunk_id).
-    """
-    from daecore.chunking.identity import chunk_id as _geometry_chunk_id
-
-    return _geometry_chunk_id(
+    """Storage facade over :func:`daecore.chunk_identity.chunk_id`."""
+    return chunk_identity.chunk_id(
         content, source_path, section_path, workspace_id=workspace_id,
     )
 
@@ -78,24 +71,17 @@ def memory_chunk_id(memory_id: str) -> str:
 def resolve_chunk_id(chunk: dict, *, workspace_id: str | None = None) -> str:
     """Validate a geometry-issued id, falling back for unprojected callers."""
 
-    # Lazy: importing daecore.chunking initializes its geometry module, which
-    # itself imports storage.schema — a module-level edge would make the
-    # bottom storage layer load the chunking compute layer (and re-enter
-    # storage) at import time. Same rationale as
-    # profiles._geometry_contract_faults.
-    from daecore.chunking.identity import canonical_parent_id, chunk_id, passage_id
-
     projected = str(chunk.get("id") or "")
     if projected:
         passage_count = int(chunk.get("passage_count") or 1)
         expected = (
-            passage_id(
+            chunk_identity.passage_id(
                 parent_id=str(chunk.get("parent_id") or ""),
                 passage_ordinal=int(chunk.get("passage_ordinal") or 0),
                 passage_content_hash=str(chunk.get("passage_content_hash") or ""),
             )
             if passage_count > 1
-            else canonical_parent_id(
+            else chunk_identity.canonical_parent_id(
                 source_uid=str(chunk.get("source_uid") or ""),
                 atom_identity=str(chunk.get("atom_identity") or ""),
                 parent_content_hash=str(
@@ -108,7 +94,7 @@ def resolve_chunk_id(chunk: dict, *, workspace_id: str | None = None) -> str:
         if projected != expected:
             raise ValueError("projected chunk id does not match its geometry identity")
         return projected
-    return chunk_id(
+    return chunk_identity.chunk_id(
         str(chunk.get("content") or ""),
         str(chunk.get("source_path") or ""),
         chunk.get("section_path"),
@@ -514,12 +500,10 @@ def stage_chunk_parent(
     deferred_facets: bool = False,
 ) -> int:
     """Upsert one non-searchable canonical parent retained for overflow."""
-    from daecore.chunking.identity import canonical_parent_id
-
     parent_id = str(chunk.get("id") or chunk.get("parent_id") or "")
     if not parent_id:
         raise ValueError("overflow parent requires a stable parent id")
-    expected_parent_id = canonical_parent_id(
+    expected_parent_id = chunk_identity.canonical_parent_id(
         source_uid=str(chunk.get("source_uid") or ""),
         atom_identity=str(chunk.get("atom_identity") or ""),
         parent_content_hash=str(chunk.get("parent_content_hash") or ""),

@@ -7,7 +7,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -288,7 +287,7 @@ def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> Non
 
 
 def test_request_close_failure_still_releases_the_receiver_lock(homes, monkeypatch):
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
     from daecore.transfer import receive_continuity
     from daecore.transfer.request import ReceiveRequestState
     from tests.transfer._harness import cli_operation
@@ -322,7 +321,7 @@ def _interrupted_receiver(homes: TransferHomes) -> None:
     """Leave one pending request behind, as Ctrl-C would."""
     process = homes.start_receiver_process()
     homes.wait_for_receive_file()
-    time.sleep(0.5)
+    homes.wait_for_listening()
     process.kill()
     process.communicate(timeout=30)
 

@@ -851,7 +851,7 @@ def test_virtualized_filesystem_ack_requires_configuration_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.setup.fs_probe import (
+    from daecore.storage.fs_probe import (
         FsVirtualizationFinding,
         write_virtualization_ack,
     )

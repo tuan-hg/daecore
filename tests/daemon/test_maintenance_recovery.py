@@ -8,11 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon.lifecycle_gate import (
-    LifecycleMode,
-    acquire_lifecycle_lease,
-    read_lifecycle_decision,
-)
 from daecore.daemon.maintenance import adjudication as adjudication_module
 from daecore.daemon.maintenance import fence as fence_module
 from daecore.daemon.maintenance import recovery as recovery_module
@@ -43,6 +38,11 @@ from daecore.daemon.maintenance.recovery import (
 from daecore.daemon.maintenance.verification import (
     MaintenanceVerification,
     installation_identity_sha256,
+)
+from daecore.lifecycle_gate import (
+    LifecycleMode,
+    acquire_lifecycle_lease,
+    read_lifecycle_decision,
 )
 from daecore.operations.recovery import (
     OperationRecoveryPlan,

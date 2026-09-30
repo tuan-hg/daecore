@@ -123,8 +123,8 @@ class TestRegisterIdempotency:
 
     def test_writer_observes_external_cross_process_lock(self, tmp_path):
         """Registry publication must wait behind the user-wide writer lease."""
-        from daecore.daemon.filelock import acquire_held_lock
-        from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+        from daecore.held_lock import acquire_held_lock
+        from daecore.lifecycle_gate import lifecycle_state_dir
 
         lock_path = lifecycle_state_dir() / 'workspace-registry.lock'
         holder = acquire_held_lock(lock_path)
@@ -135,17 +135,24 @@ class TestRegisterIdempotency:
         script = (
             'from pathlib import Path\n'
             'from daecore.workspace.registry import WorkspaceEntry, register_workspace\n'
+            'print("READY", flush=True)\n'
             'register_workspace(WorkspaceEntry('
             'workspace_id="ws-child", display_name="child", root_path="C:/child"))\n'
             f'Path({str(marker)!r}).write_text("done", encoding="utf-8")\n'
         )
-        proc = subprocess.Popen([sys.executable, '-c', script], env=env)
+        proc = subprocess.Popen(
+            [sys.executable, '-c', script], env=env, stdout=subprocess.PIPE, text=True,
+        )
         try:
+            assert proc.stdout.readline().strip() == 'READY'
+            # The child is now at its registration call. A writer that
+            # ignored the held lease would publish within this window.
             time.sleep(0.25)
             assert not marker.exists(), 'writer bypassed the held registry lease'
         finally:
             holder.release()
-        assert proc.wait(timeout=10) == 0
+        proc.communicate(timeout=10)
+        assert proc.returncode == 0
         assert marker.read_text(encoding='utf-8') == 'done'
 
     def test_competing_process_registrations_preserve_every_row(self, tmp_path):

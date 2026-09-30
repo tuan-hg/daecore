@@ -89,7 +89,7 @@ def test_transient_failure_retries_the_same_path_after_a_short_backoff(log, monk
 
 
 def test_busy_log_cannot_hold_the_request_thread(log):
-    from daecore.observability.rotate import serialized_path
+    from daecore.path_lock import serialized_path
 
     with ThreadPoolExecutor(1) as pool:
         with serialized_path(log):

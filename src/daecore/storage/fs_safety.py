@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from daecore.storage import fs_probe
+
 FsSafetyStatus = Literal['safe', 'unsafe', 'indeterminate']
 FsSafetyRule = Literal[
     'drive-remote',
@@ -92,12 +94,6 @@ def _drive_type(root: str) -> int:
 
 def _stat_no_follow(path: Path):
     return os.stat(path, follow_symlinks=False)
-
-
-def _detect_virtualized_path(path: Path):
-    from daecore.setup.fs_probe import detect_virtualized_path
-
-    return detect_virtualized_path(path)
 
 
 def _normalize_windows_path(path: Path) -> str:
@@ -453,7 +449,7 @@ def probe_path_safety(path: Path) -> FsSafetyVerdict:
         )
 
     if verdict is None:
-        advisory = _detect_virtualized_path(final)
+        advisory = fs_probe.detect_virtualized_path(final)
         if advisory is not None:
             verdict = _verdict(
                 'unsafe',
@@ -498,7 +494,7 @@ def ensure_active_store_fs(home: Path, *, ack_present: bool = False) -> None:
 def ensure_active_config_filesystems(_config) -> None:
     """Revalidate the installation home for active use."""
     from daecore.paths import home
-    from daecore.setup.fs_probe import read_virtualization_ack
+    from daecore.storage.fs_probe import read_virtualization_ack
 
     acknowledgement = read_virtualization_ack() is not None
     ensure_active_store_fs(home(), ack_present=acknowledgement)

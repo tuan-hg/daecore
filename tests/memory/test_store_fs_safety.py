@@ -11,8 +11,7 @@ def test_memory_store_refuses_unsafe_home_before_backend_use(
     tmp_path,
 ):
     from daecore.memory.store import MemoryStore
-    from daecore.setup import fs_probe
-    from daecore.storage import fs_safety
+    from daecore.storage import fs_probe, fs_safety
 
     repo = tmp_path / 'unsafe'
     guarded: list[tuple[Path, bool]] = []

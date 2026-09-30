@@ -44,7 +44,7 @@ DEFAULT_ACCESS_TIMEOUT_SECONDS = 5.0
 _RETRY_INTERVAL_SECONDS = 0.05
 
 # Windows byte-range locks block other handles' reads of the locked bytes, so
-# the lock byte sits past EOF where no reader looks. Mirrors daemon/lock.py.
+# the lock byte sits past EOF where no reader looks. Mirrors _exclusive_lock.py.
 _WIN32_LOCK_BYTE = 0xFFFFFFFE
 
 _registry_guard = threading.Lock()

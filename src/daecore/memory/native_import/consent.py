@@ -384,7 +384,7 @@ def _consent_write_guard():
 @contextmanager
 def _state_write_guard(path: Path, thread_lock: threading.RLock):
     """Serialize one native-import sidecar across threads and processes."""
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     with thread_lock:
         lock_path = path.with_suffix('.lock')

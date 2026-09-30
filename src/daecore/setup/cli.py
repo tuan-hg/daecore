@@ -577,7 +577,7 @@ def apply_setup_plan(
             stream=sys.stderr,
         )
         return 1
-    from daecore.daemon.lifecycle_gate import acquire_host_config_lease
+    from daecore.lifecycle_gate import acquire_host_config_lease
 
     try:
         attempt = acquire_host_config_lease(operation='setup')

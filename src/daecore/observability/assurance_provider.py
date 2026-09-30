@@ -15,9 +15,10 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.observability.rotate import rotated_log_paths, serialized_path
+from daecore.observability.rotate import rotated_log_paths
 from daecore.observability.semconv import LOG_SCHEMAS, verify_event_logs
 from daecore.observability.telemetry_seal import archive_segment_paths
+from daecore.path_lock import serialized_path
 from daecore.time_utils import parse_time, utc_now
 
 _INTEGRITY_FAILURE_CODES = frozenset({

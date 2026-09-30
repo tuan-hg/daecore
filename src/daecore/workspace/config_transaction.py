@@ -60,14 +60,14 @@ def config_transaction_path() -> Path:
 
 def authority_config_lock_path() -> Path:
     """User-wide authority writer lock, outside the removable home."""
-    from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+    from daecore.lifecycle_gate import lifecycle_state_dir
 
     return lifecycle_state_dir() / 'authority-config.lock'
 
 
 @contextmanager
 def _authority_config_lock():
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
     lock = acquire_held_lock(authority_config_lock_path())

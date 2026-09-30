@@ -14,20 +14,18 @@ Target runtime: <=120s end-to-end.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-_ROOT = Path(__file__).resolve().parents[2]
-_SRC = str(_ROOT / "src")
-if _SRC not in sys.path:
-    sys.path.insert(0, _SRC)
+# Child interpreters import the source tree through PYTHONPATH.
+_SRC = str(Path(__file__).resolve().parents[2] / "src")
 
 PYTHON = sys.executable
 
@@ -62,7 +60,7 @@ def _run(*args, timeout: int = 30, env_extra: dict | None = None) -> subprocess.
 
 
 @pytest.mark.smoke
-class CliEntryPointSmokeTests(unittest.TestCase):
+class CliEntryPointSmokeTests:
     """Guards the CLI entry point: every subcommand help must resolve without crash.
 
     Invariants:
@@ -73,37 +71,30 @@ class CliEntryPointSmokeTests(unittest.TestCase):
     def test_version_exits_zero(self):
         """--version exits 0 and emits a semver-shaped string."""
         result = _run("--version", timeout=15)
-        self.assertEqual(
-            result.returncode, 0,
-            f"expected exit 0, got {result.returncode}. stderr={result.stderr!r}",
-        )
-        self.assertRegex(
-            result.stdout + result.stderr,
-            r"daecore\s+\d+\.\d+",
-            "version output must match 'daecore <major>.<minor>'",
-        )
+        assert result.returncode == 0, f"expected exit 0, got {result.returncode}. stderr={result.stderr!r}"
+        assert re.search(r"daecore\s+\d+\.\d+", result.stdout + result.stderr), "version output must match 'daecore <major>.<minor>'"
 
     def test_help_exits_zero(self):
         """--help exits 0 and renders the grouped reference with doctor listed."""
         result = _run("--help", timeout=15)
-        self.assertEqual(result.returncode, 0)
+        assert result.returncode == 0
         combined = result.stdout + result.stderr
-        self.assertIn("command groups", combined)
-        self.assertIn("doctor", combined)
+        assert "command groups" in combined
+        assert "doctor" in combined
 
     def test_doctor_help_exits_zero(self):
         """doctor --help exits 0."""
         result = _run("doctor", "--help", timeout=15)
-        self.assertEqual(result.returncode, 0)
+        assert result.returncode == 0
 
     def test_stats_help_exits_zero(self):
         """reports stats --help exits 0 (grouped under the reports noun)."""
         result = _run("reports", "stats", "--help", timeout=15)
-        self.assertEqual(result.returncode, 0)
+        assert result.returncode == 0
 
 
 @pytest.mark.smoke
-class DoctorSmokeTests(unittest.TestCase):
+class DoctorSmokeTests:
     """Guards real doctor against AttributeError crashes from envconf booleans.
 
     Invariant: doctor must exit with structured check output and no AttributeError.
@@ -112,7 +103,7 @@ class DoctorSmokeTests(unittest.TestCase):
     configuration parsing cannot regress into an unhandled exception.
     """
 
-    def setUp(self):
+    def setup_method(self):
         self.tmpdir = Path(tempfile.mkdtemp(prefix="daecore-smoke-doctor-"))
         docs = self.tmpdir / "docs"
         docs.mkdir()
@@ -120,7 +111,7 @@ class DoctorSmokeTests(unittest.TestCase):
             "# Lessons\n\n- example lesson for smoke test\n", encoding="utf-8"
         )
 
-    def tearDown(self):
+    def teardown_method(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def test_doctor_no_attribute_error(self):
@@ -142,14 +133,8 @@ class DoctorSmokeTests(unittest.TestCase):
             env_extra={"DAECORE_HOME": str(self.tmpdir / ".daecore-smoke")},
         )
         stderr = result.stderr
-        self.assertNotIn(
-            "AttributeError", stderr,
-            f"AttributeError means lifecycle envconf bool regression. stderr={stderr!r}",
-        )
-        self.assertNotIn(
-            "ImportError", stderr,
-            f"ImportError in doctor. stderr={stderr!r}",
-        )
+        assert "AttributeError" not in stderr, f"AttributeError means lifecycle envconf bool regression. stderr={stderr!r}"
+        assert "ImportError" not in stderr, f"ImportError in doctor. stderr={stderr!r}"
         combined = result.stdout + result.stderr
         # The flat human render now goes through daecore.term (area checklist +
         # summary). The command already names Doctor, so the ordinary report
@@ -162,14 +147,11 @@ class DoctorSmokeTests(unittest.TestCase):
                            "OK  ", "WARN", "FAIL", "SKIP", "summary:",
                            "HEALTHY:", "BREACH SIGNAL", "ESCALATION")
         )
-        self.assertTrue(
-            has_marker,
-            f"doctor output must contain structured check markers. combined={combined!r}",
-        )
+        assert has_marker, f"doctor output must contain structured check markers. combined={combined!r}"
 
 
 @pytest.mark.smoke
-class DaemonLockReleaseSmokeTests(unittest.TestCase):
+class DaemonLockReleaseSmokeTests:
     """Guards the daemon.lock post-release invariant: read_lock_owner returns None.
 
     Invariant: after acquire_exclusive exits its context, read_lock_owner must
@@ -195,28 +177,21 @@ class DaemonLockReleaseSmokeTests(unittest.TestCase):
         this to confirm the stale-content scenario is exercised, not a
         missing-file scenario.
         """
-        from daecore.daemon.lock import acquire_exclusive, read_lock_owner
+        from daecore.daemon_lock import acquire_exclusive, read_lock_owner
 
         with tempfile.TemporaryDirectory(prefix="daecore-smoke-lock-") as td:
             lock_path = Path(td) / "daemon.lock"
 
             with acquire_exclusive(lock_path):
                 owner_while_held = read_lock_owner(lock_path)
-                self.assertIsNotNone(
-                    owner_while_held,
-                    "read_lock_owner must return (pid, ts) while the OS lock is held",
-                )
+                assert owner_while_held is not None, "read_lock_owner must return (pid, ts) while the OS lock is held"
 
-            self.assertTrue(
-                lock_path.exists(),
-                "lock file must remain on disk after release (this is the stale-content scenario)",
-            )
+            assert lock_path.exists(), "lock file must remain on disk after release (this is the stale-content scenario)"
 
             owner_after = read_lock_owner(lock_path)
-            self.assertIsNone(
-                owner_after,
+            assert owner_after is None, (
                 f"read_lock_owner must return None after clean release; "
-                f"got {owner_after!r}. Stale file content must not be treated as a live owner.",
+                f"got {owner_after!r}. Stale file content must not be treated as a live owner."
             )
 
     def test_stale_lock_file_content_is_ignored(self):
@@ -225,26 +200,20 @@ class DaemonLockReleaseSmokeTests(unittest.TestCase):
         Simulates the on-disk state after clean daemon shutdown: the file body
         was written during the previous acquire, but no process holds the lock.
         """
-        from daecore.daemon.lock import read_lock_owner
+        from daecore.daemon_lock import read_lock_owner
 
         with tempfile.TemporaryDirectory(prefix="daecore-smoke-stale-") as td:
             lock_path = Path(td) / "daemon.lock"
             lock_path.write_text("99999\n2026-01-01T00:00:00+00:00\n", encoding="utf-8")
             result = read_lock_owner(lock_path)
-            self.assertIsNone(
-                result,
-                f"stale lock file with no OS lock must return None; got {result!r}",
-            )
+            assert result is None, f"stale lock file with no OS lock must return None; got {result!r}"
 
 
 @pytest.mark.smoke
-@unittest.skipIf(
-    sys.platform == "win32",
-    "Symlink creation requires Developer Mode or elevated privileges on Windows. "
+@pytest.mark.skipif(sys.platform == "win32", reason="Symlink creation requires Developer Mode or elevated privileges on Windows. "
     "The runtime.py _read_pointer fix (is_symlink before exists) is exercised "
-    "on Windows via the text-marker fallback in test_runtime_broken_symlink.py.",
-)
-class BrokenSymlinkSmokeTests(unittest.TestCase):
+    "on Windows via the text-marker fallback in test_runtime_broken_symlink.py.")
+class BrokenSymlinkSmokeTests:
     """POSIX-only: a broken runtime/current symlink must classify as BROKEN, not DOWN.
 
     Invariant: health() returns RuntimeState.BROKEN when runtime/current is a
@@ -260,12 +229,12 @@ class BrokenSymlinkSmokeTests(unittest.TestCase):
     path. health() sees a non-None path that does not exist and sets BROKEN.
     """
 
-    def setUp(self):
+    def setup_method(self):
         self.tmpdir = Path(tempfile.mkdtemp(prefix="daecore-smoke-symlink-"))
         self.daecore_home = self.tmpdir / ".daecore"
         self.daecore_home.mkdir(parents=True)
 
-    def tearDown(self):
+    def teardown_method(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def test_health_reports_broken_for_dangling_symlink(self):
@@ -283,23 +252,22 @@ class BrokenSymlinkSmokeTests(unittest.TestCase):
         os.symlink(str(target), str(current_link))
         target.rmdir()
 
-        self.assertTrue(current_link.is_symlink(), "precondition: current must be a symlink")
-        self.assertFalse(current_link.exists(), "precondition: symlink target must be gone")
+        assert current_link.is_symlink(), "precondition: current must be a symlink"
+        assert not current_link.exists(), "precondition: symlink target must be gone"
 
         with patch.dict(os.environ, {"DAECORE_HOME": str(self.daecore_home)}):
             from daecore.daemon import runtime as _runtime
             from daecore.daemon.runtime import RuntimeState
             h = _runtime.health()
 
-        self.assertEqual(
-            h.state, RuntimeState.BROKEN,
+        assert h.state == RuntimeState.BROKEN, (
             f"health() must return BROKEN for a dangling symlink; got {h.state}. "
-            f"A DOWN result means _read_pointer still treats broken symlinks as absent.",
+            f"A DOWN result means _read_pointer still treats broken symlinks as absent."
         )
 
 
 @pytest.mark.smoke
-class McpStdioSmokeTests(unittest.TestCase):
+class McpStdioSmokeTests:
     """Guards the MCP server and launcher against import-time crashes.
 
     Invariant: daecore.server, daecore.server.lifecycle, and
@@ -323,7 +291,6 @@ class McpStdioSmokeTests(unittest.TestCase):
             [
                 PYTHON, "-c",
                 (
-                    "import sys; sys.path.insert(0, r'" + _SRC + "'); "
                     "import daecore.server; "
                     "import daecore.server.lifecycle; "
                     "from daecore.cli.retrieval_commands.refresh import cmd_refresh; "
@@ -333,21 +300,12 @@ class McpStdioSmokeTests(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=30,
-            env=os.environ.copy(),
+            env={**os.environ, "PYTHONPATH": _SRC},
         )
-        self.assertEqual(
-            probe.returncode, 0,
-            f"server/lifecycle/cli import failed. stderr={probe.stderr!r}",
-        )
-        self.assertIn("OK", probe.stdout)
-        self.assertNotIn(
-            "AttributeError", probe.stderr,
-            f"AttributeError means lifecycle bool regression is back. stderr={probe.stderr!r}",
-        )
-        self.assertNotIn(
-            "ImportError", probe.stderr,
-            f"ImportError means a cli handler module path is wrong. stderr={probe.stderr!r}",
-        )
+        assert probe.returncode == 0, f"server/lifecycle/cli import failed. stderr={probe.stderr!r}"
+        assert "OK" in probe.stdout
+        assert "AttributeError" not in probe.stderr, f"AttributeError means lifecycle bool regression is back. stderr={probe.stderr!r}"
+        assert "ImportError" not in probe.stderr, f"ImportError means a cli handler module path is wrong. stderr={probe.stderr!r}"
 
     def test_mcp_launcher_imports_cleanly(self):
         """daecore.scripts.mcp_launcher imports without error.
@@ -359,7 +317,6 @@ class McpStdioSmokeTests(unittest.TestCase):
             [
                 PYTHON, "-c",
                 (
-                    "import sys; sys.path.insert(0, r'" + _SRC + "'); "
                     "import daecore.scripts.mcp_launcher; "
                     "import daecore.daemon.process_control; "
                     "print('OK')"
@@ -368,10 +325,7 @@ class McpStdioSmokeTests(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=30,
-            env=os.environ.copy(),
+            env={**os.environ, "PYTHONPATH": _SRC},
         )
-        self.assertEqual(
-            probe.returncode, 0,
-            f"mcp_launcher import failed. stderr={probe.stderr!r}",
-        )
-        self.assertIn("OK", probe.stdout)
+        assert probe.returncode == 0, f"mcp_launcher import failed. stderr={probe.stderr!r}"
+        assert "OK" in probe.stdout

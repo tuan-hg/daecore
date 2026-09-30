@@ -372,12 +372,12 @@ def _resolve_runtime_config_plan(
 
         from daecore import storage
 
-        storage._check_model_allowed(
+        storage.check_model_allowed(
             config.embedder_model,
             storage.ALLOWED_EMBEDDER_MODELS,
             'embedder',
         )
-        storage._check_model_allowed(
+        storage.check_model_allowed(
             config.reranker_model,
             storage.ALLOWED_RERANKER_MODELS,
             'reranker',

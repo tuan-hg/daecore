@@ -33,7 +33,7 @@ def infer_embed_dim(model: str) -> int:
             return dim
     # Internal evaluation fixtures may carry a synthetic identity while
     # exercising index mechanics. Production loading is separately locked by
-    # ``_check_model_allowed``; this geometry helper grants no model access.
+    # ``check_model_allowed``; this geometry helper grants no model access.
     return EMBEDDING_DIMENSION
 
 
@@ -56,7 +56,7 @@ def model_is_allowed(model_id: str, allowed: frozenset[str]) -> bool:
     return model_id in allowed
 
 
-def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
+def check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
     """Enforce the release-fixed role. Raises ``ValueError`` on mismatch."""
     if model_is_allowed(model_id, allowed):
         return

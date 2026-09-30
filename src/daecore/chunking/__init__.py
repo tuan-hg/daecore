@@ -11,7 +11,6 @@ from daecore.chunking.geometry import (
     PassageProjection,
     TotalTokenCounter,
 )
-from daecore.chunking.identity import canonical_parent_id, chunk_id, passage_id
 
 __all__ = [
     "CompositeTotalTokenCounter",
@@ -21,7 +20,4 @@ __all__ = [
     "HybridChunkGeometry",
     "PassageProjection",
     "TotalTokenCounter",
-    "canonical_parent_id",
-    "chunk_id",
-    "passage_id",
 ]

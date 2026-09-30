@@ -13,14 +13,14 @@ from daecore._exclusive_lock import lock_operations
 
 
 def operation_admission_lock_path() -> Path:
-    from daecore.daemon.lifecycle_gate import lifecycle_control_dir
+    from daecore.lifecycle_gate import lifecycle_control_dir
 
     return lifecycle_control_dir() / "operation-admission.lock"
 
 
 def operation_admission_gate_path() -> Path:
     """The writer-priority gate in front of the shared admission lock."""
-    from daecore.daemon.lifecycle_gate import lifecycle_control_dir
+    from daecore.lifecycle_gate import lifecycle_control_dir
 
     return lifecycle_control_dir() / "operation-admission-gate.lock"
 

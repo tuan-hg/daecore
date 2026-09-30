@@ -4,11 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from daecore.daemon.lifecycle_gate import (
-    LifecycleMode,
-    MaintenanceDecision,
-    read_lifecycle_decision,
-)
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntentIntegrityError,
     read_maintenance_intent,
@@ -17,6 +12,11 @@ from daecore.daemon.maintenance.manifest import (
     MaintenanceManifestIntegrityError,
     MaintenancePhase,
     read_maintenance_manifest,
+)
+from daecore.lifecycle_gate import (
+    LifecycleMode,
+    MaintenanceDecision,
+    read_lifecycle_decision,
 )
 from daecore.time_utils import parse_time, utc_now
 

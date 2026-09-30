@@ -438,7 +438,7 @@ def acquire_exclusive_maintenance(*, operation: str) -> Iterator[None]:
 
     lease = attempt.lease
     try:
-        from daecore.daemon.lock import LockHeldError, acquire_exclusive
+        from daecore.daemon_lock import LockHeldError, acquire_exclusive
         from daecore.paths import home as system_home
 
         with ExitStack() as stack:

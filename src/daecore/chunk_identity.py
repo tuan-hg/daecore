@@ -1,4 +1,9 @@
-"""Stable identities owned by the chunking contract."""
+"""Stable identities of canonical chunk units and bounded passages.
+
+The derivation rules the chunking contract owns: what content, source, and
+geometry each hash is taken over. A root module, so storage can check a
+projected identity without loading the chunking package.
+"""
 
 from __future__ import annotations
 

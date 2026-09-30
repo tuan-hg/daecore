@@ -335,7 +335,7 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
     """Stop the owned singleton and hold off racing daemon startups."""
     from daecore import relay
     from daecore.daemon import process_control as control
-    from daecore.daemon.lifecycle_gate import (
+    from daecore.lifecycle_gate import (
         LifecycleGateError,
         LifecycleMode,
         acquire_lifecycle_lease,

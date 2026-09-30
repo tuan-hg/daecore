@@ -130,7 +130,7 @@ def _spawn_lock_path() -> Path:
     # home before the external uninstall tombstone refuses its child, and the
     # non-removable control namespace means home overrides cannot create
     # parallel spawn domains.
-    from daecore.daemon.lifecycle_gate import lifecycle_control_dir
+    from daecore.lifecycle_gate import lifecycle_control_dir
 
     return lifecycle_control_dir() / "spawn.lock"
 
@@ -1071,7 +1071,7 @@ def spawn_detached(
 def _startup_lease_released() -> bool:
     """Whether the local daemon finished its guarded startup publication."""
     try:
-        from daecore.daemon.lifecycle_gate import (
+        from daecore.lifecycle_gate import (
             LifecycleGateError,
             LifecycleMode,
             read_lifecycle_decision,

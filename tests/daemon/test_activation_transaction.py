@@ -410,7 +410,7 @@ class TestPairSessionAuthorities:
     def test_activate_under_the_offline_fence_reuses_its_lease(
         self, tmp_path, monkeypatch,
     ):
-        from daecore.daemon import lifecycle_gate
+        from daecore import lifecycle_gate
 
         old = _make_runtime_dir("daecore-1.0.0")
         _write_pointer_for_test(old)
@@ -454,7 +454,7 @@ class TestPairSessionAuthorities:
     def test_activate_refuses_a_foreign_maintenance_owner(
         self, tmp_path, monkeypatch,
     ):
-        from daecore.daemon import lifecycle_gate
+        from daecore import lifecycle_gate
 
         old = _make_runtime_dir("daecore-1.0.0")
         _write_pointer_for_test(old)

@@ -73,7 +73,7 @@ def test_session_holds_and_releases_one_campaign_lease(
 
     monkeypatch.setattr(session, "open_assurance_authority", authority)
     monkeypatch.setattr(
-        "daecore.daemon.filelock.acquire_held_lock",
+        "daecore.held_lock.acquire_held_lock",
         acquire,
     )
     monkeypatch.setattr(
@@ -128,7 +128,7 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
 
     monkeypatch.setattr(session, "open_assurance_authority", authority)
     monkeypatch.setattr(
-        "daecore.daemon.filelock.acquire_held_lock",
+        "daecore.held_lock.acquire_held_lock",
         acquire,
     )
 

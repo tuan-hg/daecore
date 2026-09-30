@@ -184,6 +184,45 @@ def acquire_exclusive(
             fh.close()
 
 
+def probe_lock_held(fh) -> bool:
+    """Return True if another process holds the OS lock on *fh*, False if free.
+
+    Uses the same per-platform primitive as ``acquire_exclusive``:
+
+    - Windows: ``msvcrt.locking`` at ``_WIN32_LOCK_BYTE`` with ``LK_NBLCK``.
+      Success means the byte was not locked; the probe holds it momentarily.
+      Release it immediately with ``LK_UNLCK`` before returning.
+    - POSIX: ``fcntl.flock`` with ``LOCK_EX | LOCK_NB``.
+      ``BlockingIOError`` means the lock is held; success means it was free.
+      Release with ``LOCK_UN`` immediately.
+
+    On unexpected OSError the exception propagates to the caller; see
+    :func:`exclusive_lock_held` for the fail-closed probe by path.
+    """
+    if sys.platform == "win32":
+        import msvcrt
+        fh.seek(_WIN32_LOCK_BYTE)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            # LK_NBLCK raises OSError when locked by another process.
+            return True
+        # Acquired by this probe — release immediately so the next caller is not blocked.
+        fh.seek(_WIN32_LOCK_BYTE)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        return False
+    else:
+        import fcntl
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            # Another process holds the lock.
+            return True
+        # Acquired by this probe — release immediately.
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return False
+
+
 def exclusive_lock_held(lock_path: Path) -> bool:
     """True when another process currently holds ``lock_path``.
 
@@ -231,8 +270,8 @@ def exclusive_lock_held(lock_path: Path) -> bool:
 
 __all__ = [
     "LockHeldError",
-    "_WIN32_LOCK_BYTE",
     "acquire_exclusive",
     "acquire_lease",
     "exclusive_lock_held",
+    "probe_lock_held",
 ]

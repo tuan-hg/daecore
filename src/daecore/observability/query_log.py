@@ -84,7 +84,6 @@ from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.observability.rotate import (
     read_rotated_lines,
     rotated_log_paths,
-    serialized_path,
 )
 from daecore.observability.semconv import validate_event_record
 from daecore.observability.telemetry_seal import (
@@ -97,6 +96,7 @@ from daecore.observability.telemetry_seal import (
     seal_line,
     telemetry_key,
 )
+from daecore.path_lock import serialized_path
 
 # Default report window (a view, not retention — telemetry is kept forever).
 ACTIVITY_WINDOW_DAYS: int = 30

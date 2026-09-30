@@ -280,7 +280,7 @@ def test_offline_transition_refuses_an_older_candidate_before_staging(
     )
     lease = mock.Mock()
     monkeypatch.setattr(
-        'daecore.daemon.lifecycle_gate.acquire_lifecycle_lease',
+        'daecore.lifecycle_gate.acquire_lifecycle_lease',
         lambda *args, **kwargs: SimpleNamespace(lease=lease, decision=None),
     )
     seams = activation.ActivationSeams(

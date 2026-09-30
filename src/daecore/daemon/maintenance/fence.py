@@ -12,11 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore.daemon.lifecycle_gate import (
-    LifecycleLease,
-    LifecycleMode,
-    acquire_lifecycle_lease,
-)
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.daemon.maintenance.identity import capture_installation_identity
 from daecore.daemon.maintenance.intent import (
@@ -42,6 +37,11 @@ from daecore.daemon.maintenance.verification import (
     operation_evidence_sha256,
     verify_reopen_state,
 )
+from daecore.lifecycle_gate import (
+    LifecycleLease,
+    LifecycleMode,
+    acquire_lifecycle_lease,
+)
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Posture
 from daecore.operations.lease import acquire_operation_admission_lease
@@ -66,7 +66,7 @@ class DaemonStopResult:
 
 
 def _daemon_lock_context():
-    from daecore.daemon.lock import acquire_exclusive
+    from daecore.daemon_lock import acquire_exclusive
     from daecore.paths import home
 
     return acquire_exclusive(home() / "daemon.lock")
@@ -250,7 +250,7 @@ def _quiesce_and_stop_daemon(
         raise _SafeMaintenanceEntryError(
             "daemon health is proven but no trusted process id is available"
         )
-    from daecore.daemon.lifecycle_gate import process_start_identity
+    from daecore.lifecycle_gate import process_start_identity
 
     expected_start_identity = process_start_identity(pid)
     _request_daemon_quiescence(

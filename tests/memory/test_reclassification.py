@@ -178,7 +178,7 @@ def test_reclassify_dry_run_mutates_neither_memory_nor_corpus(tmp_path, monkeypa
     )
     _allow_current_test_workspace_configs(args, monkeypatch)
     monkeypatch.setattr(
-        'daecore.daemon.filelock.acquire_held_lock',
+        'daecore.held_lock.acquire_held_lock',
         lambda _path: pytest.fail('dry-run acquired the recovery lock'),
     )
     monkeypatch.setattr(
@@ -1082,7 +1082,7 @@ def test_held_reclassification_lock_refuses_before_loading_the_classifier(
     args = _args(tmp_path, monkeypatch)
     _seed_unstamped(args, label='busy_lock')
     monkeypatch.setattr(
-        'daecore.daemon.filelock.acquire_held_lock',
+        'daecore.held_lock.acquire_held_lock',
         lambda _path: None,
     )
     monkeypatch.setattr(

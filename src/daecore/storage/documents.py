@@ -739,7 +739,8 @@ _LINK_COLUMNS = (
 )
 
 
-def _link_from_row(row) -> WrittenLink:
+def link_from_row(row) -> WrittenLink:
+    """Build a link from a positional row whose columns follow ``_LINK_COLUMNS``."""
     return WrittenLink(
         ordinal=int(row[0]),
         entry=int(row[1]),
@@ -768,7 +769,7 @@ def read_document_links(
         + 'ORDER BY start_byte, ordinal LIMIT ?',
         (doc_id, first, *((last,) if last is not None else ()), *(after or ()), limit),
     ).fetchall()
-    return tuple(_link_from_row(row) for row in rows)
+    return tuple(link_from_row(row) for row in rows)
 
 
 def _anchors(conn, doc_id: str) -> tuple[OutlineAnchor, ...]:
@@ -806,7 +807,7 @@ def read_document_by_id(
         ).fetchall()
         anchors = _anchors(conn, doc_id) if include_navigation else ()
         links = tuple(
-            _link_from_row(link)
+            link_from_row(link)
             for link in conn.execute(
                 f'SELECT {_LINK_COLUMNS} FROM document_links WHERE document_id = ? ORDER BY ordinal',
                 (doc_id,),
@@ -1126,7 +1127,7 @@ def read_memory_links(conn, memory_id: str, owner: str, *, after: int, limit: in
         'FROM memory_links WHERE memory_id = ? AND owner = ? AND ordinal > ? ORDER BY ordinal LIMIT ?',
         (memory_id, owner, after, limit),
     ).fetchall()
-    return tuple(_link_from_row(row) for row in rows)
+    return tuple(link_from_row(row) for row in rows)
 
 
 def memories_writing_links(conn, owners: Sequence[tuple[str, str, str]]) -> set[str]:
@@ -1155,7 +1156,7 @@ def document_links_of(conn, doc_ids: Sequence[str]) -> Iterator[tuple[str, Writt
         (json.dumps(list(doc_ids)),),
     )) as rows:
         for row in rows:
-            yield str(row[0]), _link_from_row(tuple(row)[1:])
+            yield str(row[0]), link_from_row(tuple(row)[1:])
 
 
 def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
@@ -1503,7 +1504,7 @@ class IndexLinkView:
             source, revision = LinkSource(), (str(stored[11]) if stored is not None else None)
         if stored is None:
             return None
-        link = _link_from_row(stored)
+        link = link_from_row(stored)
         resolution = resolve_link(link, source, self)
         if not resolution.resolved or resolution.document.id != document.id:
             return None

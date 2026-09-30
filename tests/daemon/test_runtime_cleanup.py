@@ -245,7 +245,7 @@ def test_selection_is_checked_before_each_directory_move(tmp_path, monkeypatch):
 
 
 def test_executor_without_parent_still_blocks_scheduled_runtime_removal(tmp_path, monkeypatch):
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     stale = runtime(tmp_path, '1.0.gc-tmp')

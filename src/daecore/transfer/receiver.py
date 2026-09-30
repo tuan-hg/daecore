@@ -160,7 +160,7 @@ def receive_continuity(
             report=report,
             started=started,
         )
-        from daecore.daemon.filelock import acquire_held_lock
+        from daecore.held_lock import acquire_held_lock
 
         lock_path = transfer_root(session.home) / 'receive.lock'
         session.receive_lock = acquire_held_lock(lock_path)
@@ -232,7 +232,7 @@ def _preflight(
         bootstrap_master,
         derive_transfer_key,
     )
-    from daecore.setup.fs_probe import read_virtualization_ack
+    from daecore.storage.fs_probe import read_virtualization_ack
     from daecore.storage.fs_safety import StoreFsUnsafeError, ensure_active_store_fs
 
     # Admission of the command already attempted this; the engine repeats it

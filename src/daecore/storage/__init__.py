@@ -86,7 +86,7 @@ from daecore.storage.model_policy import (  # noqa: F401
     EMBED_DIM,
     EMBED_MODEL,
     RERANKER_MODEL,
-    _check_model_allowed,
+    check_model_allowed,
     infer_embed_dim,
     model_is_allowed,
 )
@@ -96,6 +96,7 @@ from daecore.storage.profiles import (  # noqa: F401
     PARENT_GEOMETRY_COLUMNS,
     DriftReport,
     EmbedderMismatchError,
+    EmbeddingCompatibilityEvidence,
     EmbeddingCompatibilityMismatchError,
     IndexProfile,
     PassageGeometryMismatchError,

@@ -49,8 +49,8 @@ SERVED = {
 # The running predecessor holds every shared lock; the candidate takes none.
 EXCLUDED = {
     'runtime_state': 'up', 'daemon_lock_taken': False,
-    'predecessor_holds': {'update': True, 'lifecycle': True, 'host_config': True},
-    'candidate_took': {'update': False, 'lifecycle': False, 'host_config': False},
+    'predecessor_holds': {'update': True, 'lifecycle': True, 'host_config': True, 'telemetry': True},
+    'candidate_took': {'update': False, 'lifecycle': False, 'host_config': False, 'telemetry': False},
 }
 
 
@@ -426,8 +426,11 @@ def _evidence(**changes):
     (_evidence(predecessor_holds={'update': False}), False),
     (_evidence(predecessor_holds={'lifecycle': False}), False),
     (_evidence(predecessor_holds={'host_config': False}), False),
+    (_evidence(predecessor_holds={'telemetry': False}), False),
+    (_evidence(candidate_took={'telemetry': True}), False),
     ({'runtime_state': 'up', 'daemon_lock_taken': False}, False),
-], ids=['excluded', 'daemon-down', 'daemon-lock', 'update-free', 'lifecycle-free', 'host-config-free', 'no-evidence'])
+], ids=['excluded', 'daemon-down', 'daemon-lock', 'update-free', 'lifecycle-free', 'host-config-free',
+        'telemetry-free', 'telemetry-taken', 'no-evidence'])
 def test_lock_exclusion_needs_every_shared_lock_held_by_the_predecessor(tmp_path, evidence, excluded):
     class Drive:
         def probe_python(self, script, *, python=None, timeout=120.0):

@@ -533,9 +533,9 @@ def execute_classifier_transition(
     recovery evidence. A containing update can supply its active fence; the
     same owned work then returns without reopening that caller's transaction.
     """
-    from daecore.daemon.filelock import acquire_held_lock
     from daecore.daemon.maintenance.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.held_lock import acquire_held_lock
     from daecore.memory.location import resolve_memory_store_location
     from daecore.operations.runtime import domain_operation_scope
     from daecore.storage.index_generations import (

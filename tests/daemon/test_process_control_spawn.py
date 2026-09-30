@@ -221,7 +221,7 @@ class SpawnDetachedTests:
 
 class SpawnLockTests:
     def test_a_slow_live_owner_keeps_the_spawn_lock(self, home):
-        from daecore.daemon.lifecycle_gate import lifecycle_control_dir
+        from daecore.lifecycle_gate import lifecycle_control_dir
 
         with control.spawn_lock(timeout_sec=0.1) as held:
             assert held
@@ -232,7 +232,7 @@ class SpawnLockTests:
                 assert not second, "elapsed startup time cannot revoke a live owner's lock"
 
     def test_a_crashed_owner_leaves_no_lock_to_wait_out(self, home):
-        from daecore.daemon.lifecycle_gate import lifecycle_control_dir
+        from daecore.lifecycle_gate import lifecycle_control_dir
 
         lockfile = lifecycle_control_dir() / "spawn.lock"
         lockfile.parent.mkdir(parents=True, exist_ok=True)
@@ -262,7 +262,7 @@ class SpawnLockTests:
             assert held is True
 
     def test_lock_lives_in_one_user_wide_control_namespace(self, home, monkeypatch, tmp_path):
-        from daecore.daemon.lifecycle_gate import lifecycle_control_dir
+        from daecore.lifecycle_gate import lifecycle_control_dir
 
         with control.spawn_lock(timeout_sec=0.1) as held:
             assert held is True
@@ -290,7 +290,7 @@ class WaitForDaemonTests:
     def test_exited_competing_child_does_not_bypass_the_live_startup_lease(
         self, home, monkeypatch,
     ):
-        from daecore.daemon import lifecycle_gate
+        from daecore import lifecycle_gate
 
         process = mock.Mock(spec=subprocess.Popen)
         process.poll.return_value = 0
@@ -313,7 +313,7 @@ class WaitForDaemonTests:
         assert control.wait_for_daemon(HOST, PORT, timeout_sec=1.0)
 
     def test_waits_for_the_startup_lease_release(self, home, monkeypatch, no_sleep):
-        from daecore.daemon import lifecycle_gate
+        from daecore import lifecycle_gate
 
         decisions = iter([
             lifecycle_gate.MaintenanceDecision(active=True, mode=lifecycle_gate.LifecycleMode.STARTUP),
@@ -329,7 +329,7 @@ class WaitForDaemonTests:
         ("STARTUP", False), ("MAINTENANCE", True), ("HOST_CONFIG", True), (None, False),
     ])
     def test_readiness_waits_only_for_the_startup_lease(self, home, monkeypatch, no_sleep, mode, ready):
-        from daecore.daemon import lifecycle_gate
+        from daecore import lifecycle_gate
 
         lifecycle_mode = getattr(lifecycle_gate.LifecycleMode, mode) if mode else None
         monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
@@ -346,12 +346,12 @@ class WaitForDaemonTests:
     ):
         monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
-        monkeypatch.setitem(sys.modules, "daecore.daemon.lifecycle_gate", None)
+        monkeypatch.setitem(sys.modules, "daecore.lifecycle_gate", None)
 
         assert control.wait_for_daemon(HOST, PORT, timeout_sec=0.05) is False
 
     def test_trusts_an_explicit_url_after_tcp_bind(self, home, monkeypatch, no_sleep):
-        from daecore.daemon import lifecycle_gate
+        from daecore import lifecycle_gate
 
         monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
         monkeypatch.setattr(
@@ -515,7 +515,7 @@ class SpawnAndWaitBackoffTests:
         assert all(timeout <= 3.0 for timeout in wait_timeouts)
 
     def test_waits_when_a_peer_startup_owns_the_lifecycle_lease(self, monkeypatch):
-        from daecore.daemon.lifecycle_gate import LifecycleMode, MaintenanceDecision
+        from daecore.lifecycle_gate import LifecycleMode, MaintenanceDecision
 
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "1")
         monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "10")

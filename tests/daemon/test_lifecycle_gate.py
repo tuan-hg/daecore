@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon.lifecycle_gate import (
+from daecore.daemon.uninstall_transaction import uninstall_journal_path
+from daecore.daemon_lock import LockHeldError, acquire_exclusive
+from daecore.lifecycle_gate import (
     LifecycleMode,
     MaintenanceBusyError,
     UnsafeControlPathError,
@@ -24,8 +26,6 @@ from daecore.daemon.lifecycle_gate import (
     read_host_config_decision,
     read_lifecycle_decision,
 )
-from daecore.daemon.lock import LockHeldError, acquire_exclusive
-from daecore.daemon.uninstall_transaction import uninstall_journal_path
 from tests._helpers.processes import kill_process_tree
 
 
@@ -258,17 +258,18 @@ def test_killed_owner_releases_os_lease_and_next_process_recovers(
     env = os.environ.copy()
     env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
     script = (
-        'import time\n'
-        'from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease\n'
+        'import sys\n'
+        'from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease\n'
         'attempt = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation="purge")\n'
         'assert attempt.lease is not None\n'
         'print("READY", flush=True)\n'
-        'time.sleep(60)\n'
+        'sys.stdin.read()\n'
     )
     proc = subprocess.Popen(
         [sys.executable, '-c', script],
         cwd=tmp_path,
         env=env,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -298,17 +299,18 @@ def test_real_startup_owner_wins_before_destructive_maintenance(
     env = os.environ.copy()
     env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
     script = (
-        'import time\n'
-        'from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease\n'
+        'import sys\n'
+        'from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease\n'
         'attempt = acquire_lifecycle_lease(LifecycleMode.STARTUP, operation="serve")\n'
         'assert attempt.lease is not None\n'
         'print("READY", flush=True)\n'
-        'time.sleep(60)\n'
+        'sys.stdin.read()\n'
     )
     proc = subprocess.Popen(
         [sys.executable, '-c', script],
         cwd=tmp_path,
         env=env,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

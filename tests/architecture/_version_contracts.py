@@ -469,7 +469,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'assurance.intent',
             'src/daecore/daemon/drift_state.py:SNAPSHOT_SCHEMA_VERSION':
                 'daemon.drift-snapshot',
-            'src/daecore/daemon/lifecycle_gate.py:_SCHEMA_VERSION':
+            'src/daecore/lifecycle_gate.py:_SCHEMA_VERSION':
                 'daemon.lifecycle-lease',
             'src/daecore/relay.py:MAINTENANCE_INTENT_SCHEMA_VERSION':
                 'daemon.maintenance-intent',

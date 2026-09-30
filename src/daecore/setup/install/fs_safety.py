@@ -5,11 +5,11 @@ import sys
 
 from daecore import term
 from daecore.paths import home
-from daecore.setup import fs_probe
 from daecore.setup.install.types import (
     FsInstallPlan,
     InstallOptions,
 )
+from daecore.storage import fs_probe
 
 
 def _resolve_fs_install_plan(opts: InstallOptions) -> FsInstallPlan:

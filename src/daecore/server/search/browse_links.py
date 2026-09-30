@@ -308,7 +308,7 @@ def written_link_counts(
 
     def written():
         for chunk in _chunks(list(memory_ids)):
-            from daecore.storage.documents import _link_from_row
+            from daecore.storage.documents import link_from_row
 
             with closing(index_conn.execute(
                 'SELECT l.ordinal, 0, l.start_byte, l.end_byte, l.form, l.kind, l.written, '
@@ -319,7 +319,7 @@ def written_link_counts(
                 'ORDER BY l.memory_id, l.owner, l.ordinal', (json.dumps(chunk),),
             )) as rows:
                 for row in rows:
-                    yield LinkSource(), _link_from_row(row)
+                    yield LinkSource(), link_from_row(row)
         for chunk in _chunks(sorted(sources)):
             with closing(document_links_of(index_conn, chunk)) as links:
                 for doc_id, link in links:

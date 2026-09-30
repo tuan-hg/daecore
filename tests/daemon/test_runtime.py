@@ -23,8 +23,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
-import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -139,10 +137,10 @@ class _SimulatedLock:
     Usage::
 
         with _SimulatedLock(home_dir, pid=12345):
-            self.assertEqual(health().state, RuntimeState.STARTING)
+            assert health().state == RuntimeState.STARTING
 
-    Patches ``daecore.daemon.lock.read_lock_owner`` for the duration of the
-    ``with`` block. ``health()`` uses a local ``from daecore.daemon.lock import
+    Patches ``daecore.daemon_lock.read_lock_owner`` for the duration of the
+    ``with`` block. ``health()`` uses a local ``from daecore.daemon_lock import
     read_lock_owner``; patching the source module binding is sufficient.
     """
 
@@ -156,7 +154,7 @@ class _SimulatedLock:
         lock_path = self._home_dir / "daemon.lock"
         lock_path.write_text(f"{self._pid}\n{self._ts}\n")
         self._patcher = mock.patch(
-            "daecore.daemon.lock.read_lock_owner",
+            "daecore.daemon_lock.read_lock_owner",
             return_value=(self._pid, self._ts),
         )
         self._patcher.start()
@@ -177,7 +175,7 @@ def _write_lock(home_dir: Path, pid: int, ts: str = "2026-05-19T00:00:00+00:00")
     Callers MUST use this as a context manager::
 
         with _write_lock(home_dir, pid=12345):
-            self.assertEqual(health().state, RuntimeState.STARTING)
+            assert health().state == RuntimeState.STARTING
     """
     return _SimulatedLock(home_dir, pid=pid, ts=ts)
 
@@ -185,34 +183,31 @@ def _write_lock(home_dir: Path, pid: int, ts: str = "2026-05-19T00:00:00+00:00")
 # === RuntimeState enum lock ==================================================
 
 
-class RuntimeStateEnumTests(unittest.TestCase):
+class RuntimeStateEnumTests:
     def test_state_enum_is_exhaustive(self):
         """Lock the value set so adding a new state surfaces in review."""
-        self.assertEqual(
-            set(RuntimeState),
-            {
+        assert set(RuntimeState) == ({
                 RuntimeState.UP,
                 RuntimeState.DRAINING,
                 RuntimeState.STARTING,
                 RuntimeState.DOWN,
                 RuntimeState.ORPHAN,
                 RuntimeState.BROKEN,
-            },
-        )
+            })
 
 
 # === health() state machine ==================================================
 
 
-class HealthStateMachineTests(unittest.TestCase):
+class HealthStateMachineTests:
     def test_down_when_no_lock_no_pid_no_pointer(self):
         with _Sandbox():
-            self.assertEqual(health().state, RuntimeState.DOWN)
+            assert health().state == RuntimeState.DOWN
 
     def test_orphan_when_no_pointer_but_pid_present(self):
         with _Sandbox() as home_dir:
             _write_pid(home_dir, "12345")
-            self.assertEqual(health().state, RuntimeState.ORPHAN)
+            assert health().state == RuntimeState.ORPHAN
 
     def test_broken_when_pointer_targets_missing_dir(self):
         with _Sandbox() as home_dir:
@@ -220,14 +215,14 @@ class HealthStateMachineTests(unittest.TestCase):
             (home_dir / "runtime" / "current").write_text(
                 str(home_dir / "runtime" / "ghost") + "\n"
             )
-            self.assertEqual(health().state, RuntimeState.BROKEN)
+            assert health().state == RuntimeState.BROKEN
 
     def test_starting_when_lock_held_but_pid_absent(self):
         with _Sandbox() as home_dir:
             target = _make_target(home_dir)
             (home_dir / "runtime" / "current").write_text(str(target) + "\n")
             with _write_lock(home_dir, pid=12345):
-                self.assertEqual(health().state, RuntimeState.STARTING)
+                assert health().state == RuntimeState.STARTING
 
     def test_up_when_lock_and_pid_agree(self):
         with _Sandbox() as home_dir:
@@ -235,20 +230,20 @@ class HealthStateMachineTests(unittest.TestCase):
             (home_dir / "runtime" / "current").write_text(str(target) + "\n")
             with _write_lock(home_dir, pid=12345):
                 _write_pid(home_dir, "12345")
-                self.assertEqual(health().state, RuntimeState.UP)
+                assert health().state == RuntimeState.UP
 
     def test_orphan_when_pid_present_but_no_lock(self):
         with _Sandbox() as home_dir:
             target = _make_target(home_dir)
             (home_dir / "runtime" / "current").write_text(str(target) + "\n")
             _write_pid(home_dir, "12345")
-            self.assertEqual(health().state, RuntimeState.ORPHAN)
+            assert health().state == RuntimeState.ORPHAN
 
 
 # === Defect patches ==========================================================
 
 
-class HealthDefectPatchTests(unittest.TestCase):
+class HealthDefectPatchTests:
     def test_orphan_when_stale_pid_with_fresh_lock_owner(self):
         """Stale pid file from dead daemon while a fresh daemon holds the lock.
 
@@ -260,7 +255,7 @@ class HealthDefectPatchTests(unittest.TestCase):
             (home_dir / "runtime" / "current").write_text(str(target) + "\n")
             with _write_lock(home_dir, pid=99999):   # fresh lock holder
                 _write_pid(home_dir, "12345")         # stale pid from dead daemon
-                self.assertEqual(health().state, RuntimeState.ORPHAN)
+                assert health().state == RuntimeState.ORPHAN
 
     def test_draining_only_when_no_successor_holds_lock(self):
         """Drain sentinel paired with same-pid lock holder → DRAINING."""
@@ -269,7 +264,7 @@ class HealthDefectPatchTests(unittest.TestCase):
             (home_dir / "runtime" / "current").write_text(str(target) + "\n")
             with _write_lock(home_dir, pid=12345):
                 _write_pid(home_dir, json.dumps({"state": "draining", "pid": 12345}))
-                self.assertEqual(health().state, RuntimeState.DRAINING)
+                assert health().state == RuntimeState.DRAINING
 
     def test_up_when_drain_sentinel_is_stale_after_hotswap(self):
         """Drain sentinel from old daemon + fresh lock owner → UP, not DRAINING.
@@ -286,9 +281,9 @@ class HealthDefectPatchTests(unittest.TestCase):
                 # then the drain sentinel remains. Successor pid (99999) does
                 # NOT match drain pid (12345), so report ORPHAN (stale pid),
                 # not DRAINING (would require pid match or no lock).
-                self.assertEqual(health().state, RuntimeState.ORPHAN)
+                assert health().state == RuntimeState.ORPHAN
 
-class HealthStabilityTests(unittest.TestCase):
+class HealthStabilityTests:
     def test_two_consecutive_calls_return_same_state_when_nothing_changes(self):
         with _Sandbox() as home_dir:
             target = _make_target(home_dir)
@@ -297,25 +292,25 @@ class HealthStabilityTests(unittest.TestCase):
                 _write_pid(home_dir, "12345")
                 first = health()
                 second = health()
-            self.assertEqual(first.state, second.state)
-            self.assertEqual(first.current_target, second.current_target)
-            self.assertEqual(first.pid, second.pid)
+            assert first.state == second.state
+            assert first.current_target == second.current_target
+            assert first.pid == second.pid
 
 
 # === flip_to + rollback ======================================================
 
 
-class FlipToTests(unittest.TestCase):
+class FlipToTests:
     def test_flip_to_creates_current_pointer(self):
         with _Sandbox() as home_dir:
             target = _make_target(home_dir)
             flip_to(target)
-            self.assertEqual(current_target(), target)
+            assert current_target() == target
 
     def test_flip_to_rejects_missing_target(self):
         with _Sandbox() as home_dir:
             ghost = home_dir / "runtime" / "ghost"
-            with self.assertRaises(RuntimeError):
+            with pytest.raises(RuntimeError):
                 flip_to(ghost)
 
     def test_flip_to_writes_rollback_with_prior_target(self):
@@ -325,27 +320,27 @@ class FlipToTests(unittest.TestCase):
             flip_to(a)
             flip_to(b)
             rollback_path = home_dir / "runtime" / "current.rollback"
-            self.assertEqual(rollback_path.read_text(encoding="utf-8").strip(), str(a))
-            self.assertTrue(health().has_rollback)
+            assert rollback_path.read_text(encoding="utf-8").strip() == str(a)
+            assert health().has_rollback
 
     def test_flip_to_skips_rollback_when_no_prior(self):
         with _Sandbox() as home_dir:
             a = _make_target(home_dir)
             flip_to(a)
             rollback_path = home_dir / "runtime" / "current.rollback"
-            self.assertFalse(rollback_path.exists())
+            assert not rollback_path.exists()
 
 
-class FindRepairTargetTests(unittest.TestCase):
+class FindRepairTargetTests:
     def test_returns_none_when_runtime_dir_missing(self):
         with _Sandbox():
-            self.assertIsNone(find_repair_target())
+            assert find_repair_target() is None
 
     def test_returns_none_when_no_candidates_have_interpreter(self):
         with _Sandbox() as home_dir:
             broken = home_dir / "runtime" / "daecore-broken"
             broken.mkdir(parents=True)
-            self.assertIsNone(find_repair_target())
+            assert find_repair_target() is None
 
     def test_rejects_a_package_marker_without_distribution_evidence(self):
         with _Sandbox() as home_dir:
@@ -362,7 +357,7 @@ class FindRepairTargetTests(unittest.TestCase):
             package.mkdir(parents=True)
             (package / "__init__.py").write_text("")
 
-            self.assertIsNone(find_repair_target())
+            assert find_repair_target() is None
 
     def test_rejects_multiple_distribution_evidence_directories(self):
         with _Sandbox() as home_dir:
@@ -377,7 +372,7 @@ class FindRepairTargetTests(unittest.TestCase):
             (duplicate / "METADATA").write_text("Name: daecore\nVersion: 2.0.0\n")
             (duplicate / "RECORD").write_text("daecore/__init__.py,,\n")
 
-            self.assertIsNone(find_repair_target())
+            assert find_repair_target() is None
 
     def test_rejects_empty_distribution_record(self):
         with _Sandbox() as home_dir:
@@ -389,60 +384,59 @@ class FindRepairTargetTests(unittest.TestCase):
             )
             (site / "daecore-1.0.0.dist-info" / "RECORD").write_text("")
 
-            self.assertIsNone(find_repair_target())
+            assert find_repair_target() is None
 
     def test_orders_by_mtime_not_version_lex(self):
         """Newest mtime wins over higher version-string ordering."""
         with _Sandbox() as home_dir:
-            # Create 1.0.0 (oldest), 1.1.0, 1.2.0 (newest mtime).
+            # Explicit mtimes: 1.0.0 oldest, 1.1.0, 1.2.0 newest.
             t1 = _make_target(home_dir, "daecore-1.0.0")
-            time.sleep(0.05)
-            _make_target(home_dir, "daecore-1.1.0")
-            time.sleep(0.05)
+            t2 = _make_target(home_dir, "daecore-1.1.0")
             t3 = _make_target(home_dir, "daecore-1.2.0")
-            self.assertEqual(find_repair_target(), t3)
-            # Touch t1 to make it newest; it now wins despite being
-            # version-lex smallest.
-            time.sleep(0.05)
-            os.utime(t1, None)
-            self.assertEqual(find_repair_target(), t1)
+            for offset, target in enumerate((t1, t2, t3)):
+                os.utime(target, (1_000_000 + offset, 1_000_000 + offset))
+            assert find_repair_target() == t3
+            # Make t1 newest; it now wins despite being version-lex
+            # smallest.
+            os.utime(t1, (1_000_010, 1_000_010))
+            assert find_repair_target() == t1
 
 
 # === Drain sentinel + pid parsing ===========================================
 
 
-class PidStateParsingTests(unittest.TestCase):
+class PidStateParsingTests:
     def test_returns_none_when_file_absent(self):
         with _Sandbox():
-            self.assertIsNone(runtime._read_pid_state())
+            assert runtime._read_pid_state() is None
 
     def test_returns_none_when_file_empty(self):
         with _Sandbox() as home_dir:
             _write_pid(home_dir, "")
-            self.assertIsNone(runtime._read_pid_state())
+            assert runtime._read_pid_state() is None
 
     def test_parses_legacy_integer_form_as_running(self):
         with _Sandbox() as home_dir:
             _write_pid(home_dir, "12345")
-            self.assertEqual(runtime._read_pid_state(), ("running", 12345))
+            assert runtime._read_pid_state() == ("running", 12345)
 
     def test_parses_pre_schema_json_form(self):
         with _Sandbox() as home_dir:
             _write_pid(home_dir, json.dumps({"state": "alive", "pid": 12345}))
-            self.assertEqual(runtime._read_pid_state(), ("alive", 12345))
+            assert runtime._read_pid_state() == ("alive", 12345)
 
     def test_parses_json_draining_form(self):
         with _Sandbox() as home_dir:
             _write_pid(home_dir, json.dumps({"state": "draining", "pid": 12345}))
-            self.assertEqual(runtime._read_pid_state(), ("draining", 12345))
+            assert runtime._read_pid_state() == ("draining", 12345)
 
     def test_returns_none_on_garbage(self):
         with _Sandbox() as home_dir:
             _write_pid(home_dir, "this is not pid content")
-            self.assertIsNone(runtime._read_pid_state())
+            assert runtime._read_pid_state() is None
 
 
-class DrainSentinelLifecycleTests(unittest.TestCase):
+class DrainSentinelLifecycleTests:
     def test_transition_to_draining_is_visible_to_read_pid_state(self):
         with _Sandbox() as home_dir:
             pid_path = home_dir / "daemon.pid"
@@ -452,7 +446,7 @@ class DrainSentinelLifecycleTests(unittest.TestCase):
                 "pid": 12345,
             }))
             transition_state(pid_path, STATE_DRAINING, pid=12345)
-            self.assertEqual(runtime._read_pid_state(), ("draining", 12345))
+            assert runtime._read_pid_state() == ("draining", 12345)
 
     def test_transition_preserves_identity_fields(self):
         with _Sandbox() as home_dir:
@@ -461,33 +455,29 @@ class DrainSentinelLifecycleTests(unittest.TestCase):
             pid_path.write_text(json.dumps(record))
             transition_state(pid_path, STATE_DRAINING, pid=12345)
             data = json.loads(pid_path.read_text())
-            self.assertEqual((data["state"], data["host"], data["port"]), ("draining", "127.0.0.1", 7424))
+            assert (data["state"], data["host"], data["port"]) == ("draining", "127.0.0.1", 7424)
             transition_state(pid_path, STATE_RUNNING, pid=12345)
-            self.assertEqual(runtime._read_pid_state(), ("running", 12345))
+            assert runtime._read_pid_state() == ("running", 12345)
 
 
 # === _read_pointer + dual-mode (symlink vs text-marker) =====================
 
 
-class ReadPointerTests(unittest.TestCase):
+class ReadPointerTests:
     def test_reads_text_marker_form(self):
         with _Sandbox() as home_dir:
             target = _make_target(home_dir)
             (home_dir / "runtime" / "current").write_text(str(target) + "\n")
-            self.assertEqual(current_target(), target)
+            assert current_target() == target
 
     def test_returns_none_when_pointer_absent(self):
         with _Sandbox():
-            self.assertIsNone(current_target())
+            assert current_target() is None
 
-    @unittest.skipIf(sys.platform == "win32", "POSIX-only symlink path")
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only symlink path")
     def test_reads_posix_symlink_form(self):
         with _Sandbox() as home_dir:
             target = _make_target(home_dir)
             link = home_dir / "runtime" / "current"
             os.symlink(target, link)
-            self.assertEqual(current_target(), target)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert current_target() == target

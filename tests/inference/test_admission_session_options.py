@@ -97,7 +97,7 @@ def test_admission_gets_bulk_threads_and_pinned_batch_geometry() -> None:
             "daecore.inference.providers.admission_intra_op_threads",
             return_value=12,
         ),
-        mock.patch.object(indexer.storage, "_check_model_allowed"),
+        mock.patch.object(indexer.storage, "check_model_allowed"),
         mock.patch.object(indexer, "query_path_providers", side_effect=AssertionError("admission must not use the query GPU route")),
     ):
         result = indexer.make_admission_embedder(

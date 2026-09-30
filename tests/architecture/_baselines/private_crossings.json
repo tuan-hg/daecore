@@ -1,12 +1,4 @@
 {
- "daecore._exclusive_lock": {
-  "_WIN32_LOCK_BYTE": {
-   "row": "row 2",
-   "consumers": [
-    "daecore.daemon.lock"
-   ]
-  }
- },
  "daecore.admission.cascade": {
   "_cap_source_name": {
    "row": "row 4",
@@ -136,14 +128,6 @@
    "row": "row 5",
    "consumers": [
     "daecore.server.transport"
-   ]
-  }
- },
- "daecore.daemon.lock": {
-  "_probe_lock_held": {
-   "row": "row 2",
-   "consumers": [
-    "daecore.setup.uninstall_execution"
    ]
   }
  },
@@ -431,42 +415,6 @@
    "row": "row 3",
    "consumers": [
     "daecore.config.authority"
-   ]
-  }
- },
- "daecore.storage": {
-  "_check_model_allowed": {
-   "row": "row 2",
-   "consumers": [
-    "daecore.cli.models_commands",
-    "daecore.inference.lora_reranker",
-    "daecore.inference.model.prepare",
-    "daecore.retrieval.indexer",
-    "daecore.setup.install.planning"
-   ]
-  }
- },
- "daecore.storage.documents": {
-  "_link_from_row": {
-   "row": "row 2",
-   "consumers": [
-    "daecore.server.search.browse_links"
-   ]
-  }
- },
- "daecore.storage.encrypted": {
-  "_format_key_pragma": {
-   "row": "row 2",
-   "consumers": [
-    "daecore.memory.sqlcipher_backend"
-   ]
-  }
- },
- "daecore.storage.lexical": {
-  "_native": {
-   "row": "row 2",
-   "consumers": [
-    "daecore.retrieval.lexical"
    ]
   }
  },

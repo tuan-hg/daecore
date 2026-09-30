@@ -667,9 +667,6 @@
   "_ws_discovery_inventory_key",
   "_ws_source_manifest_key"
  ],
- "daecore.retrieval.indexer.storage": [
-  "_check_model_allowed"
- ],
  "daecore.retrieval.lexical": [
   "_eligibility_mask",
   "_reader",
@@ -850,9 +847,6 @@
  "daecore.status": [
   "_served_generation"
  ],
- "daecore.storage": [
-  "_check_model_allowed"
- ],
  "daecore.storage.encrypted": [
   "_sqlcipher"
  ],
@@ -876,9 +870,6 @@
  ],
  "daecore.storage.janitor": [
   "_is_hard_excluded"
- ],
- "daecore.storage.lexical": [
-  "_native"
  ],
  "daecore.sync.consent": [
   "_delete_mirror",

@@ -3,11 +3,14 @@
 ``ALLOWED`` records each package's permitted module-level non-leaf imports.
 Relative imports (``from ..cli import data``) resolve to the same edges as
 absolute ones. Root leaf modules (``ROOT_LEAVES``) are freely importable
-and are asserted to import no daecore code themselves, so they never appear
-as targets in the table. The one exception is ``relay``: the stdlib-only
-wire-contract owner imports nothing, and other leaves may import it so home
-resolution and the time/integrity validators have a single definition the
-published relay copy also runs. Lazy imports remain available for optional
+and are asserted to import no daecore code themselves beyond the leaves in
+``LEAF_IMPORTABLE_LEAVES``, which import nothing at all, so leaves never
+appear as targets in the table. Those shared leaves are ``relay`` (the
+stdlib-only wire-contract owner, so home resolution and the time/integrity
+validators have the single definition the published relay copy also runs),
+``document_formats``, ``_exclusive_lock`` (the lock primitive the root lock
+modules share) and ``evidence_identity`` (the reference grammar
+``chunk_identity`` builds on). Lazy imports remain available for optional
 dependencies.
 
 A new module-level edge outside this table is an architecture change, not a
@@ -27,14 +30,15 @@ from tests.architecture import _census
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "daecore"
 
-# Root modules with zero daecore imports; leaves stay out of the edge table.
+# Root modules that import no daecore code beyond LEAF_IMPORTABLE_LEAVES;
+# leaves stay out of the edge table.
 # The census owns the set so this guard and the function-local edge ratchet
 # describe one layering.
 ROOT_LEAVES = _census.ROOT_LEAVES
 
 # Leaves other leaves may import at module level. Each must itself import no
 # daecore code at all, so leaf-to-leaf edges cannot form a cycle.
-LEAF_IMPORTABLE_LEAVES = {"document_formats", "relay"}
+LEAF_IMPORTABLE_LEAVES = {"_exclusive_lock", "document_formats", "evidence_identity", "relay"}
 
 # package -> non-leaf packages it may import at module level. Every entry is
 # justified by a live edge (the reverse check enforces it); the comment names
@@ -140,6 +144,7 @@ ALLOWED: dict[str, set[str]] = {
         "operations",
         "security",
         "sentinel",
+        "storage",  # The install preflight uses storage's filesystem virtualization probe.
     },
     "sync": {"daemon", "memory", "workspace"},
     # Continuity transfer publishes through the offline fence; its recovery

@@ -265,7 +265,7 @@ def registry_exists() -> bool:
 
 def registry_writer_lock_path() -> Path:
     """Stable user-wide writer lock outside the removable Daecore home."""
-    from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+    from daecore.lifecycle_gate import lifecycle_state_dir
 
     return lifecycle_state_dir() / 'workspace-registry.lock'
 
@@ -273,7 +273,7 @@ def registry_writer_lock_path() -> Path:
 @contextmanager
 def _registry_writer_lock():
     """Serialize registry read/compare/merge/publication across processes."""
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     deadline = time.monotonic() + _REGISTRY_LOCK_TIMEOUT_SECONDS
     lock = acquire_held_lock(registry_writer_lock_path())

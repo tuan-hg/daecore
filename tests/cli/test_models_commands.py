@@ -11,19 +11,13 @@ siblings cannot come back.
 from __future__ import annotations
 
 import argparse
-import sys
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.cli import exit_codes  # noqa: E402
-from daecore.inference.model.cache import CacheCollectionReport  # noqa: E402
+from daecore.cli import exit_codes
+from daecore.inference.model.cache import CacheCollectionReport
 
 _CONFIG = SimpleNamespace(
     embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
@@ -37,7 +31,7 @@ def _prepare_patches(stack, plan=None):
     stack.enter_context(patch(
         'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
     ))
-    stack.enter_context(patch('daecore.storage._check_model_allowed'))
+    stack.enter_context(patch('daecore.storage.check_model_allowed'))
     stack.enter_context(patch(
         'daecore.inference.model.prepare.preparation_plan',
         return_value=plan if plan is not None else PreparePlan(
@@ -154,7 +148,7 @@ def test_release_model_mismatch_refuses_before_any_work(capsys):
             'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
         ))
         stack.enter_context(patch(
-            'daecore.storage._check_model_allowed',
+            'daecore.storage.check_model_allowed',
             side_effect=ValueError("model 'evil/x' is not the release model"),
         ))
         embedder = stack.enter_context(patch(

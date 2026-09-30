@@ -9,11 +9,8 @@
  ],
  "assurance->daemon": [
   "assurance/builtin.py",
-  "assurance/integrity/breach.py",
-  "assurance/intent.py",
   "assurance/provider_set.py",
-  "assurance/repair/builtin.py",
-  "assurance/repair/engine.py"
+  "assurance/repair/builtin.py"
  ],
  "assurance->inference": [
   "assurance/builtin.py",
@@ -40,7 +37,6 @@
   "assurance/access.py",
   "assurance/builtin.py",
   "assurance/census.py",
-  "assurance/ledger.py",
   "assurance/provider_set.py"
  ],
  "config->admission": [
@@ -64,7 +60,6 @@
  ],
  "memory->daemon": [
   "memory/forget.py",
-  "memory/native_import/consent.py",
   "memory/projection_outbox.py",
   "memory/reclassification.py",
   "memory/record_holds.py"
@@ -72,9 +67,6 @@
  "memory->retrieval": [
   "memory/index_projection.py",
   "memory/reclassification.py"
- ],
- "memory->setup": [
-  "memory/store.py"
  ],
  "memory->sync": [
   "memory/action_preflight.py",
@@ -96,7 +88,6 @@
  ],
  "operations->daemon": [
   "operations/admission.py",
-  "operations/lease.py",
   "operations/recovery.py",
   "operations/refresh_recovery.py"
  ],
@@ -126,22 +117,8 @@
   "storage/chunk_projection.py",
   "storage/profiles.py"
  ],
- "storage->daemon": [
-  "storage/index_generations.py"
- ],
- "storage->inference": [
-  "storage/profiles.py"
- ],
  "storage->memory": [
   "storage/encrypted_schema.py",
   "storage/query_projection.py"
- ],
- "storage->setup": [
-  "storage/encrypted.py",
-  "storage/fs_safety.py"
- ],
- "workspace->daemon": [
-  "workspace/config_transaction.py",
-  "workspace/registry.py"
  ]
 }

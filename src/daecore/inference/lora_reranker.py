@@ -939,7 +939,7 @@ def make_reranker(
 
     effective = model_id or storage.RERANKER_MODEL
     t = _time.perf_counter()
-    storage._check_model_allowed(effective, storage.ALLOWED_RERANKER_MODELS, "reranker")
+    storage.check_model_allowed(effective, storage.ALLOWED_RERANKER_MODELS, "reranker")
     _emit_init("provider_check", (_time.perf_counter() - t) * 1000)
     spec = RERANK_BUNDLE_SPECS.get(effective)
     if spec is None:

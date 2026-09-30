@@ -294,11 +294,11 @@ def test_include_archive_reads_one_snapshot_while_rotation_waits(
     tmp_path, monkeypatch,
 ) -> None:
     from daecore.observability import query_log
-    from daecore.observability.rotate import serialized_path
     from daecore.observability.telemetry_seal import (
         archive_sealed_segment,
         seal_line,
     )
+    from daecore.path_lock import serialized_path
 
     _pin_key()
     path = tmp_path / 'queries.jsonl'

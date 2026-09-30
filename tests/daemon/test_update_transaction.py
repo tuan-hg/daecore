@@ -138,7 +138,7 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
 @pytest.mark.parametrize('unowned_receipt', [False, True])
 def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch, unowned_receipt):
     from daecore.daemon.activation import update_lock_path
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     item = installation
@@ -342,7 +342,7 @@ def test_preimage_cleanup_failure_keeps_a_verified_update_successful_and_retries
     child = subprocess.Popen([sys.executable, '-c', '''
 import os, sys
 from pathlib import Path
-from daecore.daemon.filelock import acquire_held_lock
+from daecore.held_lock import acquire_held_lock
 with acquire_held_lock(Path(sys.argv[1]) / 'runtime-update.lock'):
     assert (Path(sys.argv[2]) / 'result.json').read_bytes()
     print('reading', flush=True)

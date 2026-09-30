@@ -151,7 +151,7 @@ def _cross_process_state_lock():
     resolves in a few short retries, and a persistently held lock raises the
     same ``OSError`` contract the writers already carry.
     """
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     lock_path = watcher_state_path().with_suffix('.lock')
     for _attempt in range(_CROSS_PROCESS_LOCK_ATTEMPTS):

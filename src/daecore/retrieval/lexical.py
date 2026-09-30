@@ -22,7 +22,7 @@ READER_PAGE_SHARE = 16
 
 
 def ranking_policy():
-    return json.loads(storage._native().ranking_policy())
+    return json.loads(storage.native_module().ranking_policy())
 
 
 def _terms(conn, queries, *, chronology=False):
@@ -45,8 +45,8 @@ def _reader(connection, owner):
         bound = storage.PAGE_CACHE_BYTES if owner is None else min(
             storage.native_bytes(conn), max(storage.PAGE_CACHE_BYTES, dense.DENSE_CACHE.capacity // READER_PAGE_SHARE))
         try:
-            return storage._native().Reader(storage.Directory(connection), count, bound)
-        except storage._native().LexicalIndexError as exc:
+            return storage.native_module().Reader(storage.Directory(connection), count, bound)
+        except storage.native_module().LexicalIndexError as exc:
             raise storage.SchemaMismatchError('Index keyword components are unreadable; run `daecore refresh --all`.') from exc
 
     reader = load() if owner is None else dense.DENSE_CACHE.get(

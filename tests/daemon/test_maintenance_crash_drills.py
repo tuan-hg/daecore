@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon.lifecycle_gate import read_lifecycle_decision
 from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.manifest import read_maintenance_manifest
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.daemon.spawn_guard import daemon_spawn_refusal
+from daecore.lifecycle_gate import read_lifecycle_decision
 from tests._helpers.processes import kill_process_tree
 
 _CRASH_OWNER = textwrap.dedent(
@@ -23,7 +23,7 @@ _CRASH_OWNER = textwrap.dedent(
     import threading
     from pathlib import Path
 
-    from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+    from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
     from daecore.daemon.maintenance.intent import begin_maintenance_intent
     from daecore.daemon.maintenance.manifest import (
         InstallationIdentity,

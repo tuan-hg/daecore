@@ -10,8 +10,8 @@ from typing import Any
 from daecore.observability.rotate import (
     read_rotated_lines,
     rotated_log_paths,
-    serialized_path,
 )
+from daecore.path_lock import serialized_path
 from daecore.time_utils import parse_time
 
 SEMCONV_VERSION = 1

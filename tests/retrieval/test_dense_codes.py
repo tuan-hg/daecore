@@ -816,14 +816,14 @@ def test_native_sweep_refuses_a_ragged_or_misaligned_buffer():
 
 
 def test_native_sweep_refuses_buffers_that_can_change_while_the_interpreter_is_released():
-    from daecore.storage.lexical import _native
+    from daecore.storage.lexical import native_module
 
     # A read-only view is still mutable through another alias of its owner.
     mutable = bytearray(8)
     for buffer in (mutable, memoryview(mutable).toreadonly(), np.zeros(8, dtype=np.uint8)):
         with pytest.raises(TypeError):
-            _native().hamming_distances(buffer, 8, bytes(8), 1)
-    assert _native().hamming_distances(bytes(8), 8, bytes(8), 1) == bytes(8)
+            native_module().hamming_distances(buffer, 8, bytes(8), 1)
+    assert native_module().hamming_distances(bytes(8), 8, bytes(8), 1) == bytes(8)
 
 
 def test_sweep_borrows_a_whole_immutable_block_and_copies_only_other_views(monkeypatch):
@@ -832,14 +832,14 @@ def test_sweep_borrows_a_whole_immutable_block_and_copies_only_other_views(monke
     data = bytes(range(64))
     matrix = np.frombuffer(data, dtype='<u8').reshape(4, 2)
     queries = np.zeros((1, 2), dtype='<u8')
-    original = lexical._native().hamming_distances
+    original = lexical.native_module().hamming_distances
     received = []
 
     def record(codes, width, query_codes, threads):
         received.append(codes)
         return original(codes, width, query_codes, threads)
 
-    monkeypatch.setattr(lexical._native(), 'hamming_distances', record)
+    monkeypatch.setattr(lexical.native_module(), 'hamming_distances', record)
     for rows in (matrix, matrix[1:3], matrix[::2], matrix.copy()):
         actual = lexical.hamming_distances(rows, queries, 16, 1)
         assert np.array_equal(actual[0], np.bitwise_count(rows).sum(axis=1))

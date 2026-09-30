@@ -9,13 +9,7 @@ from typing import Any
 
 import pytest
 
-from daecore.daemon import lifecycle_gate
-from daecore.daemon.lifecycle_gate import (
-    LifecycleMode,
-    acquire_lifecycle_lease,
-    lifecycle_state_dir,
-    process_start_identity,
-)
+from daecore import lifecycle_gate
 from daecore.daemon.maintenance import intent as intent_module
 from daecore.daemon.maintenance.intent import (
     MAINTENANCE_INTENT_SCHEMA_VERSION,
@@ -28,6 +22,12 @@ from daecore.daemon.maintenance.intent import (
     read_maintenance_intent,
 )
 from daecore.daemon.spawn_guard import daemon_spawn_refusal
+from daecore.lifecycle_gate import (
+    LifecycleMode,
+    acquire_lifecycle_lease,
+    lifecycle_state_dir,
+    process_start_identity,
+)
 
 
 @pytest.fixture

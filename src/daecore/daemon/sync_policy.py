@@ -190,7 +190,7 @@ def _parse_policy_bytes(raw: bytes, *, path: Path) -> SyncPolicy:
 
 @contextmanager
 def _sync_policy_write_guard():
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     path = sync_policy_path()
     try:

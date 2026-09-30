@@ -207,7 +207,7 @@ class MemoryStore:
         location = resolve_memory_store_location(config_or_root)
         active_home = _active_store_home_for(config_or_root)
         if active_home is not None and not recovery_ro:
-            from daecore.setup.fs_probe import read_virtualization_ack
+            from daecore.storage.fs_probe import read_virtualization_ack
             from daecore.storage.fs_safety import ensure_active_store_fs
 
             ack_present = read_virtualization_ack() is not None

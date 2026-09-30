@@ -33,7 +33,7 @@ from typing import Any
 from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon._version_util import parse_version_tuple
-from daecore.daemon.filelock import (
+from daecore.held_lock import (
     HeldFileLock,
     acquire_held_lock,
 )

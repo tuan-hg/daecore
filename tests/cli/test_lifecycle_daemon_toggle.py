@@ -404,8 +404,7 @@ def test_daemon_transition_failure_makes_command_fail(tmp_path, monkeypatch, cap
 def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
     tmp_path, monkeypatch,
 ):
-    from daecore import relay
-    from daecore.daemon import lifecycle_gate
+    from daecore import lifecycle_gate, relay
     from daecore.daemon import process_control as control
 
     released = []
@@ -454,8 +453,7 @@ def _stop_helper_seams(
     drain='accepted',
 ):
     """Wire `_stop_daemon_for_lifecycle`'s launcher seams; return the call log."""
-    from daecore import relay
-    from daecore.daemon import lifecycle_gate
+    from daecore import lifecycle_gate, relay
     from daecore.daemon import process_control as control
 
     calls: dict = {'tcp_down': []}

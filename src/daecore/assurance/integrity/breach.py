@@ -80,7 +80,7 @@ class BreachWatcher:
         if self._fallback_path_override is not None:
             return self._fallback_path_override
         try:
-            from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+            from daecore.lifecycle_gate import lifecycle_state_dir
 
             home_key = os.path.normcase(str(self.home.resolve(strict=False)))
             digest = hashlib.sha256(home_key.encode("utf-8")).hexdigest()[:32]

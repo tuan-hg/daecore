@@ -372,10 +372,10 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
     observe = observe or _null_observe
     embedder = str(config.embedder_model)
     reranker = str(config.reranker_model)
-    storage._check_model_allowed(
+    storage.check_model_allowed(
         embedder, storage.ALLOWED_EMBEDDER_MODELS, 'embedder',
     )
-    storage._check_model_allowed(
+    storage.check_model_allowed(
         reranker, storage.ALLOWED_RERANKER_MODELS, 'reranker',
     )
     outcomes: list[RolePrepareOutcome] = []

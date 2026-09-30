@@ -159,7 +159,7 @@ def generation_lease(base: str | Path):
     This lease combines an in-process mutex with the same OS-released file lock
     used by the daemon lifecycle, and callers hold it around the entire build.
     """
-    from daecore.daemon.lock import LockHeldError, acquire_exclusive
+    from daecore.daemon_lock import LockHeldError, acquire_exclusive
 
     base_path = Path(base).resolve(strict=False)
     key = str(generation_lease_path(base_path))
@@ -255,7 +255,7 @@ def manual_build_priority_requested_by_other() -> bool:
     owner = _read_build_priority_owner()
     if owner is None or owner == os.getpid():
         return False
-    from daecore.daemon.filelock import pid_is_alive
+    from daecore.held_lock import pid_is_alive
 
     return pid_is_alive(owner)
 

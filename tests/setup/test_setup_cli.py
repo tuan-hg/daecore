@@ -453,7 +453,7 @@ def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeyp
     released: list[bool] = []
     lease = SimpleNamespace(release=lambda: released.append(True))
     monkeypatch.setattr(
-        'daecore.daemon.lifecycle_gate.acquire_host_config_lease',
+        'daecore.lifecycle_gate.acquire_host_config_lease',
         lambda **_kwargs: SimpleNamespace(lease=lease, decision=None),
     )
     applied: list[object] = []

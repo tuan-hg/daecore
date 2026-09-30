@@ -13,7 +13,6 @@ from typing import Any, Final
 
 from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
-from daecore.daemon.lifecycle_gate import LifecycleLease, lifecycle_state_dir
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
     _fsync_parent,
@@ -23,6 +22,7 @@ from daecore.daemon.maintenance.intent import (
     read_maintenance_intent,
     validate_maintenance_lease,
 )
+from daecore.lifecycle_gate import LifecycleLease, lifecycle_state_dir
 from daecore.operations.contract import OperationPolicyBinding, Posture
 from daecore.relay import canonical_json_bytes as _canonical_bytes
 from daecore.relay import canonical_sha256

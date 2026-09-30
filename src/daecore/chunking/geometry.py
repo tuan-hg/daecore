@@ -7,11 +7,11 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Protocol
 
+from daecore.chunk_identity import canonical_parent_id, passage_id
 from daecore.chunking.contract import (
     BOUNDED_CANONICAL_SUFFIXES,
     GEOMETRY_VERSION,
 )
-from daecore.chunking.identity import canonical_parent_id, passage_id
 from daecore.chunking.structural import (
     TextPart,
     split_body_parts,

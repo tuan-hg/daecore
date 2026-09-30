@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
     maintenance_intent_path,
@@ -18,6 +17,7 @@ from daecore.daemon.maintenance.quiescence import (
     get_quiescence_controller,
     reset_quiescence_controller_for_tests,
 )
+from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.registry import policy_binding_for
 
 _RESTORE_OPERATION = "daecore.cli.store.restore"

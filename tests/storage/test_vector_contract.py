@@ -2,6 +2,7 @@
 import pytest
 
 from daecore import storage
+from daecore.retrieval.searcher import embedding_compatibility_evidence
 from daecore.storage.chunk_projection import vector_schema_matches
 from daecore.storage.search_atoms import init_vector_view
 
@@ -35,7 +36,9 @@ def test_missing_code_retirement_index_is_refused(native_text_searcher):
     assert code_schema_matches(conn, 3)
     conn.execute('DROP INDEX search_scope_code_atom')
     assert not code_schema_matches(conn, 3)
-    assert not storage.check_version_drift(conn, embed_dim=3).dense_usable
+    assert not storage.check_version_drift(
+        conn, embed_dim=3, compatibility=embedding_compatibility_evidence(),
+    ).dense_usable
 
 
 @pytest.mark.parametrize('readonly', [False, True])
@@ -78,7 +81,9 @@ def test_missing_width_constraint_is_refused_by_both_read_guards(native_text_sea
     assert not vector_schema_matches(conn, 3)
     with pytest.raises(storage.SchemaMismatchError, match='width constraint'):
         storage.verify_schema(conn, embed_dim=3)
-    drift = storage.check_version_drift(conn, embed_dim=3)
+    drift = storage.check_version_drift(
+        conn, embed_dim=3, compatibility=embedding_compatibility_evidence(),
+    )
     assert not drift.dense_usable and drift.bm25_usable
     assert 'width constraint' in drift.message
 

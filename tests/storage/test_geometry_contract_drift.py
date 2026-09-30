@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from daecore import storage
+from daecore.retrieval.searcher import embedding_compatibility_evidence
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
 
@@ -24,6 +25,7 @@ def _report(conn):
         conn,
         embed_dim=768,
         embedder_model="baseline-model",
+        compatibility=embedding_compatibility_evidence(),
     )
 
 

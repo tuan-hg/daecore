@@ -8,18 +8,11 @@ the diagnostic plane serve keeps when no key opens the store.
 """
 from __future__ import annotations
 
-import sys
-import tempfile
 import types
-import unittest
 from contextlib import nullcontext
-from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+import pytest
 
 
 def _config():
@@ -42,29 +35,16 @@ def test_startup_reports_both_metadata_recoveries(monkeypatch, capsys):
     assert 'intake restored' in output and 'corpus catch-up needed' in output
 
 
-class ServeKeyMaterialTests(unittest.TestCase):
-    def setUp(self) -> None:
-        # Every test uses its own tempdir so DAECORE_HOME is isolated
+class ServeKeyMaterialTests:
+    @pytest.fixture(autouse=True)
+    def _isolated_home(self, tmp_path, monkeypatch) -> None:
+        # Every test uses its own directory so DAECORE_HOME is isolated
         # from the operator's live ~/.daecore.
-        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
-        self.addCleanup(self._cleanup)
-        home_patch = mock.patch('daecore.paths.home', return_value=self._tmp)
-        home_patch.start()
-        self.addCleanup(home_patch.stop)
+        self._tmp = tmp_path
+        monkeypatch.setattr('daecore.paths.home', lambda: tmp_path)
         # This file pins the STRICT keystore posture (weak machine-derived
         # tier refused); the suite exports the opt-out globally, so drop it.
-        import os
-
-        strict_env = {
-            k: v for k, v in os.environ.items()
-            if k != 'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'
-        }
-        env_patch = mock.patch.dict(os.environ, strict_env, clear=True)
-        env_patch.start()
-        self.addCleanup(env_patch.stop)
-    def _cleanup(self) -> None:
-        import shutil
-        shutil.rmtree(self._tmp, ignore_errors=True)
+        monkeypatch.delenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', raising=False)
 
     def test_existing_encrypted_index_rejects_wrong_resolved_master_key(self) -> None:
         from daecore.security.key_material import (
@@ -92,10 +72,7 @@ class ServeKeyMaterialTests(unittest.TestCase):
             memory_root=self._tmp / 'memory',
             index_path=index_path,
         )
-        with self.assertRaisesRegex(
-            KeyMaterialUnavailableError,
-            'rejected the resolved master key',
-        ):
+        with pytest.raises(KeyMaterialUnavailableError, match='rejected the resolved master key'):
             validate_master(b'y' * 32, config)
 
         validate_master(correct_master, config)
@@ -139,7 +116,7 @@ class ServeKeyMaterialTests(unittest.TestCase):
             ), mock.patch.object(
                 daemon_commands, 'bootstrap_master', side_effect=missing,
             ), mock.patch(
-                'daecore.daemon.lock.acquire_exclusive',
+                'daecore.daemon_lock.acquire_exclusive',
                 side_effect=lambda _path: nullcontext(),
             ), mock.patch.object(
                 daemon_commands, '_start_heartbeat', return_value=None,
@@ -159,18 +136,15 @@ class ServeKeyMaterialTests(unittest.TestCase):
                     startup_lease=lease,
                 )
 
-            self.assertIsNone(rc)
-            self.assertTrue(lock_state.snapshot().locked)
+            assert rc is None
+            assert lock_state.snapshot().locked
             run_http.assert_called_once_with(host='127.0.0.1', port=0)
             scheduler.assert_not_called()
             assurance_monitor.assert_not_called()
             convergence.assert_not_called()
             # Only lifecycle infrastructure is constructed: pidfile publisher
             # plus the sentinel watcher. Model warmup is not.
-            self.assertEqual(thread.call_count, 2)
-            self.assertEqual(
-                {call.kwargs.get('name') for call in thread.call_args_list},
-                {'daecore-pidfile-writer', 'daecore-lifecycle-watcher'},
-            )
+            assert thread.call_count == 2
+            assert ({call.kwargs.get('name') for call in thread.call_args_list}) == {'daecore-pidfile-writer', 'daecore-lifecycle-watcher'}
         finally:
             lock_state.clear_locked()

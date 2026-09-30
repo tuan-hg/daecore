@@ -6,6 +6,7 @@ the :class:`IndexProfile` reader that reports one immutable generation's
 identity.
 """
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -307,6 +308,24 @@ class IndexProfile:
     pointer_created_at: float | None = None
 
 
+@dataclass(frozen=True)
+class EmbeddingCompatibilityEvidence:
+    """The active execution profile's embedding identity, supplied by the caller.
+
+    :func:`check_version_drift` compares the served generation's recorded
+    identity with it, so storage never resolves execution profiles itself.
+    ``approved_query_realizations`` maps each compatibility contract this
+    release registers to the query realizations it approves; a stored contract
+    missing from it is unknown to this release.
+    """
+
+    contract_id: str
+    corpus_provider: str | None
+    corpus_realization: str | None
+    query_realization: str | None
+    approved_query_realizations: Mapping[str, frozenset[str]]
+
+
 _OK_REPORT = DriftReport('ok', 'ok', True, True, False, 'schema current')
 
 
@@ -320,6 +339,8 @@ def check_version_drift(
     conn: sqlite3.Connection,
     embed_dim: int = EMBED_DIM,
     embedder_model: str | None = None,
+    *,
+    compatibility: EmbeddingCompatibilityEvidence,
 ) -> DriftReport:
     """Classify a read path's schema state into per-lane serving verdicts.
 
@@ -334,7 +355,8 @@ def check_version_drift(
     Current-layout lane faults (missing vec/FTS, embedder dimension, or model)
     may still degrade to the lane that remains serviceable. The structural lane
     predicates are computed once so compound drift never advertises a lane it
-    cannot serve.
+    cannot serve. ``compatibility`` is the active execution profile's embedding
+    identity, which the served generation's recorded identity must match.
     """
     cur = conn.cursor()
     if not _table_present(cur, 'chunks'):
@@ -490,18 +512,7 @@ def check_version_drift(
     compat_ok = True
     compat_message = None
     stored_contract = get_meta(conn, 'embed_compat_contract')
-    from daecore.inference.profile import (
-        ModelRole,
-        active_profile,
-        get_compatibility_contract,
-    )
-
-    active = active_profile()
-    active_contract = active.profile.embedding_compatibility
-    corpus = active.profile.placement(ModelRole.CORPUS_EMBEDDING)
-    query_realization = active.profile.placement(
-        ModelRole.QUERY_EMBEDDING,
-    ).realization
+    query_realization = compatibility.query_realization
     stored_corpus_provider = get_meta(conn, 'corpus_embed_provider')
     stored_corpus_realization = get_meta(conn, 'corpus_embed_realization')
     stored_query_realization = get_meta(conn, 'query_embed_realization')
@@ -518,8 +529,8 @@ def check_version_drift(
             'rebuild.'
         )
     else:
-        registered = get_compatibility_contract(stored_contract)
-        if registered is None:
+        approved_queries = compatibility.approved_query_realizations.get(stored_contract)
+        if approved_queries is None:
             compat_ok = False
             compat_message = (
                 f'Index vectors record embedding-compatibility contract '
@@ -527,25 +538,25 @@ def check_version_drift(
                 f'dense suppressed, serving BM25-only. Run `daecore refresh --all` '
                 f'to rebuild under the active profile.'
             )
-        elif stored_contract != active_contract.contract_id:
+        elif stored_contract != compatibility.contract_id:
             compat_ok = False
             compat_message = (
                 f'Index vectors were embedded under compatibility contract '
                 f'{stored_contract!r} but the active profile serves '
-                f'{active_contract.contract_id!r}; dense suppressed, serving '
+                f'{compatibility.contract_id!r}; dense suppressed, serving '
                 f'BM25-only until the pending rebuild. Run `daecore refresh --all` '
                 f'to rebuild under the active profile.'
             )
         elif (
-            stored_corpus_provider != corpus.provider
-            or stored_corpus_realization != corpus.realization
+            stored_corpus_provider != compatibility.corpus_provider
+            or stored_corpus_realization != compatibility.corpus_realization
         ):
             compat_ok = False
             compat_message = (
                 'Index vectors were produced by corpus realization '
                 f'{stored_corpus_realization!r} on {stored_corpus_provider!r}, '
                 'but the active profile writes with '
-                f'{corpus.realization!r} on {corpus.provider!r}; dense '
+                f'{compatibility.corpus_realization!r} on {compatibility.corpus_provider!r}; dense '
                 'suppressed until `daecore refresh --all` rebuilds the pair.'
             )
         elif stored_query_realization != query_realization:
@@ -555,7 +566,7 @@ def check_version_drift(
                 f'but the active profile uses {query_realization!r}; dense '
                 'suppressed until `daecore refresh --all` rebuilds the pair.'
             )
-        elif not registered.approves_query(query_realization):
+        elif query_realization not in approved_queries:
             compat_ok = False
             compat_message = (
                 f'The active query-embedding realization '

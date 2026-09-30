@@ -1817,7 +1817,7 @@ def _retry_runtime_retirements(home, deadline):
 
 def collect_runtime_artifacts(home: Path):
     """Retry retired runtime removal; selecting live predecessors stays in update."""
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
     from daecore.operations.context import require_operation_authority
     from daecore.work import WorkResult
 
@@ -2588,7 +2588,7 @@ class PairActivationSession:
 
     def _acquire_authorities(self) -> None:
         from daecore.daemon import update as daemon_update
-        from daecore.daemon.lifecycle_gate import (
+        from daecore.lifecycle_gate import (
             LifecycleGateError,
             LifecycleMode,
             acquire_lifecycle_lease,

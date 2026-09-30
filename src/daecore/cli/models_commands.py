@@ -51,10 +51,10 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     # enforce at runtime (and `prepare_models` re-checks). This is defense in
     # depth for hand-built Config objects outside the authority loader.
     try:
-        storage._check_model_allowed(
+        storage.check_model_allowed(
             embedder, storage.ALLOWED_EMBEDDER_MODELS, 'embedder',
         )
-        storage._check_model_allowed(
+        storage.check_model_allowed(
             reranker, storage.ALLOWED_RERANKER_MODELS, 'reranker',
         )
     except ValueError as e:

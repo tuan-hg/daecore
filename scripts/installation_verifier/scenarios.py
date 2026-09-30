@@ -1469,22 +1469,50 @@ def _runtime_python_with_payload(drive, manifest: Path) -> Path | None:
 
 # The locks an update and its peers take besides the daemon's own: each one
 # acquired in the running interpreter's layout, ``None`` when another holds it.
-_SHARED_LOCKS = (
+# The pre-pass runtime keeps the lock modules under ``daecore.daemon``; this
+# tree has them at the package root.
+_PREDECESSOR_LOCK_IMPORTS = (
+    'from daecore import paths\n'
     'from daecore.daemon.activation import update_lock_path\n'
     'from daecore.daemon.filelock import acquire_held_lock\n'
     'from daecore.daemon.lifecycle_gate import (\n'
     '    LifecycleMode, acquire_host_config_lease, acquire_lifecycle_lease)\n'
+    'from daecore.observability.rotate import serialized_path\n'
+)
+_CANDIDATE_LOCK_IMPORTS = (
+    'from daecore import paths\n'
+    'from daecore.daemon.activation import update_lock_path\n'
+    'from daecore.held_lock import acquire_held_lock\n'
+    'from daecore.lifecycle_gate import (\n'
+    '    LifecycleMode, acquire_host_config_lease, acquire_lifecycle_lease)\n'
+    'from daecore.path_lock import serialized_path\n'
+)
+# The telemetry path lock is a context manager: a holder enters it and keeps it
+# until released, and a contender that times out reports it held.
+_SHARED_LOCKS = (
+    'class PathLock:\n'
+    '    def __init__(self, path):\n'
+    '        self._scope = serialized_path(path, timeout_seconds=1.0)\n'
+    '        self._scope.__enter__()\n'
+    '    def release(self):\n'
+    '        self._scope.__exit__(None, None, None)\n'
+    'def path_lock(path):\n'
+    '    try:\n'
+    '        return PathLock(path)\n'
+    '    except TimeoutError:\n'
+    '        return None\n'
     'def take():\n'
     "    operation = 'verifier.lock-exclusion'\n"
     '    return {\n'
     "        'update': acquire_held_lock(update_lock_path()),\n"
     "        'lifecycle': acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation=operation).lease,\n"
     "        'host_config': acquire_host_config_lease(operation=operation).lease,\n"
+    "        'telemetry': path_lock(paths.home() / 'queries.jsonl'),\n"
     '    }\n'
 )
 # Runs in the predecessor's interpreter: holds them until told to stop.
 _LOCK_HOLDER = (
-    'import json, sys\n' + _SHARED_LOCKS
+    'import json, sys\n' + _PREDECESSOR_LOCK_IMPORTS + _SHARED_LOCKS
     + 'held = take()\n'
     "print(json.dumps({name: lock is not None for name, lock in held.items()}), flush=True)\n"
     'sys.stdin.read()\n'
@@ -1501,7 +1529,7 @@ def _lock_exclusion_readback(drive, *, candidate: Path, predecessor: Path):
         'from daecore import paths\n'
         'from daecore._exclusive_lock import LockHeldError\n'
         'from daecore.daemon import runtime\n'
-        'from daecore.daemon.lock import acquire_exclusive\n' + _SHARED_LOCKS
+        'from daecore.daemon_lock import acquire_exclusive\n' + _CANDIDATE_LOCK_IMPORTS + _SHARED_LOCKS
         + 'state = runtime.health().state.value\n'
         'try:\n'
         "    with acquire_exclusive(paths.home() / 'daemon.lock'):\n"
@@ -1526,7 +1554,7 @@ def _lock_exclusion_readback(drive, *, candidate: Path, predecessor: Path):
         evidence = json.loads(outcome.stdout.strip().splitlines()[-1]) if outcome.ok else {}
     except (IndexError, ValueError):
         evidence = {}
-    locks = ('update', 'lifecycle', 'host_config')
+    locks = ('update', 'lifecycle', 'host_config', 'telemetry')
     held, took = evidence.get('predecessor_holds') or {}, evidence.get('candidate_took') or {}
     excluded = bool(
         evidence.get('runtime_state') == 'up'

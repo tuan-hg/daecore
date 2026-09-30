@@ -218,9 +218,9 @@ def test_update_continuation_accepts_live_custody_from_its_arguments(tmp_path, d
     """
     from daecore import paths
     from daecore.daemon.activation import update_lock_path
-    from daecore.daemon.filelock import acquire_held_lock
-    from daecore.daemon.lifecycle_gate import process_start_identity
     from daecore.daemon.update_transaction import active_path
+    from daecore.held_lock import acquire_held_lock
+    from daecore.lifecycle_gate import process_start_identity
 
     home = paths.home()
     home.mkdir(parents=True, exist_ok=True)

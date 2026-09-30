@@ -22,6 +22,7 @@ from daecore.assurance.events import (
     validate_opaque_ref,
     validate_scope_ref,
 )
+from daecore.assurance.schema import ASSURANCE_DDL
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.sqlite_identity import read_snapshot
@@ -1271,8 +1272,6 @@ class AssuranceLedger:
 
     def _replayed_projection_digest(self, events, heartbeat_rows) -> str:
         import sqlite3
-
-        from daecore.storage.encrypted_meta_schema import ASSURANCE_DDL
 
         replay = sqlite3.connect(":memory:")
         replay.row_factory = sqlite3.Row

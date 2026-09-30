@@ -450,7 +450,7 @@ def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
 def test_cmd_uninstall_holds_maintenance_lease_through_final_receipt(
     fake_home, monkeypatch,
 ):
-    from daecore.daemon.lifecycle_gate import LifecycleMode, read_lifecycle_decision
+    from daecore.lifecycle_gate import LifecycleMode, read_lifecycle_decision
 
     observed: list[str] = []
 
@@ -486,7 +486,7 @@ def test_cmd_uninstall_holds_maintenance_lease_through_final_receipt(
 def test_cmd_uninstall_maintenance_contention_refuses_before_mutation(
     fake_home, monkeypatch, capsys,
 ):
-    from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+    from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 
     _seed_install(fake_home)
 

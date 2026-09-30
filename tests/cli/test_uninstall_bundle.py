@@ -954,7 +954,7 @@ def test_cmd_uninstall_interactive_yes_and_flag_yes_apply_equivalent_plan(
             released.append('released')
 
     monkeypatch.setattr(
-        'daecore.daemon.lifecycle_gate.acquire_lifecycle_lease',
+        'daecore.lifecycle_gate.acquire_lifecycle_lease',
         lambda *_args, **_kwargs: types.SimpleNamespace(
             lease=_Lease(),
             decision=None,
@@ -1242,7 +1242,7 @@ def test_cmd_uninstall_default_confirm_abort_removes_nothing(
 def test_uninstall_refuses_before_mutation_when_daemon_stop_is_not_proven(
     tmp_path, monkeypatch,
 ):
-    import daecore.daemon.lock as daemon_lock
+    import daecore.daemon_lock as daemon_lock
     from daecore.cli import setup_commands
 
     home = _make_home(tmp_path)
@@ -1276,7 +1276,7 @@ def test_uninstall_refuses_before_mutation_when_daemon_stop_is_not_proven(
 def test_false_stop_is_safe_only_when_the_singleton_lock_is_proven_absent(
     tmp_path, monkeypatch,
 ):
-    import daecore.daemon.lock as daemon_lock
+    import daecore.daemon_lock as daemon_lock
 
     monkeypatch.setattr(
         'daecore.daemon.activation.request_daemon_stop', lambda: False,

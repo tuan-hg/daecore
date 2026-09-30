@@ -137,6 +137,7 @@ def test_failed_fresh_provisioning_rolls_back_all_managed_tables(
 ) -> None:
     from daecore_core import sqlcipher
 
+    from daecore.assurance import schema as assurance_schema
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
@@ -146,9 +147,9 @@ def test_failed_fresh_provisioning_rolls_back_all_managed_tables(
     connection = open_encrypted_db(tmp_path / "meta.enc", b"z" * 32)
     try:
         monkeypatch.setattr(
-            schema,
+            assurance_schema,
             "ASSURANCE_DDL",
-            (schema.ASSURANCE_LEDGER_DDL, "THIS IS NOT VALID SQL"),
+            (assurance_schema.ASSURANCE_LEDGER_DDL, "THIS IS NOT VALID SQL"),
         )
         with domain_authority_scope(
             internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],

@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.setup import fs_probe as install_fs_probe
 from daecore.setup.install import types as install_types
+from daecore.storage import fs_probe as install_fs_probe
 
 
 def _register_root(root, workspace_id=None, *, name=None):
@@ -672,7 +672,7 @@ class FsVirtualizationInstallTests:
         capsys,
     ):
         from daecore.setup import install
-        from daecore.setup.fs_probe import FsVirtualizationFinding
+        from daecore.storage.fs_probe import FsVirtualizationFinding
         from daecore.storage.fs_safety import FsSafetyVerdict
 
         virtualized_home = tmp_path / "Dropbox" / ".daecore"

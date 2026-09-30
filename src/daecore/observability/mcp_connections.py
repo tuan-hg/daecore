@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.observability.event_log import append_mcp_event
-from daecore.observability.rotate import serialized_path
+from daecore.path_lock import serialized_path
 from daecore.paths import home
 
 _STATE_FILE = 'mcp_connections.json'

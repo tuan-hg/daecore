@@ -237,7 +237,7 @@ class _ProducerBusy(RuntimeError):
 
 
 def _producer_lock(path: Path):
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     try:
         info = path.lstat()

@@ -205,9 +205,10 @@ crosses packages.
 
 ```
 root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · document_formats · filesystem_walk
-              · documents · json_records · evidence_identity · health_readiness · model_ids
-              · source_identity · sqlite_identity · time_utils · term · _version · _branding
-              · schema_versions · subprocesses · _atomic_file · _durable_file · _exclusive_lock
+              · documents · json_records · evidence_identity · chunk_identity · health_readiness
+              · model_ids · source_identity · sqlite_identity · time_utils · term · _version
+              · _branding · schema_versions · subprocesses · _atomic_file · _durable_file
+              · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock
               (avoid feature-package imports at module load.
               `relay` is the stdlib-only owner of the relay/daemon wire
               contract; `paths` and `time_utils` import it so the published
@@ -216,7 +217,11 @@ root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · 
               GitHub anchors, fingerprints and written links are, and where
               a written link lands, so indexing and reads apply one
               definition. `source_identity` owns the local import-source ID
-              grammar shared by discovery, consent, memory and document reads)
+              grammar shared by discovery, consent, memory and document reads.
+              `chunk_identity` owns the chunk and passage identity hashes over
+              `evidence_identity`'s grammar. The cross-process locks every
+              package shares sit at the root: the exclusive and daemon locks,
+              the held-handle lock, the lifecycle gate and the path lock)
 
 file lifetime work                    (shared disposable files and publication)
               backup · daemon · inference · setup · storage ─→ work
@@ -297,6 +302,8 @@ operator      doctor ─→ assurance, backup
                                         cli → setup direction stays acyclic)
               setup ─→ security         (uninstall verifies key custody before
                                         removing canonical state and keys)
+              setup ─→ storage          (the install preflight uses storage's
+                                        filesystem virtualization probe)
 
 evaluation    eval ─→ memory, retrieval
 

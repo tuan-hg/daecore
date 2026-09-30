@@ -5,23 +5,14 @@ import io
 import json
 import os
 import subprocess
-import sys
 import threading
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.daemon import update  # noqa: E402
-from daecore.daemon.update import (  # noqa: E402
+from daecore.daemon import update
+from daecore.daemon.update import (
     DEFAULT_POLL_INTERVAL_SEC,
     UpdateState,
     UpdateStateError,
@@ -31,6 +22,8 @@ from daecore.daemon.update import (  # noqa: E402
     poll_pypi_latest,
     remove_runtime_tree,
 )
+
+pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
 
 class _FakeResp(io.BytesIO):
@@ -306,7 +299,7 @@ class UpdateNoticeTests:
         observed = []
 
         def guarded_write(*args, **kwargs):
-            from daecore.daemon.filelock import lock_is_fresh
+            from daecore.held_lock import lock_is_fresh
 
             assert lock_is_fresh(tmp_path / "update.lock")
             assert not update.update_in_progress()

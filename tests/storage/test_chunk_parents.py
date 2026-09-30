@@ -6,7 +6,7 @@ import pytest
 
 from daecore import storage
 from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
-from daecore.retrieval.searcher import SemanticSearcher
+from daecore.retrieval.searcher import SemanticSearcher, embedding_compatibility_evidence
 from daecore.storage.schema import stable_qrel_target_id
 
 
@@ -144,7 +144,10 @@ def test_drift_report_refuses_a_missing_parent_table(tmp_path: Path) -> None:
         storage.set_meta(conn, "embedder_model", "model")
         conn.execute("DROP TABLE chunk_parents")
 
-        report = storage.check_version_drift(conn, embed_dim=3, embedder_model="model")
+        report = storage.check_version_drift(
+            conn, embed_dim=3, embedder_model="model",
+            compatibility=embedding_compatibility_evidence(),
+        )
 
         assert (report.kind, report.severity) == ("schema-parents", "fail")
         assert report.refuse

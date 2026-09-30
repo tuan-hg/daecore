@@ -210,6 +210,24 @@ def _fetchall_or_degrade(searcher, sql: str, params=()):
         return []
 
 
+def embedding_compatibility_evidence() -> storage.EmbeddingCompatibilityEvidence:
+    """The active execution profile's embedding identity, for the drift check."""
+    from daecore.inference.profile import COMPATIBILITY_CONTRACTS, ModelRole, active_profile
+
+    profile = active_profile().profile
+    corpus = profile.placement(ModelRole.CORPUS_EMBEDDING)
+    return storage.EmbeddingCompatibilityEvidence(
+        contract_id=profile.embedding_compatibility.contract_id,
+        corpus_provider=corpus.provider,
+        corpus_realization=corpus.realization,
+        query_realization=profile.placement(ModelRole.QUERY_EMBEDDING).realization,
+        approved_query_realizations={
+            contract_id: frozenset(contract.approved_query_realizations)
+            for contract_id, contract in COMPATIBILITY_CONTRACTS.items()
+        },
+    )
+
+
 class SemanticSearcher:
     """Hybrid retrieval over a Daecore SQLite index."""
 
@@ -484,6 +502,7 @@ class SemanticSearcher:
             self.conn,
             embed_dim=storage.infer_embed_dim(self._effective_embedder_model()),
             embedder_model=self._effective_embedder_model(),
+            compatibility=embedding_compatibility_evidence(),
         )
         if report.refuse:
             self.conn.close()

@@ -9,7 +9,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.daemon.maintenance.adjudication import (
     MaintenanceRecoveryDecision,
     RecoveryDecisionKind,
@@ -35,6 +34,7 @@ from daecore.daemon.maintenance.manifest import (
     clear_intent_only_recovery,
     read_maintenance_manifest,
 )
+from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Initiator, Posture
 from daecore.operations.lease import acquire_operation_admission_lease

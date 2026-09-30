@@ -168,8 +168,8 @@ def run_deep_doctor(
             read_only=False,
         )
         with authority_context as authority:
-            from daecore.daemon.filelock import acquire_held_lock
-            from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+            from daecore.held_lock import acquire_held_lock
+            from daecore.lifecycle_gate import lifecycle_state_dir
 
             state_dir = lifecycle_state_dir()
             scan_lease = acquire_held_lock(state_dir / "doctor-deep.lock")

@@ -29,13 +29,9 @@ while issuing them.
 from __future__ import annotations
 
 import contextlib
-import sys
 from pathlib import Path
 
-from daecore._exclusive_lock import (
-    _WIN32_LOCK_BYTE,
-    LockHeldError,
-)
+from daecore._exclusive_lock import LockHeldError, probe_lock_held
 from daecore._exclusive_lock import (
     acquire_exclusive as _acquire_exclusive,
 )
@@ -49,44 +45,6 @@ def acquire_exclusive(lock_path: Path):
         contention_message="daemon.lock held by another process",
     ) as handle:
         yield handle
-
-
-def _probe_lock_held(fh) -> bool:
-    """Return True if another process holds the OS lock on *fh*, False if free.
-
-    Uses the same per-platform primitive as ``acquire_exclusive``:
-
-    - Windows: ``msvcrt.locking`` at ``_WIN32_LOCK_BYTE`` with ``LK_NBLCK``.
-      Success means the byte was not locked; the probe holds it momentarily.
-      Release it immediately with ``LK_UNLCK`` before returning.
-    - POSIX: ``fcntl.flock`` with ``LOCK_EX | LOCK_NB``.
-      ``BlockingIOError`` means the lock is held; success means it was free.
-      Release with ``LOCK_UN`` immediately.
-
-    On unexpected OSError the exception propagates to the caller.
-    """
-    if sys.platform == "win32":
-        import msvcrt
-        fh.seek(_WIN32_LOCK_BYTE)
-        try:
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            # LK_NBLCK raises OSError when locked by another process.
-            return True
-        # Acquired by this probe — release immediately so the next caller is not blocked.
-        fh.seek(_WIN32_LOCK_BYTE)
-        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        return False
-    else:
-        import fcntl
-        try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            # Another process holds the lock.
-            return True
-        # Acquired by this probe — release immediately.
-        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        return False
 
 
 def read_lock_owner(lock_path: Path) -> tuple[int, str] | None:
@@ -113,7 +71,7 @@ def read_lock_owner(lock_path: Path) -> tuple[int, str] | None:
     except OSError:
         return None
     try:
-        is_held = _probe_lock_held(fh)
+        is_held = probe_lock_held(fh)
     except OSError:
         fh.close()
         return None
@@ -131,4 +89,4 @@ def read_lock_owner(lock_path: Path) -> tuple[int, str] | None:
         return None
 
 
-__all__ = ["LockHeldError", "_probe_lock_held", "acquire_exclusive", "read_lock_owner"]
+__all__ = ["LockHeldError", "acquire_exclusive", "read_lock_owner"]

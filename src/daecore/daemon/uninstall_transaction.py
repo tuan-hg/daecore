@@ -21,7 +21,7 @@ from typing import Any
 
 from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
-from daecore.daemon.lifecycle_gate import (
+from daecore.lifecycle_gate import (
     LifecycleMode,
     acquire_host_config_lease,
     acquire_lifecycle_lease,

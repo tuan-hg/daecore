@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.daemon.maintenance import status as status_module
 from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
@@ -16,6 +15,7 @@ from daecore.daemon.maintenance.manifest import (
     maintenance_manifest_path,
 )
 from daecore.daemon.maintenance.status import read_maintenance_status
+from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.registry import policy_binding_for
 
 _RESTORE_OPERATION = "daecore.cli.store.restore"

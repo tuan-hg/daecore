@@ -99,11 +99,6 @@ def cmd_serve(args):
     import os
 
     import daecore.cli.daemon_commands as _pkg
-    from daecore.daemon.lifecycle_gate import (
-        LifecycleGateError,
-        LifecycleMode,
-        acquire_lifecycle_lease,
-    )
     from daecore.daemon.spawn_guard import (
         hand_off_serve_to_current,
         maintenance_artifact_spawn_refusal,
@@ -116,6 +111,11 @@ def cmd_serve(args):
         RecoveryStatus,
         completed_uninstall_allows_install_start,
         recover_uninstall_transaction,
+    )
+    from daecore.lifecycle_gate import (
+        LifecycleGateError,
+        LifecycleMode,
+        acquire_lifecycle_lease,
     )
     from daecore.paths import home
 
@@ -307,9 +307,9 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     # second-daemon start that beats the pidfile write still fails fast here.
     # The `with` block guarantees release on every exit path — including the
     # SystemExit branches below — so the docstring contract in
-    # `daemon/lock.py` ("held for entire lifetime") holds in every scenario,
+    # `daemon_lock.py` ("held for entire lifetime") holds in every scenario,
     # not only when the process dies.
-    from daecore.daemon.lock import LockHeldError, acquire_exclusive
+    from daecore.daemon_lock import LockHeldError, acquire_exclusive
     from daecore.paths import home as _daecore_home_fn
     _lock_path = _daecore_home_fn() / 'daemon.lock'
     _daemon_config_pinned = False

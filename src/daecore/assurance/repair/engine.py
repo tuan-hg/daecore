@@ -102,7 +102,7 @@ class RepairEngine:
         self._ledger = ledger
         self._registry = registry
         if worker_lock_path is None:
-            from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+            from daecore.lifecycle_gate import lifecycle_state_dir
 
             worker_lock_path = lifecycle_state_dir() / "assurance-repair-worker.lock"
         self._worker_lock_path = Path(worker_lock_path)
@@ -282,7 +282,7 @@ class RepairEngine:
 
     def run(self, work_id: str) -> RepairWork:
         validate_opaque_ref(work_id, field="work_id")
-        from daecore.daemon.filelock import acquire_held_lock
+        from daecore.held_lock import acquire_held_lock
 
         worker_lock = acquire_held_lock(self._worker_lock_path)
         if worker_lock is None:

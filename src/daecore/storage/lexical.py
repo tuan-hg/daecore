@@ -53,7 +53,12 @@ def initialize(conn) -> None:
     conn.execute('INSERT INTO lexical_state SELECT 1,0,0,0 WHERE NOT EXISTS (SELECT 1 FROM lexical_state)')
 
 
-def _native():
+def native_module():
+    """The compiled keyword companion, checked against this package's geometry.
+
+    Returns the module itself: its file path is what loads the SQLite
+    tokenizer extension.
+    """
     from daecore_core import _native as module
 
     if module.BLOCK_ROWS != BLOCK_ROWS:
@@ -83,12 +88,12 @@ def hamming_distances(matrix, query_codes, width: int, threads: int):
         backing = backing.base
     codes = backing if (isinstance(backing, bytes) and matrix.flags.c_contiguous
                         and len(backing) == matrix.nbytes) else matrix.tobytes()
-    packed = _native().hamming_distances(codes, width, query_codes.tobytes(), threads)
+    packed = native_module().hamming_distances(codes, width, query_codes.tobytes(), threads)
     return np.frombuffer(packed, dtype='<u8').reshape(len(query_codes), len(matrix))
 
 
 def tokenizer(conn):
-    module = _native()
+    module = native_module()
     return module.open_tokenizer(conn, module.__file__)
 
 
@@ -284,8 +289,8 @@ def verify_integrity(conn) -> None:
         raise SchemaMismatchError('Lexical counts differ from source membership; run `daecore refresh --all`.')
     _verify_blocks(conn)
     try:
-        _native().Reader(Directory(lambda: conn), count, PAGE_CACHE_BYTES).verify()
-    except _native().LexicalIndexError as exc:
+        native_module().Reader(Directory(lambda: conn), count, PAGE_CACHE_BYTES).verify()
+    except native_module().LexicalIndexError as exc:
         raise SchemaMismatchError('Lexical components failed integrity checks; run `daecore refresh --all`.') from exc
 
 
@@ -303,7 +308,7 @@ def prepare_commit(conn) -> None:
         "SELECT 1 FROM lexical_files WHERE name='meta.json' AND complete=1"
     ).fetchone() is None):
         raise SchemaMismatchError('Index keyword state is missing; run `daecore refresh --all`.')
-    native = _native()
+    native = native_module()
     words = tokenizer(conn)
     directory = Directory(lambda: conn, writable=True)
     writer = native.Writer(directory, WRITER_BYTES, PAGE_CACHE_BYTES)

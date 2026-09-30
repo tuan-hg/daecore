@@ -8,7 +8,6 @@ from uuid import uuid4
 
 import pytest
 
-from daecore.daemon.lifecycle_gate import read_lifecycle_decision
 from daecore.daemon.maintenance import fence as fence_module
 from daecore.daemon.maintenance.fence import (
     DaemonStopResult,
@@ -25,6 +24,7 @@ from daecore.daemon.maintenance.verification import (
     MaintenanceVerification,
     installation_identity_sha256,
 )
+from daecore.lifecycle_gate import read_lifecycle_decision
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
 from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION

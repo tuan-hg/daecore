@@ -35,7 +35,7 @@ def build_snapshot(
     started_at = _coerce_float(pid_data.get("started_at")) if pid_data else None
     version = pid_data.get("version") if pid_data else None
     fingerprint = pid_data.get("runtime_fingerprint") if pid_data else None
-    from daecore.daemon.filelock import pid_is_alive
+    from daecore.held_lock import pid_is_alive
 
     process_alive = bool(
         isinstance(pid, int)

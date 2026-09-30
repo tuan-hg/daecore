@@ -269,7 +269,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
     """Run the selected candidate once; custody and execution use real locks."""
     from daecore import term
     from daecore.daemon.activation import ActivationOutcome, _candidate_exe, update_lock_path
-    from daecore.daemon.lifecycle_gate import process_start_identity
+    from daecore.lifecycle_gate import process_start_identity
     from daecore.operations.runtime import yield_operation_admission
     from daecore.subprocesses import no_window_kwargs
 
@@ -333,7 +333,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
 def recover_pending(*, update_lock=None, restart_service: bool = True):
     """Route abandoned maintenance to its pinned package before fence adoption."""
     from daecore.daemon.activation import update_lock_path
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     if not active_path().exists():
         return None
@@ -966,7 +966,7 @@ def collect_update_artifacts(home: Path):
     """Keep five successful results after their final process reader has left."""
     from daecore._exclusive_lock import LockHeldError
     from daecore.daemon.activation import update_lock_path
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.work import WorkArea, WorkError, WorkResult
@@ -1260,8 +1260,8 @@ def _execute(request, directory, *, restart_service: bool = True):
 def main(argv=None) -> int:
     from daecore import term
     from daecore.daemon.activation import update_lock_path
-    from daecore.daemon.filelock import acquire_held_lock
-    from daecore.daemon.lifecycle_gate import process_start_identity
+    from daecore.held_lock import acquire_held_lock
+    from daecore.lifecycle_gate import process_start_identity
     from daecore.relay import read_lock_state
 
     args = list(sys.argv[1:] if argv is None else argv)

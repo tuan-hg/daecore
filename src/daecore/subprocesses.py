@@ -19,7 +19,7 @@ _FAILURE_LOG = re.compile(r'failure-([0-9]{20})(?:-[a-z0-9_]{8})?\.log\Z')
 @contextmanager
 def _failure_log_guard(directory: Path):
     """Serialize only publication and retention, after the transcript is copied."""
-    from daecore.observability.rotate import serialized_path
+    from daecore.path_lock import serialized_path
 
     lock = directory / '.failure.lock'
     for path in (directory, lock):

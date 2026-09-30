@@ -8,13 +8,13 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon.drain import DrainController, DrainState
-from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
     maintenance_intent_path,
 )
 from daecore.daemon.maintenance.manifest import begin_maintenance_manifest
 from daecore.daemon.maintenance.quiescence import MaintenanceQuiescenceController
+from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.registry import policy_binding_for
 from daecore.server import transport as transport_module
 from daecore.server.transport import (

@@ -821,7 +821,7 @@ def make_embedder(
     effective = model_id or storage.EMBED_MODEL
     t = time.perf_counter()
     # Release-model check before any download.
-    storage._check_model_allowed(effective, storage.ALLOWED_EMBEDDER_MODELS, 'embedder')
+    storage.check_model_allowed(effective, storage.ALLOWED_EMBEDDER_MODELS, 'embedder')
     _emit_embed_init('allow_list_check', (time.perf_counter() - t) * 1000)
     # Registry exclusions apply to explicit provider lists too: an explicit
     # CUDA request for a graph with no CUDA realization is the same broken

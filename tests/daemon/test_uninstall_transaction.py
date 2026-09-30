@@ -341,9 +341,9 @@ def test_hard_killed_owner_recovers_prepared_or_committed_boundary(
     env = os.environ.copy()
     env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
     script = f'''\
-import time
+import sys
 from pathlib import Path
-from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_host_config_lease, acquire_lifecycle_lease
+from daecore.lifecycle_gate import LifecycleMode, acquire_host_config_lease, acquire_lifecycle_lease
 from daecore.daemon.uninstall_transaction import begin_uninstall_transaction, build_uninstall_intent, commit_uninstall_transaction
 lifecycle = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation="hard-kill-test")
 host = acquire_host_config_lease(operation="hard-kill-test")
@@ -354,12 +354,13 @@ transaction = begin_uninstall_transaction(intent)
 if {commit!r}:
     commit_uninstall_transaction(transaction)
 print("READY", flush=True)
-time.sleep(60)
+sys.stdin.read()
 '''
     proc = subprocess.Popen(
         [sys.executable, '-c', script],
         cwd=tmp_path,
         env=env,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -444,7 +445,7 @@ def test_hard_kill_after_each_committed_checkpoint_resumes_exact_ledger(
     env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
     intent = _intent(tmp_path, purge=purge)
     script = f'''\
-import time
+import sys
 from daecore.daemon.uninstall_transaction import begin_uninstall_transaction, commit_uninstall_transaction, mark_uninstall_step
 intent = {intent!r}
 transaction = begin_uninstall_transaction(intent)
@@ -452,12 +453,13 @@ commit_uninstall_transaction(transaction)
 for step in {completed_steps!r}:
     mark_uninstall_step(transaction.transaction_id, step)
 print("READY", flush=True)
-time.sleep(60)
+sys.stdin.read()
 '''
     proc = subprocess.Popen(
         [sys.executable, '-c', script],
         cwd=tmp_path,
         env=env,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

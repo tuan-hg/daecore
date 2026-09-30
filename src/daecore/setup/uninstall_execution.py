@@ -496,8 +496,9 @@ def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
 
 def _stop_daemon_for_uninstall(system_home: Path) -> tuple[str, str]:
     """Stop the daemon and prove the singleton is absent before mutation."""
+    from daecore._exclusive_lock import probe_lock_held
     from daecore.daemon.activation import request_daemon_stop
-    from daecore.daemon.lock import _probe_lock_held, read_lock_owner
+    from daecore.daemon_lock import read_lock_owner
 
     stopped = request_daemon_stop()
     lock_path = Path(system_home) / 'daemon.lock'
@@ -510,7 +511,7 @@ def _stop_daemon_for_uninstall(system_home: Path) -> tuple[str, str]:
     if lock_path.exists():
         try:
             with open(lock_path, 'a+') as handle:
-                if _probe_lock_held(handle):
+                if probe_lock_held(handle):
                     return (
                         'failed',
                         'daemon singleton remains held but its owner is not verifiable; '

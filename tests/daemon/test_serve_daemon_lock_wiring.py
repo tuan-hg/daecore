@@ -16,11 +16,6 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
 
 def _make_args(tmp_path: Path) -> Namespace:
     return Namespace(
@@ -143,9 +138,9 @@ class CmdServeLockWiringTests:
         """cmd_serve must call acquire_exclusive on $DAECORE_HOME/daemon.lock."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
+        from daecore import daemon_lock as _lock_mod
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
-        from daecore.daemon import lock as _lock_mod
 
         acquired_paths: list[Path] = []
 
@@ -174,9 +169,9 @@ class CmdServeLockWiringTests:
         """Concurrent second-daemon start must exit cleanly on LockHeldError."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
+        from daecore import daemon_lock as _lock_mod
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
-        from daecore.daemon import lock as _lock_mod
 
         @contextlib.contextmanager
         def held_acquire(p):
@@ -324,7 +319,7 @@ class LockContractIntegrationTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore.cli import daemon_commands as cli_daemon
-        from daecore.daemon.lock import acquire_exclusive
+        from daecore.daemon_lock import acquire_exclusive
         from daecore.paths import home
 
         _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, __import__('daecore.server', fromlist=['_']))

@@ -904,7 +904,7 @@ def test_manual_build_priority_foreign_and_stale_owners(monkeypatch, tmp_path):
     import pytest as _pytest
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.daemon import filelock
+    from daecore import held_lock
     from daecore.storage import index_generations as gens
 
     gens.build_priority_path().parent.mkdir(parents=True, exist_ok=True)
@@ -914,7 +914,7 @@ def test_manual_build_priority_foreign_and_stale_owners(monkeypatch, tmp_path):
     )
 
     # A LIVE foreign owner is observed and refuses a second fence.
-    monkeypatch.setattr(filelock, 'pid_is_alive', lambda pid: True)
+    monkeypatch.setattr(held_lock, 'pid_is_alive', lambda pid: True)
     assert gens.manual_build_priority_requested_by_other() is True
     with _pytest.raises(gens.GenerationLeaseHeldError):
         with gens.manual_build_priority():
@@ -922,7 +922,7 @@ def test_manual_build_priority_foreign_and_stale_owners(monkeypatch, tmp_path):
 
     # A DEAD owner's fence is inactive and reclaimed by the next holder —
     # a crashed refresh can never wedge automatic synchronization off.
-    monkeypatch.setattr(filelock, 'pid_is_alive', lambda pid: False)
+    monkeypatch.setattr(held_lock, 'pid_is_alive', lambda pid: False)
     assert gens.manual_build_priority_requested_by_other() is False
     with gens.manual_build_priority():
         payload = _json.loads(

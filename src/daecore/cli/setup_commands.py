@@ -505,12 +505,6 @@ def _cmd_uninstall(args, *, flow):
         )
         return apply_rc
 
-    from daecore.daemon.lifecycle_gate import (
-        LifecycleGateError,
-        LifecycleMode,
-        acquire_host_config_lease,
-        acquire_lifecycle_lease,
-    )
     from daecore.daemon.uninstall_transaction import (
         begin_uninstall_transaction,
         commit_uninstall_transaction,
@@ -519,6 +513,12 @@ def _cmd_uninstall(args, *, flow):
         mark_uninstall_step,
         verify_host_postimages,
         verify_store_terminal_states,
+    )
+    from daecore.lifecycle_gate import (
+        LifecycleGateError,
+        LifecycleMode,
+        acquire_host_config_lease,
+        acquire_lifecycle_lease,
     )
 
     operation = 'purge' if purge else 'uninstall'

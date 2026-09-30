@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from daecore.cli import exit_codes
-from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
     maintenance_intent_path,
@@ -21,6 +20,7 @@ from daecore.daemon.maintenance.manifest import (
     begin_maintenance_manifest,
 )
 from daecore.daemon.uninstall_transaction import uninstall_journal_path
+from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.registry import policy_binding_for
 
 ROOT = Path(__file__).resolve().parents[2]

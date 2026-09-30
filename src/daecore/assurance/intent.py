@@ -261,7 +261,7 @@ def write_capability_intent(
         raise ValueError("intent source and source_version must be non-empty")
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     lock = acquire_held_lock(target.with_suffix(target.suffix + ".lock"))
     if lock is None:

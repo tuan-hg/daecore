@@ -603,7 +603,7 @@ _BOOTSTRAP_LOCK_TIMEOUT_SEC = 10.0
 
 def _acquire_bootstrap_lock(root: Path):
     """Acquire the shared cross-process lock for one home's first key."""
-    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.held_lock import acquire_held_lock
 
     path = keystore_dir(root) / _BOOTSTRAP_LOCK_FILENAME
     deadline = time.monotonic() + _BOOTSTRAP_LOCK_TIMEOUT_SEC

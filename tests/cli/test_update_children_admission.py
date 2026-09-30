@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon import activation, update
-from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.runtime import operation_scope

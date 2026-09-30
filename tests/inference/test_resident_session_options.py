@@ -6,57 +6,50 @@ These tests pin the centralized options and every session-construction site.
 """
 from __future__ import annotations
 
-import sys
-import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.inference.providers import (  # noqa: E402
+from daecore.inference.providers import (
     resident_intra_op_threads,
     resident_session_options,
 )
 
+SRC = Path(__file__).resolve().parents[2] / 'src'
 
-class ResidentIntraOpThreadsTests(unittest.TestCase):
+
+class ResidentIntraOpThreadsTests:
     def test_auto_cap_is_bounded_and_positive(self) -> None:
         n = resident_intra_op_threads()
-        self.assertGreaterEqual(n, 1)
-        self.assertLessEqual(n, 4)
+        assert n >= 1
+        assert n <= 4
 
     def test_env_override_wins(self) -> None:
         with mock.patch('daecore.envconf.get', return_value=9):
-            self.assertEqual(resident_intra_op_threads(), 9)
+            assert resident_intra_op_threads() == 9
 
     def test_zero_and_garbage_fall_back_to_auto(self) -> None:
         for raw in (0, None, 'not-a-number'):
             with mock.patch('daecore.envconf.get', return_value=raw):
                 n = resident_intra_op_threads()
-            self.assertGreaterEqual(n, 1)
-            self.assertLessEqual(n, 4)
+            assert n >= 1
+            assert n <= 4
 
-class ResidentSessionOptionsTests(unittest.TestCase):
+class ResidentSessionOptionsTests:
     def test_caps_pools_and_disables_spinning(self) -> None:
         so = resident_session_options()
-        self.assertEqual(so.intra_op_num_threads, resident_intra_op_threads())
-        self.assertEqual(so.inter_op_num_threads, 1)
+        assert so.intra_op_num_threads == resident_intra_op_threads()
+        assert so.inter_op_num_threads == 1
         # Both spinning flags OFF — the load-bearing part of the fix. ORT
         # exposes read-back for session config entries.
-        self.assertEqual(
-            so.get_session_config_entry('session.intra_op.allow_spinning'), '0')
-        self.assertEqual(
-            so.get_session_config_entry('session.inter_op.allow_spinning'), '0')
+        assert so.get_session_config_entry('session.intra_op.allow_spinning') == '0'
+        assert so.get_session_config_entry('session.inter_op.allow_spinning') == '0'
 
     def test_log_severity_passthrough(self) -> None:
-        self.assertEqual(resident_session_options(log_severity_level=3).log_severity_level, 3)
+        assert resident_session_options(log_severity_level=3).log_severity_level == 3
         # Default untouched (ORT default is 2/WARNING) — only opt-in quieting.
-        self.assertNotEqual(resident_session_options().log_severity_level, 3)
+        assert resident_session_options().log_severity_level != 3
 
-class SessionSitesUseResidentOptionsTests(unittest.TestCase):
+class SessionSitesUseResidentOptionsTests:
     """Resident embedder construction keeps bounded execution options."""
 
     def test_fastembed_gets_thread_cap(self) -> None:
@@ -81,16 +74,16 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
                 'daecore.inference.providers.resident_intra_op_threads',
                 return_value=3,
             ),
-            mock.patch.object(indexer.storage, '_check_model_allowed'),
+            mock.patch.object(indexer.storage, 'check_model_allowed'),
         ):
             result = indexer.make_embedder(
                 providers=['CPUExecutionProvider'],
                 model_id='daecore/embeddinggemma-300m-memory-ft-v2',
             )
 
-        self.assertIs(result, sentinel)
-        self.assertEqual(captured['threads'], 3)
-        self.assertEqual(captured['specific_model_path'], 'managed-bundle')
+        assert result is sentinel
+        assert captured['threads'] == 3
+        assert captured['specific_model_path'] == 'managed-bundle'
 
     def test_qualified_vulkan_embedder_keeps_its_provider_chain(self) -> None:
         from daecore.inference import embedding
@@ -114,16 +107,16 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
                 'create_embedder',
                 side_effect=create,
             ),
-            mock.patch.object(indexer.storage, '_check_model_allowed'),
+            mock.patch.object(indexer.storage, 'check_model_allowed'),
         ):
             result = indexer.make_embedder(
                 providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'],
                 model_id='daecore/embeddinggemma-300m-memory-ft-v2',
             )
 
-        self.assertIs(result, sentinel)
-        self.assertEqual(captured['providers'], ['WebGpuExecutionProvider', 'CPUExecutionProvider'])
-        self.assertEqual(captured['specific_model_path'], 'managed-bundle')
+        assert result is sentinel
+        assert captured['providers'] == ['WebGpuExecutionProvider', 'CPUExecutionProvider']
+        assert captured['specific_model_path'] == 'managed-bundle'
 
     def test_no_bare_session_options_remain_in_inference(self) -> None:
         inference_dir = SRC / 'daecore' / 'inference'
@@ -138,8 +131,4 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
             expected = 1 if path.name == 'accelerator.py' else 0
             if text.count('SessionOptions()') != expected:
                 offenders.append(path.name)
-        self.assertEqual(offenders, [])
-
-
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()
+        assert offenders == []

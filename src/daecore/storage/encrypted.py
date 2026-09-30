@@ -68,7 +68,7 @@ def _ensure_driver_loaded() -> None:
         )
 
 
-def _format_key_pragma(key: bytes) -> str:
+def format_key_pragma(key: bytes) -> str:
     """Format a raw key into the SQLCipher ``PRAGMA key`` string.
 
     SQLCipher accepts a hex-string with the ``x'...'`` literal prefix so
@@ -103,7 +103,7 @@ def _apply_pragma_chain(
     :func:`_verify_key_works`. Driver errors raised here are wrapped so callers
     see :class:`EncryptedDbUnavailable` uniformly.
     """
-    key_pragma = _format_key_pragma(key)
+    key_pragma = format_key_pragma(key)
     try:
         conn.execute(f'PRAGMA key = "{key_pragma}"')
         conn.execute('PRAGMA cipher_compatibility = 4')
@@ -213,7 +213,7 @@ def open_encrypted_db(
         finally:
             preview.close()
     if writable:
-        from daecore.setup.fs_probe import read_virtualization_ack
+        from daecore.storage.fs_probe import read_virtualization_ack
         from daecore.storage.fs_safety import ensure_active_store_fs
 
         store_home = store_home_for_db(path)

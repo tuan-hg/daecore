@@ -43,7 +43,7 @@ def test_live_pid_without_heartbeat_still_gets_one_identity_probe(
     monkeypatch,
 ) -> None:
     _pidfile(tmp_path)
-    monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
     monkeypatch.setattr(
         "daecore.daemon.status._fetch_health",
         lambda _host, _port, _token=None: {
@@ -71,7 +71,7 @@ def test_live_pid_with_stale_heartbeat_still_gets_one_identity_probe(
         "1",
         encoding="utf-8",
     )
-    monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
     calls = []
 
     def _health(host, port, _token=None):
@@ -92,7 +92,7 @@ def test_live_pid_stays_visible_when_the_health_probe_times_out(
     monkeypatch,
 ) -> None:
     _pidfile(tmp_path)
-    monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
     monkeypatch.setattr(
         "daecore.daemon.status._fetch_health",
         lambda *_args: (_ for _ in ()).throw(TimeoutError("busy")),
@@ -239,7 +239,7 @@ def test_health_probe_rejects_malformed_or_non_object_payloads(
 
 def test_foreign_health_cannot_claim_the_daemon(tmp_path, monkeypatch) -> None:
     _pidfile(tmp_path)
-    monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
     monkeypatch.setattr(
         "daecore.daemon.status._fetch_health",
         lambda *_args: {"pid": 999, "version": "foreign", "drain": {}},
@@ -257,7 +257,7 @@ def test_a_pre_schema_pidfile_never_claims_a_running_daemon(tmp_path, monkeypatc
     present that this runtime cannot read, so status does not report an
     empty home."""
     (tmp_path / "daemon.pid").write_text("12345", encoding="utf-8")
-    monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
     monkeypatch.setattr(
         "daecore.daemon.status._fetch_health",
         lambda *_args: (_ for _ in ()).throw(AssertionError("must not probe")),
@@ -279,7 +279,7 @@ def test_an_absent_pidfile_reports_no_error(tmp_path) -> None:
 
 def test_non_loopback_pidfile_endpoint_is_never_probed(tmp_path, monkeypatch) -> None:
     _pidfile(tmp_path, host="example.invalid")
-    monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
     calls = []
     monkeypatch.setattr(
         "daecore.daemon.status._fetch_health",
@@ -298,7 +298,7 @@ def test_non_object_health_response_is_an_explicit_identity_failure(
     monkeypatch,
 ) -> None:
     _pidfile(tmp_path)
-    monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
     monkeypatch.setattr("daecore.daemon.status._fetch_health", lambda *_args: None)
 
     snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)

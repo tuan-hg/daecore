@@ -1,25 +1,18 @@
 """Encrypted-storage coverage for open_encrypted_db / verify_page_integrity.
 
-All tests use ``tempfile.mkdtemp(prefix='daecore-ecs-test-')``; live
-``~/.daecore`` is never touched.
+Every test works under pytest's ``tmp_path``; live ``~/.daecore`` is never
+touched.
 """
 from __future__ import annotations
 
 import sqlite3
 import sys
-import tempfile
-import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.ci
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 
 @pytest.fixture(params=['canonical', 'assurance', 'erasure'])
@@ -177,14 +170,10 @@ with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initi
         assert connection.execute('PRAGMA synchronous').fetchone()[0] == 2
 
 
-class OpenEncryptedDbTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
-        self.addCleanup(self._cleanup)
-
-    def _cleanup(self) -> None:
-        import shutil
-        shutil.rmtree(self._tmp, ignore_errors=True)
+class OpenEncryptedDbTests:
+    @pytest.fixture(autouse=True)
+    def _tmp_dir(self, tmp_path) -> None:
+        self._tmp = tmp_path
 
     def test_open_with_key_creates_encrypted_db(self) -> None:
         from daecore.storage.encrypted import open_encrypted_db
@@ -202,7 +191,7 @@ class OpenEncryptedDbTests(unittest.TestCase):
         # so opening without a key raises DatabaseError on the first query.
         plain = sqlite3.connect(str(path))
         try:
-            with self.assertRaises(sqlite3.DatabaseError):
+            with pytest.raises(sqlite3.DatabaseError):
                 plain.execute('SELECT * FROM t').fetchall()
         finally:
             plain.close()
@@ -222,7 +211,7 @@ class OpenEncryptedDbTests(unittest.TestCase):
             conn.close()
         plain = sqlite3.connect(str(path))
         try:
-            with self.assertRaises(sqlite3.DatabaseError):
+            with pytest.raises(sqlite3.DatabaseError):
                 plain.execute('SELECT * FROM t').fetchall()
         finally:
             plain.close()
@@ -241,7 +230,7 @@ class OpenEncryptedDbTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        with self.assertRaises(EncryptedDbUnavailable):
+        with pytest.raises(EncryptedDbUnavailable):
             open_encrypted_db(path, bad)
 
     def test_pragma_chain_applied(self) -> None:
@@ -251,14 +240,14 @@ class OpenEncryptedDbTests(unittest.TestCase):
         conn = open_encrypted_db(path, key)
         try:
             jmode = conn.execute('PRAGMA journal_mode').fetchone()[0]
-            self.assertEqual(jmode.lower(), 'wal')
+            assert jmode.lower() == 'wal'
             sync = conn.execute('PRAGMA synchronous').fetchone()[0]
             # synchronous=NORMAL is integer code 1 per SQLite docs.
-            self.assertEqual(int(sync), 1)
+            assert int(sync) == 1
             checkpoint = conn.execute(
                 'PRAGMA wal_autocheckpoint'
             ).fetchone()[0]
-            self.assertEqual(int(checkpoint), 1000)
+            assert int(checkpoint) == 1000
         finally:
             conn.close()
 
@@ -276,7 +265,7 @@ class OpenEncryptedDbTests(unittest.TestCase):
             for _i in range(20):
                 conn.execute('INSERT INTO t VALUES (?)', (b'X' * 256,))
             conn.commit()
-            self.assertTrue(verify_page_integrity(conn))
+            assert verify_page_integrity(conn)
         finally:
             conn.close()
 
@@ -316,20 +305,15 @@ class OpenEncryptedDbTests(unittest.TestCase):
                 result = verify_page_integrity(conn)
             finally:
                 conn.close()
-            self.assertFalse(result)
+            assert not result
         except EncryptedDbUnavailable:
             # Acceptable — corruption was severe enough that the key
             # verification SELECT failed at open time.
             pass
 
 
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()
-
-
 def test_active_open_refuses_unsafe_home_before_creating_parent(monkeypatch, tmp_path):
-    from daecore.setup import fs_probe
-    from daecore.storage import fs_safety
+    from daecore.storage import fs_probe, fs_safety
     from daecore.storage.encrypted import open_encrypted_db
 
     home = tmp_path / 'unsafe-home'
@@ -356,7 +340,7 @@ def test_encrypted_index_refuses_before_creating_parent(monkeypatch, tmp_path):
 
     path = tmp_path / 'unsafe-index' / 'index.db'
 
-    def refuse(_home, *, ack_present=False):  # noqa: ARG001
+    def refuse(_home, *, ack_present=False):
         raise fs_safety.StoreFsUnsafeError('rule=cloud-tag')
 
     monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', refuse)

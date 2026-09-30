@@ -717,7 +717,7 @@ class SqlcipherBackend:
         attribution and facet predicates cannot see newer data than hydration.
         """
         from daecore.memory.backend_errors import MemoryQueryChanged
-        from daecore.storage.encrypted import _format_key_pragma
+        from daecore.storage.encrypted import format_key_pragma
         from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
 
         if (
@@ -729,7 +729,7 @@ class SqlcipherBackend:
             raise ValueError('canonical attachment requires two active read-only snapshots')
         connection.execute(
             'ATTACH DATABASE ? AS canonical_memory KEY ?',
-            (self.store_path.resolve().as_uri() + '?mode=ro', _format_key_pragma(self._key)),
+            (self.store_path.resolve().as_uri() + '?mode=ro', format_key_pragma(self._key)),
         )
         connection.execute(f'PRAGMA canonical_memory.cache_size=-{READ_PAGE_CACHE_KIB}')
         revisions = [(_QUERY_REVISION_KEY, self.query_revision())]

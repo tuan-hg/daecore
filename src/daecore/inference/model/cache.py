@@ -845,7 +845,7 @@ def _safe_file_remove(path: Path, *, allowed_root: Path) -> int:
 
 
 def _append_audit(kind: str, path: Path, size: int, reason: str) -> None:
-    from daecore.observability.rotate import serialized_path
+    from daecore.path_lock import serialized_path
 
     audit = home() / "prune_audit.jsonl"
     audit.parent.mkdir(parents=True, exist_ok=True)

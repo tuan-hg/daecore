@@ -879,7 +879,7 @@ def _append_audit_events(audit_path, job, pending):
 
 def _audited(audit_path, run):
     from daecore._exclusive_lock import LockHeldError
-    from daecore.observability.rotate import serialized_path
+    from daecore.path_lock import serialized_path
 
     audit_path = Path(audit_path).absolute()
     results = []

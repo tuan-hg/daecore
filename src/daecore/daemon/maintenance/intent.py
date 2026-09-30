@@ -10,7 +10,7 @@ from typing import Any
 
 from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
-from daecore.daemon.lifecycle_gate import (
+from daecore.lifecycle_gate import (
     LifecycleLease,
     LifecycleMode,
     lifecycle_lock_path,

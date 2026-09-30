@@ -180,9 +180,9 @@ def health() -> RuntimeHealth:
     pid file to agree. A pid file without a lock holder is the
     crash-without-cleanup form of ORPHAN. Everything else is DOWN.
     """
-    # Local import to avoid circular dep at module load — lock.py is a
-    # peer module that imports daecore.paths, not daecore.daemon.runtime.
-    from daecore.daemon.lock import read_lock_owner
+    # Imported at call time so a patch on daecore.daemon_lock.read_lock_owner
+    # takes effect here.
+    from daecore.daemon_lock import read_lock_owner
 
     lock_owner = read_lock_owner(home() / "daemon.lock")
     pid_state = _read_pid_state()

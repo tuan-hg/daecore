@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.chunking.identity import chunk_id
+from daecore.chunk_identity import chunk_id
 from daecore.evidence_identity import (
     ABBREVIATED_BODY_LENGTH,
     CANONICAL_BODY_LENGTH,

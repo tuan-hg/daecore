@@ -14,22 +14,19 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.daemon.lock import (  # noqa: E402
+from daecore.daemon_lock import (
     acquire_exclusive,
     read_lock_owner,
 )
 
+# Child interpreters import the source tree through PYTHONPATH.
+SRC = Path(__file__).resolve().parents[2] / "src"
 
-class ReadLockOwnerStaleTests(unittest.TestCase):
+
+class ReadLockOwnerStaleTests:
 
     def test_read_lock_owner_returns_none_after_clean_release(self):
         """After acquire_exclusive context exits, read_lock_owner must return None.
@@ -42,14 +39,11 @@ class ReadLockOwnerStaleTests(unittest.TestCase):
             with acquire_exclusive(lock):
                 # Confirm it's readable while held
                 owner = read_lock_owner(lock)
-                self.assertIsNotNone(owner, "must report owner while lock is held")
+                assert owner is not None, "must report owner while lock is held"
             # After context exit lock is released; file still exists on disk
-            self.assertTrue(lock.exists(), "lock file must persist on disk after release")
+            assert lock.exists(), "lock file must persist on disk after release"
             owner_after = read_lock_owner(lock)
-            self.assertIsNone(
-                owner_after,
-                f"read_lock_owner must return None after clean release; got {owner_after!r}"
-            )
+            assert owner_after is None, f"read_lock_owner must return None after clean release; got {owner_after!r}"
 
     def test_probe_does_not_block_subsequent_acquire(self):
         """Calling read_lock_owner when no lock is held must not prevent
@@ -66,7 +60,7 @@ class ReadLockOwnerStaleTests(unittest.TestCase):
             # Multiple probe calls must not leave a dangling lock
             for _ in range(3):
                 result = read_lock_owner(lock)
-                self.assertIsNone(result, "stale file with no OS lock must return None")
+                assert result is None, "stale file with no OS lock must return None"
 
             # acquire must succeed after repeated probes
             with acquire_exclusive(lock):
@@ -86,9 +80,8 @@ class ReadLockOwnerStaleTests(unittest.TestCase):
             # Child script: acquire the lock, signal readiness, then wait.
             child_src = (
                 "import sys\n"
-                f"sys.path.insert(0, r'{SRC}')\n"
                 "from pathlib import Path\n"
-                "from daecore.daemon.lock import acquire_exclusive\n"
+                "from daecore.daemon_lock import acquire_exclusive\n"
                 f"with acquire_exclusive(Path(r'{lock}')):\n"
                 "    print('CHILD_LOCKED', flush=True)\n"
                 "    sys.stdin.readline()\n"
@@ -105,19 +98,13 @@ class ReadLockOwnerStaleTests(unittest.TestCase):
             )
             try:
                 ready = child.stdout.readline().decode("utf-8", errors="replace").strip()
-                self.assertEqual(
-                    ready, "CHILD_LOCKED",
-                    f"child failed to signal readiness; got: {ready!r}"
-                )
+                assert ready == "CHILD_LOCKED", f"child failed to signal readiness; got: {ready!r}"
 
                 owner = read_lock_owner(lock)
-                self.assertIsNotNone(
-                    owner,
-                    "read_lock_owner must return (pid, ts) while lock is held by child"
-                )
+                assert owner is not None, "read_lock_owner must return (pid, ts) while lock is held by child"
                 pid, ts = owner
-                self.assertGreater(pid, 0, "pid must be a positive integer")
-                self.assertIn("T", ts, "timestamp must be ISO-8601 with T separator")
+                assert pid > 0, "pid must be a positive integer"
+                assert "T" in ts, "timestamp must be ISO-8601 with T separator"
             finally:
                 if child.poll() is None:
                     try:
@@ -129,7 +116,3 @@ class ReadLockOwnerStaleTests(unittest.TestCase):
                     except (BrokenPipeError, subprocess.TimeoutExpired):
                         child.terminate()
                         child.wait(timeout=10)
-
-
-if __name__ == "__main__":
-    unittest.main()
