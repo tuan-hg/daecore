@@ -262,5 +262,5 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
                              'unused shared catalog removed' if removed_catalog else
                              'shared retrieval payloads remain protected by retained generations and active readers',
                              bytes_removed=released, entries_removed=removed)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 untriaged
             yield WorkResult(path, 'failed', f'shared retrieval cleanup: {exc}')

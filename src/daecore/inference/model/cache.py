@@ -1054,7 +1054,7 @@ def collect_model_cache(
                     removed,
                     "interrupted rename-first collection exceeded grace",
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 untriaged
                 skipped += 1
                 errors.append(f"{residue}: {type(exc).__name__}: {exc}")
         if not ownership_blockers and not absence_blockers:

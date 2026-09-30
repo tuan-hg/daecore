@@ -35,7 +35,7 @@ class LockedSession:
         object.__setattr__(self, '_session', session)
         try:
             providers = set(session.get_providers())
-        except Exception:  # an unknown provider remains serialized
+        except Exception:  # noqa: BLE001 untriaged - an unknown provider remains serialized
             providers = set()
         # One native accelerator batch; CPU callers can overlap.
         self._remote = getattr(session, 'isolated_accelerator', False) is True

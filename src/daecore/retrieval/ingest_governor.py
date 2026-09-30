@@ -27,7 +27,7 @@ def _default_ram_pct_fn():
 def _ingest_ram_cap_pct() -> float:
     try:
         return float(envconf.get('DAECORE_INGEST_MAX_RAM_PCT'))
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         return 95.0
 
 

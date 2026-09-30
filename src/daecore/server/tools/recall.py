@@ -555,7 +555,7 @@ def _make_timeline_recall_tool():
             return failed(exc.code, str(exc))
         except ValueError as exc:
             return failed('invalid_request', str(exc))
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             # Do not mislabel unavailable/corrupt storage as an empty timeline
             # or as a transient cursor race. Doctor owns storage diagnostics.
             return failed('timeline_unavailable', 'timeline storage could not be read; run daecore doctor')
@@ -565,7 +565,7 @@ def _make_timeline_recall_tool():
             append_mcp_event('read_audit', 'info', tool='timeline',
                              records_read=len(page['items']),
                              duration_ms=round((time.perf_counter() - started) * 1000, 1))
-        except Exception:  # telemetry cannot break a successful read
+        except Exception:  # noqa: BLE001 untriaged - telemetry cannot break a successful read
             pass
         # Chronological delivery has no relevance probability or memory credit.
         return PendingToolResult(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
@@ -655,7 +655,7 @@ def _make_recent_context_tool():
             return failed('activity_changed', str(exc))
         except ReadPoolUnavailable as exc:
             return failed('retrieval_busy', str(exc))
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
         try:
             from daecore.observability.event_log import append_mcp_event
@@ -663,7 +663,7 @@ def _make_recent_context_tool():
             append_mcp_event('read_audit', 'info', tool='recent_context',
                              records_read=len(page['items']),
                              duration_ms=round((time.perf_counter() - started) * 1000, 1))
-        except Exception:  # telemetry cannot break a successful read
+        except Exception:  # noqa: BLE001 untriaged - telemetry cannot break a successful read
             pass
         return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
 

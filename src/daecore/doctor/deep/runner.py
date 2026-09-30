@@ -271,7 +271,7 @@ class DeepCampaignRunner:
         )
         try:
             self.store.seal_terminal(scan, reason_code=reason_code)
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             # The returned machine contract remains explicitly unsealed. A
             # second persistence failure must not be reshaped as completion.
             pass
@@ -333,7 +333,7 @@ class DeepCampaignRunner:
                     plan = provider.plan(health)
                     if plan.provider_id != health.provider_id:
                         raise ValueError("provider plan identity differs from the catalog")
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     records[health.health_id] = _failed_record(
                         health,
                         terminal=ScanTerminal.FAILED,
@@ -355,7 +355,7 @@ class DeepCampaignRunner:
                     required = sum(plan.scratch_bytes for plan in plans.values())
                     if required > available:
                         scratch_failure = "insufficient_scratch_space"
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     scratch_failure = "scratch_preflight_failed"
             if scratch_failure is not None:
                 for health in ordered:
@@ -431,7 +431,7 @@ class DeepCampaignRunner:
                             identity_digest=plan.identity_digest,
                         )
                         continue
-                    except Exception:
+                    except Exception:  # noqa: BLE001 untriaged
                         records[health.health_id] = replace(
                             _failed_record(
                                 health,
@@ -456,7 +456,7 @@ class DeepCampaignRunner:
                     health = self.catalog.health_contracts[health_id]
                     try:
                         current = provider.identity_digest(health)
-                    except Exception:
+                    except Exception:  # noqa: BLE001 untriaged
                         identity_changed = True
                         break
                     if current != plan.identity_digest:
@@ -515,7 +515,7 @@ class DeepCampaignRunner:
             self.store.seal_deferred(tuple(deferred_events))
             try:
                 self.store.anchor()
-            except Exception:
+            except Exception:  # noqa: BLE001 untriaged
                 return self._interrupted_result(
                     scan_id=scan_id,
                     baseline=baseline,
@@ -595,7 +595,7 @@ class DeepCampaignRunner:
             if ended_at is None:
                 try:
                     ended_at = self._now()
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     ended_at = started_at
             return self._interrupted_result(
                 scan_id=scan_id,
@@ -614,7 +614,7 @@ class DeepCampaignRunner:
             if ended_at is None:
                 try:
                     ended_at = self._now()
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     ended_at = started_at
             return self._interrupted_result(
                 scan_id=scan_id,

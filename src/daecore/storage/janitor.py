@@ -686,7 +686,7 @@ def _collect_owners(owner_collections):
     for owner_path, collect in owner_collections:
         try:
             yield from collect()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 untriaged
             yield WorkResult(owner_path, 'failed', f'cleanup owner: {exc}')
 
 
@@ -709,12 +709,12 @@ def _collect_disposable(home, index_paths, backup_lease, owner_collections):
         results.extend(planned.outcomes)
         actions = planned[:_MAX_PRUNE_ACTIONS]
         results.extend(_delete_owned_actions(actions, backup_lease, previewed=False))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 untriaged
         results.append(WorkResult(home, 'failed', f'artifact owner: {exc}'))
     results.extend(_collect_owners(owner_collections))
     try:
         results.extend(released_work(home))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 untriaged
         results.append(WorkResult(home / 'work', 'failed', f'work owner: {exc}'))
     return results, {action.path: action for action in actions}
 
@@ -931,7 +931,7 @@ def _audited(audit_path, run):
             pending.unlink()
     except (TimeoutError, LockHeldError) as exc:
         results.append(WorkResult(audit_path, 'deferred', str(exc) or 'another cleanup owns the audit delivery'))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 untriaged
         results.append(WorkResult(audit_path, 'failed', f'cleanup audit remains pending: {exc}'))
     return _summarize(results)
 

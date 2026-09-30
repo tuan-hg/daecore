@@ -84,7 +84,7 @@ def test_concurrent_annotation_and_tier_writes_lose_no_events_or_state(
                         record.id,
                         content=f'concurrent annotation {index}',
                     )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 untriaged
                 errors.append(exc)
 
         def pinner() -> None:
@@ -95,7 +95,7 @@ def test_concurrent_annotation_and_tier_writes_lose_no_events_or_state(
                         record.id,
                         TierMode.PINNED_LONG if index % 2 else TierMode.AUTO,
                     )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 untriaged
                 errors.append(exc)
 
         contexts = [contextvars.copy_context(), contextvars.copy_context()]

@@ -85,7 +85,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             t = time.perf_counter()
             get_context().watchers.start_corpus()
             _profile('file_watcher_start', (time.perf_counter() - t) * 1000)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 untriaged
             print(f"daecore: file watcher boot failed ({exc})", file=sys.stderr)
         # Sibling to the watcher, never nested inside it: a corpus-watching
         # failure must not strand mirrored native memory.
@@ -93,7 +93,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             t = time.perf_counter()
             get_context().watchers.start_native()
             _profile('native_memory_sync_start', (time.perf_counter() - t) * 1000)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 untriaged
             print(f"daecore: native memory sync boot failed ({exc})", file=sys.stderr)
     _run_boot_housekeeping(_profile)
 
@@ -258,7 +258,7 @@ def run_stdio() -> None:
         from daecore.sentinel.lifecycle import sentinel_state_any
         project_root = Path(os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd())
         state = sentinel_state_any(project_root=project_root)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         # A gate that cannot run is the same ambiguity as an unreadable
         # sentinel: fail CLOSED. This server admits remember/supersede
         # traffic and entry-path forget sweeps, so it must not start against
@@ -1037,7 +1037,7 @@ def wrap_http_app(app):
     async def _admin_replace(request):
         try:
             payload = await request.json()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
@@ -1101,7 +1101,7 @@ def wrap_http_app(app):
     async def _admin_maintenance_quiesce(request):
         try:
             payload = await request.json()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             payload = {}
         import asyncio as _asyncio
         loop = _asyncio.get_running_loop()
@@ -1129,7 +1129,7 @@ def wrap_http_app(app):
     async def _admin_maintenance_reopen(request):
         try:
             payload = await request.json()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             payload = {}
         import asyncio as _asyncio
         loop = _asyncio.get_running_loop()
@@ -1718,7 +1718,7 @@ def _host_sandboxes_cached(
         started = serving is not None and serving.run_background(
             'daecore-host-sandboxes', lambda: _plan_host_sandboxes(stamp),
         )
-    except Exception as exc:  # A later health read can retry an unavailable worker.
+    except Exception as exc:  # noqa: BLE001 untriaged - A later health read can retry an unavailable worker.
         started = False
         print(f'daecore: host sandbox planning deferred ({exc})', file=sys.stderr)
     if not started:
@@ -1752,7 +1752,7 @@ def _accelerator_info_cached() -> dict | None:
                 ', '.join(_ACCEL_LABELS.get(p, p) for p in provs) if provs else 'CPU'
             )
             _ACCEL_INFO_CACHE = {'providers': provs, 'label': label}
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             _ACCEL_INFO_CACHE = None
         _ACCEL_INFO_DONE = True
         return _ACCEL_INFO_CACHE
@@ -1820,7 +1820,7 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
         from daecore.daemon.drain import get_controller as _drain_get
         controller = _drain_get()
         drain_block = {'state': controller.state.value}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         drain_block = {'state': 'unknown', 'error': str(exc)}
 
     identity = {
@@ -1853,7 +1853,7 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
     try:
 
         models_warm = bool(get_context().is_warm())
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         models_warm = False
 
     # Component residency booleans — purely explanatory visibility for the
@@ -1907,20 +1907,20 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
     registry = _attachment_registry()
     try:
         attachments_block = registry.snapshot() if registry is not None else None
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         attachments_block = None
     in_flight: int
     try:
         from daecore.daemon.drain import get_controller as _inflight_get
         in_flight = _inflight_get().active_request_count
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         in_flight = 0
 
     readiness_block: dict | None
     try:
 
         readiness_block = get_context().readiness.snapshot().payload()
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         readiness_block = None
 
     # Private filesystem posture of the home, relay directory, and pidfile.
@@ -1946,7 +1946,7 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
             trusted_principals=trusted_principals,
             host_sandboxes=_host_sandboxes_cached(),
         ).as_dict()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         posture_block = {'error': str(exc)}
 
     return {
@@ -2073,5 +2073,5 @@ def _daecore_version_inline() -> str:
     try:
         from importlib.metadata import version as _v
         return _v('daecore')
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         return '0.0.0'

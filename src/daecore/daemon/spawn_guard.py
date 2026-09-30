@@ -399,7 +399,7 @@ def render_daemon_spawn_refusal(
                 from daecore.daemon.maintenance.status import read_maintenance_status
 
                 action = read_maintenance_status().action
-            except Exception:  # diagnostics must not hide the original refusal
+            except Exception:  # noqa: BLE001 untriaged - diagnostics must not hide the original refusal
                 action = None
             if action is not None:
                 payload['action'] = action

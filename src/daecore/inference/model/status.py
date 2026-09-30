@@ -137,7 +137,7 @@ def reranker_applicable(model_id: str) -> bool:
         from daecore.inference.providers import rerank_providers
 
         available = set(str(value) for value in rerank_providers())
-    except Exception:  # provider applicability must fail closed when unknown
+    except Exception:  # noqa: BLE001 untriaged - provider applicability must fail closed when unknown
         return True
     return any(item.required_provider in available for item in spec.realizations)
 

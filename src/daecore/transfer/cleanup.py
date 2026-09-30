@@ -197,7 +197,7 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
                     if key is None and key_failure is None:
                         try:
                             key = derive_transfer_key(bytes(resolve_master(home=home).key))
-                        except Exception as exc:
+                        except Exception as exc:  # noqa: BLE001 untriaged
                             key_failure = f'key unavailable; receive state retained ({type(exc).__name__})'
                     if key is None:
                         results.append(WorkResult(directory, 'retained', key_failure or 'key unavailable'))

@@ -2432,13 +2432,13 @@ class SqlcipherBackend:
                 conn.rollback()
                 if conn.in_transaction:
                     raise RuntimeError('rollback left an active transaction')
-            except BaseException as cleanup_error:
+            except BaseException as cleanup_error:  # noqa: BLE001 untriaged
                 error.add_note(f'projection rollback failed: {cleanup_error}')
                 with self._conn_lock:
                     self._conn = None
                     try:
                         conn.close()
-                    except BaseException as close_error:
+                    except BaseException as close_error:  # noqa: BLE001 untriaged
                         error.add_note(f'projection connection close failed: {close_error}')
             raise
 

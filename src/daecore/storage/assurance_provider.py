@@ -165,7 +165,7 @@ class StorageIntegrityProvider:
             plaintext = self._plaintext_inspector()
             counts["plaintext_exposures"] = int(plaintext.exposure_count)
             counts["plaintext_unverified"] = int(plaintext.unverified_count)
-        except Exception:  # content-free failure, including census path races
+        except Exception:  # noqa: BLE001 untriaged - content-free failure, including census path races
             return self._result(
                 ObservationVerdict.FAIL,
                 "storage_probe_crashed",

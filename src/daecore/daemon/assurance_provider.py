@@ -195,7 +195,7 @@ class BackgroundServicesProvider:
             )
         try:
             state = inspect()
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             return self._result(
                 ObservationVerdict.FAIL,
                 "background_state_unavailable",

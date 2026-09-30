@@ -95,7 +95,7 @@ class SenderStaging:
         except BaseException as exc:
             try:
                 self.close()
-            except Exception as cleanup_failure:
+            except Exception as cleanup_failure:  # noqa: BLE001 untriaged
                 exc.add_note(f'staging setup cleanup failed ({type(cleanup_failure).__name__})')
             raise
 
@@ -547,7 +547,7 @@ def capture_source_snapshot(
         # connection. Preserve the original failure if connection close fails.
         try:
             staging.close()
-        except Exception as cleanup_failure:
+        except Exception as cleanup_failure:  # noqa: BLE001 untriaged
             exc.add_note(f'source snapshot connection cleanup failed ({type(cleanup_failure).__name__})')
         if isinstance(exc, RecursionError):
             raise TransferRefusal(

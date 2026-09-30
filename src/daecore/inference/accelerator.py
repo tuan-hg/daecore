@@ -176,7 +176,7 @@ def available_provider_names() -> tuple[str, ...]:
         from daecore.inference.vulkan import registered_devices
 
         registered_devices()
-    except Exception:  # diagnostics name an installed but unavailable plugin below
+    except Exception:  # noqa: BLE001 untriaged - diagnostics name an installed but unavailable plugin below
         pass
     else:
         if VULKAN_PROVIDER not in providers:
@@ -210,7 +210,7 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
             pass  # fall through to the in-process read
     try:
         return available_provider_names(), None
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         return (), f"{type(exc).__name__}: {exc}"
 
 
@@ -389,7 +389,7 @@ def _pynvml_vram_mb() -> tuple[float, float] | None:
         return None
     try:
         pynvml.nvmlInit()
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         return None
     try:
         handle = pynvml.nvmlDeviceGetHandleByIndex(0)
@@ -397,12 +397,12 @@ def _pynvml_vram_mb() -> tuple[float, float] | None:
         total = float(info.total) / (1024.0 ** 2)
         free = float(info.free) / (1024.0 ** 2)
         return (total, free) if total > 0 else None
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         return None
     finally:
         try:
             pynvml.nvmlShutdown()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             pass
 
 

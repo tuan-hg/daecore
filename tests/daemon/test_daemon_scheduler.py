@@ -250,7 +250,7 @@ class ConcurrentBootstrapTests:
                         s.mark_run('release_notice_refresh', ts=float(idx))
 
                 _under_scheduler_authority(write_all)
-            except BaseException as exc:  # pragma: no cover - asserted via errors
+            except BaseException as exc:  # noqa: BLE001 untriaged  # pragma: no cover - asserted via errors
                 errors.append(exc)
 
         def reader():
@@ -258,7 +258,7 @@ class ConcurrentBootstrapTests:
                 for _ in range(100):
                     ts = s.last_run('release_notice_refresh')
                     assert ts is None or isinstance(ts, float)
-            except BaseException as exc:  # pragma: no cover - asserted via errors
+            except BaseException as exc:  # noqa: BLE001 untriaged  # pragma: no cover - asserted via errors
                 errors.append(exc)
 
         threads = [

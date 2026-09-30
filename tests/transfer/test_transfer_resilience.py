@@ -67,7 +67,7 @@ def test_out_of_order_tampered_and_truncated_chunks_are_refused_then_a_resume_co
         def run():
             try:
                 _rogue(request)
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 untriaged
                 failures.append(exc)
 
         thread = threading.Thread(target=run, daemon=True)

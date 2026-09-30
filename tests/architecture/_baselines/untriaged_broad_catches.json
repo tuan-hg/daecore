@@ -1,0 +1,377 @@
+{
+ "src/daecore/admission/cascade.py": {
+  "classify_workspace: except Exception as exc": 1
+ },
+ "src/daecore/assurance/integrity/proof.py": {
+  "AssuranceIntegrityOwner._prove_full: except Exception": 3,
+  "AssuranceIntegrityOwner._record_breach_projection: except Exception": 1,
+  "AssuranceIntegrityOwner.prove_bounded: except Exception": 1,
+  "AssuranceIntegrityOwner.prove_consistency: except Exception": 2
+ },
+ "src/daecore/assurance/monitoring.py": {
+  "AssuranceMonitor.current_evidence: except Exception": 1,
+  "AssuranceMonitor.run_health: except Exception": 1
+ },
+ "src/daecore/assurance/repair/builtin.py": {
+  "_verify: except Exception": 1
+ },
+ "src/daecore/assurance/repair/engine.py": {
+  "RepairEngine._probe: except Exception": 1,
+  "RepairEngine._run_locked: except Exception": 1,
+  "RepairEngine._run_step: except Exception": 1,
+  "RepairEngine._verify: except Exception": 1,
+  "RepairEngine.admit: except Exception": 1
+ },
+ "src/daecore/backup/checkpoint/engine.py": {
+  "CanonicalCheckpointEngine._create: except Exception": 2
+ },
+ "src/daecore/backup/checkpoint/provider.py": {
+  "RecoverySemanticProvider.observe_deep: except Exception": 1
+ },
+ "src/daecore/cli/absorb_commands.py": {
+  "_cmd_absorb: except Exception as e": 1
+ },
+ "src/daecore/cli/daemon_commands/serve.py": {
+  "_cmd_serve_with_lifecycle_lease: except Exception as exc": 1,
+  "_drain_and_exit: except Exception as exc": 1
+ },
+ "src/daecore/cli/daemon_commands/services.py": {
+  "_start_assurance_monitor_loop._loop: except Exception as exc": 3,
+  "_start_assurance_monitor_loop: except Exception": 1
+ },
+ "src/daecore/cli/parser/entry.py": {
+  "_write_crash_log: except Exception": 1
+ },
+ "src/daecore/cli/setup_commands.py": {
+  "_cmd_uninstall: except Exception as exc": 1
+ },
+ "src/daecore/cli/sync_catchup.py": {
+  "_catch_up_native: except Exception as exc": 2,
+  "_catch_up_workspaces: except Exception as exc": 1
+ },
+ "src/daecore/cli/workspace_commands.py": {
+  "cmd_unregister: except Exception as exc": 1
+ },
+ "src/daecore/daemon/activation.py": {
+  "_emit_flip_event: except Exception": 1,
+  "_emit_rollback_event: except Exception": 1,
+  "run_update_transition: except Exception as exc": 1
+ },
+ "src/daecore/daemon/assurance_provider.py": {
+  "BackgroundServicesProvider._observe: except Exception": 1
+ },
+ "src/daecore/daemon/maintenance/automatic.py": {
+  "attempt_automatic_maintenance_recovery: except Exception as exc": 1
+ },
+ "src/daecore/daemon/maintenance/events.py": {
+  "emit_maintenance_event: except Exception": 1
+ },
+ "src/daecore/daemon/maintenance/fence.py": {
+  "OfflineMaintenanceFence._close_completion: except Exception": 1,
+  "_finish_verified_maintenance: except Exception": 1,
+  "_mark_entry_recovery: except Exception": 1,
+  "enter_offline_maintenance: except Exception": 1
+ },
+ "src/daecore/daemon/maintenance/recovery.py": {
+  "collect_completed_operation_work: except Exception as exc": 1
+ },
+ "src/daecore/daemon/process_control.py": {
+  "_current_protocol_version: except Exception": 1,
+  "_expected_runtime_fingerprint: except Exception": 1
+ },
+ "src/daecore/daemon/scheduler.py": {
+  "Scheduler.replay_overdue: except Exception as exc": 1
+ },
+ "src/daecore/daemon/spawn_guard.py": {
+  "render_daemon_spawn_refusal: except Exception": 1
+ },
+ "src/daecore/daemon/status.py": {
+  "build_snapshot: except Exception": 1,
+  "build_snapshot: except Exception as exc": 1
+ },
+ "src/daecore/daemon/update.py": {
+  "_validation_error: except Exception as exc": 1,
+  "install_side_by_side: except Exception as exc": 1
+ },
+ "src/daecore/daemon/update_transaction.py": {
+  "_execute: except Exception as exc": 2
+ },
+ "src/daecore/doctor/deep/identity.py": {
+  "DeepSubjectIdentity.capture: except Exception as exc": 1
+ },
+ "src/daecore/doctor/deep/runner.py": {
+  "DeepCampaignRunner._interrupted_result: except Exception": 1,
+  "DeepCampaignRunner.run: except Exception": 7
+ },
+ "src/daecore/eval/retrieval.py": {
+  "_read_index_meta: except Exception": 1
+ },
+ "src/daecore/eval/shadow_replay/fixture_store.py": {
+  "RealDaemonFixtureStore._close_mcp_session: except Exception": 1
+ },
+ "src/daecore/inference/_locked_session.py": {
+  "LockedSession.__init__: except Exception": 1
+ },
+ "src/daecore/inference/accelerator.py": {
+  "_onnx_providers_uncached: except Exception as exc": 1,
+  "_pynvml_vram_mb: except Exception": 3,
+  "available_provider_names: except Exception": 1
+ },
+ "src/daecore/inference/accelerator_worker.py": {
+  "_WorkerClient._dispatch_failure: except Exception": 1,
+  "_WorkerClient._drain_calls: except BaseException as exc": 2,
+  "_WorkerClient._drain_calls: except Exception": 1,
+  "_WorkerClient._drain_releases: except BaseException as exc": 1,
+  "_WorkerClient._serve_calls: except BaseException as exc": 1
+ },
+ "src/daecore/inference/assurance_provider.py": {
+  "_execute_probe_graph: except Exception": 1,
+  "placement_failure: except Exception as exc": 1
+ },
+ "src/daecore/inference/model/cache.py": {
+  "collect_model_cache: except Exception as exc": 1
+ },
+ "src/daecore/inference/model/status.py": {
+  "reranker_applicable: except Exception": 1
+ },
+ "src/daecore/memory/evidence_inspection.py": {
+  "_corpus_context: except Exception": 2
+ },
+ "src/daecore/memory/forget.py": {
+  "execute_due_forgets: except Exception": 3,
+  "execute_due_forgets: except Exception as exc": 3
+ },
+ "src/daecore/memory/projection_outbox.py": {
+  "OutboxDrainer.drain_once: except Exception as record_exc": 3
+ },
+ "src/daecore/memory/sqlcipher_backend.py": {
+  "SqlcipherBackend._projection_transaction: except BaseException as cleanup_error": 1,
+  "SqlcipherBackend._projection_transaction: except BaseException as close_error": 1
+ },
+ "src/daecore/operations/runtime.py": {
+  "yield_operation_admission: except BaseException as resume_exc": 1
+ },
+ "src/daecore/relay.py": {
+  "_maybe_spawn_daemon: except Exception": 1,
+  "_post_jsonrpc_once: except Exception": 1
+ },
+ "src/daecore/retrieval/assurance_provider.py": {
+  "inspect_retrieval_generation_deep: except Exception": 1
+ },
+ "src/daecore/retrieval/build/facets.py": {
+  "facet_cache_for_window: except Exception": 2
+ },
+ "src/daecore/retrieval/corpus_date.py": {
+  "_git_commit_date_single: except Exception": 1,
+  "_git_head: except Exception": 1,
+  "_git_repo_dates: except Exception": 1
+ },
+ "src/daecore/retrieval/indexer.py": {
+  "_bump_index_watermark: except Exception": 1,
+  "_index_is_stale: except Exception": 2,
+  "_read_existing_embeddings: except Exception": 2,
+  "_read_existing_facets: except Exception": 1,
+  "_record_last_index_duration: except Exception as exc": 1,
+  "_reembed_content_drift_reason: except Exception as exc": 2,
+  "_reembed_core: except Exception": 1,
+  "delta_update_for_file: except Exception": 1,
+  "files_changed_since_indexed: except Exception": 1,
+  "unchanged_source_projection: except Exception": 1
+ },
+ "src/daecore/retrieval/ingest_governor.py": {
+  "_ingest_ram_cap_pct: except Exception": 1
+ },
+ "src/daecore/retrieval/searcher.py": {
+  "SemanticSearcher._init_reranker_locked: except Exception as e": 1
+ },
+ "src/daecore/scripts/mcp_launcher.py": {
+  "_RelayTelemetry._record_continuity: except Exception": 1,
+  "_RelayTelemetry.closed: except Exception": 1,
+  "_RelayTelemetry.opened: except Exception": 1,
+  "_run_proxy_hard: except Exception as exc": 1
+ },
+ "src/daecore/server/_utils.py": {
+  "_memory_health_block: except Exception as exc": 1
+ },
+ "src/daecore/server/change_queue.py": {
+  "CoalescingChangeQueue._call: except Exception": 1,
+  "CoalescingChangeQueue._emit_exhausted: except Exception": 1,
+  "CoalescingChangeQueue.enqueue: except Exception": 1
+ },
+ "src/daecore/server/lifecycle.py": {
+  "ServingContext._background_first_build: except Exception as exc": 1,
+  "ServingContext._background_rebuild_and_swap_leased: except Exception": 3,
+  "ServingContext._close: except Exception as exc": 3,
+  "ServingContext._project_record_into_index: except Exception": 1,
+  "ServingContext._remove_record_from_index: except Exception": 1,
+  "ServingContext.query_searcher: except Exception as exc": 1,
+  "ServingContext.start_warm.run: except Exception as exc": 1,
+  "ServingContext.warm._track_rerank: except BaseException as e": 1,
+  "ServingContext.warm._track_rerank: except BaseException as exc": 1,
+  "ServingContext.warm: except BaseException as e": 1
+ },
+ "src/daecore/server/rate_limit.py": {
+  "_emit_rate_limited_event: except Exception": 1
+ },
+ "src/daecore/server/readiness.py": {
+  "ReadinessCoordinator.begin._warm: except Exception as classification_exc": 1,
+  "ReadinessCoordinator.begin: except Exception as exc": 1
+ },
+ "src/daecore/server/response_write.py": {
+  "ResponseWrite._record: except Exception": 1
+ },
+ "src/daecore/server/return_credit.py": {
+  "record_written: except Exception": 2
+ },
+ "src/daecore/server/search/recall.py": {
+  "search_channels: except Exception": 1
+ },
+ "src/daecore/server/tool_runtime.py": {
+  "_emit_late_finish_event: except Exception": 1,
+  "_emit_tool_busy_event: except Exception": 1,
+  "_emit_tool_config_error_event: except Exception": 1,
+  "_emit_tool_timeout_event: except Exception": 1,
+  "_emit_tool_timeout_hard_exit_event: except Exception": 1,
+  "_release_slot_when_done._settle: except BaseException": 1,
+  "_resolve_timeout_hard_exit_seconds: except Exception": 1,
+  "_resolve_timeout_seconds: except Exception": 2,
+  "content_error: except Exception": 1,
+  "mcp_tool_guard._decorate._wrapped: except Exception": 1
+ },
+ "src/daecore/server/tools/admin.py": {
+  "health: except Exception as exc": 1
+ },
+ "src/daecore/server/tools/recall.py": {
+  "_make_recent_context_tool._tool: except Exception": 2,
+  "_make_timeline_recall_tool._tool: except Exception": 2
+ },
+ "src/daecore/server/transport.py": {
+  "_accelerator_info_cached: except Exception": 1,
+  "_background_boot: except Exception as exc": 2,
+  "_build_health_snapshot: except Exception": 4,
+  "_build_health_snapshot: except Exception as exc": 2,
+  "_daecore_version_inline: except Exception": 1,
+  "_host_sandboxes_cached: except Exception as exc": 1,
+  "run_stdio: except Exception as exc": 1,
+  "wrap_http_app._admin_maintenance_quiesce: except Exception": 1,
+  "wrap_http_app._admin_maintenance_reopen: except Exception": 1,
+  "wrap_http_app._admin_replace: except Exception": 1
+ },
+ "src/daecore/server/watcher.py": {
+  "WatcherService._cleanup_failed_start: except Exception as exc": 1,
+  "WatcherService._close_change_queues: except Exception as exc": 1,
+  "WatcherService._ensure_corpus_watch_coverage: except Exception as exc": 1,
+  "WatcherService._is_native_memory_event_path: except Exception": 1,
+  "WatcherService._make_watcher_handler._Handler._accept: except Exception": 1,
+  "WatcherService._make_watcher_handler._Handler._accept_deleted: except Exception": 1,
+  "WatcherService._native_watcher_supervisor: except Exception": 1,
+  "WatcherService._route_event: except Exception": 1,
+  "WatcherService._start_native_memory_watcher: except Exception as exc": 1,
+  "WatcherService._sync_native_memory_owned: except Exception as e": 1,
+  "WatcherService._watcher_supervisor: except Exception": 1,
+  "WatcherService.close: except Exception as exc": 3,
+  "WatcherService.start_corpus: except Exception as e": 1,
+  "WatcherService.start_native: except Exception as exc": 2
+ },
+ "src/daecore/server/workspace_lifecycle.py": {
+  "WorkspaceLifecycle.wake: except Exception as exc": 1
+ },
+ "src/daecore/setup/install/native_memory.py": {
+  "_apply_native_memory_plan: except Exception as exc": 2,
+  "_prompt_native_memory_sources: except Exception": 1,
+  "_resolve_native_memory_plan: except Exception as exc": 2
+ },
+ "src/daecore/setup/install/planning.py": {
+  "_resolve_workspace_intake_plan: except Exception as exc": 1
+ },
+ "src/daecore/sqlite_identity.py": {
+  "read_snapshot: except Exception as cleanup": 1
+ },
+ "src/daecore/status.py": {
+  "_managed_runtime_status: except Exception as exc": 1,
+  "_served_generation: except Exception as exc": 1,
+  "build_status_snapshot: except Exception": 1
+ },
+ "src/daecore/storage/assurance_provider.py": {
+  "StorageIntegrityProvider.observe_deep: except Exception": 1
+ },
+ "src/daecore/storage/integrity.py": {
+  "inspect_page_integrity: except Exception": 2,
+  "inspect_page_integrity: except Exception as exc": 1,
+  "inspect_plaintext_residue: except Exception as exc": 1,
+  "plaintext_index_residue_paths: except Exception": 1,
+  "serving_index_encryption_probe: except Exception": 1,
+  "serving_index_encryption_probe: except Exception as exc": 1
+ },
+ "src/daecore/storage/janitor.py": {
+  "_audited: except Exception as exc": 1,
+  "_collect_disposable: except Exception as exc": 2,
+  "_collect_owners: except Exception as exc": 1
+ },
+ "src/daecore/storage/lexical.py": {
+  "connection_factory.IndexConnection.commit: except Exception": 1
+ },
+ "src/daecore/storage/read_pool.py": {
+  "ReadPool.close: except Exception as exc": 1
+ },
+ "src/daecore/storage/shared_generations.py": {
+  "collect_shared_storage: except Exception as exc": 1
+ },
+ "src/daecore/storage/shared_objects.py": {
+  "SharedObjects._transaction: except Exception as cleanup": 1
+ },
+ "src/daecore/subprocesses.py": {
+  "failure_output: except Exception as exc": 1
+ },
+ "src/daecore/term/_prompt.py": {
+  "ask: except Exception": 1,
+  "choose: except Exception": 1
+ },
+ "src/daecore/term/progress.py": {
+  "_PhaseStream._set_state: except Exception": 1
+ },
+ "src/daecore/transfer/cleanup.py": {
+  "collect_transfer_artifacts: except Exception as exc": 1
+ },
+ "src/daecore/transfer/snapshot.py": {
+  "SenderStaging.__init__: except Exception as cleanup_failure": 1,
+  "capture_source_snapshot: except Exception as cleanup_failure": 1
+ },
+ "tests/cli/test_cli_data_output.py": {
+  "_cross_process_exclusive_worker: except BaseException as exc": 1,
+  "_cross_process_publish_worker: except BaseException as exc": 1
+ },
+ "tests/daemon/test_daemon_scheduler.py": {
+  "ConcurrentBootstrapTests.test_last_run_is_safe_during_concurrent_mark_run.reader: except BaseException as exc": 1,
+  "ConcurrentBootstrapTests.test_last_run_is_safe_during_concurrent_mark_run.writer: except BaseException as exc": 1
+ },
+ "tests/daemon/test_pidfile_contract.py": {
+  "WriterTests.test_concurrent_publishers_never_expose_partial_json._writer: except BaseException as exc": 1
+ },
+ "tests/memory/test_maintenance_concurrency.py": {
+  "test_concurrent_annotation_and_tier_writes_lose_no_events_or_state.annotator: except Exception as exc": 1,
+  "test_concurrent_annotation_and_tier_writes_lose_no_events_or_state.pinner: except Exception as exc": 1
+ },
+ "tests/memory/test_memory_concurrency.py": {
+  "MemoryStoreConcurrencyTests.test_a_batch_write_does_not_deadlock.run: except Exception as exc": 1,
+  "MemoryStoreConcurrencyTests.test_two_threads_no_lost_writes.worker: except Exception as exc": 1
+ },
+ "tests/memory/test_sqlcipher_backend.py": {
+  "SqlcipherBackendTests.test_lock_semantics_block_concurrent_write.writer: except Exception as exc": 1
+ },
+ "tests/setup/test_bootstrap_ordering.py": {
+  "test_pidfile_written_after_bind: except Exception": 1
+ },
+ "tests/test_backup_encrypted.py": {
+  "BackupEncryptedTests.test_backup_during_active_write.writer: except Exception as exc": 1
+ },
+ "tests/transfer/test_transfer_resilience.py": {
+  "test_out_of_order_tampered_and_truncated_chunks_are_refused_then_a_resume_completes._launch.run: except BaseException as exc": 1
+ },
+ "scripts/installation_verifier/runner.py": {
+  "free_memory_mb: except Exception": 1
+ },
+ "scripts/verify_installation.py": {
+  "_finish: except BaseException as exc": 1
+ }
+}

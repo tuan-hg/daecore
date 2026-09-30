@@ -291,7 +291,7 @@ class SqlcipherBackendTests(unittest.TestCase):
                 commit_test_records(back, racers)
                 back.close()
                 results.append(f'{label}:ok')
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 untriaged
                 results.append(f'{label}:err:{type(exc).__name__}')
 
         context_a = contextvars.copy_context()

@@ -634,13 +634,13 @@ def _index_is_stale(config: Config) -> bool:
         conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
         index_epoch = _indexed_at_threshold(conn)
         stored_config_hash = storage.get_meta(conn, 'config_hash')
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         return True
     finally:
         if conn is not None:
             try:
                 conn.close()
-            except Exception:
+            except Exception:  # noqa: BLE001 untriaged
                 pass
     if index_epoch is None:
         return True
@@ -2078,7 +2078,7 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     finally:
         try:
             conn.close()
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             pass
     compare_ms = (time.perf_counter() - t_compare) * 1000.0
 
@@ -2244,7 +2244,7 @@ def _reembed_content_drift_reason(config: Config) -> str | None:
     )
     try:
         conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 untriaged
         return f"the served index cannot be read ({exc})"
     try:
         from daecore.schema_versions import INDEX_SCHEMA_VERSION
@@ -2281,7 +2281,7 @@ def _reembed_content_drift_reason(config: Config) -> str | None:
                 manifest_index_path=config.index_path,
                 manifest_only=True,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 untriaged
             return f"workspace {workspace_id} could not be resolved ({exc})"
         if workspace_config is None:
             return (
@@ -3082,7 +3082,7 @@ def delta_update_for_file(
     finally:
         try:
             conn.close()
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             pass
     return result
 
@@ -3156,7 +3156,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     finally:
         try:
             conn.close()
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             pass
     return {
         'action': 'no_chunks',
@@ -3267,7 +3267,7 @@ def _bump_index_watermark(config: Config) -> None:
     finally:
         try:
             conn.close()
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             pass
 
 
@@ -3300,7 +3300,7 @@ def _read_existing_embeddings(
         old_model = storage.get_meta(conn, 'embedder_model')
         old_dim = storage.get_meta(conn, 'embedder_dim')
         old_max_seq = storage.get_meta(conn, 'embedder_max_seq')
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         return {}
     if (
         old_model != eff_model
@@ -3326,7 +3326,7 @@ def _read_existing_embeddings(
             "SELECT chunks.id, v.embedding_ref "
             f"FROM chunks JOIN {relation} v ON chunks.rowid = v.rowid"
         ).fetchall()
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         return {}
     from daecore.storage.index_payloads import payloads
 
@@ -3373,7 +3373,7 @@ def _read_existing_facets(
             f"FROM chunk_parents WHERE {where}",
             [*params, *params],
         ).fetchall()
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         return {}
     from daecore.storage.index_payloads import hydrate_text_rows
 
@@ -3889,7 +3889,7 @@ def _reembed_core(
     finally:
         try:
             conn.close()
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             pass
 
 
@@ -5846,7 +5846,7 @@ def _record_last_index_duration(db_path: str, duration_ms: float) -> None:
             conn.commit()
         finally:
             conn.close()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         from daecore.term import emit_line
         emit_line(
             f"  WARNING: could not record last index duration: {exc}",

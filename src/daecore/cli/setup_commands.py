@@ -358,7 +358,7 @@ def _cmd_uninstall(args, *, flow):
             if frozen_key_plan is not None
             else home_identity(create=False, home=system_home)
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 untriaged
         flow.stage('preflight', 'Checking home identity', detail='refused')
         term.step(
             'fail', 'home identity', detail=f'{exc}. Nothing was removed.',

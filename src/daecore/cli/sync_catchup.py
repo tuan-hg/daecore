@@ -53,7 +53,7 @@ def _catch_up_workspaces(args: argparse.Namespace) -> list[LaneResult]:
                 detail='a hard configuration change requires an explicit refresh',
                 repair='daecore refresh --all',
             )]
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         return [LaneResult(
             lane_id='configuration',
             family='corpus',
@@ -133,7 +133,7 @@ def _catch_up_native() -> list[LaneResult]:
             state=consent,
             include_all_consent=True,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         return [LaneResult(
             lane_id='native-discovery',
             family='native',
@@ -161,7 +161,7 @@ def _catch_up_native() -> list[LaneResult]:
         return lanes
     try:
         config = load_config()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         return [LaneResult(
             lane_id='native-config',
             family='native',

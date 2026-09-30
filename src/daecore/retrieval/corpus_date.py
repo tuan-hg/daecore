@@ -128,7 +128,7 @@ def _git_head(root: Path) -> str | None:
         lines = probe.stdout.split()
         if lines and lines[0] == "true" and len(lines) > 1:
             head = lines[1]
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         head = None
     _HEAD_CACHE[rkey] = (now, head)
     return head
@@ -159,7 +159,7 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
             check=True,
             **no_window_kwargs(),
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         _REPO_DATES_CACHE[key] = None
         return None
     dates: dict[str, str] = {}
@@ -185,7 +185,7 @@ def _git_commit_date_single(source_path: str, root: Path) -> str | None:
             check=True,
             **no_window_kwargs(),
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         return None
     return utc_instant(result.stdout.strip())
 

@@ -297,7 +297,10 @@ line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W", "UP", "B"]
+# BLE: a broad catch states its reason in `# noqa: BLE001 - <reason>`. Catches
+# that predate the rule carry `# noqa: BLE001 untriaged` and may only decrease
+# (tests/architecture/test_broad_catches.py).
+select = ["E", "F", "I", "W", "UP", "B", "BLE"]
 ignore = ["E501"]  # line-length handled separately
 
 [tool.ruff.lint.per-file-ignores]

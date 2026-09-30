@@ -578,7 +578,7 @@ class _WorkerClient:
     def _serve_calls(self):
         try:
             self._drain_calls()
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 untriaged
             self._dispatch_failure(exc)
         finally:
             # Never leave queued callers waiting on a dead dispatcher. The
@@ -603,7 +603,7 @@ class _WorkerClient:
                 self._discard_locked(terminate=True)
         try:
             _LOG.exception('GPU dispatcher recovered from an unexpected failure')
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             pass  # a broken logging handler cannot disable dispatch
         return AcceleratorWorkerError(f'GPU dispatch failed ({type(exc).__name__}).', operation=operation)
 
@@ -614,7 +614,7 @@ class _WorkerClient:
                 try:
                     with self._lock:
                         result = self._execute_locked(call)
-                except BaseException as exc:
+                except BaseException as exc:  # noqa: BLE001 untriaged
                     result, error = None, exc
                 else:
                     error = None
@@ -639,9 +639,9 @@ class _WorkerClient:
                         try:
                             with self._lock:
                                 self._execute_locked(cleanup)
-                        except Exception:
+                        except Exception:  # noqa: BLE001 untriaged
                             _LOG.exception('Could not release an abandoned GPU session')
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 untriaged
                 # Protocol completion, cleanup and observers are fallible too.
                 # Retire uncertain native state, answer the caller, and keep
                 # dispatch usable for its next independent request.
@@ -811,7 +811,7 @@ class _WorkerClient:
                 # A stale generation has no surviving allocation to release;
                 # an unresponsive release retires the whole worker instead.
                 pass
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 untriaged
                 # A failed cleanup controller cannot strand every future
                 # allocation. Retire only the generation owning this release.
                 self._dispatch_failure(exc, operation=operation, generation=generation)

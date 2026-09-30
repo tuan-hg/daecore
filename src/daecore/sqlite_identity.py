@@ -29,7 +29,7 @@ def read_snapshot(conn: Any):
         if owned:
             try:
                 conn.rollback()
-            except Exception as cleanup:
+            except Exception as cleanup:  # noqa: BLE001 untriaged
                 exc.add_note(f'Read snapshot cleanup also failed: {cleanup}')
         raise
     else:

@@ -106,7 +106,7 @@ def _served_generation() -> tuple[int | None, float | None, str | None]:
     try:
         generation, last_flip = served_generation_state(observed_index_base())
         return generation, last_flip, None
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 untriaged
         return None, None, type(exc).__name__
 
 
@@ -115,7 +115,7 @@ def _managed_runtime_status() -> tuple[RuntimeStatus, str | None]:
 
     try:
         snapshot = health()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 untriaged
         return RuntimeStatus("unavailable", True, None), type(exc).__name__
     return RuntimeStatus(
         state=snapshot.state.value,
@@ -229,7 +229,7 @@ def build_status_snapshot(
                 for state in summary.roles
             ),
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         models = None
 
     degradation: list[str] = []

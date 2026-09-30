@@ -1252,7 +1252,7 @@ def classify_workspace(
                 embedder_fingerprint=embedder_fingerprint,
                 bands=bands,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 untriaged
             stage3_verdicts = [
                 FileVerdict(
                     candidate.rel_path,

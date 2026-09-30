@@ -124,7 +124,7 @@ def collect_completed_operation_work(home: Path) -> tuple[WorkResult, ...]:
             results.append(WorkResult(path, 'absent', 'completed work was already removed'))
         except LockHeldError:
             results.append(WorkResult(path, 'deferred', 'the completed operation still has a live owner'))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 untriaged
             results.append(WorkResult(path, 'failed', str(exc)))
     if len(page) > 128:
         results.append(WorkResult(owner.root, 'deferred', 'more completed operations await cleanup'))

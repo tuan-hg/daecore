@@ -177,7 +177,7 @@ def _resolve_native_memory_plan(
             discover_native_memory_sources,
             has_consent,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         return NativeMemoryPlan(
             error=f'native import unavailable ({exc})',
         )
@@ -187,7 +187,7 @@ def _resolve_native_memory_plan(
             project_root=opts.project_root,
             registry=registry,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         return NativeMemoryPlan(error=f'discovery failed ({exc})')
     if not sources:
         supported = ', '.join(
@@ -273,7 +273,7 @@ def _apply_native_memory_plan(
                 for entry in (registry.workspaces if registry is not None else ())
             },
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         consent_errors.append(str(exc))
         selected = [
             source
@@ -303,7 +303,7 @@ def _apply_native_memory_plan(
             # sibling routes and reconcile only what this plan reviewed.
             complete_source_set=False,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         term.step(
             'warn',
             'external-memory import failed',
@@ -432,7 +432,7 @@ def _prompt_native_memory_sources(sources) -> list:
         if answer is None:
             raise KeyboardInterrupt
         return list(answer)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         selected = []
         for source in sources:
             label = f'{source.kind}: {len(source.files)} file(s) at {source.path}'

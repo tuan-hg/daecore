@@ -48,7 +48,7 @@ class WorkspaceLifecycle:
             for entry, observation in self._pool.poll(registry.workspaces, interval=5.0):
                 try:
                     self._observe(entry, observation)
-                except Exception as exc:  # one workspace cannot discard the rest of the batch
+                except Exception as exc:  # noqa: BLE001 untriaged - one workspace cannot discard the rest of the batch
                     self._error(entry.workspace_id, f'{type(exc).__name__}: {exc}', source='probe')
             registry = load_registry_cached()
             self._schedule_ready_work(registry)

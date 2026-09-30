@@ -924,7 +924,7 @@ class CanonicalCheckpointEngine:
                         reason_code="checkpoint_create_failed",
                     )
                     failure_recorded = True
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     pass
             exc.failure_recorded = failure_recorded
             raise
@@ -939,7 +939,7 @@ class CanonicalCheckpointEngine:
                         reason_code="checkpoint_create_failed",
                     )
                     failure_recorded = True
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     pass
             wrapped = CheckpointError(f"checkpoint creation failed: {exc}")
             wrapped.failure_recorded = failure_recorded

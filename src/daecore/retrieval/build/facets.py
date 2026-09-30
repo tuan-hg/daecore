@@ -131,7 +131,7 @@ def facet_cache_for_window(
                 f"AND id IN ({placeholders})",
                 ids,
             ).fetchall()
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             continue
         fitting_rows = ()
         parent_rows = ()
@@ -153,7 +153,7 @@ def facet_cache_for_window(
                     f"AND parent_content_hash_bytes IN ({parent_placeholders})",
                     (workspace_id, *parent_hashes),
                 ).fetchall()
-            except Exception:
+            except Exception:  # noqa: BLE001 untriaged
                 fitting_rows = parent_rows = ()
         for row in rows:
             out[str(row[0])] = FacetStamps(

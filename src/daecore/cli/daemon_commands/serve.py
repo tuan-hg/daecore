@@ -334,7 +334,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 # The daemon is a cross-workspace singleton; its lifetime
                 # policy comes from the installation authority alone.
                 keep_running = bool(_daemon_cfg.daemon.keep_running)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 untriaged
                 term.step(
                     'fail', 'could not load the configuration authority',
                     detail=f'{type(exc).__name__}: {exc}',
@@ -1061,7 +1061,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         if serving is not None:
             started_mono = serving.snapshot().started_mono
         close_serving()
-    except Exception as exc:  # the preceding quiescence check already protected writes
+    except Exception as exc:  # noqa: BLE001 untriaged - the preceding quiescence check already protected writes
         term.step('warn', 'daemon resource cleanup incomplete', detail=str(exc), stream=sys.stderr)
     try:
         from daecore.daemon.pidfile import remove_pidfile

@@ -269,7 +269,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
                 master_key=self._master_key,
                 scratch_root=self._scratch_root,
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             advance(plan.work_units)
             result = self._result(
                 ObservationVerdict.FAIL,

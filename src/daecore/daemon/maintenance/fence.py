@@ -391,7 +391,7 @@ class OfflineMaintenanceFence:
                     group.release(reason='maintenance completed no release record')
             finally:
                 context.__exit__(None, None, None)
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             logging.getLogger(__name__).warning(
                 'Maintenance cleanup bookkeeping remains pending at %s', group.path, exc_info=True,
             )
@@ -722,7 +722,7 @@ def _mark_entry_recovery(
             expected_manifest_hash=manifest.manifest_hash,
             target_phase=MaintenancePhase.RECOVERY_REQUIRED,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         pass
 
 
@@ -861,7 +861,7 @@ def enter_offline_maintenance(
         if clean_abort_allowed and intent is not None:
             try:
                 clean_abort = _abort_provisional_entry(lease, intent)
-            except Exception:
+            except Exception:  # noqa: BLE001 untriaged
                 clean_abort = False
         if not clean_abort:
             _mark_entry_recovery(lease, manifest)
@@ -955,7 +955,7 @@ def _finish_verified_maintenance(fence: OfflineMaintenanceFence) -> None:
                     'Maintenance completed; cleanup remains %s: %s (%s)',
                     result.status, result.path, result.reason,
                 )
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         logging.getLogger(__name__).warning(
             'Maintenance completed; recovery cleanup remains pending at %s', group.path, exc_info=True,
         )

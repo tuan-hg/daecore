@@ -1895,7 +1895,7 @@ def _emit_flip_event(
             target_dir=str(target_dir),
             prior_dir=str(prior_dir) if prior_dir is not None else None,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         pass
 
 
@@ -1925,7 +1925,7 @@ def _emit_rollback_event(
             target_dir=str(target_dir),
             prior_dir=str(prior_dir) if prior_dir is not None else None,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         pass
 
 
@@ -2201,7 +2201,7 @@ def run_update_transition(
         notify('stage', 'Starting the update', 'progress follows below')
         outcome = update_transaction.dispatch(update_lock=lock, journal_id=journal_id)
         return replace(outcome, reused_existing=staged.reused_existing, recovered_at_start=recovered)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 untriaged
         return ActivationOutcome(
             'restoration-failed' if update_transaction.active_path().exists() else 'failed',
             f'{type(exc).__name__}: {exc}',

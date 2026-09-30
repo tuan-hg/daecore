@@ -96,7 +96,7 @@ class WriterTests:
                 start.wait(timeout=5)
                 for index in range(20):
                     write_pidfile(path, _record(pid=offset + index))
-            except BaseException as exc:  # pragma: no cover - asserted below
+            except BaseException as exc:  # noqa: BLE001 untriaged  # pragma: no cover - asserted below
                 failures.append(exc)
 
         threads = [

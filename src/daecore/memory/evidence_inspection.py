@@ -534,7 +534,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
                 'ABS(passage_ordinal - ?), passage_ordinal LIMIT ?',
                 (str(parent_id), workspace_id, source_uid, chunk_id, ordinal or 0, _SIBLING_LIMIT),
             ).fetchall()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             siblings = []
         siblings = sorted(
             hydrate_text_rows(index_conn, siblings),
@@ -568,7 +568,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
                 'ORDER BY ABS(rowid - ?), rowid LIMIT ?',
                 (str(source_path), workspace_id, source_uid, chunk_id, target_rowid, _SIBLING_LIMIT),
             ).fetchall()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             neighbors = []
         neighbors = sorted(hydrate_text_rows(index_conn, neighbors), key=lambda neighbor: neighbor['rowid'])
         context['siblings'] = [

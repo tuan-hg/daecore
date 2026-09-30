@@ -339,7 +339,7 @@ class ServingContext:
         failures = []
         try:
             self._watchers.close(timeout=max(0.0, deadline - time.monotonic()))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 untriaged
             failures.append(exc)
         # Readiness waits observe stopping on their next bounded slice.
         for executor in tuple(self._attachment_executors.values()):
@@ -367,7 +367,7 @@ class ServingContext:
         if drainer is not None:
             try:
                 drainer.stop(timeout=max(0.0, deadline - time.monotonic()))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 untriaged
                 raise ExceptionGroup(
                     'serving shutdown is incomplete; resources remain owned', [exc],
                 ) from None
@@ -390,7 +390,7 @@ class ServingContext:
             if callable(close):
                 try:
                     close()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 untriaged
                     failures.append(exc)
                     pending.append(resource)
         self._pending_close = pending
@@ -571,7 +571,7 @@ class ServingContext:
             finally:
                 try:
                     conn.close()
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     pass
 
 
@@ -620,7 +620,7 @@ class ServingContext:
             finally:
                 try:
                     conn.close()
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     pass
 
 
@@ -910,7 +910,7 @@ class ServingContext:
             if cold is not None:
                 try:
                     self.start_warm()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 untriaged
                     print(f'daecore: background warm-up could not start ({exc})', file=sys.stderr)
                 raise ServingWarming(cold)
         return searcher
@@ -993,7 +993,7 @@ class ServingContext:
         def run():
             try:
                 self.warm()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 untriaged
                 print(f"daecore: recall warm-up failed ({exc})", file=sys.stderr)
 
         self.run_background('daecore-recall-warm', run)
@@ -1092,7 +1092,7 @@ class ServingContext:
             if searcher is None:
                 try:
                     searcher = self._wait_for_first_index()
-                except BaseException as exc:
+                except BaseException as exc:  # noqa: BLE001 untriaged
                     index_err.append(exc)
                     return
             if not rerank_eager:
@@ -1106,7 +1106,7 @@ class ServingContext:
                     # The embedder can briefly own the shared cache guard.
                     # Wait for that update, not for a competing bundle download.
                     searcher.prepare_reranker(cache_wait=True)
-            except BaseException as e:  # noqa: BLE001
+            except BaseException as e:  # noqa: BLE001 untriaged
                 rerank_err.append(e)
             rerank_dt[0] = (time.perf_counter() - t0) * 1000
 
@@ -1137,7 +1137,7 @@ class ServingContext:
                 # load removes the first-real-recall penalty without competing
                 # accelerator work.
                 searcher.warm_reranker()
-            except BaseException as e:  # noqa: BLE001
+            except BaseException as e:  # noqa: BLE001 untriaged
                 rerank_err.append(e)
             rerank_prime_dt = (time.perf_counter() - t0) * 1000
 
@@ -1255,7 +1255,7 @@ class ServingContext:
             return
         try:
             swapped = self._run_automatic_index_build()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 untriaged
             print(f'daecore: first index build failed ({exc})', file=sys.stderr)
             return
         print(
@@ -1427,7 +1427,7 @@ class ServingContext:
                         "unchanged": 0,
                         "chunk_count": 0,
                     })
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     pass
                 print(
                     f"daecore: background {category} ({exc}); existing index unchanged",
@@ -1450,7 +1450,7 @@ class ServingContext:
                         "unchanged": 0,
                         "chunk_count": int(result.get("chunk_count", 0)),
                     })
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     pass
                 print(
                     f"daecore: background rebuild published with memory projection "
@@ -1477,7 +1477,7 @@ class ServingContext:
                         "unchanged": 0,
                         "chunk_count": int(result.get("chunk_count", 0)),
                     })
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     pass
                 print(
                     f"daecore: background rebuild published with its publication "

@@ -426,7 +426,7 @@ def connection_factory(driver):
             except BaseException:
                 try:
                     self.rollback()
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     pass  # Preserve the publication failure; this connection must be retired.
                 raise
 

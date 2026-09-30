@@ -480,7 +480,7 @@ class OutboxDrainer:
                     self.backend.record_projection_failure(
                         item.seq, _failure_detail(exc), spend_attempt=False,
                     )
-                except Exception as record_exc:
+                except Exception as record_exc:  # noqa: BLE001 untriaged
                     print(
                         'daecore: could not record deferred classification for '
                         f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
@@ -512,7 +512,7 @@ class OutboxDrainer:
                         self.backend.record_projection_failure(
                             item.seq, _failure_detail(exc), spend_attempt=False,
                         )
-                    except Exception as record_exc:
+                    except Exception as record_exc:  # noqa: BLE001 untriaged
                         print(
                             'daecore: could not record deferred projection for '
                             f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
@@ -521,7 +521,7 @@ class OutboxDrainer:
                     break
                 try:
                     self.backend.record_projection_failure(item.seq, _failure_detail(exc))
-                except Exception as record_exc:
+                except Exception as record_exc:  # noqa: BLE001 untriaged
                     # The attempt counter is what caps retries and what doctor
                     # reads; losing it silently would mask a wedged outbox.
                     print(

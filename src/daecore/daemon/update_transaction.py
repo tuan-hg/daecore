@@ -1162,7 +1162,7 @@ def _execute(request, directory, *, restart_service: bool = True):
                     if configuration_sha256 != fence.manifest.frozen_identity.config_sha256:
                         raise ConfigError('configuration changed during update preparation; retry the update')
                     _converge(config, request, directory, state, fence)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 untriaged
                     state = _state(directory)
                     state.update(decision="rollback", failure=f"{type(exc).__name__}: {exc}")
                     _write(directory / "state.json", state)
@@ -1213,7 +1213,7 @@ def _execute(request, directory, *, restart_service: bool = True):
     try:
         _progress_stage("Finishing recovery records and cleanup")
         _cleanup_committed(request, directory, state)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 untriaged
         service_error = f"update data is decided, but cleanup failed: {type(exc).__name__}: {exc}"
     if (
         restart_service

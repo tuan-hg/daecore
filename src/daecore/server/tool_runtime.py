@@ -337,7 +337,7 @@ def mcp_tool_guard(
                     result.validate(fn)
                 try:
                     outcome = _result_outcome(result)
-                except Exception:  # Observability cannot alter the completed tool result.
+                except Exception:  # noqa: BLE001 untriaged - Observability cannot alter the completed tool result.
                     outcome = 'outcome_unavailable'
             except BaseException as exc:
                 # Every refusal the runtime raises is an `MCPError`; its code
@@ -964,7 +964,7 @@ def _resolve_timeout_seconds() -> float:
     if 'DAECORE_MCP_TOOL_TIMEOUT_SEC' in os.environ:
         try:
             return max(0.0, float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             return float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
 
     try:
@@ -975,7 +975,7 @@ def _resolve_timeout_seconds() -> float:
         cfg_timeout = getattr(mcp_section, 'tool_timeout_sec', None)
         if cfg_timeout is not None:
             return max(0.0, float(cfg_timeout))
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         pass
     return float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
 
@@ -993,7 +993,7 @@ def _resolve_timeout_hard_exit_seconds() -> float:
             0.0,
             float(envconf.get('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC')),
         )
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         return float(
             envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'].default
         )
@@ -1062,7 +1062,7 @@ def _release_slot_when_done(
     def _settle(_future: Future) -> None:
         try:
             _future.result()
-        except BaseException:
+        except BaseException:  # noqa: BLE001 untriaged
             pass
         finally:
             if hard_exit_cancel is not None:
@@ -1190,7 +1190,7 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
         from daecore.inference.model.assets import ModelAssetsReadOnly
         from daecore.inference.model.registry import ModelStagingInProgress
         from daecore.storage.fs_safety import StoreFsUnsafeError
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         return None
 
     if isinstance(exc, ModelAssetsReadOnly):
@@ -1275,7 +1275,7 @@ def _emit_tool_timeout_event(
             'error',
             **fields,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         pass
 
 
@@ -1296,7 +1296,7 @@ def _emit_tool_timeout_hard_exit_event(
             exit_code=MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
             action_hint='MCP tool worker exceeded hard-exit grace; launcher should respawn daemon',
         )
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         pass
 
 
@@ -1313,7 +1313,7 @@ def _emit_tool_config_error_event(tool_name: str, client_id: str, exc: Exception
             detail=str(exc),
             action_hint='run `daecore refresh` under the active config',
         )
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         pass
 
 
@@ -1329,7 +1329,7 @@ def _emit_tool_busy_event(tool_name: str, client_id: str) -> None:
             active_timed_workers=_MAX_ACTIVE_TIMED_WORKERS,
             action_hint='restart the daemon; timed-out workers are still running',
         )
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         pass
 
 
@@ -1345,7 +1345,7 @@ def _emit_late_finish_event(tool_name: str, client_id: str, elapsed_ms: float) -
             duration_ms=round(elapsed_ms, 1),
             action_hint='a tool finished after its native timeout; inspect prior timeout event',
         )
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         pass
 
 

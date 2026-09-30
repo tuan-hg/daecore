@@ -391,7 +391,7 @@ def _expected_runtime_fingerprint() -> str | None:
             )
         # No separate target install: this environment IS the runtime.
         return runtime_fingerprint()
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         return None
 
 
@@ -486,7 +486,7 @@ def _current_protocol_version() -> int | None:
     """This relay's wire-protocol version, or None if unavailable."""
     try:
         return relay.RELAY_PROTOCOL_VERSION
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         return None
 
 

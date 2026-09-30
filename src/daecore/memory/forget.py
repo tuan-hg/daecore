@@ -555,11 +555,11 @@ def execute_due_forgets(
                             raise ForgetError(
                                 f'{request.request_id} has no erasure generation'
                             )
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 untriaged
                         try:
                             authority.set_request_error(request.request_id, exc)
                             _invalidate_watermark(config)
-                        except Exception:
+                        except Exception:  # noqa: BLE001 untriaged
                             pass
                         if first_error is None:
                             first_error = exc
@@ -572,25 +572,25 @@ def execute_due_forgets(
                             },
                             erasure_generation=executing.generation,
                         )
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 untriaged
                         try:
                             authority.set_request_error(request.request_id, exc)
                             _invalidate_watermark(config)
-                        except Exception:
+                        except Exception:  # noqa: BLE001 untriaged
                             pass
                         if first_error is None:
                             first_error = exc
                         continue
                     try:
                         authority.complete_request(request.request_id, at=at)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 untriaged
                         # The irreversible marker and canonical deletion are
                         # already committed. A receipt-finalization failure is
                         # retryable housekeeping, not grounds to expose a
                         # deleted incarnation or wedge every unrelated read.
                         try:
                             authority.set_request_error(request.request_id, exc)
-                        except Exception:
+                        except Exception:  # noqa: BLE001 untriaged
                             pass
                         _invalidate_watermark(config)
                         continue

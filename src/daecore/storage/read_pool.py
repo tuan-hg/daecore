@@ -66,7 +66,7 @@ class ReadPool:
         for reader in idle:
             try:
                 reader.close()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 untriaged
                 errors.append(exc)
         if errors:
             raise ExceptionGroup('failed to close idle read handles', errors)

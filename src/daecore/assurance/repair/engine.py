@@ -211,7 +211,7 @@ class RepairEngine:
         )
         try:
             precondition = binding.precondition.fingerprint(invocation)
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             self._refuse(occurrence_id, "precondition_unavailable")
         if not _is_digest(precondition):
             self._refuse(occurrence_id, "precondition_invalid")
@@ -372,7 +372,7 @@ class RepairEngine:
             invocation = self._invocation(work, attempt)
             try:
                 current_precondition = binding.precondition.fingerprint(invocation)
-            except Exception:
+            except Exception:  # noqa: BLE001 untriaged
                 return self._transition(
                     binding,
                     work,
@@ -453,7 +453,7 @@ class RepairEngine:
                 for claim in step.authorities:
                     require_operation_authority(claim.authority, claim.effect)
                 adapter.apply(invocation)
-            except Exception:
+            except Exception:  # noqa: BLE001 untriaged
                 observation = self._probe(adapter.probe, invocation)
                 if observation is StepObservation.AMBIGUOUS:
                     return self._transition(
@@ -481,7 +481,7 @@ class RepairEngine:
     def _probe(probe, invocation: RepairInvocation) -> StepObservation:
         try:
             observation = probe(invocation)
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             return StepObservation.AMBIGUOUS
         return (
             observation
@@ -497,7 +497,7 @@ class RepairEngine:
     ) -> RepairWork:
         try:
             result = binding.verifier.verify(invocation)
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             result = VerificationResult(
                 VerificationVerdict.INCONCLUSIVE,
                 hashlib.sha256(b"verifier-unavailable").hexdigest(),

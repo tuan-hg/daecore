@@ -147,7 +147,7 @@ def failure_output(transcript) -> str:
         location = f'Full output: {log}'
         if any(result.status in {'failed', 'deferred'} for result in cleanup):
             location += '\nOlder diagnostic cleanup is pending; automatic maintenance will retry.'
-    except Exception as exc:  # Diagnostic paths cannot replace the subprocess failure.
+    except Exception as exc:  # noqa: BLE001 untriaged - Diagnostic paths cannot replace the subprocess failure.
         location = f'Full output could not be saved: {exc}'
     return '\n'.join(part for part in (tail, location) if part)
 

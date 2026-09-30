@@ -348,7 +348,7 @@ class _RelayTelemetry:
             record_connection_opened(
                 self._connection_id, url=self._url, launcher_pid=os.getpid(),
             )
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             pass
 
     def __call__(self, event: str, **fields) -> None:
@@ -385,7 +385,7 @@ class _RelayTelemetry:
                 error=error,
                 duration_ms=(time.perf_counter() - self._started) * 1000,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             pass
 
     def _record_outage(self, reason: str) -> None:
@@ -427,7 +427,7 @@ class _RelayTelemetry:
                 maintenance_correlation_id=maintenance_correlation_id,
                 reason=reason,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             pass
 
 
@@ -466,7 +466,7 @@ def _run_proxy_hard(
             observer=telemetry, hold_conversation=True,
             allow_spawn=not explicit_url, explicit=explicit_url,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         telemetry.closed(
             reason='proxy_failed',
             level='error',

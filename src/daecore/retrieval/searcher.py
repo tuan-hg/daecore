@@ -657,7 +657,7 @@ class SemanticSearcher:
             )
             self._reranker_warmed = False
             self._reranker_failed_at = None
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 untriaged
             # Log once instead of swallowing silently. Without the log,
             # a failed reranker init is invisible — fusion-only recall
             # measurably degrades but the failure mode is subtle.

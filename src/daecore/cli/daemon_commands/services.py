@@ -415,7 +415,7 @@ def _start_assurance_monitor_loop(
         _server._assurance_monitor = monitor
         _server._assurance_repair_engine = repair_engine
         _server._canonical_checkpoint_engine = checkpoint_engine
-    except Exception:
+    except Exception:  # noqa: BLE001 untriaged
         pass
 
     def _loop() -> None:
@@ -451,7 +451,7 @@ def _start_assurance_monitor_loop(
                                         )
                                         is not None
                                     )
-                            except Exception as exc:
+                            except Exception as exc:  # noqa: BLE001 untriaged
                                 checkpoint_changed = bool(
                                     getattr(exc, "failure_recorded", False)
                                 )
@@ -470,7 +470,7 @@ def _start_assurance_monitor_loop(
                             if idle:
                                 try:
                                     reap_stale_checkpoint_scratch()
-                                except Exception as exc:
+                                except Exception as exc:  # noqa: BLE001 untriaged
                                     log.warning(
                                         "checkpoint scratch janitor failed: %s: %s",
                                         type(exc).__name__,
@@ -489,7 +489,7 @@ def _start_assurance_monitor_loop(
                             )
                             initial_pass = False
                             repair_engine.run_queued()
-                        except Exception as exc:
+                        except Exception as exc:  # noqa: BLE001 untriaged
                             log.warning(
                                 "assurance monitor pass failed: %s: %s",
                                 type(exc).__name__,

@@ -811,7 +811,7 @@ def install_side_by_side(
     try:
         create_fn(target_dir)
         pip_fn(target_dir, requirement)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         # Best-effort cleanup: failed install must leave no half-built dir.
         remove_runtime_tree(target_dir)
         return InstallOutcome(
@@ -845,7 +845,7 @@ def _validation_error(
         return None
     try:
         validate(target_dir)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 untriaged
         return InstallOutcome(
             status='error',
             target_dir=target_dir,

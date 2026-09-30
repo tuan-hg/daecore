@@ -952,7 +952,7 @@ def _cmd_absorb(args, *, flow) -> int:
             else:
                 resolved_files = ()
                 n_sources = 0
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 untriaged
             _close_config_snapshot(cfg)
             t.stop('fail', detail='autodetect failed')
             term.step(

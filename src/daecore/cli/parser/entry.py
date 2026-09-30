@@ -267,5 +267,5 @@ def _write_crash_log(exc: BaseException) -> str | None:
         # shared bounded-log policy prevents crash diagnostics growing forever.
         append_with_rotation(path, payload.getvalue())
         return str(path)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 untriaged
         return None

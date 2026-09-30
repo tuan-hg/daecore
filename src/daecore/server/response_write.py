@@ -129,7 +129,7 @@ class ResponseWrite:
         try:
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(record_written, recalled, self._serving)
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             # A failed worker admission cannot retract the transport write.
             pass
 

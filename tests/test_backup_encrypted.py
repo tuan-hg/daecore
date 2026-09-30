@@ -199,7 +199,7 @@ class BackupEncryptedTests(unittest.TestCase):
                 started.set()
                 time.sleep(0.25)
                 conn.commit()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 untriaged
                 errors.append(exc)
             finally:
                 conn.close()

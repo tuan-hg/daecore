@@ -1690,7 +1690,7 @@ class WatcherService:
                 queue = self._corpus_change_queue(config)
                 return bool(queue and queue.enqueue(str(path), scope=unverified.workspace_id, payload=None))
             corpus_config = self._config_for_event_path(path)
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             return False
         if corpus_config is None:
             return False
@@ -1841,7 +1841,7 @@ class WatcherService:
                 state = queue.snapshot()
                 if state.worker_running or state.inflight:
                     raise TimeoutError(f'{lane} change queue is still running')
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 untriaged
                 failures.append(exc)
             else:
                 with self._change_queues_lock:
@@ -1896,7 +1896,7 @@ class WatcherService:
         try:
             from daecore.memory.native_import import is_importable_native_memory_file
             return is_importable_native_memory_file(source.kind, path)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             return False
 
 
@@ -1925,7 +1925,7 @@ class WatcherService:
                     if match_cfg is None:
                         return False
                     return _corpus_event_route(match_cfg, candidate) is not None
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001 untriaged
                     return False
 
             def _accept_deleted(self, path: str) -> bool:
@@ -1943,7 +1943,7 @@ class WatcherService:
                             return True
                         if _corpus_event_is_ignored(match_cfg, candidate):
                             return False
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001 untriaged
                     pass
                 return candidate.suffix.lower() in ADMISSION_ELIGIBLE_SUFFIXES
 
@@ -2124,7 +2124,7 @@ class WatcherService:
                     continue
                 try:
                     observer.unschedule(scheduled[key])
-                except Exception as exc:  # retain ownership so the next pass can retry
+                except Exception as exc:  # noqa: BLE001 untriaged - retain ownership so the next pass can retry
                     print(f'daecore live-reindex: cannot retire watch {key} ({exc})', file=sys.stderr)
                 else:
                     scheduled.pop(key)
@@ -2286,7 +2286,7 @@ class WatcherService:
                 store=self._serving.memory_store(),
                 mutation_scope=self._native_import_mutation_scope,
             )
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 untriaged
             print(f"daecore: native memory startup sync skipped ({e})", file=sys.stderr)
             _append_reindex_event({
                 'kind': 'error',
@@ -2449,7 +2449,7 @@ class WatcherService:
         # at boot would otherwise leave native sync dead for the daemon lifetime.
         try:
             self._sync_native_memory_on_startup(config)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 untriaged
             print(
                 f"daecore: native memory startup sync skipped ({exc})",
                 file=sys.stderr,
@@ -2457,7 +2457,7 @@ class WatcherService:
         for start in (self._start_periodic_native_memory_sync, self._start_native_memory_watcher):
             try:
                 start(config)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 untriaged
                 print(f"daecore: native memory service start failed ({exc})", file=sys.stderr)
 
 
@@ -2499,7 +2499,7 @@ class WatcherService:
             self._native_watcher_observer = observer
             try:
                 observer.start()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 untriaged
                 _append_native_watcher_failed(str(exc))
                 self._cleanup_failed_start('native', observer)
                 return
@@ -2698,7 +2698,7 @@ class WatcherService:
                 })
         except ServingClosed:
             return  # Shutdown owns the already-published observer.
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 untriaged
             print(f"daecore: synthetic mtime sweep skipped ({e})", file=sys.stderr)
 
 
@@ -2708,7 +2708,7 @@ class WatcherService:
             try:
                 if not observer.is_alive():
                     break
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 untriaged
                 break
             if self._lifecycle_stopping.wait(5.0):
                 return
@@ -2732,7 +2732,7 @@ class WatcherService:
             try:
                 if not observer.is_alive():
                     break
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 untriaged
                 break
             if self._lifecycle_stopping.wait(5.0):
                 return
@@ -2781,7 +2781,7 @@ class WatcherService:
     def _cleanup_failed_start(self, lane: str, observer) -> None:
         try:
             self._retire_observer(lane, observer, timeout=2.0)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 untriaged
             report = _append_watcher_failed if lane == 'corpus' else _append_native_watcher_failed
             report(f'observer cleanup incomplete: {type(exc).__name__}: {exc}')
 
@@ -2793,7 +2793,7 @@ class WatcherService:
         if self._workspace_lifecycle is not None:
             try:
                 self._workspace_lifecycle.close(timeout=max(0.0, deadline - time.monotonic()))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 untriaged
                 failures.append(exc)
         for lane, lock in (('corpus', self._watcher_started_lock), ('native', self._native_watcher_started_lock)):
             if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
@@ -2817,11 +2817,11 @@ class WatcherService:
                 continue
             try:
                 self._retire_observer(lane, observer, timeout=max(0.0, deadline - time.monotonic()))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 untriaged
                 failures.append(exc)
         try:
             self._close_change_queues(drain=True, timeout=max(0.0, deadline - time.monotonic()))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 untriaged
             failures.append(exc)
         if failures:
             for exc in failures:

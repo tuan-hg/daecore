@@ -197,7 +197,7 @@ class SharedObjects:
             except BaseException as exc:
                 try:
                     self._conn.rollback()
-                except Exception as cleanup:
+                except Exception as cleanup:  # noqa: BLE001 untriaged
                     exc.add_note(f'Shared catalog rollback also failed: {cleanup}')
                 raise
 

@@ -2104,7 +2104,7 @@ def _post_jsonrpc_once(
     except HTTPError as exc:
         try:
             body = exc.read().decode("utf-8", errors="replace")
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 untriaged
             body = ""
         error_frames = _parse_response_body(body, exc.headers.get("Content-Type", ""))
         if exc.code == 404:
@@ -4428,7 +4428,7 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
                 return False
             try:
                 exit_code = process.poll()
-            except Exception:
+            except Exception:  # noqa: BLE001 untriaged
                 return False
             if exit_code is None:
                 return False

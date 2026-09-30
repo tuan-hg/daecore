@@ -64,7 +64,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                         ).record
                         with id_lock:
                             written_ids.append(record.id)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:  # noqa: BLE001 untriaged
                         with id_lock:
                             errors.append(exc)
 
@@ -178,7 +178,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                     with store._locked():
                         for i in range(5):
                             result.append(store.remember(f"deadlock-probe-{i}").record.id)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 untriaged
                     exc_holder.append(exc)
 
             t = threading.Thread(target=run)

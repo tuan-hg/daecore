@@ -236,7 +236,7 @@ class CoalescingChangeQueue:
         if overflow is not None and self._on_overflow is not None:
             try:
                 self._on_overflow(*overflow)
-            except Exception:
+            except Exception:  # noqa: BLE001 untriaged
                 pass
         return True
 
@@ -490,7 +490,7 @@ class CoalescingChangeQueue:
             return
         try:
             self._on_exhausted(*exhausted)
-        except Exception:
+        except Exception:  # noqa: BLE001 untriaged
             pass
 
     def _run_batch(
@@ -805,7 +805,7 @@ class CoalescingChangeQueue:
             if self._on_error is not None:
                 try:
                     self._on_error(kind, identity, exc)
-                except Exception:
+                except Exception:  # noqa: BLE001 untriaged
                     pass
             return QueueOutcome.RETRY, exc, _UNCHANGED_PAYLOAD
 
