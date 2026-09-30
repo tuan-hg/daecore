@@ -1,0 +1,525 @@
+{
+ "daecore._exclusive_lock": {
+  "_WIN32_LOCK_BYTE": {
+   "row": "row 2",
+   "consumers": [
+    "daecore.daemon.lock"
+   ]
+  }
+ },
+ "daecore.admission.cascade": {
+  "_cap_source_name": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.retrieval.workspace_resolution"
+   ]
+  }
+ },
+ "daecore.admission.ignore_policy": {
+  "_is_ignored": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.server.watcher"
+   ]
+  }
+ },
+ "daecore.backup.core": {
+  "_restore_rollback": {
+   "row": "row 10",
+   "consumers": [
+    "daecore.daemon.update_transaction"
+   ]
+  },
+  "_snapshot_restore_targets": {
+   "row": "row 10",
+   "consumers": [
+    "daecore.daemon.update_transaction"
+   ]
+  }
+ },
+ "daecore.cli.absorb_commands": {
+  "_prospective_workspace_policy": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.setup.install.planning"
+   ]
+  }
+ },
+ "daecore.config": {
+  "_load_daemon_boot_state": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.cli.common"
+   ]
+  },
+  "_load_daemon_config": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.cli.common",
+    "daecore.server.lifecycle"
+   ]
+  }
+ },
+ "daecore.config.loader": {
+  "_build_config": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.setup.refresh_snapshot"
+   ]
+  },
+  "_compute_registry_signature": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.setup.install.planning"
+   ]
+  },
+  "_config_from_authority": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.retrieval.indexer",
+    "daecore.retrieval.workspace_resolution",
+    "daecore.retrieval.workspace_withdrawal",
+    "daecore.server.config_observer",
+    "daecore.server.watcher",
+    "daecore.setup.install.planning",
+    "daecore.setup.refresh_snapshot"
+   ]
+  },
+  "_load_authority_for_install": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.setup.install.planning"
+   ]
+  },
+  "_load_authority_or_template": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.cli.absorb_commands",
+    "daecore.retrieval.indexer",
+    "daecore.retrieval.workspace_resolution",
+    "daecore.server.config_observer",
+    "daecore.setup.config"
+   ]
+  },
+  "_parse_sources": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.retrieval.workspace_resolution"
+   ]
+  },
+  "_pin_daemon_config": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.cli.daemon_commands.serve"
+   ]
+  },
+  "_resolve_daemon_authority": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.daemon.update_transaction"
+   ]
+  }
+ },
+ "daecore.config.schema": {
+  "_effective_embedder_max_seq": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.cli.retrieval_commands.refresh",
+    "daecore.retrieval.build.identity",
+    "daecore.retrieval.build.pipeline",
+    "daecore.retrieval.indexer"
+   ]
+  }
+ },
+ "daecore.daemon.drain": {
+  "_is_downgrade": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.server.transport"
+   ]
+  }
+ },
+ "daecore.daemon.lock": {
+  "_probe_lock_held": {
+   "row": "row 2",
+   "consumers": [
+    "daecore.setup.uninstall_execution"
+   ]
+  }
+ },
+ "daecore.daemon.update": {
+  "_current_package_version": {
+   "row": "row 10",
+   "consumers": [
+    "daecore.cli.setup_commands"
+   ]
+  }
+ },
+ "daecore.inference.providers": {
+  "_embedder_providers": {
+   "row": "row 9",
+   "consumers": [
+    "daecore.operations.resource_posture",
+    "daecore.retrieval.indexer",
+    "daecore.server.lifecycle"
+   ]
+  }
+ },
+ "daecore.memory.native_import.consent": {
+  "_consent_path": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.server.watcher"
+   ]
+  },
+  "_consent_write_guard": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.sync.consent",
+    "daecore.sync.discovery"
+   ]
+  },
+  "_save_consent_entries": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.sync.consent"
+   ]
+  },
+  "_state_write_guard": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.sync.consent",
+    "daecore.sync.discovery"
+   ]
+  },
+  "_utc_now": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.sync.consent"
+   ]
+  }
+ },
+ "daecore.memory.reclassification": {
+  "_RecoveryFlow": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.daemon.update_transaction"
+   ]
+  },
+  "_existing_transition_store": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.daemon.update_transaction"
+   ]
+  },
+  "_owed_classifier_transition": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.cli.memory_commands.reclassify",
+    "daecore.daemon.maintenance.continuation",
+    "daecore.daemon.update_transaction",
+    "daecore.reconcile"
+   ]
+  },
+  "_preview_classifier_transition": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.cli.memory_commands.reclassify"
+   ]
+  }
+ },
+ "daecore.relay": {
+  "_force_utf8_stdio": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.scripts.mcp_launcher"
+   ]
+  },
+  "_spawn_daemon_process": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.daemon.process_control"
+   ]
+  },
+  "_stamp_authoring_meta": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.server.tool_runtime"
+   ]
+  },
+  "_start_parent_watchdog": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.scripts.mcp_launcher"
+   ]
+  }
+ },
+ "daecore.retrieval.indexer": {
+  "_autodetect_workspace_config": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.cli.absorb_commands"
+   ]
+  },
+  "_classify_and_stamp_facets": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.memory.reclassification"
+   ]
+  },
+  "_collect_source_files": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.cli.absorb_commands"
+   ]
+  },
+  "_current_source_file_map": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.server.watcher",
+    "daecore.setup.install.planning"
+   ]
+  },
+  "_discovery_candidate_inventory": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.setup.install.planning"
+   ]
+  },
+  "_embed_compat_mismatch": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.memory.index_projection"
+   ]
+  },
+  "_embed_providers_for_model": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.cli.retrieval_commands.refresh"
+   ]
+  },
+  "_embedder_providers": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.cli.retrieval_commands.refresh"
+   ]
+  },
+  "_index_is_stale": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.server.lifecycle",
+    "daecore.setup.install.planning"
+   ]
+  },
+  "_indexed_at_threshold": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.setup.install.planning"
+   ]
+  },
+  "_matching_source": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.server.watcher"
+   ]
+  },
+  "_read_existing_facets": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.memory.reclassification"
+   ]
+  },
+  "_resolve_workspace_config": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.cli.absorb_commands",
+    "daecore.server.watcher"
+   ]
+  },
+  "_source_path_to_abs": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.server.watcher"
+   ]
+  },
+  "_validated_build_source_plan": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.setup.install.apply"
+   ]
+  },
+  "_workspace_refresh_requires_global": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.cli.parser.dispatch",
+    "daecore.setup.install.planning"
+   ]
+  },
+  "_ws_discovery_inventory_key": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.setup.install.planning"
+   ]
+  }
+ },
+ "daecore.retrieval.workspace_resolution": {
+  "_resolve_workspace_config": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.memory.reclassification",
+    "daecore.setup.install.planning",
+    "daecore.setup.refresh_snapshot"
+   ]
+  },
+  "_sources_to_manifest_data": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.setup.refresh_snapshot"
+   ]
+  },
+  "_workspace_manifest_envelope": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.cli.absorb_commands"
+   ]
+  }
+ },
+ "daecore.server": {
+  "_assurance_monitor": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.cli.daemon_commands.services"
+   ]
+  },
+  "_assurance_repair_engine": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.cli.daemon_commands.services"
+   ]
+  },
+  "_canonical_checkpoint_engine": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.cli.daemon_commands.services"
+   ]
+  }
+ },
+ "daecore.server.tool_runtime": {
+  "_resolve_timeout_seconds": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.cli.daemon_commands.serve"
+   ]
+  }
+ },
+ "daecore.server.transport": {
+  "_publish_pidfile_state_draining": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.cli.daemon_commands.serve"
+   ]
+  },
+  "_publish_pidfile_state_running": {
+   "row": "row 5",
+   "consumers": [
+    "daecore.cli.daemon_commands.serve"
+   ]
+  }
+ },
+ "daecore.setup.config": {
+  "_build_setup_config": {
+   "row": "row 3",
+   "consumers": [
+    "daecore.config.authority"
+   ]
+  }
+ },
+ "daecore.storage": {
+  "_check_model_allowed": {
+   "row": "row 2",
+   "consumers": [
+    "daecore.cli.models_commands",
+    "daecore.inference.lora_reranker",
+    "daecore.inference.model.prepare",
+    "daecore.retrieval.indexer",
+    "daecore.setup.install.planning"
+   ]
+  }
+ },
+ "daecore.storage.documents": {
+  "_link_from_row": {
+   "row": "row 2",
+   "consumers": [
+    "daecore.server.search.browse_links"
+   ]
+  }
+ },
+ "daecore.storage.encrypted": {
+  "_format_key_pragma": {
+   "row": "row 2",
+   "consumers": [
+    "daecore.memory.sqlcipher_backend"
+   ]
+  }
+ },
+ "daecore.storage.lexical": {
+  "_native": {
+   "row": "row 2",
+   "consumers": [
+    "daecore.retrieval.lexical"
+   ]
+  }
+ },
+ "daecore.sync.consent": {
+  "_source_transition_guard": {
+   "row": "row 7",
+   "consumers": [
+    "daecore.memory.native_import"
+   ]
+  }
+ },
+ "daecore.term": {
+  "_consume_interrupt_receipt": {
+   "row": "launch polish",
+   "consumers": [
+    "daecore.cli.parser.entry"
+   ]
+  },
+  "_fmt_secs": {
+   "row": "launch polish",
+   "consumers": [
+    "daecore.cli.daemon_commands.doctor",
+    "daecore.cli.models_commands",
+    "daecore.cli.retrieval_commands.refresh",
+    "daecore.cli.update_commands",
+    "daecore.doctor.deep.render",
+    "daecore.doctor.standard.render"
+   ]
+  },
+  "_reset_interrupt_receipt": {
+   "row": "launch polish",
+   "consumers": [
+    "daecore.cli.parser.entry"
+   ]
+  },
+  "_truncate": {
+   "row": "launch polish",
+   "consumers": [
+    "daecore.doctor.rendering"
+   ]
+  },
+  "_visible_len": {
+   "row": "launch polish",
+   "consumers": [
+    "daecore.doctor.rendering"
+   ]
+  },
+  "_wrap_text": {
+   "row": "launch polish",
+   "consumers": [
+    "daecore.doctor.rendering",
+    "daecore.doctor.standard.render"
+   ]
+  }
+ }
+}

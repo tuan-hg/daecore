@@ -2,7 +2,13 @@
 
 Size observation: test modules above 1,200 lines, or inherited large modules
 that grow past their recorded size, emit a review warning. They do not fail the
-suite or dictate how a cohesive behavioral test should be split.
+suite or dictate how a cohesive behavioral test should be split. Refresh the
+recorded sizes with
+
+    python -m tests.architecture.test_hygiene_ratchets --write [--rename MAP]
+
+which never raises a recorded size; MAP (``tests/architecture/_renames.py``)
+carries moved test files, and a moved file keeps its recorded size.
 
 Placement: every ``tests/<name>/`` directory maps to a ``src/daecore/<name>``
 package or top-level module, an infrastructure-tier exemption, or an explicit
@@ -25,6 +31,7 @@ from __future__ import annotations
 
 import ast
 import json
+import sys
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,9 +39,10 @@ from types import SimpleNamespace
 import pytest
 
 from tests import conftest as root_conftest
-from tests.architecture import _census
+from tests.architecture import _census, _renames
 
 _BASELINE_PATH = Path(__file__).parent / '_baselines' / 'test_file_lines.json'
+_USAGE = 'usage: python -m tests.architecture.test_hygiene_ratchets --write [--rename MAP]'
 TEST_FILE_REVIEW_THRESHOLD = 1200
 
 INFRASTRUCTURE_EXEMPT_DIRS = frozenset({
@@ -264,3 +272,22 @@ def test_operation_teardown_enforces_the_resolved_home_boundary(tmp_path, locati
         assert list(leaked.iterdir()) == []
     else:
         assert not leaked.exists()
+
+
+def write_baseline(renames: _renames.RenameMap = _renames.EMPTY) -> int:
+    recorded = json.loads(_BASELINE_PATH.read_text(encoding='utf-8'))
+    current = _census.physical_line_counts()
+    sizes: dict[str, int] = {}
+    for path, size in recorded.items():
+        for new_path in renames.file(path):
+            lines = current.get(new_path)
+            if lines is None or lines <= TEST_FILE_REVIEW_THRESHOLD:
+                continue  # gone, or back under the ordinary review threshold
+            sizes[new_path] = min(size, lines, sizes.get(new_path, size))
+    _BASELINE_PATH.write_text(json.dumps(dict(sorted(sizes.items())), indent=2) + '\n', encoding='utf-8')
+    print(f'wrote {_BASELINE_PATH} ({len(sizes)} recorded sizes)')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(write_baseline(_renames.writer_arguments(sys.argv[1:], _USAGE)))

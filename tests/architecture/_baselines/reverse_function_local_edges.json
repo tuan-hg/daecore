@@ -97,6 +97,12 @@
   "memory/policy.py",
   "memory/search.py"
  ],
+ "operations->backup": [
+  "operations/recovery.py"
+ ],
+ "operations->cli": [
+  "operations/recovery.py"
+ ],
  "operations->config": [
   "operations/resource_posture.py"
  ],
@@ -114,6 +120,9 @@
  ],
  "operations->storage": [
   "operations/resource_posture.py"
+ ],
+ "operations->transfer": [
+  "operations/recovery.py"
  ],
  "retrieval->server": [
   "retrieval/indexer.py"

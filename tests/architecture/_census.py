@@ -265,7 +265,7 @@ def harvest_provenance_path_literals() -> set[str]:
 
 
 # ---------------------------------------------------------------------------
-# Module-level import graph over src/daecore (runtime edges only)
+# Module names, module-level statements, and graph components
 # ---------------------------------------------------------------------------
 
 def _module_name_for(path: Path) -> str:
@@ -292,43 +292,6 @@ def _iter_module_level_stmts(body):
             yield from _iter_module_level_stmts(stmt.finalbody)
         else:
             yield stmt
-
-
-def module_level_import_graph() -> dict[str, set[str]]:
-    modules: dict[str, Path] = {}
-    for path in SRC.rglob('*.py'):
-        if '__pycache__' in path.parts:
-            continue
-        modules[_module_name_for(path)] = path
-
-    known = set(modules)
-
-    def _resolve(target: str) -> str | None:
-        candidate = target
-        while candidate:
-            if candidate in known:
-                return candidate
-            candidate = candidate.rpartition('.')[0]
-        return None
-
-    graph: dict[str, set[str]] = {name: set() for name in known}
-    for name, path in modules.items():
-        tree = ast.parse(path.read_text(encoding='utf-8', errors='replace'))
-        for stmt in _iter_module_level_stmts(tree.body):
-            targets: list[str] = []
-            if isinstance(stmt, ast.ImportFrom) and not stmt.level and stmt.module:
-                if stmt.module == 'daecore' or stmt.module.startswith('daecore.'):
-                    targets.append(stmt.module)
-            elif isinstance(stmt, ast.Import):
-                targets.extend(
-                    alias.name for alias in stmt.names
-                    if alias.name == 'daecore' or alias.name.startswith('daecore.')
-                )
-            for target in targets:
-                resolved = _resolve(target)
-                if resolved and resolved != name:
-                    graph[name].add(resolved)
-    return graph
 
 
 def strongly_connected_components(graph: dict[str, set[str]]) -> list[frozenset[str]]:
@@ -775,6 +738,19 @@ def resolve_import_target(path: Path, node: ast.Import | ast.ImportFrom) -> list
     return []
 
 
+def absolute_from_module(path: Path, node: ast.ImportFrom) -> str | None:
+    """The absolute module a ``from`` clause names, relative forms resolved."""
+    if not node.level:
+        return node.module
+    package_parts = list(path.relative_to(SRC.parent).parent.parts)
+    if node.level - 1 > len(package_parts):
+        return None
+    base = package_parts[:len(package_parts) - (node.level - 1)]
+    if not base:
+        return None
+    return '.'.join(base) + (f'.{node.module}' if node.module else '')
+
+
 _COMPOUND_BLOCKS = (
     ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor,
     ast.While, ast.Match, ast.ClassDef,
@@ -821,26 +797,36 @@ def package_import_edges() -> tuple[
     A function-local edge is any import nested inside a function or method
     body; module-level edges include class bodies and ``if``/``try`` guarded imports, the
     ``TYPE_CHECKING`` blocks among them, exactly as the layering guard counts
-    them, so the two guards describe one module-level order.
+    them, so the two guards describe one module-level order. The registered
+    string routes (``_import_graph``) count too: registry routes load their
+    target at call time, and a literal import counts where its call sits.
     """
+    from tests.architecture import _import_graph  # builds on this module
+
     module_level: dict[tuple[str, str], set[str]] = {}
     function_local: dict[tuple[str, str], set[str]] = {}
-    for path in source_python_files():
+
+    def add(bucket, path: Path, target: str) -> None:
         src_pkg = source_package_of(path)
-        if _is_leaf_package(src_pkg):
+        dst_pkg = target_package_of(target)
+        if dst_pkg == src_pkg or _is_leaf_package(dst_pkg) or dst_pkg == '(root)':
+            return
+        bucket.setdefault((src_pkg, dst_pkg), set()).add(path.relative_to(SRC).as_posix())
+
+    for path in source_python_files():
+        if _is_leaf_package(source_package_of(path)):
             continue
         tree = ast.parse(path.read_text(encoding='utf-8', errors='replace'))
         top_level = set(iter_module_level_statements(tree.body))
-        rel = path.relative_to(SRC).as_posix()
         for node in ast.walk(tree):
             if not isinstance(node, ast.Import | ast.ImportFrom):
                 continue
             bucket = module_level if node in top_level else function_local
             for target in resolve_import_target(path, node):
-                dst_pkg = target_package_of(target)
-                if dst_pkg == src_pkg or _is_leaf_package(dst_pkg) or dst_pkg == '(root)':
-                    continue
-                bucket.setdefault((src_pkg, dst_pkg), set()).add(rel)
+                add(bucket, path, target)
+    for _route, path, target, deferred in _import_graph.string_route_edges():
+        if not _is_leaf_package(source_package_of(path)):
+            add(function_local if deferred else module_level, path, target)
     return module_level, function_local
 
 
@@ -1037,6 +1023,60 @@ class _PrivateReachVisitor(ast.NodeVisitor):
             if base and base.startswith(_REACH_ROOTS) and _module_of(base) == base:
                 self._record(base, node.attr)
         self.generic_visit(node)
+
+
+class _SourceCrossingVisitor(_PrivateReachVisitor):
+    """Private names one source module reaches in any module.
+
+    Relative imports resolve against the module's package first. A private
+    module imported by name is a module, not a reached name. Constants count:
+    a private constant shared across packages couples them all the same.
+    """
+
+    def __init__(self, path: Path, modules: frozenset[str]) -> None:
+        super().__init__()
+        self._path = path
+        self._modules = modules
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level:
+            module = absolute_from_module(self._path, node)
+            if module is None:
+                return
+            node = ast.copy_location(ast.ImportFrom(module=module, names=node.names, level=0), node)
+        super().visit_ImportFrom(node)
+
+    def _record(self, target: str | None, name: str | None) -> None:
+        if not target:
+            return
+        if name is None:
+            target, _, name = target.rpartition('.')
+        if not target or not name or not (target == 'daecore' or target.startswith('daecore.')):
+            return
+        if _is_private_name(name) and f'{target}.{name}' not in self._modules:
+            self.reach.add((_module_of(target), name))
+
+
+def private_crossings_by_owner() -> dict[str, dict[str, list[str]]]:
+    """``{owner module: {private name: [consumer modules]}}`` across top-level packages.
+
+    A consumer in the owner's own top-level package is not a crossing; root
+    modules are each their own package, as in the layering guard.
+    """
+    paths = source_python_files()
+    modules = frozenset(_module_name_for(path) for path in paths)
+    found: dict[str, dict[str, set[str]]] = {}
+    for path in paths:
+        consumer = _module_name_for(path)
+        visitor = _SourceCrossingVisitor(path, modules)
+        visitor.visit(ast.parse(path.read_text(encoding='utf-8'), filename=str(path)))
+        for owner, name in visitor.reach:
+            if target_package_of(owner) != target_package_of(consumer):
+                found.setdefault(owner, {}).setdefault(name, set()).add(consumer)
+    return {
+        owner: {name: sorted(consumers) for name, consumers in sorted(names.items())}
+        for owner, names in sorted(found.items())
+    }
 
 
 def private_reach_by_module() -> dict[str, dict[str, list[str]]]:

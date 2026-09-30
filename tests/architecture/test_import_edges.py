@@ -7,14 +7,19 @@ the lazy spelling hides the reverse dependency. Every such pair, with the
 source files that carry the hidden direction, is recorded in
 ``_baselines/reverse_function_local_edges.json``.
 
+The registered string routes (``_import_graph``) count as well: the recovery
+registry loads its adapters at call time, so its routes are function-local.
+
 The ratchet: the current census must equal the baseline. A new reverse pair, or
 an existing pair gaining a file, is an architecture change that needs its own
 decision; a pair or file that disappears must be removed from the baseline in
 the same change so the record cannot drift into aspiration. Regenerate with
 
-    python -m tests.architecture.test_import_edges --write
+    python -m tests.architecture.test_import_edges --write [--rename MAP]
 
-which refuses to grow the baseline.
+which refuses to grow the baseline. MAP (``tests/architecture/_renames.py``)
+moves files and pairs: a moved file carries its pair to its new package, and a
+``pairs`` entry renames the target side.
 """
 from __future__ import annotations
 
@@ -24,9 +29,11 @@ from pathlib import Path
 
 import pytest
 
-from tests.architecture import _census
+from tests.architecture import _census, _renames
 
 BASELINE_PATH = Path(__file__).parent / '_baselines' / 'reverse_function_local_edges.json'
+_USAGE = 'usage: python -m tests.architecture.test_import_edges --write [--rename MAP]'
+_SOURCE_PREFIX = 'src/daecore/'
 
 
 def _baseline() -> dict[str, list[str]]:
@@ -109,16 +116,35 @@ def test_reverse_edges_include_nonleaf_root_modules(tmp_path, monkeypatch):
     assert _census.reverse_function_local_edges() == {"status->cli": ["status.py"]}
 
 
-def write_baseline() -> int:
+def _entries(pairs: dict[str, list[str]]) -> list[tuple[str, str]]:
+    return [(pair, file) for pair, files in pairs.items() for file in files]
+
+
+def _spellings(entry: tuple[str, str], renames: _renames.RenameMap):
+    """A recorded ``(pair, file)`` after the map: a moved file carries its pair
+    to its new package, and a ``pairs`` entry renames the target side."""
+    pair, file = entry
+    for new_pair in renames.pair(pair):
+        target = new_pair.partition('->')[2]
+        for new_file in renames.file(_SOURCE_PREFIX + file):
+            relative = new_file.removeprefix(_SOURCE_PREFIX)
+            source = _census.source_package_of(_census.SRC / relative)
+            yield f'{source}->{target}', relative
+
+
+def write_baseline(renames: _renames.RenameMap = _renames.EMPTY) -> int:
     current = _census.reverse_function_local_edges()
     if BASELINE_PATH.exists():
-        baseline = _baseline()
-        growth = [
-            problem for problem in _diff(current, baseline)
-            if 'new reverse' in problem or 'gained' in problem
-        ]
+        growth = _renames.unaccounted(
+            _entries(_baseline()), _entries(current),
+            lambda entry: _spellings(entry, renames),
+        )
         if growth:
-            print('refusing to grow the baseline:\n' + '\n'.join(growth), file=sys.stderr)
+            print(
+                'refusing to grow the baseline; new reverse edges:\n'
+                + '\n'.join(f'{pair} via {file}' for pair, file in sorted(growth)),
+                file=sys.stderr,
+            )
             return 1
     BASELINE_PATH.write_text(json.dumps(current, indent=1) + '\n', encoding='utf-8')
     print(f'wrote {BASELINE_PATH} ({len(current)} reverse pairs)')
@@ -126,6 +152,4 @@ def write_baseline() -> int:
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--write']:
-        raise SystemExit(write_baseline())
-    raise SystemExit('usage: python -m tests.architecture.test_import_edges --write')
+    raise SystemExit(write_baseline(_renames.writer_arguments(sys.argv[1:], _USAGE)))

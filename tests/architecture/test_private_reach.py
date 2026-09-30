@@ -12,9 +12,10 @@ The ratchet: the current census must equal the baseline. A new private name
 reached from tests, or a new module reached at all, fails; names that are no
 longer reached must leave the baseline in the same change. Regenerate with
 
-    python -m tests.architecture.test_private_reach --write
+    python -m tests.architecture.test_private_reach --write [--rename MAP]
 
-which refuses to grow the baseline.
+which refuses to grow the baseline; MAP carries module and name moves
+(``tests/architecture/_renames.py``).
 """
 from __future__ import annotations
 
@@ -24,9 +25,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.architecture import _census
+from tests.architecture import _census, _renames
 
 BASELINE_PATH = Path(__file__).parent / '_baselines' / 'private_reach.json'
+_USAGE = 'usage: python -m tests.architecture.test_private_reach --write [--rename MAP]'
 
 
 def _baseline() -> dict[str, list[str]]:
@@ -134,17 +136,22 @@ def test_private_reach_follows_scoped_import_aliases(tmp_path, monkeypatch, sour
     }
 
 
-def write_baseline() -> int:
+def write_baseline(renames: _renames.RenameMap = _renames.EMPTY) -> int:
     current = _current()
-    if BASELINE_PATH.exists():
-        growth = [
-            problem for problem in _diff(current, _baseline())
-            if 'now reach' in problem or 'gained' in problem
-        ]
-        if growth:
-            print('refusing to grow the baseline:\n' + '\n'.join(growth), file=sys.stderr)
-            return 1
     flat = _flatten(current)
+    if BASELINE_PATH.exists():
+        growth = _renames.unaccounted(
+            [(module, name) for module, names in _baseline().items() for name in names],
+            [(module, name) for module, names in flat.items() for name in names],
+            lambda entry: renames.name(*entry),
+        )
+        if growth:
+            print(
+                'refusing to grow the baseline; tests reach new private names:\n'
+                + '\n'.join(f'{module}.{name}' for module, name in sorted(growth)),
+                file=sys.stderr,
+            )
+            return 1
     BASELINE_PATH.write_text(json.dumps(flat, indent=1) + '\n', encoding='utf-8')
     modules = len(flat)
     names = sum(len(values) for values in flat.values())
@@ -153,6 +160,4 @@ def write_baseline() -> int:
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--write']:
-        raise SystemExit(write_baseline())
-    raise SystemExit('usage: python -m tests.architecture.test_private_reach --write')
+    raise SystemExit(write_baseline(_renames.writer_arguments(sys.argv[1:], _USAGE)))
