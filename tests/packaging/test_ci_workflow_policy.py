@@ -323,6 +323,47 @@ CI_MARKED_MODULES = frozenset({
 })
 
 
+def _is_ci_mark(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and ast.unparse(node) == 'pytest.mark.ci'
+
+
+def _applies_ci_mark(tree: ast.Module) -> bool:
+    """True where pytest applies ``pytest.mark.ci``: ``pytestmark`` or a test's decorator.
+
+    A mark bound to any other name, or decorating a helper, selects nothing.
+    """
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if any(isinstance(target, ast.Name) and target.id == 'pytestmark' for target in targets):
+            marks = value.elts if isinstance(value, ast.List | ast.Tuple) else [value]
+            if any(_is_ci_mark(mark) for mark in marks):
+                return True
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name.startswith('Test')]
+    tests = [
+        node for scope in (tree.body, *(cls.body for cls in classes)) for node in scope
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith('test')
+    ]
+    return any(_is_ci_mark(decorator) for test in (*classes, *tests) for decorator in test.decorator_list)
+
+
+@pytest.mark.parametrize(('source', 'applied'), [
+    ('import pytest\npytestmark = pytest.mark.ci\n', True),
+    ("import pytest\npytestmark = [pytest.mark.usefixtures('x'), pytest.mark.ci]\n", True),
+    ('import pytest\npytestmark: list = [pytest.mark.ci]\n', True),
+    ('import pytest\n@pytest.mark.ci\ndef test_one():\n    pass\n', True),
+    ('import pytest\nclass TestGroup:\n    @pytest.mark.ci\n    def test_one(self):\n        pass\n', True),
+    ('import pytest\nmarks = pytest.mark.ci\n', False),
+    ('import pytest\n@pytest.mark.ci\ndef helper():\n    pass\n', False),
+], ids=['pytestmark', 'pytestmark-list', 'annotated', 'test', 'test-method', 'other-name', 'helper'])
+def test_a_ci_mark_counts_only_where_pytest_applies_it(source, applied) -> None:
+    assert _applies_ci_mark(ast.parse(source)) is applied
+
+
 def test_the_contract_modules_keep_their_ci_mark() -> None:
     marked_directories = {REPO / 'tests' / 'architecture', REPO / 'tests' / 'packaging'}
     marked = set()
@@ -330,10 +371,7 @@ def test_the_contract_modules_keep_their_ci_mark() -> None:
         if marked_directories.intersection(path.parents) or '__pycache__' in path.parts:
             continue
         text = path.read_text(encoding='utf-8')
-        if 'mark.ci' in text and any(
-            isinstance(node, ast.Attribute) and ast.unparse(node) == 'pytest.mark.ci'
-            for node in ast.walk(ast.parse(text))
-        ):
+        if 'mark.ci' in text and _applies_ci_mark(ast.parse(text)):
             marked.add(path.name)
     assert marked == CI_MARKED_MODULES
 
