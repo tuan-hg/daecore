@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from enum import Enum
 
+from daecore import classifier_facets
 from daecore.memory.lifecycle import Attention, MemoryTier, TierMode
 
 
@@ -133,24 +134,13 @@ def governance(origin: Origin | str) -> Governance:
     return Governance.MIRRORED
 
 
-# The classifier's asserted facets — the only content types with
-# routing authority. `observation` is the residual stamp when no facet clears
-# its threshold; it is general-pool, never routed.
-CLASSIFIER_FACETS: tuple[str, ...] = (
-    "trap",
-    "decision",
-    "constraint",
-    "mechanism",
-    "procedure",
-)
-
 # The closed set of values permitted in a chunk's `content_types` routing column
 # (every stored content_types member is one of these). It is the
 # classifier facets plus the `observation` residual — nothing else routes.
 # Derived from CLASSIFIER_FACETS so a classifier-lane taxonomy change flows here
 # automatically. Any other declared label is provenance only and never enters
 # the routing column.
-ROUTING_FACETS: frozenset[str] = frozenset(CLASSIFIER_FACETS) | {"observation"}
+ROUTING_FACETS: frozenset[str] = frozenset(classifier_facets.CLASSIFIER_FACETS) | {"observation"}
 
 # Fixed precedence for resolving a singular primary type from a multi-label
 # set. Directive force wins: constraint > trap > decision > procedure >
@@ -187,7 +177,6 @@ def primary_content_type(
 
 __all__ = [
     "Attention",
-    "CLASSIFIER_FACETS",
     "ContentType",
     "CorpusState",
     "Governance",

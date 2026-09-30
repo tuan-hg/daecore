@@ -96,12 +96,9 @@ ALLOWED: dict[str, set[str]] = {
     # function-scoped so importing Doctor stays neutral.
     "doctor": {"assurance", "backup"},
     "eval": {"memory", "retrieval"},
-    # memory: CLASSIFIER_FACETS in classifier — one half of the
-    # documented memory<->inference pair (see 'memory' below).
-    "inference": {"assurance", "memory", "observability", "storage", "work"},
-    # inference: native_import's classifier warmup — the other half of the
-    # documented cycle. Both halves import leaf-ward at runtime; breaking the
-    # cycle needs the facet constants extracted, tracked as future work.
+    "inference": {"assurance", "observability", "storage", "work"},
+    # inference: native_import's classifier warmup. The facet names both
+    # packages share live in the classifier_facets root leaf.
     # operations: guarded store writers require admitted operation authority.
     # chunking: native parsing shares the pure structural header-boundary validator.
     "memory": {"assurance", "chunking", "inference", "operations", "storage", "workspace"},

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from daecore import classifier_facets
+from daecore.memory import coordinates
 from daecore.memory.coordinates import (
     Governance,
     Origin,
@@ -13,6 +15,19 @@ from daecore.memory.coordinates import (
 
 def test_closed_coordinate_vocabularies_are_globally_unique() -> None:
     validate_coordinate_vocabulary_uniqueness()
+
+
+def test_routing_facets_derive_from_the_classifier_facet_leaf() -> None:
+    assert classifier_facets.CLASSIFIER_FACETS == (
+        "trap",
+        "decision",
+        "constraint",
+        "mechanism",
+        "procedure",
+    )
+    assert coordinates.ROUTING_FACETS == {*classifier_facets.CLASSIFIER_FACETS, "observation"}
+    # The leaf is the only import route for the facet names.
+    assert not hasattr(coordinates, "CLASSIFIER_FACETS")
 
 
 def test_governance_is_owned_only_for_daecore_owned_origins() -> None:

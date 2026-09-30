@@ -60,6 +60,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from daecore.classifier_facets import CLASSIFIER_FACETS
 from daecore.inference._locked_session import LockedSession
 from daecore.inference.accelerator_worker import create_resident_session
 from daecore.inference.batch_geometry import (
@@ -89,9 +90,8 @@ from daecore.inference.provider_faults import (
     RETRYABLE,
     classify_fault,
 )
-from daecore.memory.coordinates import CLASSIFIER_FACETS
 
-# The asserted facets (single taxonomy source: memory/coordinates.py), in
+# The asserted facets (single taxonomy source: daecore/classifier_facets.py), in
 # instrument order. `observation` is the residual stamp when nothing clears
 # its threshold — general pool, never routed.
 FACETS: tuple[str, ...] = CLASSIFIER_FACETS

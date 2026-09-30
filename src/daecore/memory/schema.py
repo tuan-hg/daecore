@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
+from daecore.classifier_facets import CLASSIFIER_FACETS
 from daecore.evidence_identity import (
     EvidenceKind,
     derive,
@@ -16,7 +17,6 @@ from daecore.evidence_identity import (
     require_canonical_kind,
 )
 from daecore.memory.coordinates import (
-    CLASSIFIER_FACETS,
     ROUTING_FACETS,
     ContentType,
     Governance,

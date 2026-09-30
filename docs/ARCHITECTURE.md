@@ -202,7 +202,7 @@ which may only shrink, and it refuses any loop of module-level imports that
 crosses packages.
 
 ```
-root leaves   relay · paths · envconf · cpu_capacity · document_formats · filesystem_walk
+root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · document_formats · filesystem_walk
               · documents · json_records · evidence_identity · health_readiness · model_ids
               · source_identity · sqlite_identity · time_utils · term · _version · _branding
               · schema_versions · subprocesses · _atomic_file · _durable_file · _exclusive_lock
@@ -253,8 +253,7 @@ assurance     assurance ─→ operations  (durable health contracts, ledger,
                                         validates memory's canonical records;
                                         cleanup shares the producer's locks)
 
-domain        memory ⇄ inference       (documented pair — see exceptions)
-              memory ─→ assurance, inference, operations, storage, workspace
+domain        memory ─→ assurance, inference, operations, storage, workspace
 
 retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                            observability, operations (resource posture
@@ -333,11 +332,6 @@ Placement rules:
 
 Documented exceptions:
 
-- `memory ⇄ inference` is a deliberate two-package pair —
-  `memory/native_import/` warms the write classifier while
-  `inference/classifier.py` reads `CLASSIFIER_FACETS` from
-  memory's coordinate schema. Breaking the cycle requires extracting the
-  facet constants; until then both halves are pinned in the table.
 - `daecore.memory` never imports `daecore.eval` at module level (enforced;
   the eval helpers live at `daecore.eval.memory` and are not re-exported).
 
