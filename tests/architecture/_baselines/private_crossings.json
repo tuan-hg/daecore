@@ -159,8 +159,8 @@
   "_embedder_providers": {
    "row": "row 9",
    "consumers": [
-    "daecore.operations.resource_posture",
     "daecore.retrieval.indexer",
+    "daecore.retrieval.resource_posture",
     "daecore.server.lifecycle"
    ]
   }

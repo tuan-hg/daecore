@@ -439,7 +439,7 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
         return operation_type
     try:
         from daecore.cli.common import _load_config
-        from daecore.operations.resource_posture import resolve_cli_residency
+        from daecore.retrieval.resource_posture import resolve_cli_residency
 
         config = _load_config(args)
         args._daecore_resolved_config = config

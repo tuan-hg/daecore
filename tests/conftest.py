@@ -39,7 +39,7 @@ set by hand.
 Three seams, because independent decisions bind `probe_memory_snapshot` in
 their own module namespaces: the build kernel's gate (`retrieval.indexer`,
 `retrieval.build.pipeline`) and the daemon's pre-build decision
-(`operations.resource_posture`). Pinning one does not cover the others.
+(`retrieval.resource_posture`). Pinning one does not cover the others.
 
 `DAECORE_RESIDENCY` is cleared rather than set: a forced mode is honored
 verbatim and would bypass the memory legs entirely, masking the real
@@ -138,8 +138,7 @@ def _fence_home_activation(monkeypatch):
 @pytest.fixture(autouse=True)
 def _pin_roomy_residency_probe(monkeypatch):
     """Pin every residency probe seam to a roomy snapshot (host-independent)."""
-    from daecore.operations import resource_posture
-    from daecore.retrieval import indexer
+    from daecore.retrieval import indexer, resource_posture
     from daecore.retrieval.build import pipeline
 
     monkeypatch.delenv("DAECORE_RESIDENCY", raising=False)

@@ -865,7 +865,7 @@ def _cmd_refresh(
     # Reached only after the build returned (a failure returned above) and only
     # for the whole-index rebuild the marker tracks.
     if refresh_all:
-        from daecore.operations.resource_posture import clear_daemon_residency_skip
+        from daecore.retrieval.resource_posture import clear_daemon_residency_skip
         clear_daemon_residency_skip(config)
     elapsed = time.perf_counter() - t0
     chunk_count = int(result.get('chunk_count', 0) or 0)
@@ -1173,10 +1173,10 @@ def _cmd_refresh_offline(
     import daecore.cli.retrieval_commands as _pkg
     from daecore.daemon.maintenance.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.manifest import MaintenancePhase
-    from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
-    from daecore.operations.resource_posture import (
+    from daecore.operations.refresh_recovery import (
         RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND,
     )
+    from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
     from daecore.operations.runtime import domain_operation_scope
     from daecore.storage.index_generations import read_pointer
 
@@ -1335,7 +1335,7 @@ def _cmd_refresh_offline(
     if publication_recovery is not None:
         recovery_rc, recovery_note = publication_recovery
         if recovery_rc == exit_codes.OK and not reembed_only:
-            from daecore.operations.resource_posture import clear_daemon_residency_skip
+            from daecore.retrieval.resource_posture import clear_daemon_residency_skip
 
             clear_daemon_residency_skip(config)
         if flow is not None:
@@ -1355,7 +1355,7 @@ def _cmd_refresh_offline(
     # perform that deferred rebuild, so it leaves the marker in place. Any
     # failure returned above, so this clear is success-gated.
     if not reembed_only:
-        from daecore.operations.resource_posture import clear_daemon_residency_skip
+        from daecore.retrieval.resource_posture import clear_daemon_residency_skip
         clear_daemon_residency_skip(config)
     # The fence has reopened and, when one was running before maintenance,
     # restored the daemon; render the verdict.

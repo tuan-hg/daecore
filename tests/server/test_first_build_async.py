@@ -179,8 +179,7 @@ def test_automatic_builds_respect_maintenance_admission(monkeypatch, tmp_path, m
 def test_running_build_yields_when_a_manual_refresh_preempts(monkeypatch, tmp_path, capsys):
     from daecore.inference.model import registry
     from daecore.inference.residency import ResidencyMode
-    from daecore.operations import resource_posture
-    from daecore.retrieval import rebuild
+    from daecore.retrieval import rebuild, resource_posture
     from daecore.retrieval.build.vectors import BuildCancelled
 
     monkeypatch.setattr(resource_posture, 'decide_daemon_build_residency',

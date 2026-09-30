@@ -498,18 +498,13 @@
  "daecore.operations.recovery": [
   "_adapter_for"
  ],
+ "daecore.operations.refresh_recovery": [
+  "_verified_served_generation"
+ ],
  "daecore.operations.registry": [
   "_checked_while_disabled_policy",
   "_cli_types",
   "_permits"
- ],
- "daecore.operations.resource_posture": [
-  "_decide_for_build_class",
-  "_embedder_providers",
-  "_residency_profile_path",
-  "_residency_skip_path",
-  "_serving_index_resolves",
-  "_verified_served_generation"
  ],
  "daecore.parsers": [
   "_walk_declared"
@@ -682,6 +677,13 @@
  ],
  "daecore.retrieval.prefix_selection": [
   "_registered_calibrations"
+ ],
+ "daecore.retrieval.resource_posture": [
+  "_decide_for_build_class",
+  "_embedder_providers",
+  "_residency_profile_path",
+  "_residency_skip_path",
+  "_serving_index_resolves"
  ],
  "daecore.retrieval.searcher": [
   "_DenseCacheOwner",

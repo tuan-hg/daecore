@@ -162,7 +162,7 @@ def test_offline_recovery_verifies_the_generation_a_daemon_is_serving(
     """Recovery after an escalated refresh checks the served generation while
     the daemon may still be up; refusing its WAL failed every such recovery
     as "not verifiable"."""
-    from daecore.operations import resource_posture
+    from daecore.operations import refresh_recovery
     from daecore.storage import index_generations
 
     pointer = SimpleNamespace(generation=7, path=served_index_with_live_wal)
@@ -177,4 +177,4 @@ def test_offline_recovery_verifies_the_generation_a_daemon_is_serving(
         index_path=str(served_index_with_live_wal), embedder_model='embedder',
     )
 
-    assert resource_posture._verified_served_generation(config) == 7
+    assert refresh_recovery._verified_served_generation(config) == 7

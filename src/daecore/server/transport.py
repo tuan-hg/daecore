@@ -1858,7 +1858,7 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
 
     # Component residency booleans — purely explanatory visibility for the
     # status and doctor surfaces. These must NEVER feed a resource budget: the
-    # free-memory probe (daecore.operations.resource_posture) is the sole
+    # free-memory probe (daecore.retrieval.resource_posture) is the sole
     # authority on whether a build fits. Read WITHOUT the construction lock: that
     # lock is held across the multi-second model/store construction in
     # server/lifecycle, so acquiring it here would stall a /health GET through a

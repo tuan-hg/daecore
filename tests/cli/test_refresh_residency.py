@@ -667,9 +667,9 @@ def test_offline_fence_admits_the_profile_transition_authority(
 @pytest.mark.parametrize('serving', [False, True])
 def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, serving):
     from daecore.cli import parser
-    from daecore.operations import resource_posture as rp
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
     from daecore.retrieval import indexer
+    from daecore.retrieval import resource_posture as rp
 
     config = _config(tmp_path)
     from daecore.workspace.registry import WorkspaceEntry
@@ -699,9 +699,9 @@ def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, s
 @pytest.mark.parametrize('scope', ['scoped', 'disabled', 'unregistered'])
 def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkeypatch, scope):
     from daecore.cli import parser
-    from daecore.operations import resource_posture as rp
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
     from daecore.retrieval import indexer
+    from daecore.retrieval import resource_posture as rp
 
     config = _config(tmp_path)
     from daecore.workspace.registry import WorkspaceEntry
@@ -734,8 +734,8 @@ def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(mo
     # keeps the live operation type, and execution must reuse that exact config.
     import daecore.cli.common as cli_common
     from daecore.cli import parser
-    from daecore.operations import resource_posture as rp
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
+    from daecore.retrieval import resource_posture as rp
 
     config = object()
     monkeypatch.setattr(
@@ -779,11 +779,11 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
     # under an offline admission) or not rewriting the type.
     import daecore.cli.common as cli_common
     from daecore.cli import parser
-    from daecore.operations import resource_posture as rp
     from daecore.operations.registry import (
         REFRESH_OFFLINE_OPERATION_TYPE,
         REFRESH_OPERATION_TYPE,
     )
+    from daecore.retrieval import resource_posture as rp
 
     decision = _offline_decision()
     config = object()
@@ -806,11 +806,11 @@ def test_dispatch_seam_rewrites_implicit_hard_refresh(monkeypatch):
     # admission.
     import daecore.cli.common as cli_common
     from daecore.cli import parser
-    from daecore.operations import resource_posture as rp
     from daecore.operations.registry import (
         REFRESH_OFFLINE_OPERATION_TYPE,
         REFRESH_OPERATION_TYPE,
     )
+    from daecore.retrieval import resource_posture as rp
 
     config = object()
     decision = _offline_decision()
@@ -891,7 +891,7 @@ def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):
 def test_offline_branch_success_clears_the_daemon_residency_skip(
     _offline_seam, tmp_path, monkeypatch
 ):
-    from daecore.operations import resource_posture as rp
+    from daecore.retrieval import resource_posture as rp
 
     rp.record_daemon_residency_skip(_config(tmp_path), _offline_decision())
     assert rp.read_daemon_residency_skip(_config(tmp_path)) is not None
@@ -916,7 +916,7 @@ def test_offline_branch_failure_leaves_the_daemon_residency_skip(
 ):
     # Killing mutation: an unconditional clear (placed off the success path) —
     # a FAILED rebuild must not clear the marker.
-    from daecore.operations import resource_posture as rp
+    from daecore.retrieval import resource_posture as rp
 
     rp.record_daemon_residency_skip(_config(tmp_path), _offline_decision())
 
@@ -951,7 +951,7 @@ def _live_refresh_seam(cfg, tmp_path, monkeypatch):
 
 
 def test_live_global_refresh_success_clears_the_daemon_residency_skip(tmp_path, monkeypatch):
-    from daecore.operations import resource_posture as rp
+    from daecore.retrieval import resource_posture as rp
 
     cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db", sources=[])
     _live_refresh_seam(cfg, tmp_path, monkeypatch)
@@ -974,7 +974,7 @@ def test_live_global_refresh_success_clears_the_daemon_residency_skip(tmp_path, 
 def test_live_global_refresh_failure_leaves_the_daemon_residency_skip(tmp_path, monkeypatch):
     # Killing mutation: an unconditional clear — a refused live build (which needs
     # the offline path) returns before the clear, so the marker must persist.
-    from daecore.operations import resource_posture as rp
+    from daecore.retrieval import resource_posture as rp
 
     cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db", sources=[])
     _live_refresh_seam(cfg, tmp_path, monkeypatch)

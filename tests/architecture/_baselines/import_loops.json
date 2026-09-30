@@ -84,7 +84,7 @@
  ],
  "operations": [
   "daecore.operations.recovery",
-  "daecore.operations.resource_posture"
+  "daecore.operations.refresh_recovery"
  ],
  "parsers": [
   "daecore.parsers",

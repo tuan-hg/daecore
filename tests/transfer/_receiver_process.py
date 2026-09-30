@@ -21,8 +21,7 @@ def main() -> int:
     from daecore import relay
     from daecore.config import load_config
     from daecore.inference.accelerator import MemorySnapshot
-    from daecore.operations import resource_posture
-    from daecore.retrieval import indexer
+    from daecore.retrieval import indexer, resource_posture
     from daecore.retrieval.build import pipeline
     from daecore.transfer import receive_continuity
     from tests._helpers.model_stubs import model_free_release_stack

@@ -42,7 +42,7 @@ def _bound_owners(monkeypatch) -> None:
         lambda: (None, None, None),
     )
     monkeypatch.setattr(
-        "daecore.operations.resource_posture.read_daemon_residency_skip",
+        "daecore.retrieval.resource_posture.read_daemon_residency_skip",
         lambda _scope: None,
     )
     monkeypatch.setattr(
@@ -240,7 +240,7 @@ def test_status_surfaces_unreadable_disable_state_and_deferred_rebuild(
         ),
     )
     monkeypatch.setattr(
-        "daecore.operations.resource_posture.read_daemon_residency_skip",
+        "daecore.retrieval.resource_posture.read_daemon_residency_skip",
         lambda _scope: {"reason": "rebuild pending"},
     )
 

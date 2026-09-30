@@ -224,9 +224,6 @@ control       operations               (operation registry, admission,
               daemon · memory · setup · storage ─→ operations
                                         (guarded writers bind admitted
                                         operation authority)
-              operations ─→ inference   (resource_posture reads the memory
-                                        probe + residency decision to classify
-                                        a refresh's residency — see exceptions)
 
 work          work                     (allocation, shared readers, writer
                                         ownership, retention, bounded removal;
@@ -260,7 +257,9 @@ domain        memory ⇄ inference       (documented pair — see exceptions)
               memory ─→ assurance, inference, operations, storage, workspace
 
 retrieval     retrieval ─→ memory, inference, storage, config, parsers,
-                           observability
+                           observability, operations (resource posture
+                           rewrites an over-budget refresh to the offline
+                           operation type)
               parsers  ─→ chunking     (structural atoms feed the passage
                                         geometry)
               memory   ─→ chunking     (native passages share the pure
@@ -339,11 +338,6 @@ Documented exceptions:
   `inference/classifier.py` reads `CLASSIFIER_FACETS` from
   memory's coordinate schema. Breaking the cycle requires extracting the
   facet constants; until then both halves are pinned in the table.
-- `operations → inference` is the sole downward edge out of the control layer:
-  `operations/resource_posture.py` consults the inference memory probe and the
-  pure residency decision to classify whether a refresh fits the live lane or
-  must escalate to the offline fence. It introduces no real import cycle —
-  `inference` never imports `operations`.
 - `daecore.memory` never imports `daecore.eval` at module level (enforced;
   the eval helpers live at `daecore.eval.memory` and are not re-exported).
 

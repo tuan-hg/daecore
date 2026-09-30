@@ -55,12 +55,6 @@
  "daemon->server": [
   "daemon/assurance_provider.py"
  ],
- "inference->admission": [
-  "inference/model/registry.py"
- ],
- "inference->config": [
-  "inference/model/status.py"
- ],
  "inference->daemon": [
   "inference/assurance_provider.py",
   "inference/model/cache.py"
@@ -74,9 +68,6 @@
   "memory/projection_outbox.py",
   "memory/reclassification.py",
   "memory/record_holds.py"
- ],
- "memory->parsers": [
-  "memory/native_import/mapping.py"
  ],
  "memory->retrieval": [
   "memory/index_projection.py",
@@ -103,23 +94,20 @@
  "operations->cli": [
   "operations/recovery.py"
  ],
- "operations->config": [
-  "operations/resource_posture.py"
- ],
  "operations->daemon": [
   "operations/admission.py",
   "operations/lease.py",
   "operations/recovery.py",
-  "operations/resource_posture.py"
+  "operations/refresh_recovery.py"
  ],
  "operations->observability": [
   "operations/trace.py"
  ],
  "operations->retrieval": [
-  "operations/resource_posture.py"
+  "operations/refresh_recovery.py"
  ],
  "operations->storage": [
-  "operations/resource_posture.py"
+  "operations/refresh_recovery.py"
  ],
  "operations->transfer": [
   "operations/recovery.py"
@@ -148,23 +136,12 @@
   "storage/encrypted_schema.py",
   "storage/query_projection.py"
  ],
- "storage->observability": [
-  "storage/janitor.py"
- ],
  "storage->setup": [
   "storage/encrypted.py",
   "storage/fs_safety.py"
  ],
- "workspace->config": [
-  "workspace/config_transaction.py"
- ],
  "workspace->daemon": [
   "workspace/config_transaction.py",
-  "workspace/registry.py"
- ],
- "workspace->operations": [
-  "workspace/config_transaction.py",
-  "workspace/reattach.py",
   "workspace/registry.py"
  ]
 }

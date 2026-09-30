@@ -214,7 +214,7 @@ def build_status_snapshot(
     maintenance = dict(daemon_raw["maintenance"])
     generation, last_flip, generation_error = _served_generation()
     runtime, runtime_error = _managed_runtime_status()
-    from daecore.operations.resource_posture import read_daemon_residency_skip
+    from daecore.retrieval.resource_posture import read_daemon_residency_skip
 
     deferred = isinstance(read_daemon_residency_skip(None), dict)
     try:

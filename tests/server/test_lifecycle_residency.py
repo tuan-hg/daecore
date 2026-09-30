@@ -12,8 +12,8 @@ from daecore.inference.residency import (
     ResidencyMode,
 )
 from daecore.observability import query_log
-from daecore.operations import resource_posture as rp
 from daecore.retrieval import rebuild
+from daecore.retrieval import resource_posture as rp
 from daecore.server.lifecycle import ServingContext
 from tests._helpers.serving_index import config_for_index
 

@@ -1304,12 +1304,12 @@ class ServingContext:
             ResidencyEscalationRequired,
             ResidencyMode,
         )
-        from daecore.operations.resource_posture import (
+        from daecore.retrieval.build.vectors import BuildCancelled
+        from daecore.retrieval.resource_posture import (
             clear_daemon_residency_skip,
             decide_daemon_build_residency,
             record_daemon_residency_skip,
         )
-        from daecore.retrieval.build.vectors import BuildCancelled
         from daecore.storage import index_generations as gens
 
         config = config_override if config_override is not None else self.config()
