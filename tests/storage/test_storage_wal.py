@@ -1,13 +1,7 @@
-"""Item 1 — open_db() enables WAL journal mode."""
+"""open_db configures a WAL writer and never leaks a connection it opened."""
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+import pytest
 
 
 class WalModeTests:
@@ -34,3 +28,35 @@ class WalModeTests:
             assert row[0] == 'wal'
         finally:
             conn2.close()
+
+
+class _PragmaInterrupt(BaseException):
+    """Interrupt-class, like KeyboardInterrupt: cleanup must cover it too."""
+
+
+def test_open_db_closes_its_connection_when_a_writer_pragma_fails(tmp_path, monkeypatch):
+    from daecore import storage
+    from daecore.storage import lexical
+
+    opened = []
+    index_connection_class = lexical.connection_factory
+
+    def failing_busy_timeout(driver):
+        class FailingConnection(index_connection_class(driver)):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                opened.append((driver, self))
+
+            def execute(self, sql, *args):
+                if sql.startswith('PRAGMA busy_timeout'):
+                    raise _PragmaInterrupt(sql)
+                return super().execute(sql, *args)
+
+        return FailingConnection
+
+    monkeypatch.setattr(lexical, 'connection_factory', failing_busy_timeout)
+    with pytest.raises(_PragmaInterrupt):
+        storage.open_db(tmp_path / 'index.db')
+    [(driver, conn)] = opened
+    with pytest.raises(driver.ProgrammingError, match='closed'):
+        conn.execute('SELECT 1')

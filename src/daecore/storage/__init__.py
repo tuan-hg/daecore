@@ -127,12 +127,3 @@ from daecore.storage.vector_encoding import (  # noqa: F401
     unpack_embedding,
     unpack_embeddings,
 )
-
-# The drift exceptions are defined in `profiles.py` but keep this package as
-# their public identity: `server/lifecycle.py::_is_index_drift_error` falls
-# back to `cls.__module__ == 'daecore.storage'` string identity when
-# `isinstance` fails after a module reload.
-EmbedderMismatchError.__module__ = __name__
-EmbeddingCompatibilityMismatchError.__module__ = __name__
-PassageGeometryMismatchError.__module__ = __name__
-SchemaMismatchError.__module__ = __name__

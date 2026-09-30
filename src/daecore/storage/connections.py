@@ -73,22 +73,22 @@ def open_db(
             raise RuntimeError('search-index foreign-key enforcement is unavailable')
         _check_vector_storage(conn)
         conn.bind_payloads(resolved_path, encryption_key)
-    except Exception:
+        # WAL mode persists at the database level; idempotent on re-open.
+        # synchronous=NORMAL and wal_autocheckpoint are connection-scoped; safe to
+        # set every open. Together these cut fsync stalls without sacrificing
+        # crash-consistency: WAL+NORMAL guarantees durability after the next
+        # checkpoint even if the process is killed mid-write.
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA synchronous=NORMAL')
+        conn.execute('PRAGMA wal_autocheckpoint=1000')
+        # Writers retry briefly instead of failing with an immediate SQLITE_BUSY
+        # when another writer (full rebuild vs the drainer's projection conn)
+        # holds the write lock — freshness is not silently dropped under
+        # momentary contention.
+        conn.execute('PRAGMA busy_timeout=5000')
+    except BaseException:
         conn.close()
         raise
-    # WAL mode persists at the database level; idempotent on re-open.
-    # synchronous=NORMAL and wal_autocheckpoint are connection-scoped; safe to
-    # set every open. Together these cut fsync stalls without sacrificing
-    # crash-consistency: WAL+NORMAL guarantees durability after the next
-    # checkpoint even if the process is killed mid-write.
-    conn.execute('PRAGMA journal_mode=WAL')
-    conn.execute('PRAGMA synchronous=NORMAL')
-    conn.execute('PRAGMA wal_autocheckpoint=1000')
-    # Writers retry briefly instead of failing with an immediate SQLITE_BUSY
-    # when another writer (full rebuild vs the drainer's projection conn)
-    # holds the write lock — freshness is not silently dropped under
-    # momentary contention.
-    conn.execute('PRAGMA busy_timeout=5000')
     return conn
 
 
