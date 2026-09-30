@@ -21,7 +21,6 @@ reverse is a module-level edge.
 from __future__ import annotations
 
 import ast
-import unittest
 from pathlib import Path
 
 from tests.architecture import _census
@@ -204,71 +203,89 @@ def _collect_edges() -> dict[tuple[str, str], set[str]]:
     return edges
 
 
-class LayeringContractTests(unittest.TestCase):
-    def test_root_leaves_import_no_daecore(self):
-        for leaf in sorted(ROOT_LEAVES):
-            paths = _leaf_paths(leaf)
-            self.assertTrue(paths, f"ROOT_LEAVES names a missing module/package: {leaf}")
-            for path in paths:
-                # A leaf that grew into a package may import its OWN
-                # submodules (facade assembly) — that stays inside the leaf
-                # and is not a layering edge. A leaf may also import the
-                # leaves in LEAF_IMPORTABLE_LEAVES, which import nothing
-                # themselves. Every other daecore.* import remains forbidden.
-                own = f"daecore.{leaf}"
-                shared = {
-                    f"daecore.{name}"
-                    for name in LEAF_IMPORTABLE_LEAVES
-                    if leaf not in LEAF_IMPORTABLE_LEAVES
-                }
-                imports = {
-                    target for target in _daecore_imports(path)
-                    if target != own
-                    and not target.startswith(f"{own}.")
-                    and target not in shared
-                }
-                self.assertEqual(
-                    imports,
-                    set(),
-                    f"root leaf {path.relative_to(SRC).as_posix()} must not import "
-                    f"daecore code outside itself at module level; "
-                    f"found: {sorted(imports)}",
-                )
-
-    def test_module_level_edges_match_allowed_table(self):
-        edges = _collect_edges()
-        observed: dict[str, set[str]] = {}
-        for (src_pkg, dst_pkg), _files in edges.items():
-            observed.setdefault(src_pkg, set()).add(dst_pkg)
-
-        unexpected = []
-        for (src_pkg, dst_pkg), files in sorted(edges.items()):
-            if dst_pkg not in ALLOWED.get(src_pkg, set()):
-                unexpected.append(f"  '{src_pkg}' -> '{dst_pkg}'  via {sorted(files)}")
-        stale = []
-        for src_pkg, dsts in sorted(ALLOWED.items()):
-            for dst_pkg in sorted(dsts - observed.get(src_pkg, set())):
-                stale.append(f"  '{src_pkg}' -> '{dst_pkg}' (no live edge — remove)")
-
-        problems = ""
-        if unexpected:
-            problems += "\nEdges not in ALLOWED (new architecture edges?):\n" + "\n".join(
-                unexpected
+def test_root_leaves_import_no_daecore():
+    for leaf in sorted(ROOT_LEAVES):
+        paths = _leaf_paths(leaf)
+        assert paths, f"ROOT_LEAVES names a missing module/package: {leaf}"
+        for path in paths:
+            # A leaf that grew into a package may import its OWN
+            # submodules (facade assembly) — that stays inside the leaf
+            # and is not a layering edge. A leaf may also import the
+            # leaves in LEAF_IMPORTABLE_LEAVES, which import nothing
+            # themselves. Every other daecore.* import remains forbidden.
+            own = f"daecore.{leaf}"
+            shared = {
+                f"daecore.{name}"
+                for name in LEAF_IMPORTABLE_LEAVES
+                if leaf not in LEAF_IMPORTABLE_LEAVES
+            }
+            imports = {
+                target for target in _daecore_imports(path)
+                if target != own
+                and not target.startswith(f"{own}.")
+                and target not in shared
+            }
+            assert imports == set(), (
+                f"root leaf {path.relative_to(SRC).as_posix()} must not import "
+                f"daecore code outside itself at module level; "
+                f"found: {sorted(imports)}"
             )
-        if stale:
-            problems += "\nStale ALLOWED entries:\n" + "\n".join(stale)
-        self.assertFalse(problems, problems)
 
-    def test_memory_never_imports_eval(self):
-        offenders = {
-            (s, d): f for (s, d), f in _collect_edges().items() if s == "memory" and d == "eval"
-        }
-        self.assertEqual(
-            offenders,
-            {},
-            "daecore.memory must never import daecore.eval at module level "
-            "(import cycle + eager eval cost on `import daecore.memory`)",
+
+def test_module_level_edges_match_allowed_table():
+    edges = _collect_edges()
+    observed: dict[str, set[str]] = {}
+    for (src_pkg, dst_pkg), _files in edges.items():
+        observed.setdefault(src_pkg, set()).add(dst_pkg)
+
+    unexpected = []
+    for (src_pkg, dst_pkg), files in sorted(edges.items()):
+        if dst_pkg not in ALLOWED.get(src_pkg, set()):
+            unexpected.append(f"  '{src_pkg}' -> '{dst_pkg}'  via {sorted(files)}")
+    stale = []
+    for src_pkg, dsts in sorted(ALLOWED.items()):
+        for dst_pkg in sorted(dsts - observed.get(src_pkg, set())):
+            stale.append(f"  '{src_pkg}' -> '{dst_pkg}' (no live edge — remove)")
+
+    problems = ""
+    if unexpected:
+        problems += "\nEdges not in ALLOWED (new architecture edges?):\n" + "\n".join(
+            unexpected
         )
+    if stale:
+        problems += "\nStale ALLOWED entries:\n" + "\n".join(stale)
+    assert not problems, problems
 
-if __name__ == "__main__":
-    unittest.main()
+
+def _table_cycles(allowed: dict[str, set[str]]) -> list[list[str]]:
+    graph = {package: set(targets) for package, targets in allowed.items()}
+    for targets in allowed.values():
+        for target in targets:
+            graph.setdefault(target, set())
+    return [
+        sorted(component)
+        for component in _census.strongly_connected_components(graph)
+        if len(component) > 1
+    ]
+
+
+def test_the_allowed_table_has_no_cycle():
+    # The table matches the live module-level edges, so an acyclic table
+    # means no package reaches itself through module-level imports.
+    assert _table_cycles(ALLOWED) == []
+
+
+def test_a_cycle_in_the_table_is_found():
+    assert _table_cycles({"memory": {"inference"}, "inference": {"storage", "memory"}}) == [
+        ["inference", "memory"],
+    ]
+
+
+def test_memory_never_imports_eval():
+    offenders = {
+        (s, d): f for (s, d), f in _collect_edges().items() if s == "memory" and d == "eval"
+    }
+    assert offenders == {}, (
+        "daecore.memory must never import daecore.eval at module level "
+        "(import cycle + eager eval cost on `import daecore.memory`)"
+    )

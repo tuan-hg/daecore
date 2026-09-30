@@ -188,7 +188,9 @@ The dependency structure is an enforced invariant, not a convention:
 relative spellings resolved, including imports executed by class bodies and
 exception-group handlers, and fails on any package edge outside its
 `ALLOWED` table — in both directions, so the table can neither drift behind
-reality nor accumulate aspirational entries. Function-scoped (lazy) imports
+reality nor accumulate aspirational entries. The table is acyclic, and the
+same test keeps it so: no package reaches itself through module-level
+imports. Function-scoped (lazy) imports
 stay outside the table: they are the sanctioned pattern for startup latency
 and optional heavy dependencies, but a lazy edge that closes a path of
 module-level imports creates a hidden cycle, and

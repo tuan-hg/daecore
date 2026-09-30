@@ -1,20 +1,18 @@
 """Run the destination side in its own interpreter for crash drills.
 
-Usage: ``python _receiver_process.py RECEIVE_FILE``. The process resolves its
-home from ``DAECORE_HOME``; ``DAECORE_CRASHPOINT`` arms one publication
-boundary. Model I/O and the host-memory residency probe are replaced by the
-same offline stand-ins the in-process suite pins, so the index rebuild never
-loads a release model and never depends on the drill host's free memory.
+Usage: ``python _receiver_process.py RECEIVE_FILE`` with the repository root
+and ``src`` on ``PYTHONPATH``, as the transfer harness runs it. The process
+resolves its home from ``DAECORE_HOME``; ``DAECORE_CRASHPOINT`` arms one
+publication boundary. Model I/O and the host-memory residency probe are
+replaced by the same offline stand-ins the in-process suite pins, so the index
+rebuild never loads a release model and never depends on the drill host's free
+memory.
 """
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 
 def main() -> int:
