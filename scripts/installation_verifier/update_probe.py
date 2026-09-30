@@ -1,4 +1,12 @@
-"""Content-free readback of synthetic update pipelines in an installed runtime."""
+"""Content-free readback of synthetic update pipelines in an installed runtime.
+
+Every canonical record and event is reported field by field as a digest, so
+the verifier can name exactly which field of which record an update changed
+while no stored text leaves this process. Stored rows are also reported by
+their bytes, and the installation's restorable identities (generation
+pointer, update provenance, profile selection) by digest, because a rollback
+restores bytes that loading may normalize.
+"""
 
 from __future__ import annotations
 
@@ -6,11 +14,38 @@ import hashlib
 import json
 import time
 
+# Update-state fields that name what is installed; notice timing is left out.
+_PROVENANCE = (
+    "source_kind", "installed_version", "runtime_target", "source_path", "source_hash",
+    "source_revision",
+)
+# Profile-record fields that are stamps of checks, not the selection itself.
+_PROFILE_STAMPS = ("updated_at", "verification", "suspect")
+
 
 def _digest(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def _field_digests(payload):
+    return {key: _digest(value) for key, value in payload.items()}
+
+
+def _raw_digest(value):
+    return hashlib.sha256(value.encode() if isinstance(value, str) else bytes(value)).hexdigest()
+
+
+def _row_digest(row):
+    return _digest({
+        key: hashlib.sha256(bytes(value)).hexdigest() if isinstance(value, bytes | memoryview) else value
+        for key, value in row.items()
+    })
+
+
+def _provenance(state):
+    return None if state is None else _digest({key: getattr(state, key) for key in _PROVENANCE})
 
 
 def snapshot(*, probe_models=False, verify_vectors=True):
@@ -32,15 +67,17 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore import storage
     from daecore.config.loader import load_config
     from daecore.daemon.maintenance.status import read_maintenance_status
+    from daecore.daemon.update import read_pending_update_state, read_update_state
     from daecore.inference import classifier, profile
     from daecore.memory.facet_restamp import needs_facet_restamp
     from daecore.memory.index_projection import _projection_matches
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
     from daecore.memory.reclassification import _existing_transition_store
+    from daecore.paths import home
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.storage.citation_reading import read_citation_status_keys
     from daecore.storage.documents import read_memory_link_revisions
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index_generations import index_exists, read_pointer
     from daecore.workspace.registry import load_registry_cached
 
     # The predecessor supplies content and identity evidence. Only the candidate
@@ -55,8 +92,27 @@ def _snapshot(*, probe_models, verify_vectors):
     store = _existing_transition_store(config, recovery_ro=True)
     try:
         records = [] if store is None else store.list_records(include_inactive=True)
+        events = [] if store is None else store.list_events()
         pending = len(store.backend.pending_projection(limit=1000000)) if store else 0
+        # The stored rows themselves, held records included, in history order
+        # for events: what a rollback restores, before loading normalizes it.
+        stored_records, stored_events, holds = {}, [], []
+        if store is not None:
+            raw = store.backend._connection()
+            stored_records = {
+                row[0]: _raw_digest(row[1]) for row in raw.execute("SELECT id, payload FROM records")
+            }
+            stored_events = [
+                _raw_digest(row[0]) for row in raw.execute("SELECT payload FROM events ORDER BY rowid")
+            ]
+            holds = sorted(
+                list(row) for row in raw.execute(
+                    "SELECT record_id, payload_sha256, hold_type, reason_code FROM record_holds"
+                )
+            )
         corpus = []
+        corpus_rows = []
+        corpus_parent_rows = []
         corpus_atoms = []
         valid_corpus_vectors = 0 if verify_vectors else None
         memory_rows = {}
@@ -117,6 +173,10 @@ def _snapshot(*, probe_models, verify_vectors):
                                 )
                             if row["parent_id"] is None or row["parent_id"] == row["id"]:
                                 corpus_atoms.append([row["source_uid"], _digest(row["content"])])
+                            # Every column: workspace, path, and metadata too.
+                            corpus_rows.append(
+                                [row["id"], _row_digest({k: v for k, v in row.items() if k != "_embedding"})]
+                            )
                             corpus.append(
                                 [
                                     row["id"],
@@ -131,36 +191,19 @@ def _snapshot(*, probe_models, verify_vectors):
                         "SELECT classifier_version FROM chunk_parents WHERE memory_id IS NULL"
                     )
                 ]
+                parent_rows = list(hydrate(conn.execute(
+                    "SELECT * FROM chunk_parents WHERE memory_id IS NULL"
+                )))
                 corpus_atoms.extend(
-                    [row["source_uid"], _digest(row["content"])]
-                    for row in hydrate(conn.execute(
-                        "SELECT * FROM chunk_parents WHERE memory_id IS NULL"
-                    ))
+                    [row["source_uid"], _digest(row["content"])] for row in parent_rows
                 )
+                corpus_parent_rows = sorted(_row_digest(row) for row in parent_rows)
                 memory_links = read_memory_link_revisions(conn)
                 memory_statuses = read_citation_status_keys(conn)
             finally:
                 conn.close()
         else:
             parent_versions = []
-        preserved = []
-        for record in records:
-            payload = record.to_dict()
-            preserved.append(
-                {
-                    key: payload.get(key)
-                    for key in (
-                        "id",
-                        "content",
-                        "declared_types",
-                        "tier_mode",
-                        "created_at",
-                        "expires_at",
-                        "workspace_id",
-                        "origin",
-                    )
-                }
-            )
         current = {r.id: r for r in records if r.is_current}
         citation_roots = {
             entry.workspace_id: entry.root_path
@@ -181,10 +224,36 @@ def _snapshot(*, probe_models, verify_vectors):
         versions = (
             [r.classifier_version for r in records] + [r[3] for r in corpus] + parent_versions
         )
+        pointer = read_pointer(config.index_path)
+        selection = profile.load_state_strict()
         result = {
-            "schema": 1,
+            "schema": 3,
             "maintenance_active": read_maintenance_status().active,
             "memory_records": len(records),
+            "memory_events": len(events),
+            # Every stored field of every record and event, including
+            # superseded records and the full governance history.
+            "records": {record.id: _field_digests(record.to_dict()) for record in records},
+            "events": {event.event_id: _field_digests(event.to_dict()) for event in events},
+            "event_order_sha256": _digest([event.event_id for event in events]),
+            "stored_records": stored_records,
+            "stored_events": stored_events,
+            "record_holds_sha256": _digest(holds),
+            "corpus_rows_sha256": _digest(sorted(corpus_rows)),
+            "corpus_parent_rows_sha256": _digest(corpus_parent_rows),
+            "generation_pointer": None if pointer is None else {
+                "generation": pointer.generation,
+                "file": pointer.path.name,
+                "created_at": pointer.created_at,
+            },
+            "update_state_sha256": _provenance(read_update_state()),
+            "pending_update_state_sha256": _provenance(read_pending_update_state()),
+            "profile_record_sha256": None if selection is None else _digest({
+                key: value for key, value in selection.payload().items() if key not in _PROFILE_STAMPS
+            }),
+            # Evidence only: a rollback clears it by design.
+            "rollback_pointer_present": (home() / "runtime" / "current.rollback").exists(),
+            "memory_chunks": len(memory_rows),
             "corpus_chunks": len(corpus),
             "valid_corpus_vectors": valid_corpus_vectors,
             "corpus_parents": len(parent_versions),
@@ -192,7 +261,6 @@ def _snapshot(*, probe_models, verify_vectors):
             # Compare canonical source atoms independently of passage geometry,
             # vector bytes and row IDs. Re-embedding cannot excuse lost content.
             "corpus_atoms_sha256": _digest(sorted(corpus_atoms)),
-            "canonical_sha256": _digest(sorted(preserved, key=lambda r: r["id"])),
             "corpus_content_sha256": _digest(sorted([r[:2] for r in corpus])),
             "corpus_vectors_sha256": _digest(sorted([r[:3] for r in corpus])),
             "memory_vectors_sha256": _digest(

@@ -2,7 +2,8 @@
 """Verify a built Daecore artifact as an installed system.
 
     python scripts/verify_installation.py --profile quick
-    python scripts/verify_installation.py --profile update --baseline-manifest PATH
+    python scripts/verify_installation.py --profile update --baseline-manifest PATH \\
+        --installed-runtime RUNTIME_DIR
     python scripts/verify_installation.py --profile release --keep-sandbox
 
 The run installs the exact wheel named by a custody manifest into an isolated
@@ -18,7 +19,12 @@ reason rather than omitted, because a receipt that is silent about a scenario
 reads exactly like one that passed it.
 
 The run never touches the operator's Daecore home, daemon, model cache, host
-configuration, or keychain. Its child environments are built from an allow-list
+configuration, or keychain; ``--installed-runtime`` only reads the named
+runtime's package files, to prove the update baseline reproduces them. The
+update profile moves the baseline into a managed runtime through its own
+update, as installed, then forces a rollback at every switch boundary before
+the update's decision and requires that runtime to be selected again and to
+serve unchanged state. Its child environments are built from an allow-list
 rather than inherited, its state lives under one sentinel-marked root, and it
 blocks the operator's OS keychain. Quick and update may use the explicit weak
 development fallback; release does not, and on Windows must read the redirected
@@ -242,6 +248,12 @@ def main(argv: list[str] | None = None) -> int:
              'for the update profile.',
     )
     parser.add_argument(
+        '--installed-runtime',
+        type=Path,
+        help="The operator's installed runtime directory the baseline must "
+             'reproduce; read only, never started. Update profile only.',
+    )
+    parser.add_argument(
         '--candidate-source',
         type=Path,
         default=sandbox.repository_root(),
@@ -297,10 +309,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error('--profile update requires --baseline-manifest')
     if not profile.requires_baseline and args.baseline_manifest is not None:
         parser.error('--baseline-manifest is accepted only by --profile update')
+    if not profile.requires_baseline and args.installed_runtime is not None:
+        parser.error('--installed-runtime is accepted only by --profile update')
     if not profile.requires_baseline and args.baseline_dependency_wheel:
         parser.error('--baseline-dependency-wheel is accepted only by --profile update')
     if args.baseline_dependency_wheel and not args.dependency_wheel:
         parser.error('--baseline-dependency-wheel requires --dependency-wheel for the candidate')
+    # The update profile proves its baseline is the installed runtime; without
+    # one it cannot pass, so it refuses now rather than after the whole run.
+    if profile.requires_baseline and args.installed_runtime is None:
+        parser.error('--profile update requires --installed-runtime')
+    if args.installed_runtime is not None and not args.installed_runtime.is_dir():
+        parser.error(f'no installed runtime directory at {args.installed_runtime}')
 
     manifest = args.manifest.resolve()
     if not manifest.is_file():
@@ -477,6 +497,9 @@ def main(argv: list[str] | None = None) -> int:
                     args.baseline_manifest.resolve(),
                     artifact_role='baseline',
                     compare_source=False,
+                )
+                scenarios.record_baseline_matches_installed_runtime(
+                    drive, args.installed_runtime,
                 )
             if profile.name == profiles.QUICK:
                 cacheable = _exercise_quick(drive)

@@ -832,9 +832,11 @@ def test_the_probe_deadline_follows_the_first_call_it_measures(
         ),
     )
     launched: list[tuple[tuple[str, ...], float]] = []
+    environments = []
 
-    def capture(command, *, timeout, cwd):
+    def capture(command, *, timeout, cwd, environment=None):
         launched.append((tuple(command), timeout))
+        environments.append(environment)
         return runner.Outcome(
             command=tuple(command), returncode=0, stdout="{}", stderr="", duration_ms=1.0,
         )
@@ -843,8 +845,25 @@ def test_the_probe_deadline_follows_the_first_call_it_measures(
 
     drive.probe_mcp(first_call="recall", query="seeded")
     drive.probe_mcp()
+    # A recovering update may hold the first answer much longer; the relay
+    # is given the same wait through its own setting, over the host's.
+    drive.probe_mcp(
+        first_call="health", timeout=1500.0, spawn_timeout=1500,
+        server=("python.exe", "relay.py"), server_env={"A": "1", "DAECORE_SPAWN_TIMEOUT": "60"},
+    )
+    # The daemon's restart path parses the variable as an integer.
+    with pytest.raises(TypeError):
+        drive.probe_mcp(first_call="health", spawn_timeout=1500.0)
 
-    (recall_command, recall_cap), (history_command, history_cap) = launched
+    (recall_command, recall_cap), (history_command, history_cap), (health_command, health_cap) = launched
+    assert health_command[health_command.index("--first-call") + 1] == "health"
+    assert health_command[health_command.index("--timeout") + 1] == "1500.0"
+    # The host's command, not the launcher: its executable, then each argument.
+    assert health_command[health_command.index("--server") + 1] == "python.exe"
+    assert "--server-arg=relay.py" in health_command
+    assert not any(part.startswith("--server-arg") for part in recall_command)
+    assert health_cap == 1560.0
+    assert environments == [None, None, {"A": "1", "DAECORE_SPAWN_TIMEOUT": "1500"}]
     assert recall_command[recall_command.index("--timeout") + 1] == str(
         runner.COLD_RECALL_PROBE_TIMEOUT_SEC
     )
@@ -959,6 +978,45 @@ def test_update_refuses_a_baseline_without_offline_child_handoff(
     assert calls == [('update', '--help')]
 
 
+def _managed_baseline(tmp_path, monkeypatch, *, payload='d' * 64, fingerprint='f' * 32, core='c' * 64):
+    """A baseline whose own update selects a managed runtime holding ``payload``.
+
+    The pipx seed sits at ``tmp_path/pipx``; the managed copy's compiled core
+    digest is ``core``, the seed's ``'c' * 64``.
+    """
+    managed = tmp_path / 'home' / 'runtime' / 'daecore-0.1.0' / 'Scripts' / 'python.exe'
+    seed_root = tmp_path / 'pipx'
+    monkeypatch.setattr(
+        scenarios, 'installed_package_digests',
+        lambda root: {
+            'daecore/__init__.py': 'a' * 64,
+            'daecore_core/_native.pyd': 'c' * 64 if root == seed_root else core,
+        },
+    )
+    monkeypatch.setattr(runner, 'workspace_seed', lambda _path: None)
+    monkeypatch.setattr(
+        scenarios.equivalence, 'freeze_source_archive', lambda *_args: tmp_path / 'source',
+    )
+    monkeypatch.setattr(scenarios, '_record_host_setup', lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(scenarios, '_manifest_payload_identity', lambda _manifest: 'd' * 64)
+    monkeypatch.setattr(
+        scenarios, '_installed_payload_identity',
+        lambda python: payload if python == managed else None,
+    )
+    monkeypatch.setattr(
+        scenarios, '_runtime_fingerprint_readback',
+        lambda _drive, python: (
+            runner.Outcome(command=('python', '-c'), returncode=0, stdout='', stderr='', duration_ms=1.0),
+            fingerprint if python == managed else None,
+        ),
+    )
+    monkeypatch.setattr(
+        scenarios.sandbox, 'wait_for_owned_daemon',
+        lambda _box: {'pid': 4242, 'runtime_fingerprint': 'f' * 32},
+    )
+    return managed
+
+
 @pytest.mark.parametrize('accelerator', ['cpu', 'cuda'])
 def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     tmp_path,
@@ -967,9 +1025,13 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
 ) -> None:
     calls = []
     rows = []
+    managed = _managed_baseline(tmp_path, monkeypatch)
 
     class Drive:
-        box = SimpleNamespace(root=tmp_path, workspace=tmp_path, port=61234)
+        box = SimpleNamespace(
+            root=tmp_path, workspace=tmp_path, port=61234,
+            venv_python=tmp_path / 'pipx' / 'Scripts' / 'python.exe',
+        )
 
         def run(self, *args, **_kwargs):
             calls.append(args)
@@ -1012,13 +1074,13 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
         def record(self, name, **fields):
             rows.append((name, fields))
 
-    monkeypatch.setattr(runner, 'workspace_seed', lambda _path: None)
-    monkeypatch.setattr(
-        scenarios.equivalence, 'freeze_source_archive', lambda *_args: tmp_path / 'source',
-    )
-    monkeypatch.setattr(
-        scenarios, '_record_host_setup', lambda *_args, **_kwargs: True,
-    )
+        def active_runtime_python(self):
+            return managed if ('update', '--source', str(tmp_path / 'source'), *provider) in calls else None
+
+        def retain_for_diagnosis(self, *_args, **_kwargs):
+            pytest.fail('a complete baseline must not retain diagnosis state')
+
+    provider = ('--accelerator', accelerator) if accelerator != 'cpu' else ()
     monkeypatch.setattr(
         scenarios,
         '_port_settles',
@@ -1028,24 +1090,28 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     assert scenarios._seed_update_baseline(
         Drive(), token='promotaris', baseline_manifest=tmp_path / 'baseline.json',
         accelerator=accelerator,
-    ) is True
+    ) == managed
     assert calls[0] == (
         'install', '--accelerator', 'cpu', '--yes', '--host', 'codex', '--skip', 'absorb',
         '--skip', 'refresh', '--skip', 'doctor',
     )
-    offset = int(accelerator != 'cpu')
-    if offset:
-        assert calls[1] == ('update', '--source', str(tmp_path / 'source'), '--accelerator', accelerator)
-    assert calls[1 + offset] == ('absorb', str(tmp_path), '--yes')
-    assert calls[2 + offset] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
-    assert calls[3 + offset] == ('refresh',)
-    assert calls[4 + offset] == ('reports', 'stats', '--json')
-    assert calls[5 + offset] == ('search', 'promotaris', '--type', 'memory', '--json')
+    # Every baseline, not only an accelerated one, updates itself into a
+    # managed runtime before any state exists.
+    assert calls[1] == ('update', '--source', str(tmp_path / 'source'), *provider)
+    assert calls[2] == ('absorb', str(tmp_path), '--yes')
+    assert calls[3] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
+    assert calls[4] == ('refresh',)
+    assert calls[5] == ('reports', 'stats', '--json')
+    assert calls[6] == ('search', 'promotaris', '--type', 'memory', '--json')
     assert calls[-3:] == [
         ('restart',),
         ('port_probe',),
         ('status', '--json'),
     ]
+    managed_row = next(fields for name, fields in rows if name == 'baseline_managed_runtime')
+    assert managed_row['status'] == STATUS_PASSED
+    assert managed_row['data']['managed_runtime'] == 'daecore-0.1.0'
+    assert managed_row['data']['same_files_as_seed'] is True
     workspace_row = next(
         fields for name, fields in rows if name == 'baseline_workspace_absorbed'
     )
@@ -1060,6 +1126,71 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     assert rows[-1][1]['status'] == STATUS_PASSED
     assert rows[-1][1]['data']['port_bound'] is True
     assert rows[-1][1]['data']['status']['keep_running'] is True
+    assert rows[-1][1]['data']['managed_runtime_fingerprint'] == 'f' * 32
+
+
+@pytest.mark.parametrize(
+    'defect', ['update_failed', 'no_selection', 'other_payload', 'other_core', 'seed_daemon'],
+)
+def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_path, monkeypatch, defect):
+    """A rollback restores ``runtime/current``, so the predecessor must be selected there."""
+    calls = []
+    rows = []
+    managed = _managed_baseline(
+        tmp_path, monkeypatch,
+        payload='e' * 64 if defect == 'other_payload' else 'd' * 64,
+        fingerprint='a' * 32 if defect == 'seed_daemon' else 'f' * 32,
+        # Same package payload, but not the compiled core the seed was checked with.
+        core='e' * 64 if defect == 'other_core' else 'c' * 64,
+    )
+
+    class Drive:
+        box = SimpleNamespace(
+            root=tmp_path, workspace=tmp_path, port=61234,
+            venv_python=tmp_path / 'pipx' / 'Scripts' / 'python.exe',
+        )
+
+        def run(self, *args, **_kwargs):
+            calls.append(args)
+            failed = defect == 'update_failed' and args[0] == 'update'
+            output = {
+                ('status', '--json'): json.dumps({
+                    'daemon': {'state': 'running', 'recall_ready': True, 'attachments': {'keep_running': True}},
+                }),
+                ('reports', 'stats', '--json'): '{"schema_version":1,"ok":true,"totals":{"chunks":1}}',
+                ('search', 'promotaris', '--type', 'memory', '--json'):
+                    '{"ok":true,"items":[{"channel":"memory","excerpt":"promotaris"}]}',
+            }.get(args, '')
+            return runner.Outcome(
+                command=('daecore', *args), returncode=1 if failed else 0, stdout=output, stderr='',
+                duration_ms=1.0,
+            )
+
+        def step(self, *_args, **_kwargs):
+            return None
+
+        def record(self, name, **fields):
+            rows.append((name, fields))
+
+        def active_runtime_python(self):
+            return None if defect == 'no_selection' else managed
+
+        def retain_for_diagnosis(self, *_args, **_kwargs):
+            return None
+
+    monkeypatch.setattr(scenarios, '_port_settles', lambda *_args, **_kwargs: True)
+
+    assert scenarios._seed_update_baseline(
+        Drive(), token='promotaris', baseline_manifest=tmp_path / 'baseline.json',
+    ) is None
+    name, fields = rows[-1]
+    assert fields['status'] == STATUS_FAILED
+    if defect == 'seed_daemon':
+        assert name == 'baseline_daemon_running_for_update'
+    else:
+        # Nothing is seeded into a predecessor that is not the managed baseline.
+        assert name == 'baseline_managed_runtime'
+        assert [call[0] for call in calls] == ['install', 'update']
 
 
 @pytest.mark.parametrize(
@@ -1084,6 +1215,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     (tmp_path / "pyproject.toml").write_text("[project]\nname='candidate'\n")
     calls = []
     rows = []
+    servers = []
     home = tmp_path / "home"
     runtime_root = home / "runtime" / "daecore-9.9.9"
     active_python = runtime_root / "Scripts" / "python.exe"
@@ -1152,8 +1284,9 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
                 duration_ms=1.0,
             )
 
-        def probe_mcp(self, **_kwargs):
+        def probe_mcp(self, **kwargs):
             calls.append(("probe_mcp",))
+            servers.append(kwargs.get("server"))
             return (
                 runner.Outcome(
                     command=("mcp-probe",),
@@ -1196,21 +1329,37 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     monkeypatch.setattr(scenarios.equivalence, 'freeze_candidate_source', lambda *args: tmp_path)
     from test_update_pipelines import complete_pipeline
 
+    predecessor = home / "runtime" / "daecore-0.1.0" / "Scripts" / "python.exe"
+    readers = []
+
     def readback(_drive, **kwargs):
+        before = kwargs.get('probe') == scenarios._PREDECESSOR_PROBE
+        readers.append(kwargs.get('python'))
         snapshot = complete_pipeline()
-        snapshot['profile_mode'] = reported_after if kwargs.get('python') else reported_before
+        snapshot['profile_mode'] = reported_before if before else reported_after
         return runner.Outcome(command=('python', '-c'), returncode=0, stdout='{}', stderr='', duration_ms=1.0), snapshot
 
     monkeypatch.setattr(
         scenarios, '_update_pipeline_readback', readback,
     )
+    # The rollback drills have their own tests (test_rollback_rehearsal.py);
+    # here they run between the frozen source and the forward update.
+    rehearsed = []
+
+    def rollbacks(_drive, *, before_state, **kwargs):
+        rehearsed.append(kwargs)
+        return before_state
+
+    monkeypatch.setattr(scenarios, '_exercise_forced_rollbacks', rollbacks)
     seeded_modes = []
 
     def seed(_drive, **kwargs):
         seeded_modes.append(kwargs['accelerator'])
-        return True
+        return predecessor
 
     monkeypatch.setattr(scenarios, "_seed_update_baseline", seed)
+    host = (("python.exe", "relay.py"), {"DAECORE_DAEMON_PORT": "61234"})
+    monkeypatch.setattr(scenarios, "_host_mcp_command", lambda _drive: host)
     monkeypatch.setattr(
         scenarios, "_installed_payload_identity", lambda _python: "d" * 64,
     )
@@ -1253,6 +1402,8 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         baseline_accelerator=baseline_accelerator,
     )
     assert seeded_modes == [baseline_accelerator or accelerator]
+    # The baseline snapshot is read in the predecessor's managed runtime.
+    assert readers[0] == predecessor
     if failure:
         assert passed is False
         if failure == 'baseline_pipeline_snapshot':
@@ -1263,6 +1414,10 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         assert rows[-1][1]['status'] == STATUS_FAILED
         return
     assert passed is True
+    assert rehearsed == [{
+        'source': tmp_path, 'baseline_manifest': tmp_path / 'baseline.json',
+        'candidate_manifest': tmp_path / 'candidate.json', 'predecessor': predecessor,
+    }]
     update_calls = [call for call in calls if call and call[0] == "update"]
     assert update_calls[1:] == [
         ("update", "--source", str(tmp_path.resolve())),
@@ -1293,6 +1448,8 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         fields for name, fields in rows if name == "candidate_daemon_continuity"
     )
     assert continuity["data"]["daemon_matches_candidate"] is True
+    # The first request after the update runs the host's relay command.
+    assert servers == [host[0]]
     assert [name for name, _fields in rows[-3:]] == [
         "post_update_memory_readback",
         "candidate_deep_doctor",

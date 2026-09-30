@@ -1586,10 +1586,13 @@ def test_the_memory_readback_gives_up_with_the_pending_write_on_record() -> None
     ('models_warming', False, 1, False),
     ('models_warming', None, 1, False),
     ('models_warming', True, 2, False),
+    # A starting daemon whose health answer came too late for the client.
+    ('daemon_unavailable', True, 1, True),
+    ('daemon_unavailable', False, 1, False),
     ('store_locked', True, 1, False),
     (None, True, 1, False),
 ])
-def test_memory_readback_retries_only_the_documented_warmup_refusal(code, retryable, returncode, retried):
+def test_memory_readback_retries_only_the_documented_temporary_answers(code, retryable, returncode, retried):
     cold = runner.Outcome(('daecore', 'search'), returncode, json.dumps({
         'ok': False, 'code': code, 'retryable': retryable, 'items': [],
     }) if code else '{malformed', '', 1.0)

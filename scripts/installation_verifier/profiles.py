@@ -49,14 +49,25 @@ _PROFILES = {
         name=UPDATE,
         scenarios=(
             "install_exact_wheel:baseline",
+            "baseline_matches_installed_runtime",
             "baseline_update_capability",
             "baseline_host_setup",
+            # The predecessor moves into a managed runtime, as installed.
+            "baseline_managed_runtime",
             "baseline_workspace_absorbed",
             "baseline_index_ready",
             "baseline_memory_readback",
             "baseline_daemon_running_for_update",
             "baseline_pipeline_snapshot",
             "candidate_source_frozen",
+            # A forced rollback at each switch boundary before the update's
+            # decision, then the locks the two runtimes share.
+            "candidate_rollback_restores_predecessor:update-checkpoint-sealed",
+            "predecessor_candidate_lock_exclusion",
+            "candidate_rollback_restores_predecessor:update-projection-converged",
+            "candidate_rollback_restores_predecessor:update-runtime-selected",
+            "candidate_rollback_restores_predecessor:update-data-verified",
+            "predecessor_memory_after_rollbacks",
             "candidate_source_update",
             "candidate_runtime_resolved",
             "candidate_pipeline_convergence",

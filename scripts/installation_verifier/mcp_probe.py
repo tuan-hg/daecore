@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Probe one installed ``daecore-mcp`` with the official MCP client.
+"""Probe one installed MCP server command with the official MCP client.
 
 The probe makes exactly one first tool call.  It does not hide cold-start
 failures behind a client retry.  While its session still holds the daemon's
@@ -125,7 +125,7 @@ async def _probe(
 
     params = StdioServerParameters(
         command=str(args.server),
-        args=[],
+        args=list(args.server_arg),
         cwd=str(args.cwd),
         env=os.environ.copy(),
     )
@@ -178,11 +178,18 @@ async def _probe(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--server", type=Path, required=True)
+    parser.add_argument(
+        "--server-arg", action="append", default=[],
+        help="One argument for the server command, as a host configures it; repeatable.",
+    )
     parser.add_argument("--cwd", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument(
-        "--first-call", choices=("recent_context", "recall"), default="recent_context",
-        help="The one first tools/call: the model-free recent-context read, or a real recall.",
+        "--first-call", choices=("recent_context", "recall", "health"), default="recent_context",
+        help=(
+            "The one first tools/call: the model-free recent-context read, a real "
+            "recall, or the memory-free health read."
+        ),
     )
     parser.add_argument(
         "--query", default="",

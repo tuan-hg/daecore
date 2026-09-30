@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 import tomllib
@@ -28,12 +29,20 @@ _DOCTOR_AREA_NAMES = (
 )
 _DOCTOR_SCHEMA_VERSION = 4
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
+# The predecessor is read with a probe written for its own module layout and
+# never edited; the candidate probe follows the layout the candidate ships.
+_PREDECESSOR_PROBE = Path(__file__).with_name('predecessor_probe.py')
+_PROBE_SCHEMA = 3
 UPDATE_CRASH_BOUNDARIES = (
     'update-checkpoint-sealed', 'update-projection-converged',
     'update-runtime-selected', 'update-data-verified',
     'maintenance-selected-before-reopen', 'maintenance-reopened',
 )
+# Boundaries before the update's durable decision, where a failed candidate
+# check still restores the predecessor.
+ROLLBACK_BOUNDARIES = UPDATE_CRASH_BOUNDARIES[:4]
 _UPDATE_ALLOWED_ATTENTION = {
     "models.acceleration.health": {"acceleration_not_active"},
     "models.inference.health": {"reranker_provider_unavailable"},
@@ -127,23 +136,43 @@ def _port_settles(port: int, *, expected: bool, timeout: float = 75.0) -> bool:
         time.sleep(0.25)
 
 
+def _codex_mcp_server(drive) -> dict:
+    """The isolated Codex host's ``daecore`` MCP server entry, or ``{}``."""
+    config_path = drive.box.profile / "codex" / "config.toml"
+    try:
+        parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    server = parsed.get("mcp_servers", {}).get("daecore", {}) if isinstance(parsed, dict) else {}
+    return server if isinstance(server, dict) else {}
+
+
+def _host_mcp_command(drive) -> tuple[tuple[str, ...], dict[str, str]] | None:
+    """``(command line, environment)`` a host launches for Daecore's MCP server.
+
+    That is the stable relay under the base interpreter wherever a relay
+    ships, not the ``daecore-mcp`` launcher, so a request through it takes
+    the path hosts take: relay demand start, serve startup recovery, and a
+    handoff to the runtime that should serve. ``None`` when unreadable.
+    """
+    server = _codex_mcp_server(drive)
+    command, args, env = server.get("command"), server.get("args", []), server.get("env", {})
+    if not (
+        isinstance(command, str) and isinstance(args, list) and isinstance(env, dict)
+        and all(isinstance(argument, str) for argument in args)
+    ):
+        return None
+    return (command, *args), {str(key): str(value) for key, value in env.items()}
+
+
 def _codex_host_readback(drive: runner.Runner) -> tuple[bool, dict[str, bool]]:
     """Read the isolated host files the install claims it converged."""
     config_path = drive.box.profile / "codex" / "config.toml"
     agents_path = drive.box.profile / "codex" / "AGENTS.md"
-    parsed = None
-    try:
-        parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        pass
-    server = (
-        parsed.get("mcp_servers", {}).get("daecore", {})
-        if isinstance(parsed, dict)
-        else {}
-    )
-    env = server.get("env", {}) if isinstance(server, dict) else {}
-    command = server.get("command") if isinstance(server, dict) else None
-    args = server.get("args") if isinstance(server, dict) else None
+    server = _codex_mcp_server(drive)
+    env = server.get("env", {})
+    command = server.get("command")
+    args = server.get("args")
     try:
         agents = agents_path.read_text(encoding="utf-8")
     except OSError:
@@ -235,14 +264,20 @@ def _names_memory(outcome: runner.Outcome, token: str) -> bool:
     )
 
 
-def _search_is_warming(outcome: runner.Outcome) -> bool:
-    """Retry the documented cold response without accepting it as a read."""
+# Temporary answers from a daemon that is starting: models still warming, or a
+# daemon that could not prove itself in time, as when warm-up delays its health
+# answer past the client's two-second check.
+_TRANSIENT_SEARCH_CODES = frozenset({'models_warming', 'daemon_unavailable'})
+
+
+def _search_is_transient(outcome: runner.Outcome) -> bool:
+    """Retry a documented temporary answer without accepting it as a read."""
     payload = _search_payload(outcome)
     return bool(
         outcome.returncode == 1
         and payload is not None
         and payload.get('ok') is False
-        and payload.get('code') == 'models_warming'
+        and payload.get('code') in _TRANSIENT_SEARCH_CODES
         and payload.get('retryable') is True
     )
 
@@ -268,7 +303,7 @@ def memory_search_readback(
             "search", token, "--type", "memory", "--json", timeout=120,
         ),
         lambda answer: _names_memory(answer, token),
-        retryable=_search_is_warming,
+        retryable=_search_is_transient,
         deadline_sec=deadline_sec,
         interval_sec=interval_sec,
         clock=clock,
@@ -845,8 +880,12 @@ def record_unauthenticated_route_sweep(
 def _seed_update_baseline(
     drive: runner.Runner, *, token: str, baseline_manifest: Path,
     accelerator: str = 'cpu',
-) -> bool:
-    """Create one complete predecessor installation with durable state."""
+) -> Path | None:
+    """Create one complete predecessor installation with durable state.
+
+    Returns the predecessor's managed runtime interpreter, or ``None`` when
+    the predecessor could not be established.
+    """
     runner.workspace_seed(drive.box.workspace)
     installed = drive.run(
         "install",
@@ -872,24 +911,59 @@ def _seed_update_baseline(
         ),
     )
     if not host_ready:
-        return False
+        return None
 
-    # A locally installed wheel cannot rebuild its provider overlay without
-    # source. Use that same release's sealed archive through normal update.
-    if accelerator != 'cpu':
+    # An installed runtime is a managed one that ``runtime/current`` selects,
+    # and an update's rollback restores that selection. A locally installed
+    # wheel is only the pipx seed, and it cannot rebuild a provider overlay
+    # without source, so the predecessor updates itself from the same
+    # release's sealed archive before any state exists.
+    expected_payload = _manifest_payload_identity(baseline_manifest)
+    try:
         source = equivalence.freeze_source_archive(
             baseline_manifest.resolve(), drive.box.root / 'baseline-source',
         )
-        activated = drive.run(
-            'update', '--source', str(source), '--accelerator', accelerator,
-            timeout=3600,
+    except (OSError, ValueError, KeyError) as exc:
+        drive.record(
+            'baseline_managed_runtime', status=STATUS_FAILED,
+            detail=f'the baseline source could not be frozen: {type(exc).__name__}',
         )
-        drive.step(
-            'baseline_provider_activation', activated,
-            proof='the predecessor activated the requested provider from its exact source archive',
-        )
-        if not activated.ok:
-            return False
+        return None
+    provider = ('--accelerator', accelerator) if accelerator != 'cpu' else ()
+    activated = drive.run('update', '--source', str(source), *provider, timeout=3600)
+    managed = drive.active_runtime_python() if activated.ok else None
+    managed_payload = _installed_payload_identity(managed)
+    # The seed's files, compiled core included, were compared with the
+    # installed runtime; the managed copy must hold the same ones.
+    managed_files = installed_package_digests(managed.parent.parent) if managed is not None else {}
+    same_files = bool(managed_files) and managed_files == installed_package_digests(
+        drive.box.venv_python.parent.parent,
+    )
+    selected = bool(
+        managed is not None and expected_payload is not None and managed_payload == expected_payload
+        and same_files
+    )
+    if not selected:
+        drive.retain_for_diagnosis(activated)
+    drive.record(
+        'baseline_managed_runtime', status=STATUS_PASSED if selected else STATUS_FAILED,
+        detail=(
+            'the predecessor updated itself into a managed runtime holding its exact payload'
+            if selected else 'the predecessor did not select a managed runtime holding its exact payload'
+        ),
+        data={
+            **activated.receipt_evidence(operation='update'),
+            'accelerator': accelerator,
+            'managed_runtime': managed.parent.parent.name if managed is not None else None,
+            'expected_payload_sha256': expected_payload,
+            'managed_payload_sha256': managed_payload,
+            'files': len(managed_files),
+            'same_files_as_seed': same_files,
+        },
+        duration_ms=activated.duration_ms,
+    )
+    if not selected:
+        return None
 
     absorbed = drive.run(
         "absorb",
@@ -919,7 +993,7 @@ def _seed_update_baseline(
         duration_ms=absorbed.duration_ms,
     )
     if not intake_accepted:
-        return False
+        return None
 
     # Seed the continuity record before a repair refresh. Supported
     # predecessors provision their encrypted memory store on the first public
@@ -935,7 +1009,7 @@ def _seed_update_baseline(
         proof="synthetic memory was accepted by the baseline runtime",
     )
     if not remembered.ok:
-        return False
+        return None
     repaired = None
     if repair_required:
         repaired = drive.run("refresh", timeout=2400)
@@ -970,7 +1044,7 @@ def _seed_update_baseline(
         duration_ms=stats.duration_ms,
     )
     if not index_ready:
-        return False
+        return None
 
     # A partial absorb can leave daemon demand-start behind an offline-
     # maintenance barrier. The direct remember write above does not need the
@@ -992,19 +1066,25 @@ def _seed_update_baseline(
         duration_ms=memory_evidence["waited_ms"],
     )
     if not memory_ok:
-        return False
+        return None
 
     # The update profile's isolated authority sets keep_running=true. Start and
     # read back that predecessor immediately before promotion so candidate
     # staging, daemon replacement, and relay continuity are exercised instead
-    # of bypassed with --no-restart.
+    # of bypassed with --no-restart. The daemon must run from the managed
+    # runtime, as the operator's does.
     restarted = drive.run('restart', timeout=900)
     port_bound = _port_settles(drive.box.port, expected=True)
     status, ready, readiness = _wait_for_daemon_readiness(
         drive,
         require_resident=True,
     )
-    daemon_running = restarted.ok and ready and port_bound
+    _fingerprint_outcome, fingerprint = _runtime_fingerprint_readback(drive, managed)
+    identity = sandbox.wait_for_owned_daemon(drive.box)
+    daemon_is_managed = bool(
+        fingerprint and identity and identity.get('runtime_fingerprint') == fingerprint
+    )
+    daemon_running = restarted.ok and ready and port_bound and daemon_is_managed
     drive.record(
         'baseline_daemon_running_for_update',
         status=STATUS_PASSED if daemon_running else STATUS_FAILED,
@@ -1017,9 +1097,11 @@ def _seed_update_baseline(
             'restart': restarted.receipt_evidence(),
             'status': readiness,
             'port_bound': port_bound,
+            'daemon_identity': identity,
+            'managed_runtime_fingerprint': fingerprint,
         },
     )
-    return daemon_running
+    return managed if daemon_running else None
 
 
 def exercise_quick(drive: runner.Runner) -> bool:
@@ -1117,8 +1199,10 @@ def exercise_quick(drive: runner.Runner) -> bool:
     return exact and routes_refused and memory_ok and deep_completed
 
 
-def _update_pipeline_readback(drive, *, python=None, probe_models=False, verify_vectors=True):
-    script = _UPDATE_PROBE.read_text(encoding='utf-8') + (
+def _update_pipeline_readback(
+    drive, *, probe=_UPDATE_PROBE, python=None, probe_models=False, verify_vectors=True,
+):
+    script = probe.read_text(encoding='utf-8') + (
         f'\nprint(json.dumps(snapshot(probe_models={probe_models!r}, '
         f'verify_vectors={verify_vectors!r}), sort_keys=True))\n'
     )
@@ -1127,37 +1211,571 @@ def _update_pipeline_readback(drive, *, python=None, probe_models=False, verify_
         payload = json.loads(outcome.stdout) if outcome.ok else None
     except (TypeError, ValueError):
         payload = None
-    if not isinstance(payload, dict) or payload.get('schema') != 1:
+    if not isinstance(payload, dict) or payload.get('schema') != _PROBE_SCHEMA:
         payload = None
     return outcome, payload
 
 
-def _update_pipelines_match(before, after):
+_FIELD_MAPS = frozenset({'records', 'events', 'stored_records', 'stored_events'})
+
+
+def _pipeline_evidence(state):
+    """A readback for the receipt: counts, identities, and digests, never field maps."""
+    if not isinstance(state, dict):
+        return {}
+    return {key: value for key, value in state.items() if key not in _FIELD_MAPS}
+
+
+def _entry_differences(label, before, after):
+    """Field-level differences between two ``{id: {field: digest}}`` maps."""
+    problems = [f'{label} {key} is missing afterwards' for key in sorted(before.keys() - after.keys())]
+    problems += [f'{label} {key} appeared' for key in sorted(after.keys() - before.keys())]
+    for key in sorted(before.keys() & after.keys()):
+        changed = sorted(
+            field for field in before[key].keys() | after[key].keys()
+            if before[key].get(field) != after[key].get(field)
+        )
+        if changed:
+            problems.append(f'{label} {key} changed {changed}')
+    return problems
+
+
+_PRESERVED_COUNTS = (
+    'memory_records', 'memory_events', 'memory_chunks',
+    'corpus_chunks', 'corpus_parents', 'corpus_atoms',
+)
+_DERIVED_DIGESTS = ('corpus_content_sha256', 'corpus_vectors_sha256', 'memory_vectors_sha256')
+# What a rollback restores exactly, beyond the canonical memory: a forward
+# update may legitimately change each of these.
+_RESTORED_IDENTITIES = (
+    'record_holds_sha256', 'corpus_rows_sha256', 'corpus_parent_rows_sha256', 'generation_pointer',
+    'update_state_sha256', 'pending_update_state_sha256', 'profile_record_sha256',
+)
+
+
+def _pipeline_problems(before, after, *, candidate):
+    """Why *after* does not preserve *before*, as named problems; empty when it does.
+
+    Canonical records and their events are compared field by field, event
+    history in order, every stored record by id, every count exactly, and the
+    corpus source atoms by digest. Content and vector digests must also hold
+    while the embedding identity is unchanged. After a candidate update the
+    state must be fully current; after a restored predecessor it must equal
+    the state before: stored bytes, stamps, profile, and every restorable
+    identity included.
+    """
     if not isinstance(before, dict) or not isinstance(after, dict):
-        return False
-    required = ('memory_records', 'corpus_chunks', 'corpus_atoms', 'canonical_sha256', 'embedding_identity', 'corpus_atoms_sha256', 'corpus_content_sha256', 'corpus_vectors_sha256', 'memory_vectors_sha256')
-    if any(key not in before or key not in after for key in required):
-        return False
-    if before['canonical_sha256'] != after['canonical_sha256'] or before['memory_records'] != after['memory_records']:
-        return False
-    if before['corpus_atoms'] <= 0 or after['corpus_atoms'] != before['corpus_atoms']:
-        return False
-    if after['corpus_chunks'] <= 0 or before['corpus_atoms_sha256'] != after['corpus_atoms_sha256']:
-        return False
-    if after.get('valid_corpus_vectors') != after['corpus_chunks']:
-        return False
-    if not after.get('classifier_current') or not after.get('projection_matches') or after.get('maintenance_active') is not False or after.get('drift') != []:
-        return False
+        return ['a pipeline readback is missing']
+    required = (
+        'records', 'events', 'event_order_sha256', 'stored_records', 'stored_events',
+        *_PRESERVED_COUNTS, 'corpus_atoms_sha256', 'embedding_identity', *_DERIVED_DIGESTS,
+        *_RESTORED_IDENTITIES,
+    )
+    missing = [key for key in required if key not in before or key not in after]
+    if missing:
+        return [f'a pipeline readback lacks {missing}']
+    problems = _entry_differences('record', before['records'], after['records'])
+    problems += _entry_differences('event', before['events'], after['events'])
+    if (
+        before['events'].keys() == after['events'].keys()
+        and before['event_order_sha256'] != after['event_order_sha256']
+    ):
+        problems.append('the event history order changed')
+    stored_before, stored_after = before['stored_records'], after['stored_records']
+    problems += [f'stored record {key} is missing afterwards' for key in sorted(stored_before.keys() - stored_after.keys())]
+    problems += [f'stored record {key} appeared' for key in sorted(stored_after.keys() - stored_before.keys())]
+    problems += [
+        f'{key} {before[key]} -> {after[key]}'
+        for key in _PRESERVED_COUNTS if before[key] != after[key]
+    ]
+    if before['corpus_atoms'] <= 0:
+        problems.append('the baseline holds no corpus atoms')
+    if before['corpus_atoms_sha256'] != after['corpus_atoms_sha256']:
+        problems.append('corpus source atoms changed')
+    if before['embedding_identity'] == after['embedding_identity']:
+        problems += [
+            f'{key} changed under the same embedding identity'
+            for key in _DERIVED_DIGESTS if before[key] != after[key]
+        ]
+    if after.get('maintenance_active') is not False:
+        problems.append('maintenance is still active')
+    if not after.get('projection_matches'):
+        problems.append('the memory projection does not match its records')
     if after.get('pending_projection') != 0 or after.get('pending_withdrawals') != 0:
-        return False
-    if before['embedding_identity'] == after['embedding_identity'] and any(before[key] != after[key] for key in ('corpus_content_sha256', 'corpus_vectors_sha256', 'memory_vectors_sha256')):
-        return False
+        problems.append('projection work is still pending')
+    if not candidate:
+        # A rollback restores bytes; loading could hide a normalized change.
+        problems += [
+            f'stored record {key} changed its bytes'
+            for key in sorted(stored_before.keys() & stored_after.keys())
+            if stored_before[key] != stored_after[key]
+        ]
+        if before['stored_events'] != after['stored_events']:
+            problems.append('stored events changed their bytes or order')
+        problems += [
+            f'{key} differs from the predecessor before the update'
+            for key in (
+                'embedding_identity', 'fingerprints', 'drift', 'classifier_current',
+                'active_profile', 'profile_mode', *_RESTORED_IDENTITIES,
+            )
+            if before.get(key) != after.get(key)
+        ]
+        return problems
+    if after.get('drift') != []:
+        problems.append(f"drift remains: {after.get('drift')}")
+    if after.get('valid_corpus_vectors') != after['corpus_chunks']:
+        problems.append('some corpus vectors are missing or invalid')
+    if not after.get('classifier_current'):
+        problems.append('stored classifier output is not current')
     placements = after.get('classifier_placements')
-    return bool(
+    if not (
         isinstance(placements, list) and len(placements) == 2
         and {row.get('role') for row in placements} == {'write_classification', 'bulk_classification'}
-        and all(row.get('expected_provider') == row.get('actual_provider') and row.get('actual_provider') for row in placements)
+        and all(
+            row.get('expected_provider') == row.get('actual_provider') and row.get('actual_provider')
+            for row in placements
+        )
+    ):
+        problems.append('classifier placements do not match the selected profile')
+    return problems
+
+
+# Installed files compared between the rebuilt baseline and the operator's
+# runtime: the package, its compiled core, and the launcher stub every
+# console script routes through. Text is compared with line endings
+# normalized, since a checkout's endings reach the built wheel; anything
+# else, the compiled core included, byte for byte.
+_COMPARED_PACKAGES = ('daecore', 'daecore_core')
+_COMPARED_MODULES = ('_daecore_entry.py',)
+
+
+def _is_text(data: bytes) -> bool:
+    if b'\0' in data:
+        return False
+    try:
+        data.decode('utf-8')
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _site_packages(runtime_root: Path) -> Path | None:
+    sites = [runtime_root / 'Lib' / 'site-packages']
+    sites.extend(sorted(runtime_root.glob('lib/python*/site-packages')))
+    return next((site for site in sites if site.is_dir()), None)
+
+
+def installed_package_digests(runtime_root: Path) -> dict[str, str]:
+    """``{site-relative path: digest}`` for the package, compiled core, and launcher stub."""
+    site = _site_packages(runtime_root)
+    if site is None:
+        return {}
+    paths = [site / module for module in _COMPARED_MODULES]
+    for package in _COMPARED_PACKAGES:
+        paths.extend(sorted((site / package).rglob('*')))
+    digests = {}
+    for path in paths:
+        if not path.is_file() or '__pycache__' in path.parts or path.suffix == '.pyc':
+            continue
+        data = path.read_bytes()
+        if _is_text(data):
+            data = data.replace(b'\r\n', b'\n')
+        digests[path.relative_to(site).as_posix()] = hashlib.sha256(data).hexdigest()
+    return digests
+
+
+def record_baseline_matches_installed_runtime(drive, installed_runtime: Path) -> bool:
+    """The rebuilt baseline must reproduce the operator's installed runtime.
+
+    Read only: the installed runtime is compared file by file, never started.
+    Its compiled core must be the same bytes, which is what ties the rebuilt
+    wheel to the core the operator's runtime actually loads.
+    """
+    name = 'baseline_matches_installed_runtime'
+    baseline = installed_package_digests(drive.box.venv_python.parent.parent)
+    installed = installed_package_digests(Path(installed_runtime))
+    only_baseline = sorted(baseline.keys() - installed.keys())
+    only_installed = sorted(installed.keys() - baseline.keys())
+    differing = sorted(key for key in baseline.keys() & installed.keys() if baseline[key] != installed[key])
+    core = [key for key in baseline if key.startswith('daecore_core/')]
+    matches = bool(
+        baseline and core and not only_baseline and not only_installed and not differing
     )
+    drive.record(
+        name, status=STATUS_PASSED if matches else STATUS_FAILED,
+        detail=(
+            'the rebuilt baseline and the installed runtime hold the same files and compiled core'
+            if matches else 'the rebuilt baseline differs from the installed runtime'
+        ),
+        data={
+            'installed_runtime': Path(installed_runtime).name,
+            'files': len(baseline),
+            'compiled_core_files': len(core),
+            'only_in_baseline': only_baseline[:50],
+            'only_in_installed_runtime': only_installed[:50],
+            'differing': differing[:50],
+        },
+    )
+    return matches
+
+
+def _interrupt_update(drive, source: Path, boundary: str, *, predecessor: Path):
+    """Kill the candidate at one durable boundary: ``(outcome, evidence, proven)``.
+
+    The readback runs in the predecessor's interpreter, which wrote the request.
+    """
+    crashed = drive.run('update', '--source', str(source), timeout=3600, crash_at=boundary, accept=(1,))
+    probe = drive.probe_python(
+        "import json; from daecore.daemon.update_transaction import _read_request, _state; "
+        "from daecore.daemon.maintenance.status import read_maintenance_status; "
+        "request,directory=_read_request(); state=_state(directory); "
+        "observed=json.loads((directory/'child-exit.json').read_text()); "
+        "print(json.dumps({'id':request['id'], 'child_exit':observed['returncode'], 'maintenance_active':read_maintenance_status().active, 'decided':state.get('decided',False), 'request_sha256':observed['request_sha256']}))",
+        python=predecessor,
+    )
+    try:
+        crash_state = json.loads(probe.stdout) if probe.ok else {}
+    except ValueError:
+        crash_state = {}
+    proven = bool(
+        crashed.returncode == 1
+        and crash_state.get('child_exit') == 97
+        and crash_state.get('maintenance_active') is (boundary != 'maintenance-reopened')
+    )
+    return crashed, crash_state, proven
+
+
+def _update_journal(drive, journal_id: object, name: str) -> dict | None:
+    """One record (``state`` or ``result``) an update transaction wrote for a request."""
+    if not isinstance(journal_id, str) or not _LOWER_HEX_32.fullmatch(journal_id):
+        return None
+    path = drive.box.home / 'recovery' / 'updates' / journal_id / f'{name}.json'
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _runtime_python_with_payload(drive, manifest: Path) -> Path | None:
+    """The managed runtime whose installed bytes are the manifest's payload."""
+    expected = _manifest_payload_identity(manifest)
+    for root in sorted((drive.box.home / 'runtime').glob('daecore-*')):
+        python = root / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        if python.is_file() and _installed_payload_identity(python) == expected:
+            return python
+    return None
+
+
+# The locks an update and its peers take besides the daemon's own: each one
+# acquired in the running interpreter's layout, ``None`` when another holds it.
+_SHARED_LOCKS = (
+    'from daecore.daemon.activation import update_lock_path\n'
+    'from daecore.daemon.filelock import acquire_held_lock\n'
+    'from daecore.daemon.lifecycle_gate import (\n'
+    '    LifecycleMode, acquire_host_config_lease, acquire_lifecycle_lease)\n'
+    'def take():\n'
+    "    operation = 'verifier.lock-exclusion'\n"
+    '    return {\n'
+    "        'update': acquire_held_lock(update_lock_path()),\n"
+    "        'lifecycle': acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation=operation).lease,\n"
+    "        'host_config': acquire_host_config_lease(operation=operation).lease,\n"
+    '    }\n'
+)
+# Runs in the predecessor's interpreter: holds them until told to stop.
+_LOCK_HOLDER = (
+    'import json, sys\n' + _SHARED_LOCKS
+    + 'held = take()\n'
+    "print(json.dumps({name: lock is not None for name, lock in held.items()}), flush=True)\n"
+    'sys.stdin.read()\n'
+    'for lock in held.values():\n'
+    '    if lock is not None:\n'
+    '        lock.release()\n'
+)
+
+
+def _lock_exclusion_readback(drive, *, candidate: Path, predecessor: Path):
+    """What the candidate's code sees while the predecessor owns the locks."""
+    script = (
+        'import json, subprocess, sys\n'
+        'from daecore import paths\n'
+        'from daecore._exclusive_lock import LockHeldError\n'
+        'from daecore.daemon import runtime\n'
+        'from daecore.daemon.lock import acquire_exclusive\n' + _SHARED_LOCKS
+        + 'state = runtime.health().state.value\n'
+        'try:\n'
+        "    with acquire_exclusive(paths.home() / 'daemon.lock'):\n"
+        '        daemon_lock_taken = True\n'
+        'except LockHeldError:\n'
+        '    daemon_lock_taken = False\n'
+        f'holder = subprocess.Popen([{str(predecessor)!r}, "-c", {_LOCK_HOLDER!r}],\n'
+        '                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)\n'
+        'held = json.loads(holder.stdout.readline())\n'
+        'mine = take()\n'
+        'for lock in mine.values():\n'
+        '    if lock is not None:\n'
+        '        lock.release()\n'
+        'holder.stdin.close()\n'
+        'holder.wait(timeout=60)\n'
+        "print(json.dumps({'runtime_state': state, 'daemon_lock_taken': daemon_lock_taken,\n"
+        "                  'predecessor_holds': held,\n"
+        "                  'candidate_took': {name: lock is not None for name, lock in mine.items()}}))\n"
+    )
+    outcome = drive.probe_python(script, python=candidate, timeout=180)
+    try:
+        evidence = json.loads(outcome.stdout.strip().splitlines()[-1]) if outcome.ok else {}
+    except (IndexError, ValueError):
+        evidence = {}
+    locks = ('update', 'lifecycle', 'host_config')
+    held, took = evidence.get('predecessor_holds') or {}, evidence.get('candidate_took') or {}
+    excluded = bool(
+        evidence.get('runtime_state') == 'up'
+        and evidence.get('daemon_lock_taken') is False
+        and all(held.get(name) is True for name in locks)
+        and all(took.get(name) is False for name in locks)
+    )
+    return outcome, excluded, evidence
+
+
+# How long the relay may wait for a daemon while the interrupted update recovers.
+_RECOVERY_SPAWN_TIMEOUT_SEC = 1500
+
+
+def _host_request(drive, host: tuple[tuple[str, ...], dict[str, str]]):
+    """One MCP request through the command the host is configured with."""
+    server, server_env = host
+    return drive.probe_mcp(
+        first_call='health', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC,
+        spawn_timeout=_RECOVERY_SPAWN_TIMEOUT_SEC, server=server, server_env=server_env,
+    )
+
+
+def _relay_named_restart_remedy(outcome: runner.Outcome) -> bool:
+    """Whether the relay, unable to start a server, printed ``daecore restart`` as the remedy."""
+    return 'daecore restart' in outcome.stderr
+
+
+def _host_request_evidence(outcome: runner.Outcome, payload: dict | None) -> dict:
+    """One host request's content-free evidence; of stderr, only whether it named the remedy."""
+    return {
+        **outcome.receipt_evidence(operation='mcp_probe'),
+        **(payload or {}),
+        'relay_named_restart_remedy': _relay_named_restart_remedy(outcome),
+    }
+
+
+def _exercise_forced_rollbacks(
+    drive, *, source: Path, baseline_manifest: Path, candidate_manifest: Path,
+    predecessor: Path, before_state: dict,
+) -> dict | None:
+    """Force a rollback at every switch boundary; the predecessor must serve unchanged.
+
+    The candidate dies undecided at the boundary, then the operator's
+    configuration changes, so the candidate's own check can no longer
+    certify the update. Recovery follows the host's path: an MCP request
+    runs the command the host is configured with, the stable relay, which
+    starts the selected runtime's server. When that server cannot recover
+    the update and the relay gives up naming ``daecore restart``, the drill
+    runs that remedy; the receipt records which path decided and which
+    recovered. With the configuration changed, recovery must decide
+    rollback, yet can neither certify the candidate nor reopen the
+    predecessor, whose identity was frozen with the old configuration:
+    no result may be written, no request served, and the restart must
+    refuse. Once the exact configuration bytes are back, recovery must
+    restore the predecessor, verified by the candidate's code, with a
+    result bound to this request and naming the configuration change:
+    ``runtime/current`` must name the predecessor's managed runtime again,
+    and a host request must be served by that runtime. Recovery resumes
+    the update to its end before the check fails, so the boundary moves
+    where the crash happens, not where the rollback starts. Each drill
+    compares the predecessor's state, read by its frozen probe, with the
+    state before the first drill. Returns the predecessor's state after a
+    final memory read, or ``None`` when a drill failed.
+    """
+    expected_payload = _manifest_payload_identity(baseline_manifest)
+    config = drive.box.home / 'daecore.toml'
+    for index, boundary in enumerate(ROLLBACK_BOUNDARIES):
+        name = f'candidate_rollback_restores_predecessor:{boundary}'
+        crashed, crash_state, proven = _interrupt_update(drive, source, boundary, predecessor=predecessor)
+        # Before the decision the transaction is still undecided.
+        if not (proven and crash_state.get('decided') is False):
+            drive.retain_for_diagnosis(crashed)
+            drive.record(
+                name, status=STATUS_FAILED,
+                detail='the candidate did not die undecided at the selected boundary',
+                data={**crashed.receipt_evidence(), **crash_state},
+            )
+            return None
+        host = _host_mcp_command(drive)
+        if host is None:
+            drive.record(
+                name, status=STATUS_FAILED,
+                detail="the host's configured MCP command could not be read",
+                data={**crashed.receipt_evidence(), **crash_state},
+            )
+            return None
+        journal_id = crash_state.get('id')
+        original = config.read_bytes()
+        config.write_bytes(original + f'\n# changed after the update was interrupted at {boundary}\n'.encode())
+        try:
+            changed_outcome, changed_payload = _host_request(drive, host)
+            changed_restart = None
+            # Where the relay could not recover, follow the remedy it printed;
+            # a relay that failed some other way gets no restart to hide it.
+            if (
+                (_update_journal(drive, journal_id, 'state') or {}).get('decision') != 'rollback'
+                and _update_journal(drive, journal_id, 'result') is None
+                and _relay_named_restart_remedy(changed_outcome)
+            ):
+                changed_restart = drive.run('restart', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC, accept=(1,))
+            decision = (_update_journal(drive, journal_id, 'state') or {}).get('decision')
+            while_changed = _update_journal(drive, journal_id, 'result')
+        finally:
+            config.write_bytes(original)
+        decided_rollback = decision == 'rollback'
+        # Recovery can finish neither direction while the change stands.
+        held_closed = bool(
+            decided_rollback and while_changed is None
+            and not _mcp_probe_passed(changed_outcome, changed_payload)
+            and (changed_restart is None or changed_restart.returncode == 1)
+        )
+        restore_outcome, restore_payload = _host_request(drive, host)
+        restore_restart = None
+        if (
+            _update_journal(drive, journal_id, 'result') is None
+            and _relay_named_restart_remedy(restore_outcome)
+        ):
+            restore_restart = drive.run('restart', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC)
+        served_outcome, served_payload = _host_request(drive, host)
+        served = _mcp_probe_passed(served_outcome, served_payload)
+        result = _update_journal(drive, journal_id, 'result') or {}
+        detail = result.get('detail')
+        # The result must answer this request, for the injected cause: the
+        # candidate's own check failing on the changed configuration.
+        recovery = {
+            'status': result.get('status'),
+            'daemon_restarted': result.get('daemon_restarted'),
+            'bound_to_request': bool(
+                result.get('id') == crash_state.get('id')
+                and result.get('request_sha256') == crash_state.get('request_sha256')
+            ),
+            'names_configuration_change': isinstance(detail, str)
+            and 'configuration changed during update; candidate cannot be certified' in detail,
+            'detail_sha256': hashlib.sha256(detail.encode()).hexdigest() if isinstance(detail, str) else None,
+        }
+        restored = bool(
+            held_closed and recovery['status'] == 'failed-restored'
+            and recovery['bound_to_request'] and recovery['names_configuration_change']
+            and (restore_restart is None or restore_restart.ok)
+        )
+        # The rollback must re-select the predecessor's own runtime; a
+        # deleted pointer would leave the pipx seed serving the same payload.
+        selected = drive.active_runtime_python()
+        payload = _installed_payload_identity(selected) if selected is not None else None
+        state_probe, state = _update_pipeline_readback(
+            drive, probe=_PREDECESSOR_PROBE, python=predecessor, verify_vectors=False,
+        )
+        problems = _pipeline_problems(before_state, state, candidate=False)
+        fingerprint_outcome, fingerprint = _runtime_fingerprint_readback(drive, predecessor)
+        identity = sandbox.wait_for_owned_daemon(drive.box)
+        daemon_is_predecessor = bool(
+            fingerprint and identity and identity.get('runtime_fingerprint') == fingerprint
+        )
+        relay_current, relay_evidence = _stable_relay_readback(drive, predecessor)
+        passed = bool(
+            served and restored and selected == predecessor and expected_payload is not None
+            and payload == expected_payload and not problems
+            and daemon_is_predecessor and relay_current
+        )
+        recovery_steps = [
+            outcome for outcome in (
+                changed_outcome, changed_restart, restore_outcome, restore_restart, served_outcome,
+            ) if outcome is not None
+        ]
+        if not passed:
+            for outcome in (*recovery_steps, state_probe, fingerprint_outcome):
+                drive.retain_for_diagnosis(outcome)
+        drive.record(
+            name, status=STATUS_PASSED if passed else STATUS_FAILED,
+            detail=(
+                'the candidate restored and verified the predecessor, which serves unchanged state'
+                if passed else 'the predecessor was not restored with unchanged state and service'
+            ),
+            data={
+                'boundary': boundary,
+                'interrupted': {**crashed.receipt_evidence(), **crash_state},
+                'decision_with_changed_configuration': {
+                    'host_request': _host_request_evidence(changed_outcome, changed_payload),
+                    'restart': changed_restart.receipt_evidence() if changed_restart else None,
+                    'decided_through': (
+                        ('restart' if changed_restart else 'host_relay') if decided_rollback else None
+                    ),
+                    'decision': decision,
+                    'update_status': (while_changed or {}).get('status'),
+                    'held_closed': held_closed,
+                },
+                'recovery_with_exact_configuration': {
+                    'host_request': _host_request_evidence(restore_outcome, restore_payload),
+                    'restart': restore_restart.receipt_evidence() if restore_restart else None,
+                    'recovered_through': (
+                        ('restart' if restore_restart else 'host_relay') if restored else None
+                    ),
+                },
+                'host_request_after_recovery': _host_request_evidence(served_outcome, served_payload),
+                # Product error text can quote stored values: only its digest.
+                'update_result': recovery,
+                'predecessor_runtime': predecessor.parent.parent.name,
+                'selected_runtime': selected.parent.parent.name if selected is not None else None,
+                'expected_payload_sha256': expected_payload,
+                'active_payload_sha256': payload,
+                'state': _pipeline_evidence(state),
+                'problems': problems,
+                'daemon_identity': identity,
+                'predecessor_runtime_fingerprint': fingerprint,
+                'relay': relay_evidence,
+            },
+            duration_ms=crashed.duration_ms + sum(outcome.duration_ms for outcome in recovery_steps),
+        )
+        if not passed:
+            return None
+        if index == 0:
+            candidate = _runtime_python_with_payload(drive, candidate_manifest)
+            outcome, excluded, evidence = (
+                _lock_exclusion_readback(drive, candidate=candidate, predecessor=predecessor)
+                if candidate is not None else (None, False, {'candidate_runtime': None})
+            )
+            if not excluded and outcome is not None:
+                drive.retain_for_diagnosis(outcome)
+            drive.record(
+                'predecessor_candidate_lock_exclusion',
+                status=STATUS_PASSED if excluded else STATUS_FAILED,
+                detail=(
+                    'the candidate cannot take the daemon or update lock the predecessor holds'
+                    if excluded else 'the candidate and predecessor do not exclude each other'
+                ),
+                data=evidence,
+            )
+            if not excluded:
+                return None
+    memory, memory_ok, memory_evidence = memory_search_readback(drive, token='promotaris')
+    state_probe, state = _update_pipeline_readback(
+        drive, probe=_PREDECESSOR_PROBE, python=predecessor, verify_vectors=False,
+    )
+    served = bool(memory_ok and state is not None)
+    if not served:
+        drive.retain_for_diagnosis(memory)
+        drive.retain_for_diagnosis(state_probe)
+    drive.record(
+        'predecessor_memory_after_rollbacks',
+        status=STATUS_PASSED if served else STATUS_FAILED,
+        detail=(
+            'the restored predecessor returned the baseline memory through search'
+            if served else 'the restored predecessor did not return and report its memory'
+        ),
+        data={**memory_evidence, 'state': _pipeline_evidence(state)},
+        duration_ms=memory_evidence['waited_ms'],
+    )
+    return state if served else None
 
 
 def exercise_update(
@@ -1213,10 +1831,11 @@ def exercise_update(
     )
     if not supported:
         return False
-    if not _seed_update_baseline(
+    predecessor = _seed_update_baseline(
         drive, token="promotaris", baseline_manifest=baseline_manifest,
         accelerator=baseline_mode,
-    ):
+    )
+    if predecessor is None:
         drive.receipt.open_claim(
             name="candidate_source_update",
             status=STATUS_NOT_RUN,
@@ -1224,7 +1843,9 @@ def exercise_update(
         )
         return False
 
-    before_probe, before_state = _update_pipeline_readback(drive, verify_vectors=False)
+    before_probe, before_state = _update_pipeline_readback(
+        drive, probe=_PREDECESSOR_PROBE, python=predecessor, verify_vectors=False,
+    )
     baseline_complete = bool(
         before_state
         and before_state['memory_records'] > 0
@@ -1241,7 +1862,7 @@ def exercise_update(
             if baseline_complete
             else 'baseline content, projection, or requested profile did not match'
         ),
-        data={**before_probe.receipt_evidence(), **(before_state or {})},
+        data={**before_probe.receipt_evidence(), **_pipeline_evidence(before_state)},
     )
     if not baseline_complete:
         return False
@@ -1267,20 +1888,19 @@ def exercise_update(
         data={'payload_sha256': _manifest_payload_identity(candidate_manifest)},
     )
 
+    # The forward update is judged against the predecessor as the drills
+    # leave it: their closing memory read may add delivery history.
+    before_state = _exercise_forced_rollbacks(
+        drive, source=source, baseline_manifest=baseline_manifest,
+        candidate_manifest=candidate_manifest, predecessor=predecessor, before_state=before_state,
+    )
+    if before_state is None:
+        return False
+
     if crash_at is not None:
-        crashed = drive.run('update', '--source', str(source), timeout=3600, crash_at=crash_at, accept=(1,))
-        probe = drive.probe_python(
-            "import json; from daecore.daemon.update_transaction import _read_request, _state; "
-            "from daecore.daemon.maintenance.status import read_maintenance_status; "
-            "request,directory=_read_request(); state=_state(directory); "
-            "observed=json.loads((directory/'child-exit.json').read_text()); "
-            "print(json.dumps({'child_exit':observed['returncode'], 'maintenance_active':read_maintenance_status().active, 'decided':state.get('decided',False), 'request_sha256':observed['request_sha256']}))"
+        crashed, crash_state, proven_crash = _interrupt_update(
+            drive, source, crash_at, predecessor=predecessor,
         )
-        try:
-            crash_state = json.loads(probe.stdout) if probe.ok else {}
-        except ValueError:
-            crash_state = {}
-        proven_crash = bool(crashed.returncode == 1 and crash_state.get('child_exit') == 97 and crash_state.get('maintenance_active') is (crash_at != 'maintenance-reopened'))
         drive.record(
             'candidate_update_interrupted', status=STATUS_PASSED if proven_crash else STATUS_FAILED,
             detail='the exact candidate process died at the selected durable boundary',
@@ -1324,12 +1944,18 @@ def exercise_update(
         return False
 
     after_probe, after_state = _update_pipeline_readback(drive, python=active_python, probe_models=True)
-    pipelines_match = _update_pipelines_match(before_state, after_state) and after_state.get('profile_mode') == accelerator
+    convergence_problems = _pipeline_problems(before_state, after_state, candidate=True)
+    if after_state is not None and after_state.get('profile_mode') != accelerator:
+        convergence_problems.append(f"profile mode is {after_state.get('profile_mode')}, not {accelerator}")
+    pipelines_match = not convergence_problems
     drive.record(
         'candidate_pipeline_convergence', status=STATUS_PASSED if pipelines_match else STATUS_FAILED,
-        detail=('the candidate preserved canonical content and verified classifier, projection, and vector identity'
+        detail=('the candidate preserved every canonical record and event and verified classifier, projection, and vector identity'
                 if pipelines_match else 'candidate content, provider, or projection readback did not match'),
-        data={**after_probe.receipt_evidence(), **(after_state or {})},
+        data={
+            **after_probe.receipt_evidence(), **_pipeline_evidence(after_state),
+            'problems': convergence_problems,
+        },
     )
     if not pipelines_match:
         return False
@@ -1365,7 +1991,17 @@ def exercise_update(
         and identity_before is not None
         and identity_before.get("runtime_fingerprint") == expected_fingerprint
     )
-    mcp_outcome, mcp_payload = drive.probe_mcp(first_call='recall', query='promotaris marker')
+    # The host's first request runs the relay copy the update republished.
+    host = _host_mcp_command(drive)
+    if host is None:
+        drive.record(
+            "candidate_daemon_continuity", status=STATUS_FAILED,
+            detail="the host's configured MCP command could not be read",
+        )
+        return False
+    mcp_outcome, mcp_payload = drive.probe_mcp(
+        first_call='recall', query='promotaris marker', server=host[0], server_env=host[1],
+    )
     mcp_ready = _mcp_probe_passed(mcp_outcome, mcp_payload)
     if not mcp_ready:
         drive.retain_for_diagnosis(mcp_outcome)
@@ -1533,5 +2169,7 @@ def exercise_update(
 __all__ = [
     "exercise_quick",
     "exercise_update",
+    "installed_package_digests",
     "published_index_chunks",
+    "record_baseline_matches_installed_runtime",
 ]

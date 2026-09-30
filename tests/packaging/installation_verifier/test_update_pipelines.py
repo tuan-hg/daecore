@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 
 import pytest
 from installation_verifier import scenarios
@@ -8,13 +10,37 @@ from installation_verifier import scenarios
 
 def complete_pipeline():
     return {
-        "schema": 1,
+        "schema": 3,
         "memory_records": 2,
+        "memory_events": 2,
+        "memory_chunks": 2,
+        "records": {
+            "mem_a": {"content": "1" * 64, "updated_at": "2" * 64},
+            "mem_b": {"content": "3" * 64, "updated_at": "4" * 64},
+        },
+        "events": {
+            "evt_a": {"event_type": "5" * 64},
+            "evt_b": {"event_type": "6" * 64},
+        },
+        "event_order_sha256": "a1" * 32,
+        # A held record is stored but absent from the served records.
+        "stored_records": {"mem_a": "a2" * 32, "mem_b": "a3" * 32, "mem_held": "a4" * 32},
+        "stored_events": ["a5" * 32, "a6" * 32],
+        "record_holds_sha256": "a7" * 32,
+        "corpus_rows_sha256": "a8" * 32,
+        "corpus_parent_rows_sha256": "a9" * 32,
+        "generation_pointer": {"generation": 1, "file": "index.db.gen-0001", "created_at": 1.0},
+        "update_state_sha256": "b1" * 32,
+        "pending_update_state_sha256": None,
+        "profile_record_sha256": "b2" * 32,
+        "rollback_pointer_present": True,
         "corpus_chunks": 3,
+        "corpus_parents": 0,
         "valid_corpus_vectors": 3,
         "corpus_atoms": 3,
+        "active_profile": "cpu.r1",
         "profile_mode": "cpu",
-        "canonical_sha256": "a" * 64,
+        "fingerprints": {"chunking": "8" * 64},
         "corpus_atoms_sha256": "7" * 64,
         "embedding_identity": {"model": "same"},
         "corpus_content_sha256": "b" * 64,
@@ -44,11 +70,14 @@ def complete_pipeline():
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("canonical_sha256", "e" * 64),
         ("corpus_atoms_sha256", "e" * 64),
-        ("corpus_atoms", 0),
+        ("corpus_atoms", 2),
+        ("corpus_parents", 1),
+        ("corpus_chunks", 4),
         ("valid_corpus_vectors", 0),
         ("memory_records", 1),
+        ("memory_events", 3),
+        ("memory_chunks", 1),
         ("corpus_content_sha256", "e" * 64),
         ("corpus_vectors_sha256", "e" * 64),
         ("memory_vectors_sha256", "e" * 64),
@@ -59,30 +88,50 @@ def complete_pipeline():
         ("pending_projection", 1),
         ("pending_withdrawals", 1),
         ("classifier_placements", []),
+        ("event_order_sha256", "e" * 64),
+        ("stored_records", {"mem_a": "a2" * 32, "mem_b": "a3" * 32}),
     ],
 )
 def test_missing_or_divergent_pipeline_evidence_cannot_pass(field, value):
     before = complete_pipeline()
     after = copy.deepcopy(before)
-    assert scenarios._update_pipelines_match(before, after)
+    assert scenarios._pipeline_problems(before, after, candidate=True) == []
     after[field] = value
-    assert not scenarios._update_pipelines_match(before, after)
+    assert scenarios._pipeline_problems(before, after, candidate=True)
     after.pop(field)
-    assert not scenarios._update_pipelines_match(before, after)
+    assert scenarios._pipeline_problems(before, after, candidate=True)
+
+
+def test_every_changed_record_or_event_field_is_named():
+    before = complete_pipeline()
+    after = copy.deepcopy(before)
+    after["records"]["mem_a"]["updated_at"] = "e" * 64
+    del after["events"]["evt_b"]
+    after["events"]["evt_c"] = {"event_type": "f" * 64}
+
+    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+        "record mem_a changed ['updated_at']",
+        "event evt_b is missing afterwards",
+        "event evt_c appeared",
+    ]
 
 
 def test_embedding_change_still_requires_a_valid_vector_for_every_corpus_chunk():
     before = complete_pipeline()
     after = copy.deepcopy(before)
     after.update(embedding_identity={'model': 'new'}, valid_corpus_vectors=2)
-    assert not scenarios._update_pipelines_match(before, after)
+    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+        'some corpus vectors are missing or invalid',
+    ]
 
 
 def test_silent_classifier_provider_fallback_cannot_qualify_acceleration():
     before = complete_pipeline()
     after = copy.deepcopy(before)
     after["classifier_placements"][1]["actual_provider"] = "CPUExecutionProvider"
-    assert not scenarios._update_pipelines_match(before, after)
+    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+        'classifier placements do not match the selected profile',
+    ]
 
 
 def test_embedding_change_can_replace_vectors_but_cannot_change_canonical_memory():
@@ -93,9 +142,11 @@ def test_embedding_change_can_replace_vectors_but_cannot_change_canonical_memory
         corpus_vectors_sha256="e" * 64,
         memory_vectors_sha256="f" * 64,
     )
-    assert scenarios._update_pipelines_match(before, after)
-    after["canonical_sha256"] = "e" * 64
-    assert not scenarios._update_pipelines_match(before, after)
+    assert scenarios._pipeline_problems(before, after, candidate=True) == []
+    after["records"]["mem_b"]["content"] = "e" * 64
+    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+        "record mem_b changed ['content']",
+    ]
 
 
 @pytest.mark.parametrize("defect", ["all_corpus_lost", "one_atom_lost"])
@@ -104,10 +155,96 @@ def test_embedding_change_cannot_hide_lost_corpus_content(defect):
     after = copy.deepcopy(before)
     after["embedding_identity"] = {"model": "new"}
     if defect == "all_corpus_lost":
-        after["corpus_chunks"] = 0
+        after.update(corpus_chunks=0, valid_corpus_vectors=0)
     else:
         after["corpus_atoms_sha256"] = "e" * 64
-    assert not scenarios._update_pipelines_match(before, after)
+    assert scenarios._pipeline_problems(before, after, candidate=True)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("fingerprints", {"chunking": "e" * 64}),
+    ("drift", ["classifier"]),
+    ("classifier_current", False),
+    ("active_profile", "cuda.r1"),
+    ("profile_mode", "cuda"),
+    ("embedding_identity", {"model": "new"}),
+    ("record_holds_sha256", "e" * 64),
+    ("corpus_rows_sha256", "e" * 64),
+    ("corpus_parent_rows_sha256", "e" * 64),
+    ("generation_pointer", {"generation": 2, "file": "index.db.gen-0002", "created_at": 2.0}),
+    ("update_state_sha256", "e" * 64),
+    ("pending_update_state_sha256", "e" * 64),
+    ("profile_record_sha256", None),
+])
+def test_a_restored_predecessor_must_equal_its_state_before_the_update(field, value):
+    before = complete_pipeline()
+    # The predecessor probe does not check vectors or place classifiers.
+    before.update(valid_corpus_vectors=None, classifier_placements=None)
+    after = copy.deepcopy(before)
+    assert scenarios._pipeline_problems(before, after, candidate=False) == []
+    after[field] = value
+    assert f'{field} differs from the predecessor before the update' in (
+        scenarios._pipeline_problems(before, after, candidate=False)
+    )
+
+
+@pytest.mark.parametrize("defect,problem", [
+    ("record_bytes", "stored record mem_held changed its bytes"),
+    ("event_bytes", "stored events changed their bytes or order"),
+    ("event_rows_reordered", "stored events changed their bytes or order"),
+    ("held_record_lost", "stored record mem_held is missing afterwards"),
+    ("history_reordered", "the event history order changed"),
+], ids=["record_bytes", "event_bytes", "event_rows_reordered", "held_record_lost", "history_reordered"])
+def test_a_rollback_must_restore_stored_bytes_that_loading_could_normalize(defect, problem):
+    before = complete_pipeline()
+    after = copy.deepcopy(before)
+    if defect == "record_bytes":
+        after["stored_records"]["mem_held"] = "e" * 64
+    elif defect == "event_bytes":
+        after["stored_events"][0] = "e" * 64
+    elif defect == "event_rows_reordered":
+        after["stored_events"].reverse()
+    elif defect == "held_record_lost":
+        del after["stored_records"]["mem_held"]
+    else:
+        after["event_order_sha256"] = "e" * 64
+
+    assert problem in scenarios._pipeline_problems(before, after, candidate=False)
+
+
+def test_a_forward_update_may_rewrite_stored_bytes_and_identities_but_not_lose_records():
+    before = complete_pipeline()
+    after = copy.deepcopy(before)
+    # A migration may rewrite payloads, and the update moves the selection.
+    after["stored_records"] = {key: "e" * 64 for key in before["stored_records"]}
+    after["stored_events"] = ["e" * 64, "f" * 64]
+    after.update({key: "e" * 64 for key in scenarios._RESTORED_IDENTITIES})
+    assert scenarios._pipeline_problems(before, after, candidate=True) == []
+
+    del after["stored_records"]["mem_held"]
+    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+        "stored record mem_held is missing afterwards",
+    ]
+
+
+def test_the_receipt_view_of_a_readback_carries_no_field_maps():
+    evidence = scenarios._pipeline_evidence(complete_pipeline())
+
+    assert not {'records', 'events', 'stored_records', 'stored_events'} & evidence.keys()
+    assert evidence['memory_records'] == 2
+    assert evidence['generation_pointer']['generation'] == 1
+
+
+# The predecessor probe imports the installed predecessor's module layout,
+# which later layouts no longer have, so only the installed rehearsal runs it.
+# Its bytes are pinned: a change needs a new probe, not an edit.
+PREDECESSOR_PROBE_SHA256 = '854aa2dd20806b7d94ee61991e43dad4bbb8c9ab1594fa9d5b9aae3f1e2715e8'
+
+
+def test_the_predecessor_probe_is_never_edited():
+    text = scenarios._PREDECESSOR_PROBE.read_text(encoding='utf-8')
+
+    assert hashlib.sha256(text.encode('utf-8')).hexdigest() == PREDECESSOR_PROBE_SHA256
 
 
 def test_pipeline_probe_retries_only_generation_contention(monkeypatch):
@@ -268,6 +405,18 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
     evidence = update_probe.snapshot(verify_vectors=verify_vectors)
     assert evidence['memory_records'] == 1
     assert evidence['projection_matches'] is True
+    assert evidence['memory_chunks'] == 1
+    # Every stored field is compared by digest; no stored text leaves the probe.
+    assert set(evidence['records']) == {record.id}
+    assert set(evidence['records'][record.id]) == set(record.to_dict())
+    assert evidence['memory_events'] == len(evidence['events'])
+    # The stored rows by their bytes, events in history order.
+    assert set(evidence['stored_records']) == {record.id}
+    assert len(evidence['stored_events']) == evidence['memory_events']
+    # This home was never given an execution profile.
+    assert evidence['profile_record_sha256'] is None
+    assert 'Follow these steps' not in json.dumps(evidence)
+    assert 'the guide' not in json.dumps(evidence)
 
     if defect.startswith('orphan_'):
         with closing(MemoryStore(config)) as store:

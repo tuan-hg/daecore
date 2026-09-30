@@ -242,6 +242,7 @@ class Runner:
         cwd: Path,
         crash_at: str | None = None,
         accept: tuple[int, ...] = (0,),
+        environment: dict[str, str] | None = None,
     ) -> Outcome:
         """Run one child to completion, converting a hang into an outcome.
 
@@ -265,6 +266,7 @@ class Runner:
             # interruption rather than the handler that runs when an exception
             # unwinds through the same code.
             env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
+        env.update(environment or {})
         try:
             done = subprocess.run(
                 command,
@@ -337,6 +339,10 @@ class Runner:
         *,
         first_call: str = "recent_context",
         query: str = "",
+        timeout: float | None = None,
+        spawn_timeout: int | None = None,
+        server: tuple[str, ...] | None = None,
+        server_env: dict[str, str] | None = None,
     ) -> tuple[Outcome, dict[str, object] | None]:
         """Exercise the installed launcher with one non-retried first call.
 
@@ -346,14 +352,26 @@ class Runner:
         remains in the local child process and never enters the receipt.
         ``first_call`` names the one tool the probe calls first: the
         model-free recent-context read, or a real ``recall`` over ``query``.
+        ``server`` and ``server_env`` launch the command a host is configured
+        with instead of the ``daecore-mcp`` launcher; its environment goes
+        over the sandbox's. ``spawn_timeout`` then sets how long the relay
+        waits for a daemon to come up (``DAECORE_SPAWN_TIMEOUT``), as a host
+        with a longer wait would. It is whole seconds: the daemon's own
+        restart path reads the variable as an integer and fails on
+        ``'1500.0'``.
         """
+        if spawn_timeout is not None and type(spawn_timeout) is not int:
+            raise TypeError('spawn_timeout is whole seconds')
+        executable, *arguments = server or (str(self.box.mcp_exe),)
         probe = self.box.root / "mcp-probe.py"
         probe.write_bytes(_MCP_PROBE.read_bytes())
         command = [
             str(self.box.venv_python),
             str(probe),
             "--server",
-            str(self.box.mcp_exe),
+            executable,
+            # One token each, so an argument starting with a dash stays a value.
+            *(f"--server-arg={argument}" for argument in arguments),
             "--cwd",
             str(self.box.workspace),
             "--first-call",
@@ -371,15 +389,19 @@ class Runner:
         # reads that follow it; the model-free recent-context read stays short.
         # The child's own deadline is the measured one; the subprocess cap
         # only catches a child that never prints its result.
-        deadline = (
+        deadline = timeout or (
             COLD_RECALL_PROBE_TIMEOUT_SEC if first_call == "recall"
             else PROBE_TIMEOUT_SEC
         )
         command += ["--timeout", str(deadline)]
+        environment = dict(server_env or {})
+        if spawn_timeout is not None:
+            environment['DAECORE_SPAWN_TIMEOUT'] = str(spawn_timeout)
         outcome = self._launch(
             tuple(command),
             timeout=deadline + 60.0,
             cwd=self.box.workspace,
+            environment=environment or None,
         )
         return outcome, _last_json_line(outcome.stdout)
 

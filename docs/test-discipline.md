@@ -144,13 +144,19 @@ the matching profile through `scripts/verify_installation.py`:
   shutdown. It deliberately skips model download and corpus construction. A
   quick receipt proves a fresh install only; it never authorizes promotion over
   an existing installation.
-- `--profile update --baseline-manifest PATH` is required when an update,
-  setup, schema, storage, migration, or activation change depends on prior
-  installed state. The baseline is explicit; the verifier never guesses a tag
-  or treats the operator installation as its predecessor. A supported baseline
-  must expose local-source update and version 1 of the candidate-owned update
-  protocol; older baselines are refused before state is seeded. A release that
-  changes models must first establish this compatible updater baseline.
+- `--profile update --baseline-manifest PATH --installed-runtime DIR` is
+  required when an update, setup, schema, storage, migration, or activation
+  change depends on prior installed state. The baseline is explicit; the
+  verifier never guesses a tag or treats the operator installation as its
+  predecessor. `--installed-runtime` names the installed runtime the rebuilt
+  baseline must reproduce file by file (package, compiled core, and launcher
+  stub); it is only read, and the profile refuses to start without it. A
+  supported baseline must expose local-source update and version 1 of the
+  candidate-owned update protocol; older baselines are refused before state is
+  seeded. A release that changes models must first establish this compatible
+  updater baseline. Right after install, the predecessor updates itself from
+  its own sealed source archive, so it runs as a managed runtime that
+  `runtime/current` selects, as installed runtimes do.
   The sandbox predecessor completes workspace and index setup through its
   public install-plus-absorb path and proves a readable served generation
   before update, so the gate never manufactures an invalid baseline and blames
@@ -158,16 +164,33 @@ the matching profile through `scripts/verify_installation.py`:
   hardware-residency gate, the verifier first proves a public memory write,
   follows the printed public `refresh` repair, requires a positive served chunk
   count, and only then proves memory readback.
+  Before promotion, the profile forces a rollback at each boundary before the
+  update's decision: the candidate is killed there, and the configuration gains
+  a comment so the candidate cannot certify itself. Recovery starts from a
+  request through the command the host is configured with (the stable relay);
+  when the server it starts cannot recover the update and the relay prints
+  `daecore restart`, the verifier runs that remedy, and the receipt records
+  which path decided and which recovered. While the change stands, recovery
+  must decide rollback, yet no result may be written, no request served, and
+  the restart must fail. Once the exact bytes return, recovery must restore
+  the predecessor with a result bound to that request and select the same
+  managed runtime again, which must serve a host request and hold unchanged
+  state. After the first rollback, the candidate's code must fail to take the
+  locks the running predecessor holds.
   The sandbox keeps only its own predecessor daemon resident, then promotion
-  uses the ordinary public update path. The first post-update MCP call must
-  reattach, wait through candidate warm-up, and leave public status fully ready
-  without a separate restart. It also proves an identical no-op update. The
+  uses the ordinary public update path. The first post-update MCP call, through
+  the host's relay command, must reattach, wait through candidate warm-up, and
+  leave public status fully ready without a separate restart. It also proves an
+  identical no-op update. The
   candidate checkout must match its custody bundle; update and repeat then use
   one sandbox extraction of that sealed source archive, so later checkout edits
   cannot change the tested payload.
-  Before/after probes compare canonical memory and corpus source atoms, require
-  complete classifier stamps and exact memory projections, reject pending work,
-  and execute both classifier roles on their recorded providers. Unchanged
+  Before/after probes compare canonical memory field by field, event history
+  in order, and corpus source atoms, require complete classifier stamps and
+  exact memory projections, reject pending work, and execute both classifier
+  roles on their recorded providers. After a rollback, stored rows must also
+  match byte for byte, and the generation pointer, update provenance, and
+  profile selection must equal their state before the update. Unchanged
   embedding identity requires unchanged vectors. Changed embedding identity may
   replace vectors but cannot excuse lost canonical content. Every corpus chunk
   and passage must have a present, correctly sized, finite vector; overflow
