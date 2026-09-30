@@ -1,12 +1,13 @@
 """Module import graph over src/daecore for the loop and route guards.
 
 Edges come from every import statement except those inside ``if TYPE_CHECKING:``
-blocks: module level and deferred (inside a function), absolute and relative.
+blocks: module level and deferred (inside a function body; decorators and
+default values run with the ``def``), absolute and relative.
 ``from package import name`` names the submodule when ``name`` is one, and a
 module outside a package also depends on that package's ``__init__``, which the
 import runs first. Every ``daecore`` name an import spells must be a module in
-the tree, so a move that leaves a stale import fails here instead of quietly
-becoming an edge to the parent package.
+the tree or a name its module binds, so a move that leaves a stale import fails
+here instead of quietly becoming an edge to the parent package.
 
 The deliberate string routes add their edges: the recovery adapters registered
 in ``operations/recovery.py``, the CLI's lazy handlers, and literal
@@ -79,10 +80,78 @@ def _is_type_checking(test: ast.expr) -> bool:
 from_base = _census.absolute_from_module
 
 
+def _bind_targets(target: ast.expr, names: set[str]) -> None:
+    if isinstance(target, ast.Name):
+        names.add(target.id)
+    elif isinstance(target, ast.Tuple | ast.List):
+        for element in target.elts:
+            _bind_targets(element, names)
+    elif isinstance(target, ast.Starred):
+        _bind_targets(target.value, names)
+
+
+# Attributes the import system gives every module.
+_MODULE_ATTRIBUTES = frozenset({
+    '__builtins__', '__cached__', '__doc__', '__file__', '__loader__', '__name__',
+    '__package__', '__path__', '__spec__',
+})
+
+
+@cache
+def _module_bindings(path: Path) -> frozenset[str] | None:
+    """Names a module binds at run time outside functions and classes.
+
+    ``None`` when any name may resolve: a module ``__getattr__`` or a star
+    import. Typing-only blocks bind nothing at run time.
+    """
+    names: set[str] = set(_MODULE_ATTRIBUTES)
+
+    def walk(statements) -> bool:
+        for node in statements:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                if node.name == '__getattr__' and not isinstance(node, ast.ClassDef):
+                    return False
+                names.add(node.name)
+            elif isinstance(node, ast.Import):
+                names.update(alias.asname or alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                if any(alias.name == '*' for alias in node.names):
+                    return False
+                names.update(alias.asname or alias.name for alias in node.names)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    _bind_targets(target, names)
+            elif isinstance(node, ast.AnnAssign | ast.AugAssign):
+                _bind_targets(node.target, names)
+            elif isinstance(node, ast.If):
+                if not ((_is_type_checking(node.test) or walk(node.body)) and walk(node.orelse)):
+                    return False
+            elif isinstance(node, ast.Try):
+                blocks = [node.body, node.orelse, node.finalbody, *(h.body for h in node.handlers)]
+                if not all(walk(block) for block in blocks):
+                    return False
+            elif isinstance(node, ast.For | ast.While | ast.With):
+                for item in getattr(node, 'items', ()):
+                    if item.optional_vars is not None:
+                        _bind_targets(item.optional_vars, names)
+                if isinstance(node, ast.For):
+                    _bind_targets(node.target, names)
+                if not (walk(node.body) and walk(getattr(node, 'orelse', []))):
+                    return False
+        return True
+
+    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    return frozenset(names) if walk(tree.body) else None
+
+
 def import_targets(
     path: Path, node: ast.Import | ast.ImportFrom, known,
 ) -> tuple[list[str], list[str]]:
-    """``(modules one import statement loads, daecore names it spells that are no module)``."""
+    """``(modules one import statement loads, daecore names it spells that are no module)``.
+
+    ``known`` maps module names to their files; a ``from`` import of a name
+    that is no submodule must be a name the imported module binds.
+    """
     if isinstance(node, ast.Import):
         spelled = [alias.name for alias in node.names if _is_daecore(alias.name)]
         return (
@@ -94,11 +163,18 @@ def import_targets(
         return [], []
     if base not in known:
         return [], [base]
-    loaded = []
+    loaded, stale = [], []
     for alias in node.names:
         submodule = f'{base}.{alias.name}'
-        loaded.append(submodule if submodule in known else base)
-    return loaded, []
+        if submodule in known:
+            loaded.append(submodule)
+            continue
+        bound = _module_bindings(known[base])
+        if alias.name == '*' or bound is None or alias.name in bound:
+            loaded.append(base)
+        else:
+            stale.append(submodule)
+    return loaded, stale
 
 
 def _enclosing_packages(target: str, source: str, known) -> list[str]:
@@ -140,28 +216,43 @@ class _ImportCollector(ast.NodeVisitor):
         self._scope: list[str] = []
         self._functions = 0
 
-    def _visit_scope(self, node, *, function: bool) -> None:
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        # Decorators and default values run when the ``def`` runs. Annotations
+        # count with them, which errs strict where their evaluation is
+        # postponed. Only the body waits for a call.
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        self.visit(node.args)
+        if node.returns is not None:
+            self.visit(node.returns)
         self._scope.append(node.name)
-        self._functions += int(function)
+        self._functions += 1
         try:
-            self.generic_visit(node)
+            for statement in (*node.type_params, *node.body):
+                self.visit(statement)
         finally:
-            self._functions -= int(function)
+            self._functions -= 1
             self._scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_scope(node, function=True)
+        self._visit_function(node)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_scope(node, function=True)
+        self._visit_function(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._visit_scope(node, function=False)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self._functions += 1
+        self._scope.append(node.name)
         try:
             self.generic_visit(node)
+        finally:
+            self._scope.pop()
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        # Default values run where the lambda is created.
+        self.visit(node.args)
+        self._functions += 1
+        try:
+            self.visit(node.body)
         finally:
             self._functions -= 1
 
@@ -489,6 +580,44 @@ def loops_by_package(graph: ImportGraph | None = None) -> dict[str, list[str]]:
         if looped:
             members[package] = looped
     return members
+
+
+def _layering_unit(module: str) -> str:
+    """A module's top-level package or root module, the layering table's unit."""
+    parts = module.split('.')
+    return parts[1] if len(parts) > 1 else '(root)'
+
+
+def deferred_package_loop_pairs(graph: ImportGraph | None = None) -> list[str]:
+    """``"a->b"`` package pairs joined only by deferred imports that close a package loop.
+
+    The package graph has one node per top-level package or root module and
+    an edge wherever a module of one imports a module of the other, at any
+    time. A pair counts when no import behind it runs at module level and its
+    two ends share a loop of that graph: the lazy import closes a loop that
+    the module-level guards never see.
+    """
+    graph = graph or import_graph()
+    pairs: dict[tuple[str, str], set[str]] = {}
+    for source, targets in graph.edges.items():
+        for target, kinds in targets.items():
+            ends = (_layering_unit(source), _layering_unit(target))
+            if ends[0] != ends[1]:
+                pairs.setdefault(ends, set()).update(kinds)
+    successors: dict[str, set[str]] = {}
+    for start, end in pairs:
+        successors.setdefault(start, set()).add(end)
+        successors.setdefault(end, set())
+    loop_of = {
+        unit: index
+        for index, component in enumerate(_census.strongly_connected_components(successors))
+        for unit in component
+    }
+    return sorted(
+        f'{start}->{end}'
+        for (start, end), kinds in pairs.items()
+        if 'module' not in kinds and start in loop_of and loop_of[start] == loop_of.get(end)
+    )
 
 
 def module_level_loops_across_packages(graph: ImportGraph | None = None) -> list[list[str]]:

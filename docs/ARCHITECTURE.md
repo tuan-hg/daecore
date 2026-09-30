@@ -195,6 +195,11 @@ module-level imports creates a hidden cycle, and
 `tests/architecture/test_import_edges.py` ratchets those against a recorded
 baseline that only shrinks. Non-leaf root modules use the same identity in
 both directions, so those cycles are counted too.
+`tests/architecture/test_import_loops.py` covers loops through lazy imports
+as well: it records the modules in an import loop inside each package and the
+package pairs that only lazy imports join on a package-level loop, both of
+which may only shrink, and it refuses any loop of module-level imports that
+crosses packages.
 
 ```
 root leaves   relay · paths · envconf · cpu_capacity · document_formats · filesystem_walk

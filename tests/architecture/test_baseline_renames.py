@@ -70,10 +70,19 @@ def test_each_recorded_entry_accounts_for_one_current_entry(recorded, current, m
     assert unaccounted == growth
 
 
+def _pairs(tmp_path, monkeypatch, recorded, current):
+    path = tmp_path / 'pairs.json'
+    path.write_text(json.dumps(recorded), encoding='utf-8')
+    monkeypatch.setattr(test_import_loops, 'PAIRS_PATH', path)
+    monkeypatch.setattr(_import_graph, 'deferred_package_loop_pairs', lambda: current)
+    return path
+
+
 def test_a_moved_loop_member_is_recorded_and_a_split_one_stays_in_one_part(tmp_path, monkeypatch):
     path = _baseline(tmp_path, monkeypatch, test_import_loops, {
         'daemon': ['daecore.daemon.lock', 'daecore.daemon.pidfile'],
     })
+    _pairs(tmp_path, monkeypatch, [], [])
     moved = {'daemon': ['daecore.daemon.pidfile'], 'storage': ['daecore.storage.process_lock']}
     monkeypatch.setattr(_import_graph, 'loops_by_package', lambda: moved)
 
@@ -91,6 +100,20 @@ def test_a_moved_loop_member_is_recorded_and_a_split_one_stays_in_one_part(tmp_p
 
     assert test_import_loops.write_baseline(renames) == 1
     assert _read(path) == moved
+
+
+def test_a_renamed_package_pair_keeps_its_place_and_a_split_one_cannot_double(tmp_path, monkeypatch):
+    _baseline(tmp_path, monkeypatch, test_import_loops, {})
+    monkeypatch.setattr(_import_graph, 'loops_by_package', lambda: {})
+    path = _pairs(tmp_path, monkeypatch, ['operations->cli'], ['retrieval->cli'])
+    renames = _map(tmp_path, pairs={'operations->cli': 'retrieval->cli'})
+
+    assert test_import_loops.write_baseline(renames) == 0
+    assert _read(path) == ['retrieval->cli']
+
+    _pairs(tmp_path, monkeypatch, ['retrieval->cli'], ['retrieval->cli', 'retrieval->server'])
+    split = _map(tmp_path, pairs={'retrieval->cli': ['retrieval->cli', 'retrieval->server']})
+    assert test_import_loops.write_baseline(split) == 1
 
 
 def test_merged_crossings_keep_every_consumer_and_one_row(tmp_path, monkeypatch):
