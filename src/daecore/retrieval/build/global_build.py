@@ -14,7 +14,7 @@ from daecore.retrieval import embedders, freshness, workspace_resolution
 from daecore.retrieval.build import discovery, facets
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
-from daecore.storage.index import connections, model_policy, profiles
+from daecore.storage.index import connections, metadata, model_policy
 
 LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
 
@@ -176,12 +176,12 @@ def _resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
     base while carrying an explicit flag that routing code uses to force the
     global repair path.
     """
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
 
     base = Path(index_path)
     try:
-        return gens.resolve_index_path(base), False
-    except gens.GenerationActivationError:
+        return pointer.resolve_index_path(base), False
+    except pointer.GenerationActivationError:
         return base, True
 
 
@@ -198,7 +198,7 @@ def _served_rebuild_nonce(index_path: str | Path) -> str | None:
     """
     connection = connections.open_db_readonly(index_path, allow_wal=True)
     try:
-        return profiles.get_meta(connection, 'rebuild_nonce')
+        return metadata.get_meta(connection, 'rebuild_nonce')
     finally:
         connection.close()
 
@@ -908,7 +908,7 @@ def _record_last_index_duration(db_path: str, duration_ms: float) -> None:
     try:
         conn = connections.open_db(db_path)
         try:
-            profiles.set_meta(conn, LAST_INDEX_DURATION_MS_META, f'{duration_ms:.3f}')
+            metadata.set_meta(conn, LAST_INDEX_DURATION_MS_META, f'{duration_ms:.3f}')
             conn.commit()
         finally:
             conn.close()
@@ -935,7 +935,8 @@ def _existing_index_is_populated(db_path: str) -> bool:
     into a full rebuild and picks a COLD build class over FULL.
     """
     p = Path(db_path)
-    from daecore.storage.index.generations import GenerationActivationError, index_exists
+    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import GenerationActivationError
     try:
         if not index_exists(p):
             return False

@@ -7,7 +7,8 @@ front matter declares, its outline entries -- the file itself at ordinal 0, then
 every heading -- its anchors, and its written links with their unresolved
 targets. A record file (JSON, JSON Lines, CSV, logs) is a document with no
 stored text: its records are its passages. Rows are derived and rebuildable;
-they are written in the same transaction as the file's passages.
+``storage.index.document_writers`` writes them in the same transaction as the
+file's passages.
 
 The root outline entry shares the file's ``doc_`` id, so every walk handle a
 document offers -- the file and each heading -- lives in the one outline table.
@@ -23,7 +24,6 @@ can depend on, in the same transaction (see ``storage.index.citation_reading``).
 
 from __future__ import annotations
 
-import hashlib
 import heapq
 import json
 import os
@@ -49,10 +49,10 @@ from daecore.documents import (
     link_keys,
     resolve_link,
 )
-from daecore.evidence_identity import EvidenceKind, derive, sql_reference_check
+from daecore.documents.identity import document_id
+from daecore.evidence_identity import EvidenceKind, sql_reference_check
 from daecore.sqlite_identity import sql_contract_tokens
 from daecore.storage.index.document_visibility import DocumentVisibility
-from daecore.storage.index.schema import normalize_path
 
 StoredFormat = Literal['markdown', 'text', 'records']
 DocumentOrigin = Literal['corpus', 'imported']
@@ -311,52 +311,6 @@ def document_schema_faults(conn) -> list[str]:
     return sorted(faults)
 
 
-def document_id(workspace_id: str, source_path: str) -> str:
-    """The ``doc_`` id of one indexed file: its workspace and normalized path."""
-    return derive(
-        EvidenceKind.DOCUMENT,
-        f'document\nfile\nworkspace:{workspace_id}\n{normalize_path(source_path)}',
-    )
-
-
-def heading_id(
-    workspace_id: str,
-    source_path: str,
-    path: tuple[str, ...],
-    duplicate: int,
-) -> str:
-    """The ``doc_`` id of one heading: its file, heading path and duplicate number."""
-    if not path:
-        return document_id(workspace_id, source_path)
-    heading_path = json.dumps(list(path), ensure_ascii=False, separators=(',', ':'))
-    return derive(
-        EvidenceKind.DOCUMENT,
-        f'document\nheading\nworkspace:{workspace_id}\n{normalize_path(source_path)}\n'
-        f'{heading_path}\n{duplicate}',
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class IndexedDocument:
-    """One projected file as the index records it."""
-
-    workspace_id: str
-    source_path: str
-    corpus_state: str
-    input_sha256: str
-    outline: DocumentOutline | None
-    # A workspace file, or a mirrored note file whose scope is its consent unit.
-    origin: DocumentOrigin = 'corpus'
-
-    @property
-    def id(self) -> str:
-        return document_id(self.workspace_id, self.source_path)
-
-    @property
-    def format(self) -> StoredFormat:
-        return self.outline.format if self.outline is not None else 'records'
-
-
 @dataclass(frozen=True, slots=True)
 class StoredDocument:
     """A document row with its outline, anchors and written links, and its text
@@ -409,48 +363,6 @@ def _one_snapshot(conn, *, protect_payloads: bool):
                 conn.rollback()
 
 
-def _delete_children(conn, doc_id: str) -> None:
-    conn.execute('DELETE FROM link_keys WHERE source_id = ?', (doc_id,))
-    conn.execute('DELETE FROM document_links WHERE document_id = ?', (doc_id,))
-    conn.execute('DELETE FROM document_anchors WHERE document_id = ?', (doc_id,))
-    conn.execute('DELETE FROM document_outline WHERE document_id = ?', (doc_id,))
-
-
-@dataclass(frozen=True, slots=True)
-class _Placement:
-    """Where a stored document sits, as far as a reader's visibility is concerned."""
-
-    scope: str
-    origin: str
-    state: str
-    folder: str
-
-
-def _file_words(conn, doc_id: str) -> tuple[_Placement, bytes | None] | None:
-    """A stored document's placement and the words a cited file is found again
-    by: its whole text's fingerprint, or a records file's bytes. None when absent."""
-    row = conn.execute(
-        "SELECT d.workspace_id, d.origin, d.corpus_state, d.source_path, CASE WHEN d.format = 'records' "
-        'THEN d.input_sha256_bytes ELSE o.subtree_fingerprint END FROM documents d LEFT JOIN document_outline o '
-        'ON o.document_id = d.id AND o.ordinal = 0 WHERE d.id = ?',
-        (doc_id,),
-    ).fetchone()
-    if row is None:
-        return None
-    placement = _Placement(str(row[0]), str(row[1]), str(row[2]), str(row[3]).rpartition('/')[0])
-    return placement, bytes(row[4]) if row[4] is not None else None
-
-
-def _document_changed(conn, doc_id: str, scope: str, words, placements) -> None:
-    """What one document's change moves: every cached citation it can decide,
-    judged again, and the links revision of each place it was or now is."""
-    from daecore.storage.index.citation_reading import refresh_citation_statuses
-
-    refresh_citation_statuses(conn, doc_id, scope, words)
-    for placement in set(placements):
-        links_changed(conn, _document_links_key(placement))
-
-
 LINKS_MEMORY = 'links:memory'
 """The links revision of owned memory, which every reader walks."""
 _DOCUMENT_LINKS = 'links:document:'
@@ -461,20 +373,19 @@ def links_scope(scope: str) -> str:
     return 'links:scope:' + scope
 
 
-def _document_links_key(placement: _Placement) -> str:
-    """The links revision of one folder's documents of one scope, origin and
-    archive state: the units a reader's visibility admits or leaves out."""
-    return _DOCUMENT_LINKS + json.dumps(
-        [placement.scope, placement.origin, placement.state, placement.folder],
-        ensure_ascii=False, separators=(',', ':'),
-    )
-
-
 def links_key(citing_scope: str | None) -> str:
     """The links revision a memory's own changes advance: owned memory's, or,
     for imported memory, its import source's, which only a reader whose
     consent admits that source walks."""
     return LINKS_MEMORY if citing_scope is None else links_scope(citing_scope)
+
+
+def document_links_key(scope: str, origin: str, state: str, folder: str) -> str:
+    """The links revision of one folder's documents of one scope, origin and
+    archive state: the units a reader's visibility admits or leaves out."""
+    return _DOCUMENT_LINKS + json.dumps(
+        [scope, origin, state, folder], ensure_ascii=False, separators=(',', ':'),
+    )
 
 
 def links_changed(conn, key: str) -> None:
@@ -525,192 +436,6 @@ def links_revision(conn, scopes, visibility) -> int:
                 if admitted.admits_folder(admitted.origin, state, folder):
                     total += int(revision)
     return total
-
-
-def delete_document_by_id(conn, doc_id: str) -> bool:
-    """Remove one document with its outline, anchors, links and members; False
-    when absent. Every cached citation it can have decided is judged again."""
-    previous = _file_words(conn, doc_id)
-    _delete_children(conn, doc_id)
-    conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
-    removed = conn.execute('DELETE FROM documents WHERE id = ?', (doc_id,)).rowcount > 0
-    if previous is not None:
-        placement, words = previous
-        _document_changed(conn, doc_id, placement.scope, (words,), (placement,))
-    return removed
-
-
-def delete_document(conn, workspace_id: str, source_path: str) -> bool:
-    """Remove one file's document; False when the index held none."""
-    return delete_document_by_id(conn, document_id(workspace_id, source_path))
-
-
-def write_document(conn, document: IndexedDocument) -> bool:
-    """Record one file's document inside the caller's transaction.
-
-    A document whose parser input, format and state are unchanged is left as
-    it is: its outline and links are a pure function of that input under the
-    current resolver contract. Otherwise every cached citation the old or new
-    document can decide is judged again. Returns whether anything was written.
-    """
-    from daecore.storage.index.payloads import payloads
-
-    doc_id = document.id
-    source_path = normalize_path(document.source_path)
-    filename = source_path.rsplit('/', 1)[-1]
-    folder_key = fold_path(source_path.rpartition('/')[0])
-    declared = document.outline.declared_name if document.outline is not None else None
-    name_keys = (filename.casefold(), filename.rsplit('.', 1)[0].casefold(), declared.casefold() if declared else None)
-    input_digest = bytes.fromhex(document.input_sha256)
-    text = document.outline.text.encode('utf-8') if document.outline is not None else None
-    text_digest = hashlib.sha256(text).digest() if text is not None else None
-    existing = conn.execute(
-        'SELECT workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
-        'text_sha256_bytes, origin, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key '
-        'FROM documents WHERE id = ?',
-        (doc_id,),
-    ).fetchone()
-    if existing is not None and (
-        existing[6] == document.origin
-        and existing[0] == document.workspace_id
-        and existing[1] == normalize_path(document.source_path)
-        and existing[7] == fold_path(normalize_path(document.source_path))
-        and tuple(existing[8:11]) == name_keys
-        and existing[11] == folder_key
-        and existing[2] == document.format
-        and existing[3] == document.corpus_state
-        and bytes(existing[4]) == input_digest
-        and (bytes(existing[5]) if existing[5] is not None else None) == text_digest
-    ):
-        return False
-    if text is not None and payloads(conn).stage(text) != text_digest:
-        raise ValueError('document text payload identity does not match its bytes')
-    previous = _file_words(conn, doc_id) if existing is not None else None
-    _delete_children(conn, doc_id)
-    values = (
-        document.workspace_id,
-        source_path,
-        fold_path(source_path),
-        folder_key,
-        *name_keys,
-        document.origin,
-        document.format,
-        document.corpus_state,
-        input_digest,
-        text_digest,
-        len(text) if text is not None else None,
-        declared,
-    )
-    # A plain update, never an upsert: an upsert's conflict handling would
-    # override the retention trigger's, and a text withdrawn again while its
-    # first withdrawal still waits would then fail the write.
-    if existing is None:
-        conn.execute(
-            'INSERT INTO documents(workspace_id, source_path, source_path_key, folder_key, file_name_key, file_stem_key, declared_name_key, '
-            'origin, format, corpus_state, '
-            'input_sha256_bytes, text_sha256_bytes, text_length, declared_name, id) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            (*values, doc_id),
-        )
-    else:
-        conn.execute(
-            'UPDATE documents SET workspace_id = ?, source_path = ?, source_path_key = ?, folder_key = ?, '
-            'file_name_key = ?, file_stem_key = ?, declared_name_key = ?, origin = ?, format = ?, '
-            'corpus_state = ?, input_sha256_bytes = ?, text_sha256_bytes = ?, text_length = ?, '
-            'declared_name = ? WHERE id = ?',
-            (*values, doc_id),
-        )
-    if document.outline is None:
-        words = input_digest
-    else:
-        _write_outline(conn, doc_id, document)
-        words = document.outline.entries[0].subtree_fingerprint
-    placement = _Placement(document.workspace_id, document.origin, document.corpus_state,
-                           source_path.rpartition('/')[0])
-    _document_changed(
-        conn, doc_id, document.workspace_id, (words, previous[1] if previous is not None else None),
-        (placement, *((previous[0],) if previous is not None else ())),
-    )
-    return True
-
-
-def _write_outline(conn, doc_id: str, document: IndexedDocument) -> None:
-    """A text document's outline entries, anchors, written links and their keys."""
-    from daecore.documents.links import heading_key, heading_number
-
-    conn.executemany(
-        'INSERT INTO document_outline(id, document_id, ordinal, level, parent_ordinal, title, '
-        'title_key, section_number, path, duplicate, slug, start_byte, heading_end_byte, own_end_byte, subtree_end_byte, '
-        'own_fingerprint, body_fingerprint, body_text_fingerprint, subtree_fingerprint) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [
-            (
-                heading_id(document.workspace_id, document.source_path, entry.path, entry.duplicate),
-                doc_id,
-                entry.ordinal,
-                entry.level,
-                entry.parent,
-                entry.title,
-                heading_key(entry.title) if entry.title is not None else None,
-                heading_number(entry.title) if entry.title is not None else None,
-                json.dumps(list(entry.path), ensure_ascii=False, separators=(',', ':')),
-                entry.duplicate,
-                entry.slug,
-                entry.start,
-                entry.heading_end,
-                entry.own_end,
-                entry.subtree_end,
-                entry.own_fingerprint,
-                entry.body_fingerprint,
-                entry.body_text_fingerprint,
-                entry.subtree_fingerprint,
-            )
-            for entry in document.outline.entries
-        ],
-    )
-    conn.executemany(
-        'INSERT INTO document_anchors(document_id, name, kind, ordinal, offset_byte) '
-        'VALUES (?, ?, ?, ?, ?)',
-        sorted({
-            (doc_id, anchor.name, anchor.kind, anchor.entry, anchor.offset)
-            for anchor in document.outline.anchors
-        }),
-    )
-    conn.executemany(
-        'INSERT INTO document_links(document_id, ordinal, entry, start_byte, end_byte, form, '
-        'kind, written, target_kind, target, fragment, section) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [
-            (
-                doc_id, link.ordinal, link.entry, link.start, link.end, link.form, link.kind,
-                link.written, link.target_kind, link.target, link.fragment, link.section,
-            )
-            for link in document.outline.links
-        ],
-    )
-    source = LinkSource(document.workspace_id, normalize_path(document.source_path))
-    conn.executemany(
-        'INSERT INTO link_keys(key, source_id, owner, ordinal) VALUES (?, ?, ?, ?)',
-        [(key, doc_id, '', link.ordinal) for link in document.outline.links for key in link_keys(link, source)],
-    )
-
-
-def replace_workspace_documents(conn, workspace_id: str, documents) -> None:
-    """Make one workspace's documents exactly ``documents``, inside the caller's transaction."""
-    wanted = {document.id: document for document in documents}
-    stale = [
-        str(row[0])
-        for row in conn.execute(
-            "SELECT id FROM documents WHERE workspace_id = ? AND origin = 'corpus'", (workspace_id,),
-        )
-        if str(row[0]) not in wanted
-    ]
-    for doc_id in stale:
-        delete_document_by_id(conn, doc_id)
-    for document in wanted.values():
-        if document.workspace_id != workspace_id:
-            raise ValueError('a workspace document belongs to another workspace')
-        write_document(conn, document)
 
 
 def _entry_from_row(row) -> OutlineEntry:
@@ -1003,41 +728,6 @@ def document_input_digest(conn, doc_id: str) -> str | None:
     """The parser-input digest a stored document was built from, if it is stored."""
     row = conn.execute('SELECT input_sha256_bytes FROM documents WHERE id = ?', (doc_id,)).fetchone()
     return bytes(row[0]).hex() if row is not None else None
-
-
-def set_document_member(conn, memory_id: str, doc_id: str | None) -> None:
-    """Make ``doc_id`` the one mirrored document holding an imported record, or
-    none, deleting any document this leaves holding no record."""
-    previous = [
-        str(row[0]) for row in conn.execute(
-            'SELECT document_id FROM document_members WHERE memory_id = ?', (memory_id,),
-        )
-    ]
-    conn.execute(
-        'DELETE FROM document_members WHERE memory_id = ? AND document_id IS NOT ?',
-        (memory_id, doc_id),
-    )
-    if doc_id is not None:
-        conn.execute(
-            'INSERT OR IGNORE INTO document_members(document_id, memory_id) VALUES (?, ?)',
-            (doc_id, memory_id),
-        )
-    for old in previous:
-        if old != doc_id and conn.execute(
-            'SELECT 1 FROM document_members WHERE document_id = ? LIMIT 1', (old,),
-        ).fetchone() is None:
-            delete_document_by_id(conn, old)
-
-
-def clear_document_members(conn, doc_id: str) -> None:
-    """Drop every record from a mirrored document rebuilt from other file bytes."""
-    conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
-
-
-def clear_mirrored_documents(conn) -> None:
-    """Remove every mirrored document with its members."""
-    for (doc_id,) in conn.execute("SELECT id FROM documents WHERE origin = 'imported'").fetchall():
-        delete_document_by_id(conn, str(doc_id))
 
 
 def write_memory_links(
@@ -1535,25 +1225,19 @@ __all__ = [
     'DocumentOrigin',
     'IncomingLink',
     'IndexLinkView',
-    'IndexedDocument',
     'LINKS_MEMORY',
     'LinkPosition',
     'StoredDocument',
     'StoredFormat',
-    'clear_document_members',
     'clear_memory_links',
-    'clear_mirrored_documents',
-    'delete_document',
-    'delete_document_by_id',
     'delete_memory_links',
-    'document_id',
     'document_input_digest',
     'document_integrity_faults',
+    'document_links_key',
     'document_links_of',
     'document_membership',
     'document_payload_membership',
     'document_schema_faults',
-    'heading_id',
     'init_document_schema',
     'links_changed',
     'links_key',
@@ -1565,8 +1249,5 @@ __all__ = [
     'read_memory_links',
     'matching_memory_link_owners',
     'memories_writing_links',
-    'replace_workspace_documents',
-    'set_document_member',
-    'write_document',
     'write_memory_links',
 ]

@@ -21,11 +21,8 @@ def _verified_served_generation(config: Any) -> int:
     """Return one schema-current, quick-checked served generation."""
     from daecore import storage
     from daecore.operations.recovery import OperationRecoveryError
-    from daecore.storage.index.generations import (
-        generation_path,
-        read_pointer,
-        verify_index_file,
-    )
+    from daecore.storage.index.generations import verify_index_file
+    from daecore.storage.index.pointer import generation_path, read_pointer
 
     pointer = read_pointer(config.index_path)
     if pointer is None:

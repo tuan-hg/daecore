@@ -31,7 +31,7 @@ import pytest
 
 from daecore.config import load_config
 from daecore.retrieval.build import global_build, workspace_build
-from daecore.storage.index import generations as gens
+from daecore.storage.index import pointer
 
 
 def _stranded_config(tmp_path):
@@ -41,12 +41,12 @@ def _stranded_config(tmp_path):
         index_path=tmp_path / 'index.db',
     )
     base = Path(config.index_path)
-    gens.generation_activation_marker(base).write_text(
-        json.dumps({'schema': gens._ACTIVATION_MARKER_SCHEMA, 'activated_at': 0.0}),
+    pointer.generation_activation_marker(base).write_text(
+        json.dumps({'schema': pointer._ACTIVATION_MARKER_SCHEMA, 'activated_at': 0.0}),
         encoding='utf-8',
     )
-    with pytest.raises(gens.GenerationActivationError):
-        gens.resolve_index_path(base)  # the state under test is really stranded
+    with pytest.raises(pointer.GenerationActivationError):
+        pointer.resolve_index_path(base)  # the state under test is really stranded
     return config
 
 

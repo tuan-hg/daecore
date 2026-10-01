@@ -15,11 +15,9 @@ each database its own sidecars, so that failure class cannot occur. The same
 side-by-side + atomic-flip shape is already daecore's explicit update model for
 runtime venvs.
 
-Before the first generation is committed, a missing pointer resolves to the
-bare base path (``index.db``), which also supports isolated temporary database
-files. The first committed generation publishes an irreversible activation
-marker before the pointer; after that marker exists, a missing, malformed, or
-dangling pointer fails closed instead of reopening the base file.
+The first committed generation publishes an irreversible activation marker
+before the pointer; ``storage.index.pointer`` reads the pointer and applies the
+fail-closed rule that marker sets.
 """
 from __future__ import annotations
 
@@ -33,12 +31,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore._durable_file import durable_replace
+from daecore.storage.index import pointer as _pointer
+from daecore.storage.index.pointer import (
+    _ACTIVATION_MARKER_SCHEMA,
+    _POINTER_SCHEMA,
+    GenerationActivationError,
+    Pointer,
+    _generation_activation_enabled,
+    generation_activation_marker,
+    pointer_path,
+)
 
-POINTER_SUFFIX = '.pointer.json'
-ACTIVATION_SUFFIX = '.generations-activated.json'
-_GEN_FMT = '.gen-{n:04d}'
-_POINTER_SCHEMA = 1
-_ACTIVATION_MARKER_SCHEMA = 1
 _BUILD_PRIORITY_SCHEMA = 1
 # Current + one predecessor: the predecessor survives one build cycle as the
 # instant-rollback artifact and to keep serving any process that opened it
@@ -48,14 +51,6 @@ DEFAULT_KEEP = 2
 
 class IndexIntegrityError(RuntimeError):
     """A built index file failed SQLite's integrity verification."""
-
-
-class GenerationActivationError(RuntimeError):
-    """Generation activation forbids fallback but the pointer is unusable."""
-
-
-class GenerationSchemaError(RuntimeError):
-    """A generation control file uses a schema this runtime cannot interpret."""
 
 
 class GenerationLeaseHeldError(RuntimeError):
@@ -109,13 +104,6 @@ _lease_registry: dict[str, threading.Lock] = {}
 
 
 @dataclass(frozen=True)
-class Pointer:
-    generation: int
-    path: Path          # absolute path of the generation file
-    created_at: float
-
-
-@dataclass(frozen=True)
 class GenerationSnapshot:
     """One stable logical-base to serving-generation binding."""
 
@@ -133,16 +121,6 @@ class CandidateAdoption:
     target: Path
     adopted: bool
     quarantined: tuple[Path, ...]
-
-
-def pointer_path(base: str | Path) -> Path:
-    base = Path(base)
-    return base.with_name(base.name + POINTER_SUFFIX)
-
-
-def generation_activation_marker(base: str | Path) -> Path:
-    base = Path(base)
-    return base.with_name(base.name + ACTIVATION_SUFFIX)
 
 
 def generation_lease_path(base: str | Path) -> Path:
@@ -297,122 +275,9 @@ def manual_build_priority(reason: str = 'manual refresh'):
             pass
 
 
-def _generation_activation_enabled(base: str | Path) -> bool:
-    marker = generation_activation_marker(base)
-    try:
-        payload = json.loads(marker.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return False
-    except (OSError, ValueError) as exc:
-        raise GenerationSchemaError(
-            f'generation activation marker at {marker} is unreadable or malformed'
-        ) from exc
-    if (
-        not isinstance(payload, dict)
-        or type(payload.get('schema')) is not int
-        or payload['schema'] != _ACTIVATION_MARKER_SCHEMA
-    ):
-        raise GenerationSchemaError(
-            f'generation activation marker at {marker} uses an unsupported schema'
-        )
-    return True
-
-
-def _invalid_pointer(
-    base: str | Path,
-    detail: str,
-    *,
-    activated: bool,
-) -> None:
-    if activated:
-        marker = generation_activation_marker(base)
-        raise GenerationActivationError(
-            f'generations are activated at {marker}, but the generation '
-            f'pointer is {detail}; refusing {Path(base)} base-file fallback.'
-        )
-
-
-def generation_path(base: str | Path, generation: int) -> Path:
-    base = Path(base)
-    return base.with_name(base.name + _GEN_FMT.format(n=generation))
-
-
-def logical_index_base(path: str | Path) -> Path:
-    """Return ``index.db`` for an exact ``index.db.gen-NNNN`` path.
-
-    Builders and already-resolved readers legitimately open generation files
-    directly. Encryption policy still belongs to the logical base, where the
-    irreversible marker lives; treating the generation filename as a separate
-    logical index could create plaintext after cutover.
-    """
-    path = Path(path)
-    head, separator, tail = path.name.rpartition('.gen-')
-    if separator and head and tail.isdigit():
-        return path.with_name(head)
-    return path
-
-
-def read_pointer(base: str | Path) -> Pointer | None:
-    """Return the installed generation or the not-yet-activated ``None`` state.
-
-    Once the activation marker exists, an unset, invalid, or dangling pointer
-    raises :class:`GenerationActivationError`; base-file fallback is then
-    permanently forbidden.
-    """
-    activated = _generation_activation_enabled(base)
-    pp = pointer_path(base)
-    try:
-        raw = json.loads(pp.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        _invalid_pointer(base, 'missing', activated=activated)
-        return None
-    except (OSError, ValueError):
-        _invalid_pointer(base, 'unreadable or malformed', activated=activated)
-        return None
-    if not isinstance(raw, dict):
-        _invalid_pointer(base, 'malformed', activated=activated)
-        return None
-    if 'schema' not in raw:
-        _invalid_pointer(base, 'malformed', activated=activated)
-        return None
-    if type(raw['schema']) is not int or raw['schema'] != _POINTER_SCHEMA:
-        raise GenerationSchemaError(
-            f'generation pointer at {pp} uses an unsupported schema'
-        )
-    try:
-        generation = int(raw['generation'])
-        name = str(raw['filename'])
-    except (KeyError, TypeError, ValueError):
-        _invalid_pointer(base, 'malformed', activated=activated)
-        return None
-    gen_file = Path(base).with_name(name)
-    if not gen_file.exists():
-        _invalid_pointer(
-            base,
-            f'dangling (missing {gen_file.name})',
-            activated=activated,
-        )
-        return None
-    return Pointer(
-        generation=generation,
-        path=gen_file,
-        created_at=float(raw.get('created_at', 0.0)),
-    )
-
-
-def resolve_index_path(base: str | Path) -> Path:
-    """The file to OPEN for the index logically located at ``base``.
-
-    Pointer present and valid → its generation file; otherwise the base path
-    itself (an isolated direct database, or nothing built yet).
-    """
-    ptr = read_pointer(base)
-    return ptr.path if ptr is not None else Path(base)
-
-
 def index_exists(base: str | Path) -> bool:
     """Whether a readable index exists at ``base``."""
-    return resolve_index_path(base).exists()
+    return _pointer.resolve_index_path(base).exists()
 
 
 def begin_generation(base: str | Path) -> Path:
@@ -435,14 +300,14 @@ def begin_generation(base: str | Path) -> Path:
     """
     base = Path(base)
     try:
-        ptr = read_pointer(base)
+        ptr = _pointer.read_pointer(base)
     except GenerationActivationError:
         extant = numeric_generations(base)
         _unlink_generation_set(path for _, path in extant)
         n = max((g for g, _ in extant), default=0) + 1
     else:
         n = (ptr.generation if ptr is not None else 0) + 1
-    target = generation_path(base, n)
+    target = _pointer.generation_path(base, n)
     for stale in (target, _wal(target), _shm(target)):
         try:
             stale.unlink()
@@ -463,11 +328,11 @@ def next_generation_candidate(base: str | Path) -> Path | None:
     """Return the pointer-relative unserved candidate when one exists."""
     base_path = Path(base)
     try:
-        pointer = read_pointer(base_path)
+        pointer = _pointer.read_pointer(base_path)
     except GenerationActivationError:
         return None
     generation = (pointer.generation if pointer is not None else 0) + 1
-    candidate = generation_path(base_path, generation)
+    candidate = _pointer.generation_path(base_path, generation)
     return candidate if candidate.exists() else None
 
 
@@ -503,7 +368,7 @@ def adopt_or_begin_generation(
     """
     base_path = Path(base)
     try:
-        pointer = read_pointer(base_path)
+        pointer = _pointer.read_pointer(base_path)
     except GenerationActivationError:
         # The recovery allocation policy in begin_generation is intentionally
         # unchanged. With an unusable served pointer there is no trustworthy
@@ -515,7 +380,7 @@ def adopt_or_begin_generation(
         )
 
     generation = (pointer.generation if pointer is not None else 0) + 1
-    candidate = generation_path(base_path, generation)
+    candidate = _pointer.generation_path(base_path, generation)
     if not candidate.exists():
         return CandidateAdoption(
             target=begin_generation(base_path),
@@ -800,7 +665,7 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     crashpoint('generation-prune-pre')
     base = Path(base)
     try:
-        ptr = read_pointer(base)
+        ptr = _pointer.read_pointer(base)
     except GenerationActivationError:
         gens = sorted(numeric_generations(base))
         doomed = [path for _, path in gens[:-1]]
@@ -899,7 +764,7 @@ def observed_index_base(config=None) -> Path:
 def served_generation_state(base: str | Path) -> tuple[int | None, float | None]:
     """Tolerantly read the served generation number and pointer flip time."""
     try:
-        pointer = read_pointer(base)
+        pointer = _pointer.read_pointer(base)
     except Exception:  # noqa: BLE001 - observability must remain available
         return (None, None)
     if pointer is None:
@@ -918,7 +783,7 @@ def generation_token(base: str | Path) -> tuple[int, float, int]:
     pointer is the same tiny file ``resolve_index_path`` already reads on this
     path. (-1, 0.0, -1) means "no pointer".
     """
-    ptr = read_pointer(base)
+    ptr = _pointer.read_pointer(base)
     if ptr is None:
         return (-1, 0.0, -1)
     try:
@@ -939,7 +804,7 @@ def capture_generation_snapshot(
     base_path = Path(base)
     for _attempt in range(max_attempts):
         before = generation_token(base_path)
-        pointer = read_pointer(base_path)
+        pointer = _pointer.read_pointer(base_path)
         after = generation_token(base_path)
         expected_generation = pointer.generation if pointer is not None else -1
         if before != after or after[0] != expected_generation:
@@ -977,8 +842,6 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
             if attempt == _POINTER_REPLACE_RETRIES - 1:
                 raise
             time.sleep(_POINTER_REPLACE_BACKOFF_S)
-
-
 
 
 def _wal(p: Path) -> Path:

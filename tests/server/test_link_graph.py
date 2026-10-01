@@ -10,6 +10,7 @@ import pytest
 
 from daecore import storage
 from daecore.documents import outline_document
+from daecore.documents.identity import document_id, heading_id
 from daecore.memory import index_projection
 from daecore.memory.consent import consent_state
 from daecore.memory.correction import (
@@ -42,13 +43,7 @@ from daecore.server.search.link_walks import (
     WalkRootError,
     walk_page,
 )
-from daecore.storage.index.document_state import (
-    IndexedDocument,
-    delete_document,
-    document_id,
-    heading_id,
-    write_document,
-)
+from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.chunks import make_chunk, project_chunks

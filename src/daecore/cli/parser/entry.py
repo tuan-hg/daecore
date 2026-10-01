@@ -71,12 +71,11 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         from daecore.storage.database.fs_safety import StoreFsUnsafeError
         from daecore.storage.index.generations import (
             BuildPriorityFenceError,
-            GenerationActivationError,
             GenerationCandidateExistsError,
             GenerationLeaseHeldError,
-            GenerationSchemaError,
         )
         from daecore.storage.index.key import IndexKeyUnavailable
+        from daecore.storage.index.pointer import GenerationActivationError, GenerationSchemaError
     except Exception:  # noqa: BLE001 - never replace the original exception
         return False
     if isinstance(exc, AuthorityMissingError):

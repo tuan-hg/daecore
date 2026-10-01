@@ -13,6 +13,7 @@ import pytest
 
 from daecore import storage
 from daecore.documents import outline_document
+from daecore.documents.identity import document_id
 from daecore.memory import index_projection
 from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.records.citations import (
@@ -25,12 +26,7 @@ from daecore.memory.records.citations import (
 )
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.storage.index.document_state import (
-    IndexedDocument,
-    delete_document,
-    document_id,
-    write_document,
-)
+from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.document_targets import document_target

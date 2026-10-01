@@ -22,12 +22,12 @@ from typing import Any
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents import DocumentOutline, normalize_document_text, outline_document
+from daecore.documents.identity import document_id
 from daecore.memory.records.origin_rights import CONTENT_HASH_KEY, SOURCE_PATH_KEY, mirrored_file
-from daecore.storage.index.document_state import (
+from daecore.storage.index.document_state import document_input_digest
+from daecore.storage.index.document_writers import (
     IndexedDocument,
     clear_document_members,
-    document_id,
-    document_input_digest,
     set_document_member,
     write_document,
 )

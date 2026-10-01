@@ -211,6 +211,7 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
     import time
 
     from daecore.documents import outline_document
+    from daecore.documents.identity import document_id
     from daecore.memory import index_projection
     from daecore.memory.canonical.record_holds import (
         PayloadFailure,
@@ -220,10 +221,9 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
         runtime_identity,
     )
     from daecore.memory.records.citations import CitationInput
-    from daecore.storage.index.document_state import (
+    from daecore.storage.index.document_writers import (
         IndexedDocument,
         delete_document,
-        document_id,
         write_document,
     )
     from tests._helpers.document_targets import document_target
@@ -268,13 +268,13 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
     from unittest.mock import patch
 
     from daecore.documents import outline_document
+    from daecore.documents.identity import document_id
     from daecore.memory import index_projection
     from daecore.memory.consent import consent_state, record_import_complete
     from daecore.memory.records.citations import CitationInput
-    from daecore.storage.index.document_state import (
+    from daecore.storage.index.document_writers import (
         IndexedDocument,
         delete_document,
-        document_id,
         write_document,
     )
     from daecore.sync.consent import (
@@ -339,12 +339,12 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
     import time
 
     from daecore.documents import outline_document
+    from daecore.documents.identity import document_id
     from daecore.memory import index_projection
     from daecore.memory.records.citations import CitationInput
-    from daecore.storage.index.document_state import (
+    from daecore.storage.index.document_writers import (
         IndexedDocument,
         delete_document,
-        document_id,
         write_document,
     )
     from daecore.workspace.registry import load_registry, save_registry
@@ -386,7 +386,7 @@ def test_health_counts_archived_source_per_workspace(indexed):
     import hashlib
     from dataclasses import replace
 
-    from daecore.storage.index.document_state import IndexedDocument, write_document
+    from daecore.storage.index.document_writers import IndexedDocument, write_document
     from daecore.workspace.registry import load_registry, load_registry_cached, save_registry
     from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -418,7 +418,7 @@ def test_health_counts_archived_source_per_workspace(indexed):
 def test_health_archive_counts_do_not_include_shadowed_parent_copies(indexed):
     import hashlib
 
-    from daecore.storage.index.document_state import IndexedDocument, write_document
+    from daecore.storage.index.document_writers import IndexedDocument, write_document
     from daecore.workspace.identity import mint_workspace_source_ref
     from daecore.workspace.registry import load_registry, save_registry
     from tests._helpers.chunks import make_chunk, project_chunks

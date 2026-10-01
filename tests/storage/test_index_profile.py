@@ -97,7 +97,7 @@ def test_index_profile_carries_the_pointer_flip_timestamp(tmp_path):
     import json
 
     from daecore import storage
-    from daecore.storage.index import generations
+    from daecore.storage.index import generations, pointer
 
     base = tmp_path / 'index.db'
     generation = generations.begin_generation(base)
@@ -110,7 +110,7 @@ def test_index_profile_carries_the_pointer_flip_timestamp(tmp_path):
     generations.commit_generation(base, generation)
 
     recorded = json.loads(
-        generations.pointer_path(base).read_text(encoding='utf-8')
+        pointer.pointer_path(base).read_text(encoding='utf-8')
     )['created_at']
 
     profile = storage.read_index_profile(base)
@@ -121,7 +121,7 @@ def test_index_profile_carries_the_pointer_flip_timestamp(tmp_path):
 def test_index_profile_uses_the_timestamp_bound_to_its_generation_snapshot(tmp_path):
     """A later pointer flip cannot relabel an already-pinned profile."""
     from daecore import storage
-    from daecore.storage.index import generations
+    from daecore.storage.index import generations, pointer
 
     base = tmp_path / 'index.db'
     first = generations.begin_generation(base)
@@ -133,7 +133,7 @@ def test_index_profile_uses_the_timestamp_bound_to_its_generation_snapshot(tmp_p
         conn.close()
     generations.commit_generation(base, first)
     snapshot = generations.capture_generation_snapshot(base)
-    first_created_at = generations.read_pointer(base).created_at
+    first_created_at = pointer.read_pointer(base).created_at
 
     second = generations.begin_generation(base)
     conn = storage.open_db(second)
@@ -148,7 +148,7 @@ def test_index_profile_uses_the_timestamp_bound_to_its_generation_snapshot(tmp_p
 
     assert profile.generation == 1
     assert profile.pointer_created_at == first_created_at
-    assert profile.pointer_created_at != generations.read_pointer(base).created_at
+    assert profile.pointer_created_at != pointer.read_pointer(base).created_at
 
 
 def test_index_profile_has_no_flip_timestamp_without_a_pointer(tmp_path):

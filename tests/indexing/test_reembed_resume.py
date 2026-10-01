@@ -16,6 +16,7 @@ from daecore.retrieval.build import reembed
 from daecore.retrieval.build import reembed as reembed_module
 from daecore.retrieval.build.state import BuildStateIntegrityError
 from daecore.storage.index import generations as gens
+from daecore.storage.index import pointer
 from tests.indexing import test_indexer as indexer_tests
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -82,10 +83,10 @@ def test_failed_initialization_restores_copied_vectors(operation, monkeypatch):
         injected.setattr(reembed, 'write_checkpoint', interrupt)
         with pytest.raises(RuntimeError, match='checkpoint interrupted'):
             reembed_module.reembed_index(config)
-    target = gens.generation_path(base, 1)
+    target = pointer.generation_path(base, 1)
     assert _vectors(target) == original
     assert _vectors(base) == original
-    assert gens.read_pointer(base) is None
+    assert pointer.read_pointer(base) is None
     conn = storage.open_db_readonly(target, allow_wal=True)
     try:
         assert storage.get_meta(conn, 'reembed_checkpoint') is None
@@ -112,7 +113,7 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
               for name in tables}
     conn.close()
     original = _vectors(base)
-    candidate = gens.generation_path(base, 1)
+    candidate = pointer.generation_path(base, 1)
 
     def prove_no_write_lock_during_inference():
         writer = storage.open_db(candidate)
@@ -129,7 +130,7 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
     saved = _vectors(candidate)
     assert len(saved) == 2
     assert _vectors(base) == original
-    assert gens.read_pointer(base) is None
+    assert pointer.read_pointer(base) is None
     assert not _checkpoint(candidate)['ready']
 
     resumed = Embedder(before_batch=prove_no_write_lock_during_inference)
@@ -137,7 +138,7 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
     result = reembed_module.reembed_index(config)
     assert result['cached'] == 2 and result['embedded'] == 4 and result['chunk_count'] == 7
     assert {t for batch in resumed.calls for t in batch} == set(texts) - saved.keys()
-    assert gens.resolve_index_path(base) == candidate
+    assert pointer.resolve_index_path(base) == candidate
     assert not list(base.parent.glob('*.quarantined-*'))
     final = _vectors(base)
     assert final.keys() == set(texts)
@@ -178,7 +179,7 @@ def test_completed_vectors_resume_without_loading_model(operation, monkeypatch, 
             injected.setattr(gens, 'commit_generation', fail_publication)
         with pytest.raises(RuntimeError, match='interrupted'):
             reembed_module.reembed_index(config)
-    target = gens.generation_path(base, 1)
+    target = pointer.generation_path(base, 1)
     saved = _vectors(target)
     assert len(saved) == len(texts)
     assert _vectors(base) == original
@@ -200,7 +201,7 @@ def test_changed_inputs_cannot_resume_old_vectors(operation, monkeypatch, change
     monkeypatch.setattr(embedders, 'make_embedder', lambda **_: Embedder(fail_call=2))
     with pytest.raises(RuntimeError, match='model interrupted'):
         reembed_module.reembed_index(config)
-    target = gens.generation_path(base, 1)
+    target = pointer.generation_path(base, 1)
     saved = _vectors(target)
     if change == 'source':
         from daecore.storage.index.search_atoms import advance_search_revision
@@ -247,8 +248,8 @@ def test_source_changes_prevent_publication(operation, monkeypatch, change_at):
 
     with pytest.raises(reembed.ReembedSourceChanged, match='index changed'):
         reembed_module.reembed_index(config, generation_activator=activate if change_at == 'activation' else None)
-    assert gens.read_pointer(base) is None
-    assert gens.generation_path(base, 1).exists()
+    assert pointer.read_pointer(base) is None
+    assert pointer.generation_path(base, 1).exists()
 
 
 @pytest.mark.parametrize('bad_output', ['count', 'dimension', 'nonfinite'])
@@ -272,9 +273,9 @@ def test_invalid_batch_saves_no_partial_vectors(operation, monkeypatch, bad_outp
     expected_error = ValueError if bad_output == 'dimension' else BuildStateIntegrityError
     with pytest.raises(expected_error):
         reembed_module.reembed_index(config)
-    assert len(_vectors(gens.generation_path(base, 1))) == 2
+    assert len(_vectors(pointer.generation_path(base, 1))) == 2
     assert len(_vectors(base)) == 6
-    assert gens.read_pointer(base) is None
+    assert pointer.read_pointer(base) is None
 
 
 @pytest.mark.parametrize('batch_size', [2, 6])
@@ -286,7 +287,7 @@ def test_process_death_keeps_committed_batch_for_resume(operation, monkeypatch, 
     monkeypatch.setattr(embedders, 'make_embedder', lambda **_: Embedder(fail_call=1))
     with pytest.raises(RuntimeError, match='model interrupted'):
         reembed_module.reembed_index(config)
-    target = gens.generation_path(base, 1)
+    target = pointer.generation_path(base, 1)
     child = r'''
 import sys
 from daecore import storage
@@ -306,7 +307,7 @@ raise AssertionError('armed process should have exited before cleanup')
     assert done.returncode == 97, done.stdout + done.stderr
     saved = _vectors(target)
     assert len(saved) == batch_size
-    assert gens.read_pointer(base) is None
+    assert pointer.read_pointer(base) is None
     model = Embedder()
     load = Mock(return_value=model)
     monkeypatch.setattr(embedders, 'make_embedder', load)

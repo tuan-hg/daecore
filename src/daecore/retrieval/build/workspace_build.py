@@ -17,6 +17,7 @@ from daecore.storage.index import (
     chunk_projection,
     connections,
     ingestion_reports,
+    metadata,
     model_policy,
     profiles,
     vector_encoding,
@@ -109,7 +110,7 @@ def build_workspace_index(
     effective_dim = model_policy.infer_embed_dim(effective_embedder)
     probe = connections.open_db(str(serving))
     try:
-        idx_model = profiles.get_meta(probe, 'embedder_model')
+        idx_model = metadata.get_meta(probe, 'embedder_model')
     finally:
         probe.close()
     if idx_model and idx_model != effective_embedder:
@@ -169,7 +170,7 @@ def build_workspace_index(
                     )
                 )
                 if chunks:
-                    from daecore.storage.index.schema import normalize_path
+                    from daecore.documents.identity import normalize_path
 
                     parse_outcomes.setdefault(
                         (source.name, normalize_path(str(chunks[0].get('source_path') or ''))),
@@ -262,8 +263,8 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
     try:
         probe = connections.open_db(str(serving))
         try:
-            indexed_model = profiles.get_meta(probe, 'embedder_model')
-            indexed_embedding_semantics = profiles.get_meta(
+            indexed_model = metadata.get_meta(probe, 'embedder_model')
+            indexed_embedding_semantics = metadata.get_meta(
                 probe,
                 'embedding_semantic_sha256',
             )
@@ -297,7 +298,7 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
         probe = connections.open_db(str(serving))
         try:
             return any(
-                profiles.get_meta(probe, key) != value
+                metadata.get_meta(probe, key) != value
                 for key, value in expected_geometry_meta.items()
             )
         finally:
@@ -526,8 +527,8 @@ def _project_workspace_corpus(
         pcfg.sources,
         archive=pcfg.archive,
     )
+    from daecore.documents.identity import normalize_path
     from daecore.retrieval.document_projection import document_for_file
-    from daecore.storage.index.schema import normalize_path
 
     files: dict[tuple[str, str], list[dict]] = {}
     for chunk in raw:
@@ -718,7 +719,7 @@ def _replace_workspace_rows(
         chunk_projection.insert_chunk(
             conn, chunk=c, embedding=emb, now_epoch=now_epoch,
         )
-    from daecore.storage.index.document_state import replace_workspace_documents
+    from daecore.storage.index.document_writers import replace_workspace_documents
 
     replace_workspace_documents(conn, workspace_id, documents.values())
     return withdrawn_corpus_result_ids
@@ -741,52 +742,52 @@ def _write_workspace_index_meta(
     from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
     from daecore.config import effective_embedder_max_seq
 
-    profiles.set_meta(conn, 'embedder_model', effective_embedder)
+    metadata.set_meta(conn, 'embedder_model', effective_embedder)
     from daecore.inference.model.registry import embed_model_fingerprint
-    profiles.set_meta(
+    metadata.set_meta(
         conn,
         'embedder_fingerprint',
         embed_model_fingerprint(effective_embedder),
     )
-    profiles.set_meta(conn, 'embedder_dim', str(effective_dim))
-    profiles.set_meta(
+    metadata.set_meta(conn, 'embedder_dim', str(effective_dim))
+    metadata.set_meta(
         conn, 'embedder_max_seq',
         str(effective_embedder_max_seq(effective_embedder)),
     )
-    profiles.set_meta(conn, 'indexed_at', str(now_epoch))
-    profiles.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
-    profiles.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
-    profiles.set_meta(conn, 'config_hash', config.registry_signature or '')
+    metadata.set_meta(conn, 'indexed_at', str(now_epoch))
+    metadata.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
+    metadata.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+    metadata.set_meta(conn, 'config_hash', config.registry_signature or '')
     authority_geometry_hash = getattr(
         config, 'authority_geometry_hash', None,
     )
     if authority_geometry_hash:
         from daecore.config import AUTHORITY_GEOMETRY_HASH_META
 
-        profiles.set_meta(
+        metadata.set_meta(
             conn,
             AUTHORITY_GEOMETRY_HASH_META,
             authority_geometry_hash,
         )
-    profiles.set_meta(
+    metadata.set_meta(
         conn,
         "chunking_contract_version",
         str(CHUNKING_CONTRACT_VERSION),
     )
-    profiles.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
-    profiles.set_meta(
+    metadata.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
+    metadata.set_meta(
         conn,
         "passage_counter_sha256",
         geometry.counter.identity,
     )
-    profiles.set_meta(
+    metadata.set_meta(
         conn,
         "passage_total_tokens",
         str(geometry.max_total_tokens),
     )
     from daecore.documents import RESOLVER_CONTRACT_VERSION
 
-    profiles.set_meta(
+    metadata.set_meta(
         conn,
         "resolver_contract_version",
         str(RESOLVER_CONTRACT_VERSION),

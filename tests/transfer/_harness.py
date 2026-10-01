@@ -1458,7 +1458,7 @@ class TransferHomes:
         from daecore.config import load_config
         from daecore.security.key_material import derive_index_key, resolve_master
         from daecore.storage.index.connections import open_db_readonly
-        from daecore.storage.index.generations import resolve_index_path
+        from daecore.storage.index.pointer import resolve_index_path
 
         with mock.patch.dict(os.environ, self.env_for(home, user)):
             config = load_config()

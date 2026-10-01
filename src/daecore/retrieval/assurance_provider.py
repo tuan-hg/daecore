@@ -184,8 +184,8 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     ).fetchall()
     if not rows:
         return 0, 0
+    from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.payloads import payloads, read_texts
-    from daecore.storage.index.profiles import SchemaMismatchError
 
     try:
         texts = read_texts(connection, (row[1] for row in rows))

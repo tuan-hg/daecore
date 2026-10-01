@@ -58,7 +58,7 @@ def test_three_forms_match_reference_cosine_order_with_cutoff_ties(native_text_s
 def test_coarse_head_prunes_before_the_exact_rescore(native_text_searcher, monkeypatch):
     """A head that covers every atom at or inside the exact top-k's Hamming
     radius reproduces the exact result; a head below k returns only the head."""
-    from daecore.storage.index.search_atoms import sign_codes
+    from daecore.storage.index.vector_encoding import sign_codes
 
     searcher = native_text_searcher
     rng = np.random.default_rng(7)
@@ -629,7 +629,7 @@ def test_exact_dimension_is_checked_before_any_code_scan(native_text_searcher, m
 
 
 def test_an_orphan_code_tie_reports_a_repairable_index_fault(native_text_searcher):
-    from daecore.storage.index.profiles import SchemaMismatchError
+    from daecore.storage.index.errors import SchemaMismatchError
 
     with pytest.raises(SchemaMismatchError, match='orphan sign codes.*refresh'):
         dense._nearest(native_text_searcher.conn, np.array([0, 0]), np.array([9001, 9002]), 1,
@@ -767,7 +767,7 @@ def test_a_stalled_shared_loader_cannot_hold_every_waiter(monkeypatch):
 
 
 def test_codes_without_an_accurate_vector_are_a_typed_index_fault(native_text_searcher):
-    from daecore.storage.index.profiles import SchemaMismatchError
+    from daecore.storage.index.errors import SchemaMismatchError
 
     searcher = native_text_searcher
     _put(searcher, 'orphan.md', 'orphan vector code')
@@ -946,8 +946,8 @@ def test_preload_stops_between_blocks_and_when_codes_would_not_fit(native_text_s
 def test_preload_reports_malformed_vectors_as_index_faults(native_text_searcher):
     """Vectors of one wrong width are a dimension mismatch; mixed widths or
     missing bytes are index damage, the same distinction the per-row path draws."""
+    from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.payloads import IndexPayloads
-    from daecore.storage.index.profiles import SchemaMismatchError
 
     searcher = native_text_searcher
     for i in range(2):
@@ -976,8 +976,8 @@ def test_a_resident_block_with_interior_gaps_serves_its_rows_and_refuses_a_code_
     """Deleted vectors leave holes inside a block. The packed block stores only
     the rows it holds, serves every one of them without a row read, and treats
     a code that names a hole as the index fault the per-row path reports."""
+    from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.payloads import IndexPayloads
-    from daecore.storage.index.profiles import SchemaMismatchError
 
     searcher = native_text_searcher
     for i in range(8):

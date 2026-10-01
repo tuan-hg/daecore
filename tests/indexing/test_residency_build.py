@@ -498,7 +498,7 @@ def test_sequential_and_coresident_are_semantically_equivalent(tmp_path, monkeyp
         with mock.patch.dict(os.environ):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             global_build.build_global_index(target_cfg, load_registry())
-        from daecore.storage.index.generations import read_pointer
+        from daecore.storage.index.pointer import read_pointer
 
         return read_pointer(index_path).path
 

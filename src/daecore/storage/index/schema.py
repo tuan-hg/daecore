@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.documents.identity import normalize_path
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 from daecore.schema_versions import INDEX_SCHEMA_VERSION as SCHEMA_VERSION
 
@@ -137,6 +139,7 @@ CHUNK_COLUMNS = (
     "written_at",
 )
 assert set(CHUNK_DIGEST_STORAGE) <= set(CHUNK_COLUMNS)
+CURRENT_CHUNK_COLUMNS = frozenset((*CHUNK_COLUMNS, *CHUNK_DIGEST_COLUMNS))
 
 # The classifier-owned facet stamp columns. Deferred (candidate-build) staging
 # leaves these NULL on insert and PRESERVES existing values on upsert: a
@@ -387,6 +390,22 @@ CREATE TABLE {existence}{table} (
 """
 
 
+def chunk_column_diff(
+    cur: sqlite3.Cursor,
+    table: str = 'chunks',
+) -> tuple[list[str], list[str]]:
+    """Required columns absent or in the wrong storage mode, and extra names."""
+    if table not in {"chunks", "chunk_parents"}:
+        raise ValueError(f"unsupported chunk table: {table!r}")
+    # Generated hex identities are part of the read contract too.
+    actual = {row[1]: row[6] for row in cur.execute(f"PRAGMA table_xinfo({table})")}
+    return (
+        sorted(name for name in CURRENT_CHUNK_COLUMNS
+               if actual.get(name) != (2 if name in CHUNK_DIGEST_COLUMNS else 0)),
+        sorted(actual.keys() - CURRENT_CHUNK_COLUMNS),
+    )
+
+
 def canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -402,14 +421,6 @@ def sha256_file(path: Path | str) -> str:
         while block := handle.read(1024 * 1024):
             digest.update(block)
     return digest.hexdigest()
-
-
-def normalize_path(value: str) -> str:
-    # Whitespace is part of a filename, not formatting around an input field.
-    path = str(value or "").replace("\\", "/")
-    while path.startswith("./"):
-        path = path[2:]
-    return re.sub(r"/+", "/", path)
 
 
 def normalize_content(value: str) -> str:
@@ -586,6 +597,7 @@ __all__ = [
     "CHUNK_COLUMNS",
     "CHUNK_DIGEST_COLUMNS",
     "CHUNK_DIGEST_STORAGE",
+    "CURRENT_CHUNK_COLUMNS",
     "CorpusRevisionIdentity",
     "FACET_PROVENANCE_KEYS",
     "FACET_STAMP_COLUMNS",
@@ -598,13 +610,13 @@ __all__ = [
     "PROJECTION_VERSION",
     "SCHEMA_VERSION",
     "canonical_json",
+    "chunk_column_diff",
     "chunks_ddl",
     "corpus_revision_identity",
     "digest_bytes",
     "digest_column",
     "drop_digest_storage",
     "normalize_content",
-    "normalize_path",
     "normalized_source_projection",
     "passage_content_hash",
     "memory_projection_identity",

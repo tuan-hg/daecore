@@ -34,8 +34,8 @@ def protect_snapshot_move(source: Path, target: Path):
 
 def snapshot_family(source: Path, directory: Path) -> list[dict]:
     from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.key import IndexKeyUnavailable, PlaintextIndexAfterEncryptionError
-    from daecore.storage.index.profiles import SchemaMismatchError
 
     source = Path(source)
     present = source.is_file()

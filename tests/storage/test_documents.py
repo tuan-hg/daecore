@@ -7,10 +7,11 @@ import hashlib
 import pytest
 
 from daecore import storage
-from daecore.documents import outline_document
+from daecore.documents import identity, outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.storage.database.encrypted import DB_ERRORS
 from daecore.storage.index import document_state as documents
+from daecore.storage.index import document_writers
 from daecore.storage.index.payloads import reference_batches, unreferenced_payloads, verify_payloads
 
 MARKDOWN = (
@@ -36,9 +37,9 @@ def _document(
     workspace: str = 'ws-a',
     state: str = 'live',
     markdown: bool = True,
-) -> documents.IndexedDocument:
+) -> document_writers.IndexedDocument:
     raw = (text or 'record bytes').encode('utf-8')
-    return documents.IndexedDocument(
+    return document_writers.IndexedDocument(
         workspace_id=workspace,
         source_path=path,
         corpus_state=state,
@@ -49,7 +50,7 @@ def _document(
 
 def _write(conn, document) -> bool:
     conn.execute('BEGIN')
-    changed = documents.write_document(conn, document)
+    changed = document_writers.write_document(conn, document)
     conn.commit()
     return changed
 
@@ -144,17 +145,17 @@ def test_ids_are_typed_deterministic_and_the_root_entry_shares_the_file_id(conn)
     stored = documents.read_document(conn, 'ws-a', 'docs/guide.md')
 
     assert parse_canonical(stored.id).kind is EvidenceKind.DOCUMENT
-    assert stored.entry_ids[0] == stored.id == documents.document_id('ws-a', './docs//guide.md')
+    assert stored.entry_ids[0] == stored.id == identity.document_id('ws-a', './docs//guide.md')
     assert len(set(stored.entry_ids)) == len(stored.entry_ids)
     first, second = (entry for entry in stored.entries if entry.title == 'Setup')
     assert first.path == second.path
-    assert documents.heading_id('ws-a', 'docs/guide.md', first.path, 0) != documents.heading_id(
+    assert identity.heading_id('ws-a', 'docs/guide.md', first.path, 0) != identity.heading_id(
         'ws-a', 'docs/guide.md', second.path, 1,
     )
-    assert documents.document_id('ws-b', 'docs/guide.md') != stored.id
+    assert identity.document_id('ws-b', 'docs/guide.md') != stored.id
     # Real filename whitespace must not collapse into another file's identity.
-    assert documents.document_id('ws-a', ' docs/guide.md') != stored.id
-    assert documents.document_id('ws-a', 'docs/guide.md ') != stored.id
+    assert identity.document_id('ws-a', ' docs/guide.md') != stored.id
+    assert identity.document_id('ws-a', 'docs/guide.md ') != stored.id
 
 
 def test_an_unchanged_document_is_left_alone_and_a_changed_one_replaced(conn) -> None:
@@ -187,7 +188,7 @@ def test_failed_document_replacement_rolls_back_structure_text_and_withdrawals(c
     withdrawals = [tuple(row) for row in conn.execute('SELECT reference FROM payload_withdrawals ORDER BY reference')]
     conn.execute('BEGIN')
     with pytest.raises(DB_ERRORS, match='CHECK constraint'):
-        documents.write_document(conn, _document('# Replacement\n', state='invalid'))
+        document_writers.write_document(conn, _document('# Replacement\n', state='invalid'))
     conn.rollback()
     assert documents.read_document(conn, 'ws-a', 'docs/guide.md', include_text=True) == before
     assert [tuple(row) for row in conn.execute('SELECT reference FROM payload_withdrawals ORDER BY reference')] == withdrawals
@@ -197,11 +198,11 @@ def test_failed_document_replacement_rolls_back_structure_text_and_withdrawals(c
 
 def test_deleting_a_document_removes_its_outline_and_anchors(conn) -> None:
     _write(conn, _document())
-    doc_id = documents.document_id('ws-a', 'docs/guide.md')
+    doc_id = identity.document_id('ws-a', 'docs/guide.md')
     assert _rows(conn, 'document_outline', doc_id) and _rows(conn, 'document_anchors', doc_id)
 
     conn.execute('BEGIN')
-    assert documents.delete_document(conn, 'ws-a', 'docs/guide.md') is True
+    assert document_writers.delete_document(conn, 'ws-a', 'docs/guide.md') is True
     conn.commit()
 
     assert documents.read_document(conn, 'ws-a', 'docs/guide.md') is None
@@ -215,7 +216,7 @@ def test_replacing_a_workspace_keeps_other_workspaces(conn) -> None:
     keep = _document('# Kept\n', path='docs/kept.md', workspace='ws-a')
 
     conn.execute('BEGIN')
-    documents.replace_workspace_documents(conn, 'ws-a', [keep])
+    document_writers.replace_workspace_documents(conn, 'ws-a', [keep])
     conn.commit()
 
     assert documents.read_document(conn, 'ws-a', 'docs/guide.md') is None
@@ -236,7 +237,7 @@ def test_document_text_is_retained_while_any_row_references_it(conn) -> None:
     conn.commit()
 
     conn.execute('BEGIN')
-    documents.delete_document(conn, 'ws-a', 'docs/guide.md')
+    document_writers.delete_document(conn, 'ws-a', 'docs/guide.md')
     conn.commit()
     withdrawn = {row[0] for row in conn.execute('SELECT reference FROM payload_withdrawals')}
     assert digest.hex() in withdrawn
@@ -307,7 +308,7 @@ def test_written_links_and_the_declared_name_round_trip(conn) -> None:
 
 
 def test_rewriting_or_deleting_a_document_replaces_its_links(conn) -> None:
-    doc_id = documents.document_id('ws-a', 'docs/linked.md')
+    doc_id = identity.document_id('ws-a', 'docs/linked.md')
     _write(conn, _document(LINKED, path='docs/linked.md'))
     assert _rows(conn, 'document_links', doc_id) == 3
     assert conn.execute('SELECT COUNT(*) FROM link_keys WHERE source_id=?', (doc_id,)).fetchone()[0] == 4
@@ -319,7 +320,7 @@ def test_rewriting_or_deleting_a_document_replaces_its_links(conn) -> None:
     assert list(documents.document_payload_membership(conn)) != before
 
     conn.execute('BEGIN')
-    documents.delete_document(conn, 'ws-a', 'docs/linked.md')
+    document_writers.delete_document(conn, 'ws-a', 'docs/linked.md')
     conn.commit()
     assert _rows(conn, 'document_links', doc_id) == 0
     assert conn.execute('SELECT COUNT(*) FROM link_keys WHERE source_id=?', (doc_id,)).fetchone()[0] == 0

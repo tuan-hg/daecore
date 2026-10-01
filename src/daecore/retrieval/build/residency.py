@@ -10,7 +10,7 @@ from daecore.config import Config
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
 from daecore.retrieval import embedders
-from daecore.storage.index import connections, model_policy, profiles
+from daecore.storage.index import connections, metadata, model_policy
 
 # Per-chunk ingest throughput telemetry (`daecore_meta.ingest_perf`), read by
 # the doctor's `ingest-perf` check to catch silent throughput regressions
@@ -53,7 +53,7 @@ def _record_ingest_perf(
         if not (rec_embed or rec_cls):
             return
         try:
-            prev = json.loads(profiles.get_meta(conn, INGEST_PERF_META) or '{}')
+            prev = json.loads(metadata.get_meta(conn, INGEST_PERF_META) or '{}')
         except ValueError:
             prev = {}
         if not isinstance(prev, dict) or prev.get('sig') != sig:
@@ -69,7 +69,7 @@ def _record_ingest_perf(
                 min(best.get('classify_ms', classify_ms), classify_ms), 2,
             )
         prev.update(last=last, best=best, ts=int(time.time()))
-        profiles.set_meta(conn, INGEST_PERF_META, json.dumps(prev))
+        metadata.set_meta(conn, INGEST_PERF_META, json.dumps(prev))
     except Exception:  # noqa: BLE001 — telemetry must never break an ingest
         pass
 
@@ -221,7 +221,7 @@ def _read_ingest_perf_record(index_path) -> dict | None:
             return None
         conn = connections.open_db(str(path))
         try:
-            raw = profiles.get_meta(conn, INGEST_PERF_META)
+            raw = metadata.get_meta(conn, INGEST_PERF_META)
         finally:
             conn.close()
         if not raw:

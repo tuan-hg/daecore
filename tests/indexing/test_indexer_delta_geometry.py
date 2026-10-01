@@ -81,7 +81,7 @@ def test_reembed_falls_back_when_geometry_metadata_is_absent(
     config = _make_config(repo)
     _seeded_index(config, source, f"## Small\n\n{BODY_A}\n")
 
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
 
     conn = storage.open_db(resolve_index_path(config.index_path))
     try:

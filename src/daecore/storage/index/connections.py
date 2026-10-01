@@ -14,7 +14,7 @@ def _check_vector_storage(conn) -> None:
     """Refuse unsupported storage before SQLite tries to load a removed extension."""
     row = conn.execute("SELECT sql FROM sqlite_master WHERE name='vec_chunks'").fetchone()
     if row and row[0] and 'VIRTUAL TABLE' in ' '.join(row[0].upper().split()):
-        from daecore.storage.index.profiles import SchemaMismatchError
+        from daecore.storage.index.errors import SchemaMismatchError
 
         raise SchemaMismatchError('Index uses unsupported virtual-vector storage. '
                                   'Run `daecore refresh --all` to rebuild; all passages will be re-embedded.')
@@ -45,8 +45,8 @@ def open_db(
     paths and direct isolated databases pass through untouched. Retrieval
     storage requires a file-backed descriptor for durable payload ownership.
     """
-    from daecore.storage.index.generations import logical_index_base, resolve_index_path
     from daecore.storage.index.key import key_for_open
+    from daecore.storage.index.pointer import logical_index_base, resolve_index_path
 
     if str(db_path) == ':memory:':
         raise ValueError('retrieval storage requires a file-backed index descriptor')
@@ -112,8 +112,8 @@ def open_db_readonly(
     "refused" for the whole time it is up. The connection remains URI
     read-only and ``query_only`` either way.
     """
-    from daecore.storage.index.generations import logical_index_base, resolve_index_path
     from daecore.storage.index.key import key_for_open
+    from daecore.storage.index.pointer import logical_index_base, resolve_index_path
 
     requested_path = Path(db_path)
     logical_base = logical_index_base(requested_path)

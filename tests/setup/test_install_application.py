@@ -42,7 +42,7 @@ def test_a_current_index_with_a_live_wal_needs_no_refresh_or_new_model_work(
     from pathlib import Path
 
     from daecore import storage
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
 
     project, config = indexed_corpus
     writer = storage.open_db(str(config.index_path))

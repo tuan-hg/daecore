@@ -10,6 +10,7 @@ import pytest
 from daecore import storage
 from daecore.server import lifecycle
 from daecore.storage.index import generations as gens
+from daecore.storage.index import pointer
 from tests._helpers.serving_index import create_index
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -19,7 +20,7 @@ def publish(base):
     staged = gens.begin_generation(base)
     create_index(staged)
     gens.commit_generation(base, staged)
-    return json.loads(gens.pointer_path(base).read_text(encoding='utf-8'))
+    return json.loads(pointer.pointer_path(base).read_text(encoding='utf-8'))
 
 
 def test_health_follows_the_exact_current_generation_and_flip_timestamp(health):
@@ -54,7 +55,7 @@ def test_generation_remains_observable_when_other_health_index_reads_fail(health
 def test_broken_pointer_keeps_health_serializable_and_does_not_report_an_old_generation(health):
     base, read = health
     publish(base)
-    gens.pointer_path(base).write_text('{broken pointer', encoding='utf-8')
+    pointer.pointer_path(base).write_text('{broken pointer', encoding='utf-8')
     snapshot = read()
     assert snapshot['generation'] is snapshot['last_flip'] is None
     json.dumps(snapshot)

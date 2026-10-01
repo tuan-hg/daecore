@@ -22,16 +22,12 @@ from mcp.types import Implementation
 
 from daecore import storage
 from daecore.documents import outline_document
+from daecore.documents.identity import document_id, heading_id
 from daecore.memory import index_projection
 from daecore.server import application
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
-from daecore.storage.index.document_state import (
-    IndexedDocument,
-    document_id,
-    heading_id,
-    write_document,
-)
+from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.evidence_ids import shown, stored
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 

@@ -1,0 +1,157 @@
+"""Where a logical index is served from: the generation pointer and its file names.
+
+Readers resolve the pointer beside a logical base (``index.db.pointer.json``) to the
+generation file it names (``index.db.gen-0007``). Before the first generation is
+committed, a missing pointer resolves to the bare base path. The first committed
+generation publishes an irreversible activation marker; after that, a missing,
+malformed, or dangling pointer fails closed instead of reopening the base file.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+POINTER_SUFFIX = '.pointer.json'
+ACTIVATION_SUFFIX = '.generations-activated.json'
+_GEN_FMT = '.gen-{n:04d}'
+_POINTER_SCHEMA = 1
+_ACTIVATION_MARKER_SCHEMA = 1
+
+
+class GenerationActivationError(RuntimeError):
+    """Generation activation forbids fallback but the pointer is unusable."""
+
+
+class GenerationSchemaError(RuntimeError):
+    """A generation control file uses a schema this runtime cannot interpret."""
+
+
+@dataclass(frozen=True)
+class Pointer:
+    generation: int
+    path: Path          # absolute path of the generation file
+    created_at: float
+
+
+def pointer_path(base: str | Path) -> Path:
+    base = Path(base)
+    return base.with_name(base.name + POINTER_SUFFIX)
+
+
+def generation_activation_marker(base: str | Path) -> Path:
+    base = Path(base)
+    return base.with_name(base.name + ACTIVATION_SUFFIX)
+
+
+def _generation_activation_enabled(base: str | Path) -> bool:
+    marker = generation_activation_marker(base)
+    try:
+        payload = json.loads(marker.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        raise GenerationSchemaError(
+            f'generation activation marker at {marker} is unreadable or malformed'
+        ) from exc
+    if (
+        not isinstance(payload, dict)
+        or type(payload.get('schema')) is not int
+        or payload['schema'] != _ACTIVATION_MARKER_SCHEMA
+    ):
+        raise GenerationSchemaError(
+            f'generation activation marker at {marker} uses an unsupported schema'
+        )
+    return True
+
+
+def _invalid_pointer(
+    base: str | Path,
+    detail: str,
+    *,
+    activated: bool,
+) -> None:
+    if activated:
+        marker = generation_activation_marker(base)
+        raise GenerationActivationError(
+            f'generations are activated at {marker}, but the generation '
+            f'pointer is {detail}; refusing {Path(base)} base-file fallback.'
+        )
+
+
+def generation_path(base: str | Path, generation: int) -> Path:
+    base = Path(base)
+    return base.with_name(base.name + _GEN_FMT.format(n=generation))
+
+
+def logical_index_base(path: str | Path) -> Path:
+    """Return ``index.db`` for an exact ``index.db.gen-NNNN`` path.
+
+    Builders and already-resolved readers legitimately open generation files
+    directly. Encryption policy still belongs to the logical base, where the
+    irreversible marker lives; treating the generation filename as a separate
+    logical index could create plaintext after cutover.
+    """
+    path = Path(path)
+    head, separator, tail = path.name.rpartition('.gen-')
+    if separator and head and tail.isdigit():
+        return path.with_name(head)
+    return path
+
+
+def read_pointer(base: str | Path) -> Pointer | None:
+    """Return the installed generation or the not-yet-activated ``None`` state.
+
+    Once the activation marker exists, an unset, invalid, or dangling pointer
+    raises :class:`GenerationActivationError`; base-file fallback is then
+    permanently forbidden.
+    """
+    activated = _generation_activation_enabled(base)
+    pp = pointer_path(base)
+    try:
+        raw = json.loads(pp.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        _invalid_pointer(base, 'missing', activated=activated)
+        return None
+    except (OSError, ValueError):
+        _invalid_pointer(base, 'unreadable or malformed', activated=activated)
+        return None
+    if not isinstance(raw, dict):
+        _invalid_pointer(base, 'malformed', activated=activated)
+        return None
+    if 'schema' not in raw:
+        _invalid_pointer(base, 'malformed', activated=activated)
+        return None
+    if type(raw['schema']) is not int or raw['schema'] != _POINTER_SCHEMA:
+        raise GenerationSchemaError(
+            f'generation pointer at {pp} uses an unsupported schema'
+        )
+    try:
+        generation = int(raw['generation'])
+        name = str(raw['filename'])
+    except (KeyError, TypeError, ValueError):
+        _invalid_pointer(base, 'malformed', activated=activated)
+        return None
+    gen_file = Path(base).with_name(name)
+    if not gen_file.exists():
+        _invalid_pointer(
+            base,
+            f'dangling (missing {gen_file.name})',
+            activated=activated,
+        )
+        return None
+    return Pointer(
+        generation=generation,
+        path=gen_file,
+        created_at=float(raw.get('created_at', 0.0)),
+    )
+
+
+def resolve_index_path(base: str | Path) -> Path:
+    """The file to OPEN for the index logically located at ``base``.
+
+    Pointer present and valid → its generation file; otherwise the base path
+    itself (an isolated direct database, or nothing built yet).
+    """
+    ptr = read_pointer(base)
+    return ptr.path if ptr is not None else Path(base)

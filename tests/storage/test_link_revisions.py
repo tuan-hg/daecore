@@ -7,18 +7,13 @@ import hashlib
 
 from daecore import storage
 from daecore.documents import outline_document
+from daecore.documents.identity import document_id
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.records.coordinates import Origin
 from daecore.source_identity import is_native_source_id
-from daecore.storage.index.document_state import (
-    IndexedDocument,
-    IndexLinkView,
-    delete_document,
-    document_id,
-    links_revision,
-    write_document,
-)
+from daecore.storage.index.document_state import IndexLinkView, links_revision
+from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.records import make_record

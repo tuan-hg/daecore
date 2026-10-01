@@ -693,7 +693,7 @@ def _publish_fenced(
                     fence.begin_rollback(reason=f'{type(exc).__name__}: publication did not commit')
                     restore_publication_targets(rollback_dir, journal_id=journal_id)
                 except BaseException as rollback_exc:
-                    from daecore.storage.recovery import rollback_preserved_message
+                    from daecore.operations.rollback_snapshot import rollback_preserved_message
 
                     raise TransferRecoveryRequired(
                         rollback_preserved_message('transfer', exc, rollback_exc, rollback_dir),

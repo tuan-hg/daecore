@@ -477,7 +477,7 @@ class SemanticSearcher:
         # Resolve a logical index path to its installed generation before the
         # existence gate: the bare path may not exist under a pointer layout,
         # and bailing here would leave conn=None silently for a valid index.
-        from daecore.storage.index.generations import resolve_index_path
+        from daecore.storage.index.pointer import resolve_index_path
         p = resolve_index_path(Path(self.db_path))
         self.resolved_db_path = str(p)
         if not p.exists():

@@ -296,11 +296,8 @@ def written_link_counts(
     reason it does not. Forms that are not links, such as unqualified prose
     paths, are not counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.documents import LinkSource, resolve_link
-    from daecore.storage.index.document_state import (
-        IndexLinkView,
-        document_id,
-        document_links_of,
-    )
+    from daecore.documents.identity import document_id
+    from daecore.storage.index.document_state import IndexLinkView, document_links_of
 
     view = IndexLinkView(index_conn, selected, roots=roots, imports=imports)
     counts: dict[str, int] = {'resolved': 0, 'not available here': 0, 'ambiguous': 0, 'web address': 0}

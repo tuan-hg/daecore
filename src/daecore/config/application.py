@@ -121,7 +121,7 @@ def _read_json(path: Path) -> dict[str, object] | None:
 def _served_application_state(config) -> tuple[str | None, str | None, bool]:
     """Return (config hash, geometry hash, exists) from the served generation."""
     from daecore import storage
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
 
     served = resolve_index_path(Path(config.index_path))
     if not served.exists():

@@ -1265,7 +1265,7 @@ class WatcherService:
         read as "a new generation was published" and spuriously re-arm blocked
         scopes. Only a committed publish increments the pointer generation.
         """
-        from daecore.storage.index.generations import read_pointer
+        from daecore.storage.index.pointer import read_pointer
 
         try:
             pointer = read_pointer(self._serving.config().index_path)

@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import storage
-from daecore.storage.index import generations
-from daecore.storage.index.document_state import replace_workspace_documents
+from daecore.storage.index import generations, pointer
+from daecore.storage.index.document_writers import replace_workspace_documents
 
 
 @dataclass
@@ -38,7 +38,7 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
         if not generations.index_exists(base):
             yield PreparedWithdrawal(base, None)
             return
-        serving = generations.resolve_index_path(base)
+        serving = pointer.resolve_index_path(base)
         generations.refuse_next_generation_candidate(base)
         target = generations.begin_generation(base)
         prepared = PreparedWithdrawal(base, target)

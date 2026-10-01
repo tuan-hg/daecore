@@ -44,7 +44,7 @@ from daecore.retrieval.build.state import (
     read_publication_state,
 )
 from daecore.storage.index import generations as gens_mod
-from daecore.storage.index.generations import generation_path, read_pointer
+from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,

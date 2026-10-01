@@ -23,11 +23,8 @@ from daecore.retrieval import embedders, freshness, ingest_governor, workspace_r
 from daecore.retrieval.build import discovery as discovery_module
 from daecore.retrieval.build import facets as facets_module
 from daecore.retrieval.build import global_build, workspace_build
-from daecore.storage.index.generations import (
-    GenerationCandidateExistsError,
-    generation_path,
-    read_pointer,
-)
+from daecore.storage.index.generations import GenerationCandidateExistsError
+from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,

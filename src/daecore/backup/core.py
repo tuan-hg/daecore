@@ -155,7 +155,7 @@ def _snapshot_restore_targets(
 ) -> Path:
     """Snapshot destination files so a failed restore can be rolled back."""
 
-    from daecore.storage.index.generations import (
+    from daecore.storage.index.pointer import (
         generation_activation_marker,
         pointer_path,
         resolve_index_path,

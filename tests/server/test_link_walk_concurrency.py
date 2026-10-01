@@ -10,6 +10,7 @@ import pytest
 
 from daecore import storage
 from daecore.documents import outline_document
+from daecore.documents.identity import document_id
 from daecore.server.search.link_graph import IndexGraph
 from daecore.server.search.link_walks import (
     ContinuationCache,
@@ -19,9 +20,9 @@ from daecore.server.search.link_walks import (
     walk_page,
 )
 from daecore.storage.index import generations as gens
-from daecore.storage.index.document_state import (
+from daecore.storage.index import pointer
+from daecore.storage.index.document_writers import (
     IndexedDocument,
-    document_id,
     replace_workspace_documents,
     write_document,
 )
@@ -141,7 +142,7 @@ def test_a_new_generation_restarts_the_walk_never_completing_falsely(tmp_path):
                 write_document(conn, _document('hub.md', HUB))
                 conn.commit()
 
-    pages, restarts = _pages(base, between=rebuild, generation=lambda: str(gens.resolve_index_path(base)))
+    pages, restarts = _pages(base, between=rebuild, generation=lambda: str(pointer.resolve_index_path(base)))
     assert restarts == ['generation_retired']
     assert [page.status for page in pages] == ['partial', 'partial']
 
@@ -156,7 +157,7 @@ def test_a_generation_being_built_refuses_no_page(tmp_path):
         if len(pages) == 2:
             candidates.append(gens.begin_generation(base))
 
-    pages, restarts = _pages(base, between=build, generation=lambda: str(gens.resolve_index_path(base)))
+    pages, restarts = _pages(base, between=build, generation=lambda: str(pointer.resolve_index_path(base)))
     assert candidates and restarts == []
     assert pages[-1].status == 'complete'
     assert sum(len(page.items) for page in pages) == FILES + 1

@@ -12,8 +12,8 @@ import sqlite3
 from daecore import chunk_identity
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.storage.index.document_state import document_schema_faults, init_document_schema
+from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.model_policy import EMBED_DIM
-from daecore.storage.index.profiles import SchemaMismatchError, chunk_column_diff
 from daecore.storage.index.schema import (
     CHUNK_COLUMNS,
     CHUNK_DIGEST_COLUMNS,
@@ -24,6 +24,7 @@ from daecore.storage.index.schema import (
     INGESTION_REPORTS_DDL,
     PROJECTION_IDENTITY_SCHEMA,
     SCHEMA_VERSION,
+    chunk_column_diff,
     chunks_ddl,
     digest_bytes,
     digest_column,

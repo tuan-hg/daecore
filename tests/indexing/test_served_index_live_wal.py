@@ -164,12 +164,12 @@ def test_offline_recovery_verifies_the_generation_a_daemon_is_serving(
     the daemon may still be up; refusing its WAL failed every such recovery
     as "not verifiable"."""
     from daecore.operations import refresh_recovery
-    from daecore.storage.index import generations as index_generations
+    from daecore.storage.index import pointer as _pointer
 
     pointer = SimpleNamespace(generation=7, path=served_index_with_live_wal)
-    monkeypatch.setattr(index_generations, 'read_pointer', lambda _base: pointer)
+    monkeypatch.setattr(_pointer, 'read_pointer', lambda _base: pointer)
     monkeypatch.setattr(
-        index_generations,
+        _pointer,
         'generation_path',
         lambda _base, _generation: served_index_with_live_wal,
     )

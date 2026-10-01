@@ -561,7 +561,7 @@ def test_stored_full_dimension_quantization_preserves_the_probe_self_cosine(tmp_
 def test_probe_reports_a_typed_dense_integrity_fault(native_text_searcher, monkeypatch):
     from daecore.retrieval import dense
     from daecore.retrieval.assurance_provider import _functional_retrieval_probe
-    from daecore.storage.index.profiles import SchemaMismatchError
+    from daecore.storage.index.errors import SchemaMismatchError
     from tests.retrieval.test_unique_text_ranking import _put
 
     _put(native_text_searcher, 'probe.md', 'broken dense integrity')

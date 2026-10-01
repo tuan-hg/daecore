@@ -7,8 +7,8 @@ import pytest
 
 from daecore.storage.database.encrypted import open_encrypted_db
 from daecore.storage.index import payloads as index_payloads
+from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.payloads import IndexPayloads
-from daecore.storage.index.profiles import SchemaMismatchError
 
 KEY = bytes(range(32))
 

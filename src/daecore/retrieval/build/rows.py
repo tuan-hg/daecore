@@ -12,7 +12,7 @@ from daecore.retrieval.build.state import (
     read_stage,
     verify_stage_membership,
 )
-from daecore.storage.index.document_state import delete_document_by_id, write_document
+from daecore.storage.index.document_writers import delete_document_by_id, write_document
 
 
 @dataclass(frozen=True)

@@ -14,18 +14,14 @@ import pytest
 
 from daecore import storage
 from daecore.documents import outline_document
+from daecore.documents.identity import document_id
 from daecore.memory import index_projection
 from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
-from daecore.storage.index.document_state import (
-    IndexedDocument,
-    IndexLinkView,
-    document_id,
-    links_revision,
-    write_document,
-)
+from daecore.storage.index.document_state import IndexLinkView, links_revision
+from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.classification import complete_pending_classification
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_links import current_memory_links

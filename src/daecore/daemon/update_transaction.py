@@ -428,7 +428,8 @@ def _converge_data(config, fence) -> dict:
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.retrieval.embedders import make_embedder
     from daecore.retrieval.rebuild import rebuild_in_maintenance
-    from daecore.storage.index.generations import index_exists, read_pointer
+    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import read_pointer
 
     # A readable pre-generation index can carry current model stamps but still
     # needs governed publication. Malformed activated pointers raise; they are

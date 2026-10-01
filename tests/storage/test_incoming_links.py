@@ -9,9 +9,10 @@ from contextlib import closing
 import pytest
 
 from daecore import storage
-from daecore.documents import LinkSource, outline_document, resolve_link
+from daecore.documents import LinkSource, identity, outline_document, resolve_link
 from daecore.memory import index_projection
 from daecore.storage.index import document_state as documents
+from daecore.storage.index import document_writers
 from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_links import current_memory_links
 from tests._helpers.records import make_record
@@ -61,7 +62,7 @@ def _build(path, corpus, records, *, reverse=False):
     conn.execute('BEGIN')
     items = list(corpus.items())
     for (workspace, source_path), text in reversed(items) if reverse else items:
-        documents.write_document(conn, documents.IndexedDocument(
+        document_writers.write_document(conn, document_writers.IndexedDocument(
             workspace_id=workspace, source_path=source_path, corpus_state='live',
             input_sha256=hashlib.sha256(text.encode()).hexdigest(),
             outline=outline_document(text, markdown=True),
@@ -77,7 +78,7 @@ def _outgoing(conn, view, records, corpus):
     landed: dict[str, set] = {}
     for (workspace, path) in corpus:
         visible = view.document(workspace, path)
-        if visible is None or visible.id != documents.document_id(workspace, path):
+        if visible is None or visible.id != identity.document_id(workspace, path):
             continue
         stored = documents.read_document_by_id(conn, visible.id)
         for link in stored.links:
@@ -112,7 +113,7 @@ def _incoming(view, corpus):
     incoming = {}
     for workspace, path in corpus:
         visible = view.document(workspace, path)
-        if visible is None or visible.id != documents.document_id(workspace, path):
+        if visible is None or visible.id != identity.document_id(workspace, path):
             continue
         incoming[visible.id] = _pages(view, visible, examine=8)
         # Both page sizes must agree with the independent outgoing oracle.
@@ -144,11 +145,11 @@ def test_incoming_links_are_exactly_the_outgoing_links_that_land_there(tmp_path,
     if selected == ('ws-a', 'ws-b', 'ws-inner'):
         # Every form lands somewhere: relative, folder page, climbing, absolute,
         # nested, mention, wiki name, self, section and memory links.
-        guide = documents.document_id('ws-a', 'docs/guide.md')
+        guide = identity.document_id('ws-a', 'docs/guide.md')
         assert {source for source, _owner, _ordinal in incoming[guide]} >= {
-            documents.document_id('ws-a', 'README.md'), documents.document_id('ws-a', 'docs/README.md'),
-            documents.document_id('ws-a', 'docs/guide.md'), documents.document_id('ws-a', 'docs/x.md'),
-            documents.document_id('ws-a', 'specs/storage.md'), records[0].id,
+            identity.document_id('ws-a', 'README.md'), identity.document_id('ws-a', 'docs/README.md'),
+            identity.document_id('ws-a', 'docs/guide.md'), identity.document_id('ws-a', 'docs/x.md'),
+            identity.document_id('ws-a', 'specs/storage.md'), records[0].id,
         }
 
 
@@ -159,9 +160,9 @@ def test_a_moved_file_and_a_cold_rebuild_keep_both_directions_in_agreement(tmp_p
     records = _memories()
     first = _build(tmp_path / 'first.db', CORPUS, records)
     with closing(first):
-        documents.delete_document(first, 'ws-a', 'docs/guide.md')
+        document_writers.delete_document(first, 'ws-a', 'docs/guide.md')
         text = moved[('ws-a', 'docs/setup/guide.md')]
-        documents.write_document(first, documents.IndexedDocument(
+        document_writers.write_document(first, document_writers.IndexedDocument(
             workspace_id='ws-a', source_path='docs/setup/guide.md', corpus_state='live',
             input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
         ))

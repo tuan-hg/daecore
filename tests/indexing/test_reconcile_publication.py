@@ -27,7 +27,7 @@ from daecore.retrieval.build import discovery, global_build, workspace_build
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.retrieval.build import reconcile as reconcile_mod
 from daecore.retrieval.build.state import read_publication_state
-from daecore.storage.index.generations import generation_path, read_pointer
+from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,

@@ -109,7 +109,7 @@ def test_absorb_registers_and_builds(tmp_path, capsys):
     # stamping the pre-intake config makes the new index immediately stale.
     from daecore import storage
     from daecore.config import load_config
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
 
     conn = storage.open_db_readonly(
         resolve_index_path(tmp_path / 'home' / 'index.db'), allow_wal=True,

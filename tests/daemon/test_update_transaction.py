@@ -858,7 +858,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
     from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
     from daecore.workspace.registry import load_registry, register_workspace
     from tests.indexing.test_global_build import (
         _entry,
@@ -918,14 +918,14 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     assert before
     # Represent the supported pre-generation base-file state using the same
     # valid encrypted payload. Activated malformed pointers remain a refusal.
-    storage.snapshot_index_copy(gens.resolve_index_path(config.index_path), config.index_path)
-    gens.pointer_path(config.index_path).unlink()
-    gens.generation_activation_marker(config.index_path).unlink()
-    assert gens.read_pointer(config.index_path) is None
+    storage.snapshot_index_copy(pointer.resolve_index_path(config.index_path), config.index_path)
+    pointer.pointer_path(config.index_path).unlink()
+    pointer.generation_activation_marker(config.index_path).unlink()
+    assert pointer.read_pointer(config.index_path) is None
     assert bool(plan_current(config)) is missing_stamp
     transaction._execute(item.payload, item.directory)
     assert runtime.current_target() == item.candidate, transaction._state(item.directory)
-    assert gens.read_pointer(config.index_path) is not None
+    assert pointer.read_pointer(config.index_path) is not None
     assert plan_current(config) == ()
     conn = storage.open_db_readonly(config.index_path, allow_wal=True)
     try:

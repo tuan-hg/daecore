@@ -447,7 +447,7 @@ def _followable(entry: Mapping[str, Any], view, record_for, access: LinkAccess, 
 
 def _passages_linking(conn, passages: Sequence[str]) -> set[str]:
     """The passages whose file writes an explicit link that is not a web address."""
-    from daecore.storage.index.document_state import document_id
+    from daecore.documents.identity import document_id
 
     if not passages:
         return set()

@@ -137,7 +137,7 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
     if index_path is None:
         return "clean", None
     try:
-        from daecore.storage.index.generations import resolve_index_path
+        from daecore.storage.index.pointer import resolve_index_path
 
         resolved = resolve_index_path(Path(index_path))
     except Exception:  # noqa: BLE001 untriaged - pointer failure is reported as an unverifiable subject
@@ -195,11 +195,11 @@ def plaintext_auxiliary_residue_paths(home: Path | str) -> tuple[Path, ...]:
 
 
 def plaintext_index_residue_paths(config: Any) -> tuple[Path, ...]:
-    from daecore.storage.index.generations import resolve_index_path
     from daecore.storage.index.key import (
         orphaned_plaintext_index_sidecars,
         superseded_plaintext_index_artifacts,
     )
+    from daecore.storage.index.pointer import resolve_index_path
 
     index_path = getattr(config, "index_path", None)
     if index_path is None:

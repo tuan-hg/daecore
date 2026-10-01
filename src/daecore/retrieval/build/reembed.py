@@ -160,10 +160,11 @@ def reembed_index(
     serving generation until publication; failure never deletes their file.
     """
     from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
 
     started = time.perf_counter()
     base_path = Path(config.index_path)
-    db_path = str(gens.resolve_index_path(base_path))
+    db_path = str(pointer.resolve_index_path(base_path))
     if not global_build._existing_index_is_populated(db_path):
         term.step(
             'warn',
@@ -236,7 +237,7 @@ def reembed_index(
     from daecore.retrieval.build import reembed as checkpoint
 
     with gens.generation_lease(base_path):
-        if str(gens.resolve_index_path(base_path)) != db_path:
+        if str(pointer.resolve_index_path(base_path)) != db_path:
             raise checkpoint.ReembedSourceChanged('serving generation changed; repeat the refresh')
         identity = {
             'source': checkpoint.read_source_identity(db_path),

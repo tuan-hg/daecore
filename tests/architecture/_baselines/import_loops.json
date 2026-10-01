@@ -98,16 +98,8 @@
  "storage": [
   "daecore.storage",
   "daecore.storage.index.chunk_projection",
-  "daecore.storage.index.citation_reading",
-  "daecore.storage.index.connections",
-  "daecore.storage.index.document_state",
   "daecore.storage.index.generations",
-  "daecore.storage.index.lexical",
-  "daecore.storage.index.payloads",
-  "daecore.storage.index.profiles",
-  "daecore.storage.index.search_atoms",
-  "daecore.storage.index.shared_generations",
-  "daecore.storage.index.shared_objects"
+  "daecore.storage.index.profiles"
  ],
  "term": [
   "daecore.term",

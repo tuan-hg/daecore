@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from functools import cache
 from threading import RLock
 
-from daecore.storage.index.profiles import SchemaMismatchError
+from daecore.storage.index.errors import SchemaMismatchError
 
 PAGE_BYTES = 65536
 BLOCK_ROWS = 65536

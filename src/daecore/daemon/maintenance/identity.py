@@ -241,11 +241,8 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
         require_database_integrity,
         semantic_database_digest,
     )
-    from daecore.storage.index.generations import (
-        capture_generation_snapshot,
-        generation_token,
-        pointer_path,
-    )
+    from daecore.storage.index.generations import capture_generation_snapshot, generation_token
+    from daecore.storage.index.pointer import pointer_path
 
     try:
         snapshot = capture_generation_snapshot(index_path)

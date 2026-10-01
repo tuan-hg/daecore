@@ -298,7 +298,7 @@ def test_recorded_publication_rechecks_every_published_surface(homes, surface) -
         from daecore.config import load_config
         from daecore.security.key_material import derive_index_key, resolve_master
         from daecore.storage.index.connections import open_db
-        from daecore.storage.index.generations import resolve_index_path
+        from daecore.storage.index.pointer import resolve_index_path
 
         with homes.as_destination():
             config = load_config()
@@ -781,7 +781,7 @@ def test_a_receipt_that_cannot_be_written_keeps_the_request_for_the_next_run(hom
 def test_publication_rollback_restores_the_exact_generation_set(tmp_path) -> None:
     from types import SimpleNamespace
 
-    from daecore.storage.index.generations import (
+    from daecore.storage.index.pointer import (
         generation_activation_marker,
         generation_path,
         pointer_path,

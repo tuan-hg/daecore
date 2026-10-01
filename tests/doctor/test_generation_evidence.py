@@ -12,7 +12,7 @@ from daecore.assurance.monitoring import AssuranceMonitor
 from daecore.assurance.providers import ProviderRegistry
 from daecore.doctor.standard.runner import StandardDoctorRunner
 from daecore.retrieval.assurance_provider import RetrievalInspection, RetrievalProvider
-from daecore.storage.index.generations import generation_path, pointer_path, read_pointer
+from daecore.storage.index.pointer import generation_path, pointer_path, read_pointer
 from daecore.storage.meta_store import open_meta_store
 
 

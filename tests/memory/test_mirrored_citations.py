@@ -13,6 +13,7 @@ from contextlib import closing
 import pytest
 
 from daecore.documents import locator_from_binding, normalize_document_text
+from daecore.documents.identity import document_id
 from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.native_import import (
     discover_native_memory_sources,
@@ -20,7 +21,6 @@ from daecore.memory.native_import import (
 )
 from daecore.memory.records.citations import CitationError, CitationInput
 from daecore.memory.store import MemoryStore
-from daecore.storage.index.document_state import document_id
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')

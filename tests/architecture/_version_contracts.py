@@ -141,11 +141,11 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='rebuild', disposition='current',
         test_owner='tests/storage/test_index_generations.py', rows={
-            'src/daecore/storage/index/generations.py:_POINTER_SCHEMA':
+            'src/daecore/storage/index/pointer.py:_POINTER_SCHEMA':
                 'retrieval.index-generation-pointer',
             'src/daecore/storage/index/generations.py:_BUILD_PRIORITY_SCHEMA':
                 'retrieval.manual-build-priority',
-            'src/daecore/storage/index/generations.py:_ACTIVATION_MARKER_SCHEMA':
+            'src/daecore/storage/index/pointer.py:_ACTIVATION_MARKER_SCHEMA':
                 'retrieval.index-generation-activation',
         },
     ),

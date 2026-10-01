@@ -634,7 +634,7 @@ def _refresh_install_plan_currentness(
             indexed_at_threshold,
         )
         from daecore.retrieval.workspace_resolution import resolve_workspace_config
-        from daecore.storage.index.generations import resolve_index_path
+        from daecore.storage.index.pointer import resolve_index_path
         from daecore.workspace.registry import load_registry
 
         serving = resolve_index_path(Path(config.index_path))
@@ -1103,7 +1103,7 @@ def prepare_install(opts: InstallOptions, *, flow) -> InstallPlan:
                     ),
                 )
     if refresh_plan is not None and workspace_plan.indexable is False:
-        from daecore.storage.index.generations import resolve_index_path
+        from daecore.storage.index.pointer import resolve_index_path
 
         if not resolve_index_path(runtime_config.config.index_path).exists():
             refresh_plan = replace(refresh_plan, workspace_id=None, detail='no indexable content or previous index')

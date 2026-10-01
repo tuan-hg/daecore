@@ -84,3 +84,39 @@ def unpack_embeddings(payloads, dimension: int):
 def unpack_embedding(payload: bytes):
     """Decode one payload; use ``unpack_embeddings`` to enforce a known width."""
     return unpack_embeddings([payload], len(payload) - PEAK_BYTES)[0]
+
+
+def code_bytes(embed_dim: int) -> int:
+    """Sign-code width: one bit per dimension, padded to whole 64-bit words."""
+    if type(embed_dim) is not int or embed_dim < 1:
+        raise ValueError('embedding dimension must be a positive integer')
+    return -(-embed_dim // 64) * 8
+
+
+def sign_codes(vectors, embed_dim: int):
+    """Little-endian packed sign bits, one row per vector, as a uint8 matrix."""
+    import numpy as np
+
+    matrix = np.asarray(vectors, dtype='<f4')
+    if matrix.ndim == 1:
+        matrix = matrix[None, :]
+    if matrix.ndim != 2 or matrix.shape[1] != embed_dim:
+        raise ValueError('sign codes require vectors of the index dimension')
+    packed = np.packbits(matrix > 0, axis=1, bitorder='little')
+    width = code_bytes(embed_dim)
+    if packed.shape[1] < width:
+        packed = np.concatenate((packed, np.zeros((len(packed), width - packed.shape[1]), dtype=np.uint8)), axis=1)
+    return np.ascontiguousarray(packed)
+
+
+def _vector_dimension(conn) -> int:
+    from daecore.storage.index.errors import SchemaMismatchError
+
+    row = conn.execute("SELECT value FROM daecore_meta WHERE key='embedder_dim'").fetchone()
+    try:
+        dimension = int(row[0]) if row else 0
+    except (TypeError, ValueError):
+        dimension = 0
+    if dimension < 1:
+        raise SchemaMismatchError('Index vector dimensions are missing or invalid; rebuild the search index.')
+    return dimension

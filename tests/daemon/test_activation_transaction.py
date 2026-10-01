@@ -393,7 +393,7 @@ class TestPairSessionAuthorities:
         pointer = [_FakePointer(old_target)]
 
         monkeypatch.setattr(
-            "daecore.storage.index.generations.read_pointer",
+            "daecore.storage.index.pointer.read_pointer",
             lambda path: pointer[0],
         )
 

@@ -476,7 +476,7 @@ def run_candidate_pipeline(
                     contract.resolver_contract_version
                 ):
                     from daecore.storage.index.citation_reading import clear_citation_statuses
-                    from daecore.storage.index.document_state import delete_document_by_id
+                    from daecore.storage.index.document_writers import delete_document_by_id
 
                     # Memory projection judges every citation again after the
                     # walk; judging each against a half-emptied index is waste.

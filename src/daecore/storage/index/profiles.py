@@ -1,19 +1,19 @@
-"""Schema verification, drift classification, and index metadata reads.
+"""Schema verification, drift classification, and the index profile.
 
 Read-path guards (:func:`verify_schema`, :func:`check_version_drift`) that
-keep serving failures legible, the ``daecore_meta`` key/value accessors, and
-the :class:`IndexProfile` reader that reports one immutable generation's
-identity.
+keep serving failures legible, and the :class:`IndexProfile` reader that
+reports one immutable generation's identity.
 """
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
+from daecore.storage.index.metadata import get_meta
 from daecore.storage.index.model_policy import EMBED_DIM
-from daecore.storage.index.schema import CHUNK_COLUMNS, CHUNK_DIGEST_COLUMNS, SCHEMA_VERSION
+from daecore.storage.index.schema import SCHEMA_VERSION, chunk_column_diff
 
-CURRENT_CHUNK_COLUMNS = frozenset((*CHUNK_COLUMNS, *CHUNK_DIGEST_COLUMNS))
 PARENT_GEOMETRY_COLUMNS = frozenset({
     "geometry_version",
     "parent_id",
@@ -27,70 +27,6 @@ PARENT_GEOMETRY_COLUMNS = frozenset({
 def _count_rows(conn: sqlite3.Connection, table: str) -> int:
     row = conn.execute(f'SELECT COUNT(*) AS n FROM {table}').fetchone()
     return int(row['n']) if row else 0
-
-
-def _ensure_meta_table(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        'CREATE TABLE IF NOT EXISTS daecore_meta (key TEXT PRIMARY KEY, value TEXT)'
-    )
-
-
-class SchemaMismatchError(RuntimeError):
-    """Raised on a read path when on-disk schema doesn't match running code.
-
-    Tells the caller to run `daecore refresh`. Readers call
-    :func:`verify_schema`; ordinary initialization also refuses a populated
-    non-current layout instead of rewriting it in place.
-    """
-
-
-class PassageGeometryMismatchError(SchemaMismatchError):
-    """The serving index and active passage geometry cannot be mixed safely.
-
-    Live per-file updates cannot repair this whole-index contract change.  The
-    distinct type lets the watcher pause once and request an authoritative full
-    refresh without mistaking unrelated schema defects for geometry drift.
-    """
-
-
-class EmbeddingCompatibilityMismatchError(SchemaMismatchError):
-    """The serving index and the active embedding realization cannot be mixed.
-
-    The stored vectors record the compatibility contract they were embedded
-    under; the active profile's realization is not approved by it (or the
-    contract changed). Live per-file updates cannot repair this whole-index
-    condition — the distinct type lets the watcher pause once and request an
-    authoritative full refresh, exactly like a geometry contract change.
-    """
-
-
-class EmbedderMismatchError(RuntimeError):
-    """Raised when query embedder differs from the embedder that built the index.
-
-    Different embedders produce vectors in incompatible latent spaces, so
-    dense retrieval silently returns garbage when the active model and the
-    indexed model disagree. Both BGE-base and most LoRA fine-tunes produce
-    768-d vectors, so the dim check in `verify_schema` does not catch this
-    — surfacing the model-id mismatch is the only legible signal.
-
-    Recovery: rebuild the index under the release embedder (`daecore refresh`).
-    """
-
-
-def chunk_column_diff(
-    cur: sqlite3.Cursor,
-    table: str = 'chunks',
-) -> tuple[list[str], list[str]]:
-    """Required columns absent or in the wrong storage mode, and extra names."""
-    if table not in {"chunks", "chunk_parents"}:
-        raise ValueError(f"unsupported chunk table: {table!r}")
-    # Generated hex identities are part of the read contract too.
-    actual = {row[1]: row[6] for row in cur.execute(f"PRAGMA table_xinfo({table})")}
-    return (
-        sorted(name for name in CURRENT_CHUNK_COLUMNS
-               if actual.get(name) != (2 if name in CHUNK_DIGEST_COLUMNS else 0)),
-        sorted(actual.keys() - CURRENT_CHUNK_COLUMNS),
-    )
 
 
 def _geometry_contract_faults(conn: sqlite3.Connection) -> list[str]:
@@ -656,18 +592,6 @@ def get_chunk_counts_by_source(conn: sqlite3.Connection) -> dict[str, int]:
     return out
 
 
-def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
-    """Read one metadata value without provisioning schema on a read path."""
-    table = conn.execute(
-        "SELECT 1 FROM sqlite_master "
-        "WHERE type='table' AND name='daecore_meta'"
-    ).fetchone()
-    if table is None:
-        return None
-    row = conn.execute('SELECT value FROM daecore_meta WHERE key = ?', (key,)).fetchone()
-    return row['value'] if row else None
-
-
 def read_index_profile(
     index_path: str | Path,
     *,
@@ -735,19 +659,3 @@ def read_index_profile(
             conn.rollback()
         finally:
             conn.close()
-
-
-def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
-    _ensure_meta_table(conn)
-    conn.execute(
-        'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
-        'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-        (key, value),
-    )
-
-
-def delete_meta(conn: sqlite3.Connection, key: str) -> None:
-    """Remove one metadata value when a generation no longer owns it."""
-
-    _ensure_meta_table(conn)
-    conn.execute('DELETE FROM daecore_meta WHERE key = ?', (key,))

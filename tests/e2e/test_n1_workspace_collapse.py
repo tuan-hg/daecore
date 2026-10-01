@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from daecore import storage
-from daecore.storage.index.generations import resolve_index_path
+from daecore.storage.index.pointer import resolve_index_path
 from daecore.workspace.registry import load_registry, registry_path
 
 

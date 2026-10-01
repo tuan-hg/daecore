@@ -82,6 +82,7 @@ def fake_generations():
     move still lands on disk.
     """
     from daecore.storage.index import generations as gen
+    from daecore.storage.index import pointer as gen_pointer
 
     base = home / "index" / "corpus.db"
     base.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +99,7 @@ def fake_generations():
             self.path = Path(path)
             self.generation = generation
 
-    gen.read_pointer = lambda b: _Ptr(pointer_file.read_text())
+    gen_pointer.read_pointer = lambda b: _Ptr(pointer_file.read_text())
 
     def _commit(b, target, encryption_key=None):
         pointer_file.write_text(str(target))

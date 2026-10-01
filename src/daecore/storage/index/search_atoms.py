@@ -17,6 +17,7 @@ from daecore.storage.index.lexical import BLOCK_ROWS as CODE_BLOCK_ROWS
 from daecore.storage.index.lexical import DDL as LEXICAL_DDL
 from daecore.storage.index.lexical import DELETE_BODY, INSERT_BODY
 from daecore.storage.index.lexical import initialize as initialize_lexical
+from daecore.storage.index.vector_encoding import _vector_dimension, code_bytes, sign_codes
 
 # Float32 rows are invalidated per block so a write retires a bounded set of
 # cached accurate rows, never the whole generation.
@@ -81,29 +82,6 @@ _VECTOR_VIEW_DDL = """CREATE VIEW IF NOT EXISTS chunk_vectors AS
 
 _ADVANCE_SEARCH_REVISION = """INSERT INTO daecore_meta(key, value) VALUES ('search_revision', '1')
     ON CONFLICT(key) DO UPDATE SET value=CAST(daecore_meta.value AS INTEGER)+1;"""
-
-
-def code_bytes(embed_dim: int) -> int:
-    """Sign-code width: one bit per dimension, padded to whole 64-bit words."""
-    if type(embed_dim) is not int or embed_dim < 1:
-        raise ValueError('embedding dimension must be a positive integer')
-    return -(-embed_dim // 64) * 8
-
-
-def sign_codes(vectors, embed_dim: int):
-    """Little-endian packed sign bits, one row per vector, as a uint8 matrix."""
-    import numpy as np
-
-    matrix = np.asarray(vectors, dtype='<f4')
-    if matrix.ndim == 1:
-        matrix = matrix[None, :]
-    if matrix.ndim != 2 or matrix.shape[1] != embed_dim:
-        raise ValueError('sign codes require vectors of the index dimension')
-    packed = np.packbits(matrix > 0, axis=1, bitorder='little')
-    width = code_bytes(embed_dim)
-    if packed.shape[1] < width:
-        packed = np.concatenate((packed, np.zeros((len(packed), width - packed.shape[1]), dtype=np.uint8)), axis=1)
-    return np.ascontiguousarray(packed)
 
 
 def _scope_sql(alias: str) -> str:
@@ -508,7 +486,7 @@ def withdrawal_revision(conn, *, workspace_ids=None, include_memory=True) -> int
 def chunk_vector_relation(conn) -> str:
     """Validate current vector ownership before any reuse or comparison."""
     from daecore.schema_versions import INDEX_SCHEMA_VERSION
-    from daecore.storage.index.profiles import SchemaMismatchError
+    from daecore.storage.index.errors import SchemaMismatchError
 
     row = conn.execute(
         "SELECT value FROM daecore_meta WHERE key='schema_version'",
@@ -560,19 +538,6 @@ def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:
         (chunk_id, atom_id, *tuple(chunk)[1:]),
     )
     return atom_id
-
-
-def _vector_dimension(conn) -> int:
-    from daecore.storage.index.profiles import SchemaMismatchError
-
-    row = conn.execute("SELECT value FROM daecore_meta WHERE key='embedder_dim'").fetchone()
-    try:
-        dimension = int(row[0]) if row else 0
-    except (TypeError, ValueError):
-        dimension = 0
-    if dimension < 1:
-        raise SchemaMismatchError('Index vector dimensions are missing or invalid; rebuild the search index.')
-    return dimension
 
 
 def _write_codes(conn, rows) -> None:

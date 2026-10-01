@@ -12,7 +12,7 @@ from daecore.retrieval.channel_fusion import RERANK_MAX
 from daecore.storage.database import encrypted
 from daecore.storage.index import lexical
 from daecore.storage.index.connections import open_db, open_db_readonly
-from daecore.storage.index.profiles import SchemaMismatchError
+from daecore.storage.index.errors import SchemaMismatchError
 
 
 @pytest.fixture

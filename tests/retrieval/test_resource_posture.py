@@ -136,9 +136,10 @@ def test_serving_index_resolves_reads_false_on_broken_pointer(monkeypatch):
     # must read as 'nothing servable' (COLD), never crash classification.
     # Killing mutation: dropping the guard so the raise propagates.
     import daecore.storage.index.generations as gens
+    from daecore.storage.index import pointer
 
     def _boom(_base):
-        raise gens.GenerationActivationError("dangling pointer")
+        raise pointer.GenerationActivationError("dangling pointer")
 
     monkeypatch.setattr(gens, "index_exists", _boom)
     assert rp._serving_index_resolves(SimpleNamespace(index_path="x")) is False

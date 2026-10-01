@@ -11,7 +11,8 @@ import pytest
 
 from daecore._exclusive_lock import LockHeldError
 from daecore.storage.database.encrypted import open_encrypted_db
-from daecore.storage.index.profiles import SchemaMismatchError
+from daecore.storage.index.errors import SchemaMismatchError
+from daecore.storage.index.shared_generations import reconcile_files
 from daecore.storage.index.shared_objects import SharedObjects
 
 KEY = bytes(range(32))
@@ -38,11 +39,11 @@ def test_creation_lease_protects_an_unpublished_descriptor(catalog, tmp_path):
     with catalog.create_root(descriptor) as root:
         references = root.put([b'prepared before metadata'])
         with SharedObjects(catalog.path, KEY) as collector:
-            assert collector.reconcile_files(KEY).retired == 0
+            assert reconcile_files(collector, KEY).retired == 0
             assert collector.collect() is None
         assert root.read(references) == [b'prepared before metadata']
     # The next pass wraps its cursor and inspects the now-idle root.
-    assert catalog.reconcile_files(KEY).retired == 1
+    assert reconcile_files(catalog, KEY).retired == 1
     assert catalog.collect().payload_bytes_removed == len(b'prepared before metadata')
 
 
@@ -64,7 +65,7 @@ with shared_objects.SharedObjects(Path(sys.argv[1]), bytes(range(32))) as catalo
     assert result.returncode == 73, result.stderr.decode(errors='replace')
     assert len(list(catalog._root_directory.glob('????????????????????????????????.lock'))) == 1
     assert _counts(catalog) == (0, 0, 0)
-    catalog.reconcile_files(KEY)
+    reconcile_files(catalog, KEY)
     assert [path.name for path in catalog._root_directory.iterdir()] == ['catalog.lock']
 
 
@@ -235,7 +236,7 @@ def test_concurrent_writers_share_one_exact_payload(catalog):
 
 def test_missing_root_witness_never_becomes_empty_success(catalog):
     root = _root(catalog)
-    catalog._root_path(root).unlink()
+    catalog.root_path(root).unlink()
     with pytest.raises(SchemaMismatchError, match='ownership is missing'):
         with catalog.root(root):
             pytest.fail('a root without ownership was admitted')
@@ -304,7 +305,7 @@ def test_failed_witness_removal_remains_retryable(catalog, monkeypatch):
     unlink = Path.unlink
 
     def held(path, *args, **kwargs):
-        if path == catalog._root_path(root):
+        if path == catalog.root_path(root):
             raise PermissionError('scanner holds the root witness')
         return unlink(path, *args, **kwargs)
 
@@ -322,6 +323,6 @@ def test_interruption_after_witness_removal_finishes_retirement(catalog):
     root = _root(catalog)
     with catalog.root(root, exclusive=True) as access:
         access.retire()
-    catalog._root_path(root).unlink()
+    catalog.root_path(root).unlink()
     assert catalog.collect().root_removed
     assert _counts(catalog) == (0, 0, 0)

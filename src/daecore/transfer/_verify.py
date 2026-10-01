@@ -23,7 +23,7 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     from daecore.memory.store import MemoryStore
     from daecore.security.key_material import derive_index_key, resolve_master
     from daecore.storage.index.connections import open_db_readonly
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
     from daecore.transfer.receipt import (
         identity_sha256,
         update_json_digest,

@@ -55,9 +55,9 @@ def _copy_existing(source: Path, target: Path) -> bool:
 
 def rollback_footprint_parts(config: Any, home: Path) -> tuple[int, int, Path | None]:
     """Separate home-owned and index-owned rollback bytes for disk preflight."""
-    from daecore.storage.index.generations import (
+    from daecore.storage.index.generations import numeric_generations
+    from daecore.storage.index.pointer import (
         generation_activation_marker,
-        numeric_generations,
         pointer_path,
         resolve_index_path,
     )
@@ -106,9 +106,9 @@ def snapshot_publication_targets(
     sealed publication (roll forward) from an unfinished one (roll back).
     """
     from daecore._atomic_file import publish_bytes
-    from daecore.storage.index.generations import (
+    from daecore.storage.index.generations import numeric_generations
+    from daecore.storage.index.pointer import (
         generation_activation_marker,
-        numeric_generations,
         pointer_path,
         resolve_index_path,
     )

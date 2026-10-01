@@ -48,12 +48,11 @@ import pytest
 from daecore import _durable_file as durable_file
 from daecore import storage
 from daecore.storage.index import generations as ig
-from daecore.storage.index.generations import (
-    commit_generation,
+from daecore.storage.index import pointer as _pointer
+from daecore.storage.index.generations import commit_generation, generation_token, prune_generations
+from daecore.storage.index.pointer import (
     generation_path,
-    generation_token,
     pointer_path,
-    prune_generations,
     read_pointer,
     resolve_index_path,
 )
@@ -63,12 +62,12 @@ pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 def test_generation_discovery_helpers_share_prune_and_doctor_predicates(tmp_path):
     base = tmp_path / 'index.db'
-    first = ig.generation_path(base, 1)
-    second = ig.generation_path(base, 2)
+    first = _pointer.generation_path(base, 1)
+    second = _pointer.generation_path(base, 2)
     first.write_bytes(b'one')
     second.write_bytes(b'two')
-    orphan_wal = ig.generation_path(base, 3).with_name(
-        ig.generation_path(base, 3).name + '-wal'
+    orphan_wal = _pointer.generation_path(base, 3).with_name(
+        _pointer.generation_path(base, 3).name + '-wal'
     )
     orphan_wal.write_bytes(b'wal')
 
@@ -86,7 +85,7 @@ def test_served_generation_state_is_one_tolerant_pointer_observation(tmp_path):
     finally:
         conn.close()
     ig.commit_generation(base, generation)
-    pointer = ig.read_pointer(base)
+    pointer = _pointer.read_pointer(base)
 
     assert ig.served_generation_state(base) == (
         pointer.generation,
@@ -130,8 +129,8 @@ def _surviving_generations(base):
 
 
 def _write_activation_marker(base, *, schema=None):
-    selected = ig._ACTIVATION_MARKER_SCHEMA if schema is None else schema
-    ig.generation_activation_marker(base).write_text(
+    selected = _pointer._ACTIVATION_MARKER_SCHEMA if schema is None else schema
+    _pointer.generation_activation_marker(base).write_text(
         json.dumps({'schema': selected, 'activated_at': 0.0}),
         encoding='utf-8',
     )
@@ -156,11 +155,11 @@ def test_unknown_pointer_schema_refuses_recovery_without_deleting_generations(
         encoding='utf-8',
     )
 
-    with pytest.raises(ig.GenerationSchemaError, match='unsupported schema'):
+    with pytest.raises(_pointer.GenerationSchemaError, match='unsupported schema'):
         read_pointer(base)
-    with pytest.raises(ig.GenerationSchemaError, match='unsupported schema'):
+    with pytest.raises(_pointer.GenerationSchemaError, match='unsupported schema'):
         ig.begin_generation(base)
-    with pytest.raises(ig.GenerationSchemaError, match='unsupported schema'):
+    with pytest.raises(_pointer.GenerationSchemaError, match='unsupported schema'):
         ig.prune_generations(base)
 
     assert first.read_bytes() == b'first'
@@ -176,7 +175,7 @@ def test_unknown_activation_marker_schema_preserves_current_pointer_and_generati
     _write_activation_marker(base, schema=2)
     pointer_path(base).write_text(
         json.dumps({
-            'schema': ig._POINTER_SCHEMA,
+            'schema': _pointer._POINTER_SCHEMA,
             'generation': 1,
             'filename': target.name,
             'created_at': 0.0,
@@ -184,11 +183,11 @@ def test_unknown_activation_marker_schema_preserves_current_pointer_and_generati
         encoding='utf-8',
     )
 
-    with pytest.raises(ig.GenerationSchemaError, match='activation marker'):
+    with pytest.raises(_pointer.GenerationSchemaError, match='activation marker'):
         read_pointer(base)
-    with pytest.raises(ig.GenerationSchemaError, match='activation marker'):
+    with pytest.raises(_pointer.GenerationSchemaError, match='activation marker'):
         ig.begin_generation(base)
-    with pytest.raises(ig.GenerationSchemaError, match='activation marker'):
+    with pytest.raises(_pointer.GenerationSchemaError, match='activation marker'):
         ig.prune_generations(base)
 
     assert target.read_bytes() == b'index'
@@ -275,7 +274,7 @@ def test_capture_generation_snapshot_retries_until_identity_is_stable(
 ):
     base = tmp_path / 'index.db'
     generation = _valid_db(generation_path(base, 1))
-    pointer = ig.Pointer(generation=1, path=generation, created_at=1.0)
+    pointer = _pointer.Pointer(generation=1, path=generation, created_at=1.0)
     tokens = iter([
         (1, 1.0, 10),
         (2, 2.0, 10),
@@ -283,7 +282,7 @@ def test_capture_generation_snapshot_retries_until_identity_is_stable(
         (1, 3.0, 10),
     ])
     monkeypatch.setattr(ig, 'generation_token', lambda _base: next(tokens))
-    monkeypatch.setattr(ig, 'read_pointer', lambda _base: pointer)
+    monkeypatch.setattr(_pointer, 'read_pointer', lambda _base: pointer)
 
     snapshot = ig.capture_generation_snapshot(base)
 
@@ -298,14 +297,14 @@ def test_capture_generation_snapshot_fails_after_bounded_contention(
 ):
     base = tmp_path / 'index.db'
     generation = _valid_db(generation_path(base, 1))
-    pointer = ig.Pointer(generation=1, path=generation, created_at=1.0)
+    pointer = _pointer.Pointer(generation=1, path=generation, created_at=1.0)
     counter = iter(range(20))
     monkeypatch.setattr(
         ig,
         'generation_token',
         lambda _base: (next(counter), 0.0, 0),
     )
-    monkeypatch.setattr(ig, 'read_pointer', lambda _base: pointer)
+    monkeypatch.setattr(_pointer, 'read_pointer', lambda _base: pointer)
 
     with pytest.raises(ig.GenerationSnapshotChangedError):
         ig.capture_generation_snapshot(base, max_attempts=3)
@@ -376,7 +375,7 @@ def test_commit_generation_rejects_torn_pointer_readback(tmp_path, monkeypatch):
 
     def _torn_replace(src, dst):
         real_durable(src, dst)
-        if dst.name.endswith(ig.POINTER_SUFFIX):
+        if dst.name.endswith(_pointer.POINTER_SUFFIX):
             dst.write_bytes(b'{"schema": 1, "generation": 1, "filename": "torn"}')
 
     monkeypatch.setattr(ig, 'durable_replace', _torn_replace)
@@ -417,7 +416,7 @@ def test_post_replacement_readback_failure_is_committed_and_the_new_pointer_serv
     real_read_bytes = Path.read_bytes
 
     def _readback_fails(self):
-        if self.name.endswith(ig.POINTER_SUFFIX):
+        if self.name.endswith(_pointer.POINTER_SUFFIX):
             raise OSError(5, 'injected transient I/O error on readback')
         return real_read_bytes(self)
 
@@ -479,7 +478,7 @@ def test_commit_generation_wraps_nontransient_pointer_replace_failure(tmp_path, 
     def _replace_fails_on_pointer(src, dst):
         # The activation marker already exists, so the only rename this second
         # commit reaches is the pointer's; fail it non-transiently.
-        if dst.name.endswith(ig.POINTER_SUFFIX):
+        if dst.name.endswith(_pointer.POINTER_SUFFIX):
             raise OSError(13, 'permission denied')
         return real_durable(src, dst)
 
@@ -524,7 +523,7 @@ def test_pointer_commit_requests_write_through_replace(tmp_path, monkeypatch):
 
     commit_generation(base, g)
 
-    pointer_flags = [flags for dst, flags in seen if dst.endswith(ig.POINTER_SUFFIX)]
+    pointer_flags = [flags for dst, flags in seen if dst.endswith(_pointer.POINTER_SUFFIX)]
     assert pointer_flags, 'the pointer commit did not use the write-through rename primitive'
     expected = durable_file._MOVEFILE_REPLACE_EXISTING | durable_file._MOVEFILE_WRITE_THROUGH
     assert all(flags == expected for flags in pointer_flags)
@@ -548,7 +547,7 @@ def test_pointer_commit_retries_transient_sharing_violation(tmp_path, monkeypatc
     calls = {'pointer': 0}
 
     def _flaky_move(src, dst, flags):
-        if dst.endswith(ig.POINTER_SUFFIX):
+        if dst.endswith(_pointer.POINTER_SUFFIX):
             calls['pointer'] += 1
             if calls['pointer'] == 1:
                 raise OSError(13, 'sharing violation', dst, durable_file._ERROR_SHARING_VIOLATION)
@@ -580,7 +579,7 @@ def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monk
     attempts = {'pointer': 0}
 
     def _always_busy(src, dst, flags):
-        if dst.endswith(ig.POINTER_SUFFIX):
+        if dst.endswith(_pointer.POINTER_SUFFIX):
             attempts['pointer'] += 1
             raise OSError(13, 'sharing violation', dst, durable_file._ERROR_SHARING_VIOLATION)
         return real_move(src, dst, flags)
@@ -658,7 +657,7 @@ def test_full_rebuild_can_heal_marker_before_pointer_crash(tmp_path):
     _valid_db(orphan)
     _write_activation_marker(base)
 
-    with pytest.raises(ig.GenerationActivationError):
+    with pytest.raises(_pointer.GenerationActivationError):
         resolve_index_path(base)
 
     with ig.generation_lease(base):

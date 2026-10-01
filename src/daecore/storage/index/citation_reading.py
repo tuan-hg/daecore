@@ -32,12 +32,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.documents import CitationStatus, DocumentLocator, locator_from_binding, read_locator
+from daecore.documents.identity import document_id
 from daecore.source_identity import is_native_source_id
 from daecore.storage.index.document_state import (
     LINKS_MEMORY,
     IndexLinkView,
     StoredDocument,
-    document_id,
     links_changed,
     links_key,
     read_document_by_id,

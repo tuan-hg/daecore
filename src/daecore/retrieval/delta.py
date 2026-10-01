@@ -22,7 +22,9 @@ from daecore.retrieval.workspace_resolution import (
 from daecore.storage.index import (
     chunk_projection,
     connections,
+    errors,
     ingestion_reports,
+    metadata,
     profiles,
     vector_encoding,
 )
@@ -220,7 +222,7 @@ def delta_update_for_file(
     # Resolve to the installed generation before the existence gate: under a
     # pointer layout the bare index_path does not exist, and bailing here
     # would silently kill every watcher delta until the next full refresh.
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
 
     db_path = str(resolve_index_path(Path(config.index_path)))
     if not Path(db_path).exists():
@@ -471,13 +473,13 @@ def _check_index_contracts(conn, geometry) -> None:
     """Refuse a delta into an index whose passage geometry, document rules or embedding identity differ."""
     mismatched_contracts = freshness._build_contract_meta_mismatches(conn, geometry)
     if mismatched_contracts:
-        raise profiles.PassageGeometryMismatchError(
+        raise errors.PassageGeometryMismatchError(
             "index passage geometry or document rules do not match this "
             f"runtime ({mismatched_contracts}); run `daecore refresh --all`"
         )
     compat_fault = freshness.embed_compat_mismatch(conn)
     if compat_fault:
-        raise profiles.EmbeddingCompatibilityMismatchError(compat_fault)
+        raise errors.EmbeddingCompatibilityMismatchError(compat_fault)
 
 
 def _existing_rows(conn, source_path_str: str, workspace_id):
@@ -739,14 +741,14 @@ def _apply_chunk_diff(
         chunk_projection.insert_chunk(
             conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
         )
-    from daecore.storage.index import document_state as indexed_documents
+    from daecore.storage.index import document_writers
 
     # The file's document moves with its passages: rewritten when its
     # bytes changed, removed when the file no longer projects any.
     if document is not None:
-        indexed_documents.write_document(conn, document)
+        document_writers.write_document(conn, document)
     else:
-        indexed_documents.delete_document(
+        document_writers.delete_document(
             conn, str(workspace_id or ''), source_path_str,
         )
     return now_epoch
@@ -826,11 +828,11 @@ def _write_delta_meta(
     """
     if bump_watermark:
         from uuid import uuid4 as _uuid4
-        profiles.set_meta(conn, 'indexed_at', str(now_epoch))
-        profiles.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-        profiles.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+        metadata.set_meta(conn, 'indexed_at', str(now_epoch))
+        metadata.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+        metadata.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
     if refresh_discovered_admission:
-        profiles.set_meta(
+        metadata.set_meta(
             conn,
             _ws_source_manifest_key(report_workspace_id),
             json.dumps(_workspace_manifest_payload(
@@ -838,7 +840,7 @@ def _write_delta_meta(
                 config.admission_report,
             )),
         )
-        profiles.set_meta(
+        metadata.set_meta(
             conn,
             discovery.ws_discovery_inventory_key(report_workspace_id),
             json.dumps(
@@ -879,7 +881,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     digest = _file_sha256_for_delta(abs_path)
     if digest is None:
         return None
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
 
     workspace_id = str(getattr(config, 'workspace_id', None) or '')
     try:
@@ -1002,7 +1004,7 @@ def _bump_index_watermark(config: Config) -> None:
     an already-committed delta is idempotent (content-derived chunk_id), so
     the retry converges on the same index a full rebuild would produce.
     """
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
     db_path = str(resolve_index_path(Path(config.index_path)))
     if not Path(db_path).exists():
         # Index vanished between the deltas and the bump — do not recreate an
@@ -1019,9 +1021,9 @@ def _bump_index_watermark(config: Config) -> None:
         cur = conn.cursor()
         cur.execute('BEGIN')
         try:
-            profiles.set_meta(conn, 'indexed_at', str(now_epoch))
-            profiles.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-            profiles.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+            metadata.set_meta(conn, 'indexed_at', str(now_epoch))
+            metadata.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+            metadata.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
             conn.commit()
         except Exception:
             conn.rollback()

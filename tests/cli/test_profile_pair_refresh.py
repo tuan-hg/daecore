@@ -377,7 +377,7 @@ class _PairFixture:
             real_flip(self.old_runtime)
         monkeypatch.setattr('daecore.daemon.runtime.flip_to', _flip)
         monkeypatch.setattr(
-            'daecore.storage.index.generations.read_pointer', lambda _base: self.pointer,
+            'daecore.storage.index.pointer.read_pointer', lambda _base: self.pointer,
         )
         monkeypatch.setattr(
             'daecore.storage.index.generations.commit_generation', _commit,

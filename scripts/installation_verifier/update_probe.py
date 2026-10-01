@@ -77,7 +77,8 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.storage.index.citation_reading import read_citation_status_keys
     from daecore.storage.index.document_state import read_memory_link_revisions
-    from daecore.storage.index.generations import index_exists, read_pointer
+    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import read_pointer
     from daecore.workspace.registry import load_registry_cached
 
     # The predecessor supplies content and identity evidence. Only the candidate

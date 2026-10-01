@@ -92,7 +92,7 @@ def test_encryption_probe_accepts_committed_live_wal(tmp_path, monkeypatch) -> N
         wal = db.with_name(db.name + '-wal')
         assert wal.exists() and wal.stat().st_size > 0
         monkeypatch.setattr(
-            'daecore.storage.index.generations.resolve_index_path',
+            'daecore.storage.index.pointer.resolve_index_path',
             lambda _base: db,
         )
 
@@ -129,8 +129,8 @@ def test_generation_open_encrypts_outside_home_directory(
     # encrypts under the resolved home key — encryption follows the key,
     # not the directory layout.
     from daecore import storage
-    from daecore.storage.index import generations as gens
     from daecore.storage.index import key as index_key
+    from daecore.storage.index import pointer
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
@@ -154,7 +154,7 @@ def test_generation_open_encrypts_outside_home_directory(
         ),
     )
     index_key.clear_index_key_cache()
-    built = gens.generation_path(base, 1)
+    built = pointer.generation_path(base, 1)
 
     conn = storage.open_db(built)
     try:
@@ -177,20 +177,20 @@ def test_generation_open_encrypts_outside_home_directory(
 def test_generation_activation_marker_forbids_legacy_fallback(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
 
     base = tmp_path / 'index.db'
     base.write_bytes(b'legacy')
-    gens.generation_activation_marker(base).write_text(
+    pointer.generation_activation_marker(base).write_text(
         json.dumps({
-            'schema': gens._ACTIVATION_MARKER_SCHEMA,
+            'schema': pointer._ACTIVATION_MARKER_SCHEMA,
             'activated_at': 1,
         }),
         encoding='utf-8',
     )
 
-    with pytest.raises(gens.GenerationActivationError):
-        gens.resolve_index_path(base)
+    with pytest.raises(pointer.GenerationActivationError):
+        pointer.resolve_index_path(base)
 
 
 def test_encrypted_generation_commit_publishes_activation_marker(
@@ -198,11 +198,12 @@ def test_encrypted_generation_commit_publishes_activation_marker(
 ) -> None:
     from daecore import storage
     from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'p' * 32)
     base = home / 'index.db'
-    built = gens.generation_path(base, 1)
+    built = pointer.generation_path(base, 1)
     conn = storage.open_db(built)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
@@ -215,9 +216,9 @@ def test_encrypted_generation_commit_publishes_activation_marker(
 
     assert ptr.path == built
     marker = json.loads(
-        gens.generation_activation_marker(base).read_text(encoding='utf-8')
+        pointer.generation_activation_marker(base).read_text(encoding='utf-8')
     )
-    assert marker['schema'] == gens._ACTIVATION_MARKER_SCHEMA
+    assert marker['schema'] == pointer._ACTIVATION_MARKER_SCHEMA
     logical = storage.open_db_readonly(base)
     try:
         assert logical.execute('SELECT value FROM proof').fetchone()[0] == 'encrypted'
@@ -231,6 +232,7 @@ def test_generation_commit_verifies_with_explicit_target_key(
     """An explicit build key must reach the pre-publication integrity probe."""
     from daecore import storage
     from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
 
     home = tmp_path / 'home'
     ambient_key = _install_key(monkeypatch, home, b'a' * 32)
@@ -238,7 +240,7 @@ def test_generation_commit_verifies_with_explicit_target_key(
     assert target_key != ambient_key
 
     base = home / 'index.db'
-    built = gens.generation_path(base, 1)
+    built = pointer.generation_path(base, 1)
     conn = storage.open_db(built, encryption_key=target_key)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
@@ -265,11 +267,12 @@ def test_activation_marker_crash_forbids_pointer_publication(
     # marker write must leave the pointer unpublished (fail closed).
     from daecore import storage
     from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'r' * 32)
     base = home / 'index.db'
-    built = gens.generation_path(base, 1)
+    built = pointer.generation_path(base, 1)
     conn = storage.open_db(built)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
@@ -284,7 +287,7 @@ def test_activation_marker_crash_forbids_pointer_publication(
     with pytest.raises(RuntimeError, match='simulated crash'):
         gens.commit_generation(base, built)
 
-    assert not gens.pointer_path(base).exists()
+    assert not pointer.pointer_path(base).exists()
 
 
 def test_plain_generation_commit_is_refused(tmp_path, monkeypatch) -> None:
@@ -292,21 +295,22 @@ def test_plain_generation_commit_is_refused(tmp_path, monkeypatch) -> None:
     # never publish, and neither the activation marker nor the pointer may
     # appear after the refusal.
     from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'q' * 32)
     base = home / 'index.db'
-    built = gens.generation_path(base, 1)
+    built = pointer.generation_path(base, 1)
     conn = sqlite3.connect(built)
     conn.execute('CREATE TABLE proof(value TEXT)')
     conn.commit()
     conn.close()
 
-    with pytest.raises((gens.GenerationActivationError, gens.IndexIntegrityError)):
+    with pytest.raises((pointer.GenerationActivationError, gens.IndexIntegrityError)):
         gens.commit_generation(base, built)
 
-    assert not gens.generation_activation_marker(base).exists()
-    assert not gens.pointer_path(base).exists()
+    assert not pointer.generation_activation_marker(base).exists()
+    assert not pointer.pointer_path(base).exists()
 
 
 def test_snapshot_index_copy_refuses_plaintext_source(tmp_path, monkeypatch) -> None:

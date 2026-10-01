@@ -69,7 +69,7 @@ def _missing_document() -> CitationError:
 
 def _passage_targets(conn, rows, read_file) -> dict[str, dict]:
     """Current passages placed in their files: the passage's own words find its section."""
-    from daecore.storage.index.document_state import document_id
+    from daecore.documents.identity import document_id
     from daecore.storage.index.payloads import hydrate_text_rows
 
     targets = {}

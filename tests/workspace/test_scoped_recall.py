@@ -19,7 +19,7 @@ from daecore.config import ConfigError
 from daecore.retrieval.build import global_build
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.retrieval.selection import ChunkSelection
-from daecore.storage.index.generations import resolve_index_path
+from daecore.storage.index.pointer import resolve_index_path
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,

@@ -38,12 +38,13 @@ def inspect_rebuild(config) -> RebuildPreflightState:
     """Inspect served/candidate generations without opening a writer."""
     from daecore import storage
     from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
 
     values: dict[str, object] = {}
     errors: list[str] = []
     base = Path(config.index_path)
     try:
-        served = gens.resolve_index_path(base)
+        served = pointer.resolve_index_path(base)
         if served.exists():
             conn = storage.open_db_readonly(served, allow_wal=True)
             try:
@@ -128,12 +129,13 @@ def memory_only_index_exists(config) -> bool:
     """
     from daecore import storage
     from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer
 
     try:
         if not gens.index_exists(config.index_path):
             return False
         conn = storage.open_db_readonly(
-            gens.resolve_index_path(config.index_path),
+            pointer.resolve_index_path(config.index_path),
             allow_wal=True,
         )
         try:

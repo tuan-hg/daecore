@@ -1,7 +1,7 @@
 """Metadata reads stay observational when the table is absent."""
 import sqlite3
 
-from daecore.storage.index.profiles import get_meta
+from daecore.storage.index.metadata import get_meta
 
 
 def test_get_meta_does_not_create_the_metadata_table() -> None:

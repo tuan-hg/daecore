@@ -766,7 +766,7 @@ def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
 
         if not index_exists(config.index_path):
             return None
-        from daecore.storage.index.generations import read_pointer
+        from daecore.storage.index.pointer import read_pointer
 
         pointer = read_pointer(config.index_path)
         conn = storage.open_db_readonly(config.index_path, allow_wal=True)

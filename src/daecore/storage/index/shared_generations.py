@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.storage.index.shared_objects import SharedObjects, catalog_witness
@@ -22,7 +23,7 @@ def database_bytes(path: Path) -> int:
 
 def catalog_paths(base: Path):
     """Discover only the catalog family allocated beside this logical index."""
-    from daecore.storage.index.generations import logical_index_base
+    from daecore.storage.index.pointer import logical_index_base
 
     base = logical_index_base(Path(base))
     pattern = re.compile(re.escape(base.name) + r'\.objects-[0-9a-f]{32}\.enc')
@@ -43,7 +44,7 @@ def remove_empty_catalog(path: Path, key: bytes) -> bool:
 
     from daecore._exclusive_lock import LockHeldError, acquire_lease
     from daecore.storage.database.encrypted import open_encrypted_db
-    from daecore.storage.index.profiles import SchemaMismatchError
+    from daecore.storage.index.errors import SchemaMismatchError
 
     directory = path.with_name(path.name + '.roots')
     control = directory / 'catalog.lock'
@@ -121,22 +122,18 @@ def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
                 # A damaged unserved descriptor still needs quarantine. Its
                 # registered owners can protect the new filename without
                 # trusting the damaged header or its payload-binding table.
-                from daecore.storage.index.shared_objects import path_locator
-
                 for catalog_path in catalog_paths(source):
                     if not catalog_path.is_file():
                         continue
                     catalog = lifetime.enter_context(SharedObjects(catalog_path, key))
-                    roots = catalog._conn.execute('SELECT root FROM root_files WHERE path=?',
-                                                  (path_locator(source, catalog_path.parent),)).fetchall()
-                    for (identity,) in roots:
+                    for identity in catalog.roots_protecting(source):
                         root = lifetime.enter_context(catalog.root(identity))
                         root.protect_file(target)
                 binding = None
             if binding is not None:
                 catalog = lifetime.enter_context(SharedObjects(source.parent / binding[0], key))
                 if catalog.identity != binding[1]:
-                    from daecore.storage.index.profiles import SchemaMismatchError
+                    from daecore.storage.index.errors import SchemaMismatchError
 
                     raise SchemaMismatchError('Moved index refers to a different shared retrieval catalog.')
                 root = lifetime.enter_context(catalog.root(binding[2]))
@@ -179,8 +176,8 @@ def sweep_retained_root(root, descriptors: list[Path], key: bytes) -> tuple[int,
 
     from daecore._exclusive_lock import LockHeldError
     from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.payloads import BATCH_ROWS, unreferenced_payloads
-    from daecore.storage.index.profiles import SchemaMismatchError
 
     with ExitStack() as lifetime:
         connections = []
@@ -219,6 +216,88 @@ def sweep_retained_root(root, descriptors: list[Path], key: bytes) -> tuple[int,
         return removed, len(keys)
 
 
+@dataclass(frozen=True)
+class ReconciledRoots:
+    retired: int
+    references_removed: int
+    references_checked: int
+    failures: tuple[tuple[Path, str], ...] = ()
+
+
+def reconcile_files(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> ReconciledRoots:
+    """Retire removed/replaced descriptors, bounded and fair across busy roots.
+
+    All metadata copies register a root before publication. An exclusive
+    root lease proves there is no writer preparing its binding or reader
+    still using it. Unreadable descriptors retain their protection and
+    report the failure; they are never inferred to be empty.
+    """
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.storage.database.encrypted import (
+        DB_ERRORS,
+        EncryptedDbUnavailable,
+        open_encrypted_db,
+    )
+    from daecore.storage.index.errors import SchemaMismatchError
+
+    retired = 0
+    removed = checked = 0
+    failures = []
+    for identity in catalog.reconciliation_candidates(limit=limit):
+        failed_path = catalog.root_path(identity)
+        try:
+            with catalog.root(identity, exclusive=True) as root:
+                descriptors = []
+                for locator, descriptor in root.protected_files():
+                    failed_path = descriptor
+                    try:
+                        descriptor.lstat()
+                    except FileNotFoundError:
+                        binding = None
+                    else:
+                        if descriptor.is_symlink():
+                            raise SchemaMismatchError('Shared retrieval descriptor is a symbolic link.')
+                        connection = open_encrypted_db(descriptor, key, mode='recovery-ro')
+                        try:
+                            table = connection.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone()
+                            binding = connection.execute('SELECT catalog_identity,root FROM shared_payloads WHERE id=1').fetchone() if table else None
+                            if binding is None:
+                                tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                                populated = any(
+                                    name in tables and connection.execute(f'SELECT 1 FROM {name} LIMIT 1').fetchone()
+                                    for name in ('chunks', 'chunk_parents', 'search_atoms', 'vec_chunks', 'lexical_pages')
+                                )
+                                if populated:
+                                    raise SchemaMismatchError('A populated generation lost its shared binding; its payloads remain protected.')
+                            elif tuple(binding) != (catalog.identity, identity):
+                                from daecore.storage.index.payloads import IndexPayloads
+
+                                # A damaged binding is not proof that a
+                                # different, valid owner replaced this root.
+                                with IndexPayloads(connection, descriptor, key, readonly=True):
+                                    pass
+                        finally:
+                            connection.close()
+                    if binding is None or tuple(binding) != (catalog.identity, identity):
+                        root.release_file(locator)
+                    else:
+                        descriptors.append(descriptor)
+                # An unpublished root has no descriptor. The exclusive lease
+                # also proves that its creator is no longer preparing one.
+                if not root.protected_files():
+                    root.retire()
+                    retired += 1
+                else:
+                    released, inspected = sweep_retained_root(root, descriptors, key)
+                    removed += released
+                    checked += inspected
+        except LockHeldError:
+            continue
+        except (OSError, SchemaMismatchError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
+            failures.append((failed_path, str(exc)))
+    return ReconciledRoots(retired, removed, checked, tuple(failures))
+
+
 def collect_shared_storage(base: Path, *, seconds: float = 2.0):
     """Use the existing maintenance scheduler; never create another worker.
 
@@ -249,7 +328,7 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
             if path.exists():
                 with SharedObjects(path, key) as catalog:
                     while time.monotonic() < deadline:
-                        reconciled = catalog.reconcile_files(key)
+                        reconciled = reconcile_files(catalog, key)
                         failures.update(reconciled.failures)
                         removed += reconciled.references_removed
                         step = catalog.collect()

@@ -13,15 +13,11 @@ from pydantic import TypeAdapter
 
 from daecore import storage
 from daecore.documents import outline_document
+from daecore.documents.identity import document_id, heading_id
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.storage.index.document_state import (
-    IndexedDocument,
-    document_id,
-    heading_id,
-    write_document,
-)
+from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -235,7 +231,7 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool, hidden):
 
 
 def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(tool):
-    from daecore.storage.index.document_state import delete_document
+    from daecore.storage.index.document_writers import delete_document
 
     _citing(tool, 25)
     first = _packet(tool, root='docs/guide.md', direction='incoming')
@@ -366,7 +362,7 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     ).record
     with closing(storage.open_db(tool.base)) as conn:
         index_projection.project_record(conn, tool.store.get(record.id), [0.25] * 3)
-        from daecore.storage.index.document_state import delete_document
+        from daecore.storage.index.document_writers import delete_document
 
         delete_document(conn, WS, 'docs/gone.md')
         conn.commit()

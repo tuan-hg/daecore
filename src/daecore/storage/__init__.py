@@ -61,6 +61,12 @@ from daecore.storage.index.connections import (  # noqa: F401
     open_db_readonly,
     snapshot_index_copy,
 )
+from daecore.storage.index.errors import (  # noqa: F401
+    EmbedderMismatchError,
+    EmbeddingCompatibilityMismatchError,
+    PassageGeometryMismatchError,
+    SchemaMismatchError,
+)
 from daecore.storage.index.ingestion_reports import (  # noqa: F401
     INGESTION_REPORT_SCHEMA,
     IngestionReportEntry,
@@ -78,6 +84,12 @@ from daecore.storage.index.ingestion_reports import (  # noqa: F401
     verify_ingestion_report,
     verify_ingestion_report_summary,
 )
+from daecore.storage.index.metadata import (  # noqa: F401
+    _ensure_meta_table,
+    delete_meta,
+    get_meta,
+    set_meta,
+)
 from daecore.storage.index.model_policy import (  # noqa: F401
     _DIM_BY_MODEL_PREFIX,
     ALLOWED_EMBEDDER_MODELS,
@@ -93,30 +105,22 @@ from daecore.storage.index.model_policy import (  # noqa: F401
 )
 from daecore.storage.index.profiles import (  # noqa: F401
     _OK_REPORT,
-    CURRENT_CHUNK_COLUMNS,
     PARENT_GEOMETRY_COLUMNS,
     DriftReport,
-    EmbedderMismatchError,
     EmbeddingCompatibilityEvidence,
-    EmbeddingCompatibilityMismatchError,
     IndexProfile,
-    PassageGeometryMismatchError,
-    SchemaMismatchError,
     _count_rows,
-    _ensure_meta_table,
     _table_present,
     check_version_drift,
-    delete_meta,
     get_chunk_count,
     get_chunk_counts_by_source,
-    get_meta,
     read_index_profile,
-    set_meta,
     verify_schema,
 )
 from daecore.storage.index.schema import (  # noqa: F401
     CHUNK_COLUMNS,
     CHUNK_DIGEST_COLUMNS,
+    CURRENT_CHUNK_COLUMNS,  # noqa: F401
     INGESTION_REPORT_ENTRIES_DDL,
     INGESTION_REPORT_PATH_INDEX_DDL,
     INGESTION_REPORTS_DDL,

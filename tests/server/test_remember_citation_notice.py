@@ -11,9 +11,10 @@ import pytest
 
 from daecore import storage
 from daecore.documents import outline_document
+from daecore.documents.identity import document_id
 from daecore.server.attribution import CWD_META_KEY
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.storage.index.document_state import IndexedDocument, document_id, write_document
+from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.mcp_context import request_context
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 

@@ -13,7 +13,7 @@ from daecore import storage
 from daecore.retrieval import delta as delta_module
 from daecore.server import watcher
 from daecore.server.watcher_state import read_corpus_pause
-from daecore.storage.index import generations as gens
+from daecore.storage.index import pointer
 from tests._helpers.serving_index import publish_index
 from tests._helpers.watching import wait_for
 
@@ -67,7 +67,7 @@ def test_only_a_later_publication_rearms_a_blocked_scope(watched_corpus, monkeyp
     if initially_readable:
         # An in-place write changes the database stat, but cannot rearm work
         # against the same published generation.
-        with closing(storage.open_db(gens.resolve_index_path(base))) as conn:
+        with closing(storage.open_db(pointer.resolve_index_path(base))) as conn:
             storage.set_meta(conn, 'unblock-test', 'changed')
             conn.commit()
         serving.watchers.reconcile_corpus()

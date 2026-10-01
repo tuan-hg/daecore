@@ -349,10 +349,10 @@ def _interrupted_publication_pointer(config: Config):
     """
     from daecore.retrieval.build.reconcile import PUBLICATION_COMPLETE
     from daecore.retrieval.build.state import read_earned_publication_state
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index import pointer as _pointer
 
     try:
-        pointer = gens.read_pointer(Path(config.index_path))
+        pointer = _pointer.read_pointer(Path(config.index_path))
         if pointer is None:
             return None
         conn = connections.open_db(pointer.path)

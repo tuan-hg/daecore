@@ -53,7 +53,7 @@ from pathlib import Path
 import pytest
 
 from daecore import storage
-from daecore.storage.index.generations import (
+from daecore.storage.index.pointer import (
     GenerationActivationError,
     read_pointer,
     resolve_index_path,

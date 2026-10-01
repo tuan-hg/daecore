@@ -20,6 +20,7 @@ from daecore.documents import HeadingLocator, match_heading
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
 from daecore.storage.index import document_state as documents
+from daecore.storage.index import document_writers
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
@@ -204,7 +205,7 @@ def test_a_changed_resolver_contract_recomputes_every_document(workspace) -> Non
 @pytest.mark.parametrize('mode', ['delta', 'full'])
 def test_a_document_write_failure_keeps_the_served_passages_and_document(workspace, monkeypatch, mode):
     from daecore.retrieval.build import rows
-    from daecore.storage.index.generations import read_pointer
+    from daecore.storage.index.pointer import read_pointer
 
     cfg = _config(workspace)
     _build(cfg)
@@ -223,14 +224,14 @@ def test_a_document_write_failure_keeps_the_served_passages_and_document(workspa
         else:
             _build(cfg)
 
-    write_document = documents.write_document
+    write_document = document_writers.write_document
 
     def fail_after_write(conn, document):
         write_document(conn, document)
         raise OSError('injected document write failure')
 
     with monkeypatch.context() as fault:
-        fault.setattr(documents, 'write_document', fail_after_write)
+        fault.setattr(document_writers, 'write_document', fail_after_write)
         fault.setattr(rows, 'write_document', fail_after_write)
         with pytest.raises(OSError, match='injected document write failure'):
             update()

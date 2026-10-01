@@ -549,10 +549,7 @@ def _derived_index_artifacts_exist(config: Any) -> bool:
     value = getattr(config, "index_path", None)
     if value is None:
         return False
-    from daecore.storage.index.generations import (
-        generation_activation_marker,
-        pointer_path,
-    )
+    from daecore.storage.index.pointer import generation_activation_marker, pointer_path
 
     base = Path(value)
     fixed = (
@@ -717,7 +714,7 @@ def _restore_checkpoint_owned(
                                 journal_id=journal_id,
                             )
                     except BaseException as rollback_exc:
-                        from daecore.storage.recovery import rollback_preserved_message
+                        from daecore.operations.rollback_snapshot import rollback_preserved_message
 
                         raise backup_core._RestoreRecoveryRequired(
                             rollback_preserved_message(

@@ -30,7 +30,7 @@ from daecore import storage
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
-from daecore.storage.index import profiles
+from daecore.storage.index import metadata
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 
 _EMBED_DIM = 768
@@ -581,7 +581,7 @@ class DeltaUpdateTests:
         be identical to the pre-call value.
         """
         call_count = [0]
-        original_set_meta = profiles.set_meta
+        original_set_meta = metadata.set_meta
 
         def _raising_set_meta(conn, key, value):
             call_count[0] += 1
@@ -597,7 +597,7 @@ class DeltaUpdateTests:
         )
         before = _chunk_count(self.cfg.index_path)
 
-        with patch.object(profiles, 'set_meta', side_effect=_raising_set_meta):
+        with patch.object(metadata, 'set_meta', side_effect=_raising_set_meta):
             with _stub_embedder():
                 with pytest.raises(RuntimeError):
                     delta.delta_update_for_file(self.cfg, self.f)

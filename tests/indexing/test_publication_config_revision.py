@@ -23,7 +23,7 @@ from daecore.paths import home
 from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery, global_build, workspace_build
 from daecore.retrieval.build import pipeline as pipeline_mod
-from daecore.storage.index.generations import read_pointer
+from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,

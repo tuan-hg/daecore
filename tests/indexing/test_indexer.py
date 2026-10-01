@@ -26,6 +26,7 @@ from daecore.retrieval.build import (
 )
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.storage.index import generations as gens
+from daecore.storage.index import pointer
 from tests._helpers.evidence_ids import mem_ref
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -91,7 +92,7 @@ class GenerationalBuildSafetyTests:
         # lose, no pointer installed, resolution is a pass-through.
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / 'index.db'
-            assert gens.resolve_index_path(base) == base
+            assert pointer.resolve_index_path(base) == base
 
     def test_first_commit_installs_pointer_without_writing_base_path(self):
         # Analog of test_chunks_present_snapshot_created (something real to
@@ -105,7 +106,7 @@ class GenerationalBuildSafetyTests:
             gens.commit_generation(base, target)
 
             assert not base.exists(), 'the bare base filename is never written'
-            resolved = gens.resolve_index_path(base)
+            resolved = pointer.resolve_index_path(base)
             assert resolved == target
             assert _count_chunks(resolved) == 3
 
@@ -126,7 +127,7 @@ class GenerationalBuildSafetyTests:
             global_build._discard_generation(gen2)  # the failure-path cleanup
 
             assert not gen2.exists(), 'the failed generation must be discarded'
-            resolved = gens.resolve_index_path(base)
+            resolved = pointer.resolve_index_path(base)
             assert resolved == gen1, 'the pointer must still name the prior good generation'
             assert _count_chunks(resolved) == 5, 'the serving generation must be untouched by the failed build'
 
@@ -371,7 +372,7 @@ class ReembedOnlyTests:
                 conn.close()
             # Generational install: the re-vector landed in a generation file
             # named by the pointer, and prune retired the legacy bare path.
-            assert gens.read_pointer(db) is not None
+            assert pointer.read_pointer(db) is not None
             assert not db.exists()
 
     def test_reembed_failure_leaves_serving_index_untouched(self):
@@ -403,8 +404,8 @@ class ReembedOnlyTests:
                 assert storage.get_meta(conn, 'embedder_dim') == '4'
             finally:
                 conn.close()
-            assert gens.read_pointer(db) is None, 'a failed reembed must not install a pointer'
-            assert gens.generation_path(db, 1).exists(), 'a failed reembed must retain its unpublished progress'
+            assert pointer.read_pointer(db) is None, 'a failed reembed must not install a pointer'
+            assert pointer.generation_path(db, 1).exists(), 'a failed reembed must retain its unpublished progress'
 
     def test_reembed_refuses_orphan_text_and_preserves_previous_vectors(self):
         from unittest.mock import patch
@@ -966,8 +967,8 @@ class ConcurrentWriterSafetyTests:
             finally:
                 reader.close()
 
-            resolved = gens.resolve_index_path(base)
-            assert resolved == gens.generation_path(base, 2)
+            resolved = pointer.resolve_index_path(base)
+            assert resolved == pointer.generation_path(base, 2)
             assert gen1.exists(), 'the prior generation survives one build cycle'
 
     def test_new_generation_install_never_renames_or_deletes_the_prior_file(self):

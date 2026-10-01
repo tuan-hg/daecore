@@ -22,8 +22,8 @@ from pathlib import Path
 
 from daecore._atomic_file import publish_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_lease
-from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable, open_encrypted_db
-from daecore.storage.index.profiles import SchemaMismatchError
+from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.index.errors import SchemaMismatchError
 
 _BATCH_ROWS = 512
 _DDL = (
@@ -59,14 +59,6 @@ class CollectionStep:
     references_removed: int
     payload_bytes_removed: int
     root_removed: bool
-
-
-@dataclass(frozen=True)
-class ReconciledRoots:
-    retired: int
-    references_removed: int
-    references_checked: int
-    failures: tuple[tuple[Path, str], ...] = ()
 
 
 def catalog_witness(path: Path) -> bytes:
@@ -201,7 +193,8 @@ class SharedObjects:
                     exc.add_note(f'Shared catalog rollback also failed: {cleanup}')
                 raise
 
-    def _root_path(self, root: str) -> Path:
+    def root_path(self, root: str) -> Path:
+        """The lease file that holds one root's lifetime."""
         return self._root_directory / (_root_id(root) + '.lock')
 
     def _witness(self, root: str) -> bytes:
@@ -215,7 +208,7 @@ class SharedObjects:
         registered in the same commit, so interrupted creation is discoverable.
         """
         root = uuid.uuid4().hex
-        path = self._root_path(root)
+        path = self.root_path(root)
         created = False
         committed = False
         try:
@@ -246,7 +239,7 @@ class SharedObjects:
     @contextmanager
     def root(self, root: str, *, exclusive: bool = False) -> Iterator[Root]:
         """Bind an actual lifetime lease before reading or changing membership."""
-        path = self._root_path(root)
+        path = self.root_path(root)
         if path.is_symlink():
             raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
         try:
@@ -293,7 +286,7 @@ class SharedObjects:
         if row is None:
             return None
         root = row[0]
-        path = self._root_path(root)
+        path = self.root_path(root)
         if path.is_symlink():
             raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
         if not path.exists():
@@ -329,13 +322,12 @@ class SharedObjects:
                 conn.execute('DELETE FROM roots WHERE id=? AND retired=1', (root,))
         return CollectionStep(len(keys), removed_bytes, finished)
 
-    def reconcile_files(self, key: bytes, *, limit: int = 8) -> ReconciledRoots:
-        """Retire removed/replaced descriptors, bounded and fair across busy roots.
+    def reconciliation_candidates(self, *, limit: int = 8) -> list[str]:
+        """The next bounded page of live roots, after the collection cursor.
 
-        All metadata copies register a root before publication. An exclusive
-        root lease proves there is no writer preparing its binding or reader
-        still using it. Unreadable descriptors retain their protection and
-        report the failure; they are never inferred to be empty.
+        The cursor commits before any root is inspected, so busy roots cannot
+        starve later ones. Abandoned allocation witnesses in the page are
+        removed on the way.
         """
         if type(limit) is not int or not 1 <= limit <= _BATCH_ROWS:
             raise ValueError('invalid root inspection limit')
@@ -365,7 +357,7 @@ class SharedObjects:
                     if not row[0]:
                         roots.append(identity)
                     continue
-                path = self._root_path(identity)
+                path = self.root_path(identity)
                 if path.is_symlink():
                     raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
                 with acquire_lease(path, exclusive=True, create=False) as witness:
@@ -375,73 +367,15 @@ class SharedObjects:
             conn.execute('UPDATE catalog_identity SET collection_cursor=? WHERE id=1',
                          (candidates[-1] if candidates else '',))
         if wrap:
-            return self.reconcile_files(key, limit=limit)
-        retired = 0
-        removed = checked = 0
-        failures = []
-        for identity in roots:
-            failed_path = self._root_path(identity)
-            try:
-                with self.root(identity, exclusive=True) as root:
-                    descriptors = []
-                    with self._lock:
-                        locators = [r[0] for r in self._conn.execute(
-                            'SELECT path FROM root_files WHERE root=?', (identity,),
-                        )]
-                    for locator in locators:
-                        descriptor = self.path.parent / locator
-                        failed_path = descriptor
-                        try:
-                            descriptor.lstat()
-                        except FileNotFoundError:
-                            binding = None
-                        else:
-                            if descriptor.is_symlink():
-                                raise SchemaMismatchError('Shared retrieval descriptor is a symbolic link.')
-                            connection = open_encrypted_db(descriptor, key, mode='recovery-ro')
-                            try:
-                                table = connection.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone()
-                                binding = connection.execute('SELECT catalog_identity,root FROM shared_payloads WHERE id=1').fetchone() if table else None
-                                if binding is None:
-                                    tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                                    populated = any(
-                                        name in tables and connection.execute(f'SELECT 1 FROM {name} LIMIT 1').fetchone()
-                                        for name in ('chunks', 'chunk_parents', 'search_atoms', 'vec_chunks', 'lexical_pages')
-                                    )
-                                    if populated:
-                                        raise SchemaMismatchError('A populated generation lost its shared binding; its payloads remain protected.')
-                                elif tuple(binding) != (self.identity, identity):
-                                    from daecore.storage.index.payloads import IndexPayloads
+            return self.reconciliation_candidates(limit=limit)
+        return roots
 
-                                    # A damaged binding is not proof that a
-                                    # different, valid owner replaced this root.
-                                    with IndexPayloads(connection, descriptor, key, readonly=True):
-                                        pass
-                            finally:
-                                connection.close()
-                        if binding is None or tuple(binding) != (self.identity, identity):
-                            with self._transaction() as conn:
-                                conn.execute('DELETE FROM root_files WHERE root=? AND path=?', (identity, locator))
-                        else:
-                            descriptors.append(descriptor)
-                    # An unpublished root has no descriptor. The exclusive lease
-                    # also proves that its creator is no longer preparing one.
-                    with self._lock:
-                        retained = self._conn.execute('SELECT 1 FROM root_files WHERE root=? LIMIT 1', (identity,)).fetchone()
-                    if retained is None:
-                        root.retire()
-                        retired += 1
-                    else:
-                        from daecore.storage.index.shared_generations import sweep_retained_root
-
-                        released, inspected = sweep_retained_root(root, descriptors, key)
-                        removed += released
-                        checked += inspected
-            except LockHeldError:
-                continue
-            except (OSError, SchemaMismatchError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
-                failures.append((failed_path, str(exc)))
-        return ReconciledRoots(retired, removed, checked, tuple(failures))
+    def roots_protecting(self, path: Path) -> list[str]:
+        """The roots that registered this descriptor path, whatever it now holds."""
+        with self._lock:
+            return [row[0] for row in self._conn.execute(
+                'SELECT root FROM root_files WHERE path=?', (path_locator(Path(path), self.path.parent),),
+            )]
 
     def reclaim_space(self, *, pages: int = 256) -> None:
         """Return freed pages to the filesystem without copying the catalog."""
@@ -614,6 +548,23 @@ class Root:
                     if conn.execute('SELECT 1 FROM root_objects WHERE digest=? LIMIT 1', (key,)).fetchone() is None:
                         conn.execute('DELETE FROM objects WHERE digest=?', (key,))
         return removed
+
+    def protected_files(self) -> list[tuple[str, Path]]:
+        """Each registered descriptor's stored locator and the path it names."""
+        self._check()
+        with self._catalog._lock:
+            locators = [r[0] for r in self._catalog._conn.execute(
+                'SELECT path FROM root_files WHERE root=?', (self.identity,),
+            )]
+        return [(locator, self._catalog.path.parent / locator) for locator in locators]
+
+    def release_file(self, locator: str) -> None:
+        """Withdraw one descriptor's protection under the exclusive lifetime lease."""
+        self._check()
+        if not self._exclusive:
+            raise RuntimeError('descriptor release requires exclusive root ownership')
+        with self._catalog._transaction() as conn:
+            conn.execute('DELETE FROM root_files WHERE root=? AND path=?', (self.identity, locator))
 
     def protect_file(self, path: Path) -> None:
         """Register a generation or rollback descriptor before publishing it."""

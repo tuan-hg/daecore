@@ -38,7 +38,7 @@ from daecore.retrieval import freshness
 from daecore.retrieval.build import discovery, global_build, reembed, workspace_build
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.storage.index import generations as gens
-from daecore.storage.index import model_policy
+from daecore.storage.index import model_policy, pointer
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -118,12 +118,12 @@ def test_reembed_keeps_the_generation_when_commit_fails_after_the_replacement(
     with pytest.raises(gens.PointerDurabilityError):
         reembed.reembed_index(config)
 
-    built = gens.generation_path(base, 1)
+    built = pointer.generation_path(base, 1)
     assert built.exists(), (
         'the generation the pointer now names must survive the failed commit'
     )
-    assert gens.read_pointer(base).generation == 1
-    assert gens.resolve_index_path(base) == built
+    assert pointer.read_pointer(base).generation == 1
+    assert pointer.resolve_index_path(base) == built
     storage.open_db_readonly(str(built)).close()  # a reader can open the served index
 
 
@@ -137,8 +137,8 @@ def test_reembed_retains_progress_on_a_pre_commit_failure(
     with pytest.raises(gens.IndexIntegrityError):
         reembed.reembed_index(config)
 
-    assert gens.generation_path(base, 1).exists()
-    assert gens.read_pointer(base) is None
+    assert pointer.generation_path(base, 1).exists()
+    assert pointer.read_pointer(base) is None
 
 
 # ---------------------------------------------------------------------------
@@ -204,12 +204,12 @@ def test_workspace_build_keeps_the_generation_when_commit_fails_after_the_replac
             config, registry, 'ws-a', workspace_config_override=pcfg,
         )
 
-    built = gens.generation_path(base, 1)
+    built = pointer.generation_path(base, 1)
     assert built.exists(), (
         'the generation the pointer now names must survive the failed commit'
     )
-    assert gens.read_pointer(base).generation == 1
-    assert gens.resolve_index_path(base) == built
+    assert pointer.read_pointer(base).generation == 1
+    assert pointer.resolve_index_path(base) == built
     storage.open_db_readonly(str(built)).close()
 
 
@@ -224,5 +224,5 @@ def test_workspace_build_still_discards_the_target_on_a_pre_commit_failure(
             config, registry, 'ws-a', workspace_config_override=pcfg,
         )
 
-    assert not gens.generation_path(base, 1).exists()
-    assert gens.read_pointer(base) is None
+    assert not pointer.generation_path(base, 1).exists()
+    assert pointer.read_pointer(base) is None

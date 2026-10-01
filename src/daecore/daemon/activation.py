@@ -687,7 +687,7 @@ def _recovery_seams(runtime_current, runtime_restore, index_current, index_resto
 
         runtime_restore = restore_current_target
     if index_current is None:
-        from daecore.storage.index.generations import read_pointer
+        from daecore.storage.index.pointer import read_pointer
 
         def index_current(base: Path) -> Path | None:
             pointer = read_pointer(base)
@@ -2353,7 +2353,7 @@ class _PairSwap:
         ):
             return False
         if self.journal.phase == "pair-activation":
-            from daecore.storage.index.generations import read_pointer
+            from daecore.storage.index.pointer import read_pointer
 
             pointer = read_pointer(Path(str(self.journal.index_base)))
             return pointer is not None and _paths_match(
@@ -2680,6 +2680,7 @@ class PairActivationSession:
         from daecore.daemon import runtime as runtime_mod
         from daecore.inference.profile import state as profile_state
         from daecore.storage.index import generations
+        from daecore.storage.index import pointer as _pointer
         from daecore.testing.crashpoints import crashpoint
 
         stopped = False
@@ -2702,7 +2703,7 @@ class PairActivationSession:
                     "the staged candidate identity changed before activation; "
                     "rerun `daecore update --accelerator auto`"
                 )
-            old_pointer = generations.read_pointer(base)
+            old_pointer = _pointer.read_pointer(base)
             if old_pointer is None:
                 raise RuntimeError(
                     "pending profile transition has no served generation"
@@ -2804,7 +2805,7 @@ class PairActivationSession:
                     )
             self._verify_source_generation(
                 base,
-                generations.read_pointer(base),
+                _pointer.read_pointer(base),
                 expected_source_rebuild_nonce=expected_source_rebuild_nonce,
             )
         except BaseException:

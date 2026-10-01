@@ -12,13 +12,14 @@ import pytest
 
 from daecore import storage
 from daecore.documents import outline_document
+from daecore.documents.identity import document_id
 from daecore.inference.model.registry import embed_model_fingerprint
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 from daecore.memory.index_projection import converge_projection, record_to_chunk
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.store import MemoryStore
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-from daecore.storage.index.document_state import IndexedDocument, document_id, write_document
+from daecore.storage.index.document_writers import IndexedDocument, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.execution_profile import stamp_active_embedding_execution
 from tests._helpers.memory_state import set_exact_record_state

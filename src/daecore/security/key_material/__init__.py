@@ -236,7 +236,7 @@ def encrypted_artifacts_present_for_config(
     index_path = getattr(config, 'index_path', None)
     if index_path is None:
         return False
-    from daecore.storage.index.generations import pointer_path
+    from daecore.storage.index.pointer import pointer_path
 
     base = Path(index_path)
     try:
@@ -383,7 +383,7 @@ def _content_artifacts_present(home: Path, config=None) -> bool:
     index_path = getattr(config, 'index_path', None)
     if index_path is None:
         return False
-    from daecore.storage.index.generations import pointer_path
+    from daecore.storage.index.pointer import pointer_path
 
     base = Path(index_path)
     try:

@@ -12,7 +12,7 @@ import pytest
 from daecore import storage
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import reference_batches, verify_payloads
-from daecore.storage.index.shared_generations import sweep_retained_root
+from daecore.storage.index.shared_generations import reconcile_files, sweep_retained_root
 from daecore.storage.index.shared_objects import SharedObjects
 from tests.storage.test_search_atoms import _put
 
@@ -23,10 +23,8 @@ KEY = b'g' * 32
 
 @pytest.mark.parametrize('residue', [b'', b'SQLite format 3\x00' + bytes(4096)])
 def test_rejected_plain_candidate_cannot_block_cold_recovery(tmp_path, monkeypatch, residue):
-    from daecore.storage.index.generations import (
-        generation_path,
-        quarantine_next_generation_candidate,
-    )
+    from daecore.storage.index.generations import quarantine_next_generation_candidate
+    from daecore.storage.index.pointer import generation_path
 
     base = tmp_path / 'index.db'
     candidate = generation_path(base, 1)
@@ -56,7 +54,7 @@ def _drain(catalog):
     # Advance through live and retired roots, including a cursor wrap. These
     # small fixtures fit well within one real maintenance interval.
     for _ in range(6):
-        catalog.reconcile_files(KEY)
+        reconcile_files(catalog, KEY)
         while catalog.collect() is not None:
             pass
 
@@ -211,7 +209,7 @@ def test_metadata_reader_defers_collection_without_waiting_for_its_snapshot(gene
             writer.commit()
         with SharedObjects(catalog_path, KEY) as catalog:
             started = time.monotonic()
-            assert catalog.reconcile_files(KEY).references_removed == 0
+            assert reconcile_files(catalog, KEY).references_removed == 0
             assert time.monotonic() - started < 2.0
             assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (withdrawn,)).fetchone()
             metadata.rollback()
@@ -265,7 +263,7 @@ def test_vector_table_replacement_releases_old_vectors(generation):
 
 
 def test_publication_refuses_a_passage_bound_to_another_valid_text(generation):
-    from daecore.storage.index.profiles import SchemaMismatchError
+    from daecore.storage.index.errors import SchemaMismatchError
 
     path, _, _ = generation
     with closing(storage.open_db(path, encryption_key=KEY)) as conn:
@@ -349,7 +347,7 @@ def test_damaged_descriptor_does_not_pin_unrelated_roots(generation):
     with SharedObjects(catalog_path, KEY) as catalog:
         failures = []
         for _ in range(3):
-            failures.extend(catalog.reconcile_files(KEY).failures)
+            failures.extend(reconcile_files(catalog, KEY).failures)
             while catalog.collect() is not None:
                 pass
         assert failures and all(item[0].resolve() == path for item in failures)

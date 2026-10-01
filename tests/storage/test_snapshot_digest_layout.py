@@ -8,6 +8,7 @@ from daecore import storage
 from daecore.storage.database.encrypted import open_encrypted_db
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import IndexPayloads, reference_batches, unreferenced_payloads
+from daecore.storage.index.shared_generations import reconcile_files
 from daecore.storage.index.shared_objects import SharedObjects
 
 KEY = b'r' * 32
@@ -66,7 +67,7 @@ def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_pat
     source.unlink()
     with SharedObjects(catalog_path, KEY) as catalog:
         for _ in range(6):
-            assert not catalog.reconcile_files(KEY).failures
+            assert not reconcile_files(catalog, KEY).failures
             while catalog.collect() is not None:
                 pass
         assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (orphan,)).fetchone() is None

@@ -16,7 +16,7 @@ from daecore.parsers import expand_paths
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
-from daecore.storage.index import chunk_projection, connections, model_policy, profiles
+from daecore.storage.index import chunk_projection, connections, metadata, model_policy, profiles
 
 
 def _publication_drift_notes(
@@ -64,8 +64,8 @@ def _report_publication_drift(notes: list[str]) -> None:
 def indexed_at_threshold(conn) -> float | None:
     """Return the most precise indexed-at timestamp available."""
 
-    indexed_at_micro = profiles.get_meta(conn, 'indexed_at_micro')
-    indexed_at = profiles.get_meta(conn, 'indexed_at')
+    indexed_at_micro = metadata.get_meta(conn, 'indexed_at_micro')
+    indexed_at = metadata.get_meta(conn, 'indexed_at')
     for raw in (indexed_at_micro, indexed_at):
         if not raw:
             continue
@@ -96,7 +96,7 @@ def index_is_stale(config: Config) -> bool:
     forensic default would refuse it and every healthy index would report
     stale until the daemon stopped.
     """
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
 
     p = resolve_index_path(Path(config.index_path))
     if not p.exists():
@@ -109,7 +109,7 @@ def index_is_stale(config: Config) -> bool:
     try:
         conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
         index_epoch = indexed_at_threshold(conn)
-        stored_config_hash = profiles.get_meta(conn, 'config_hash')
+        stored_config_hash = metadata.get_meta(conn, 'config_hash')
     except Exception:  # noqa: BLE001 - an unreadable index is stale; the rebuild reports why
         return True
     finally:
@@ -246,7 +246,7 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     Returned deleted paths need not exist — the delta engine uses their stored
     workspace-relative identity to remove the old rows and entries.
     """
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
 
     if not resolve_index_path(Path(config.index_path)).exists():
         return SweepReport.empty()
@@ -448,7 +448,7 @@ def _reembed_content_drift_reason(config: Config) -> str | None:
     try:
         from daecore.schema_versions import INDEX_SCHEMA_VERSION
 
-        version = profiles.get_meta(conn, "schema_version")
+        version = metadata.get_meta(conn, "schema_version")
         if version != str(INDEX_SCHEMA_VERSION):
             return f"the served index uses index schema {version}, not {INDEX_SCHEMA_VERSION}"
         threshold = indexed_at_threshold(conn)
@@ -529,9 +529,9 @@ def _build_contract_meta_values(geometry) -> dict[str, str]:
 def _build_contract_meta_mismatches(conn, geometry) -> dict[str, tuple[str | None, str]]:
     expected = _build_contract_meta_values(geometry)
     return {
-        key: (profiles.get_meta(conn, key), value)
+        key: (metadata.get_meta(conn, key), value)
         for key, value in expected.items()
-        if profiles.get_meta(conn, key) != value
+        if metadata.get_meta(conn, key) != value
     }
 
 
@@ -544,10 +544,10 @@ def embed_compat_mismatch(conn) -> str | None:
     query/corpus pairing; it does not permit mixing corpus realizations inside
     one generation.
     """
-    stored = profiles.get_meta(conn, "embed_compat_contract")
-    stored_provider = profiles.get_meta(conn, "corpus_embed_provider")
-    stored_corpus = profiles.get_meta(conn, "corpus_embed_realization")
-    stored_query = profiles.get_meta(conn, "query_embed_realization")
+    stored = metadata.get_meta(conn, "embed_compat_contract")
+    stored_provider = metadata.get_meta(conn, "corpus_embed_provider")
+    stored_corpus = metadata.get_meta(conn, "corpus_embed_realization")
+    stored_query = metadata.get_meta(conn, "query_embed_realization")
     if not all((stored, stored_provider, stored_corpus, stored_query)):
         return (
             "index has no complete embedding execution identity; live updates "
@@ -596,8 +596,8 @@ def _reembed_layout_drift(db_path: str) -> str | None:
     try:
         conn = connections.open_db(db_path)
         try:
-            stored_model = profiles.get_meta(conn, "embedder_model")
-            stored_dim = profiles.get_meta(conn, "embedder_dim")
+            stored_model = metadata.get_meta(conn, "embedder_model")
+            stored_dim = metadata.get_meta(conn, "embedder_dim")
             if not stored_model or stored_dim is None:
                 return "the existing index has no complete embedder layout identity"
             profiles.verify_schema(
@@ -658,9 +658,9 @@ def _read_existing_embeddings(
     eff_dim = embed_dim if embed_dim is not None else model_policy.EMBED_DIM
     eff_max_seq = effective_embedder_max_seq(eff_model)
     try:
-        old_model = profiles.get_meta(conn, 'embedder_model')
-        old_dim = profiles.get_meta(conn, 'embedder_dim')
-        old_max_seq = profiles.get_meta(conn, 'embedder_max_seq')
+        old_model = metadata.get_meta(conn, 'embedder_model')
+        old_dim = metadata.get_meta(conn, 'embedder_dim')
+        old_max_seq = metadata.get_meta(conn, 'embedder_max_seq')
     except Exception:  # noqa: BLE001 untriaged
         return {}
     if (

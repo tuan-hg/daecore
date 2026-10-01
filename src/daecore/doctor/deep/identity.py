@@ -87,10 +87,8 @@ class DeepSubjectIdentity:
     def capture(self) -> str:
         from daecore import __file__ as package_file
         from daecore import __version__
-        from daecore.storage.index.generations import (
-            capture_generation_snapshot,
-            pointer_path,
-        )
+        from daecore.storage.index.generations import capture_generation_snapshot
+        from daecore.storage.index.pointer import pointer_path
 
         projects: list[dict[str, object]] = []
         projects_root = self._home / "projects"

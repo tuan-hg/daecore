@@ -97,14 +97,10 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     import hashlib
 
     from daecore.documents import locator_from_binding
+    from daecore.documents.identity import document_id, heading_id
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
-    from daecore.storage.index.document_state import (
-        IndexedDocument,
-        document_id,
-        heading_id,
-        write_document,
-    )
+    from daecore.storage.index.document_writers import IndexedDocument, write_document
 
     serving, store, target = correction_store
     base = serving.config().index_path
@@ -155,6 +151,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
 
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_a_citation_batch_loads_one_document_for_all_its_heading_targets(correction_store, monkeypatch):
+    from daecore.documents import identity
     from daecore.memory.records.citations import CitationInput
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
@@ -178,10 +175,10 @@ def test_a_citation_batch_loads_one_document_for_all_its_heading_targets(correct
         return read(conn, reference, **options)
 
     monkeypatch.setattr(documents, 'read_document_by_id', counted)
-    targets = [documents.heading_id('ws-test', 'many.md', (f'Heading {number}',), 0) for number in range(32)]
+    targets = [identity.heading_id('ws-test', 'many.md', (f'Heading {number}',), 0) for number in range(32)]
     resolve = corpus_citation_resolver(tuple(CitationInput(reference) for reference in targets))
     assert [resolve(reference)['entry'] for reference in targets] == list(range(1, 33))
-    assert loaded == [documents.document_id('ws-test', 'many.md')]
+    assert loaded == [identity.document_id('ws-test', 'many.md')]
 
 
 @pytest.mark.usefixtures('generation_publication_authority')

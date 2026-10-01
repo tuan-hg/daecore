@@ -633,7 +633,7 @@ def test_citations_into_the_source_workspaces_travel_unchanged_and_stay_unresolv
     from daecore.security.key_material import derive_index_key, resolve_master
     from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView
     from daecore.storage.index.connections import open_db_readonly
-    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.pointer import resolve_index_path
     from tests._helpers.document_targets import document_target
     from tests._helpers.evidence_ids import corp_ref
     from tests.transfer._harness import DESTINATION_USER as SECOND_USER

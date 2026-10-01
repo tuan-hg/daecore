@@ -12,6 +12,7 @@ import pytest
 from daecore import storage
 from daecore.documents import LinkSource, outline_document, resolve_link, written_links
 from daecore.storage.index import document_state as documents
+from daecore.storage.index import document_writers
 
 ROOTS = {
     'ws-a': 'C:/work/a',
@@ -63,7 +64,7 @@ def index(tmp_path_factory):
     for (workspace, path), text in CORPUS.items():
         raw = (text if text is not None else '{"record": 1}').encode('utf-8')
         suffix = path.rsplit('.', 1)[-1]
-        documents.write_document(conn, documents.IndexedDocument(
+        document_writers.write_document(conn, document_writers.IndexedDocument(
             workspace_id=workspace,
             source_path=path,
             corpus_state='sealed' if path.startswith('archive/') else 'live',
@@ -121,7 +122,7 @@ def test_case_fallback_refuses_visible_collisions_and_exact_paths_win(tmp_path):
     try:
         for path, state in [('GUIDE.md', 'live'), ('Guide.md', 'sealed')]:
             raw = b'# Guide\n\nEvidence.\n'
-            documents.write_document(conn, documents.IndexedDocument(
+            document_writers.write_document(conn, document_writers.IndexedDocument(
                 workspace_id='ws-a', source_path=path, corpus_state=state,
                 input_sha256=hashlib.sha256(raw).hexdigest(),
                 outline=outline_document(raw.decode(), markdown=True),
@@ -432,7 +433,7 @@ def test_name_lookup_work_excludes_unrelated_folders_and_stops_at_ambiguity(tmp_
     digest = hashlib.sha256(text.encode()).hexdigest()
 
     def write(path):
-        documents.write_document(conn, documents.IndexedDocument('ws-a', path, 'live', digest, outline))
+        document_writers.write_document(conn, document_writers.IndexedDocument('ws-a', path, 'live', digest, outline))
 
     def lookup():
         steps = 0
@@ -480,7 +481,7 @@ def test_name_limits_follow_visibility_and_preserve_unicode_casefolding(tmp_path
     try:
         for filename, state in [('a.md', 'sealed'), ('b.md', 'live'), ('c.md', 'live'), ('İdea.md', 'live')]:
             text = '---\nname: Résumé\n---\n# Named\n' if filename != 'İdea.md' else '# Unicode\n'
-            documents.write_document(conn, documents.IndexedDocument(
+            document_writers.write_document(conn, document_writers.IndexedDocument(
                 workspace_id='ws-a', source_path='docs/' + filename, corpus_state=state,
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
             ))

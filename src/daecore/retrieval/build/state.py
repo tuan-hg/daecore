@@ -914,8 +914,8 @@ def _verify_search_integrity(conn: sqlite3.Connection) -> None:
         raise BuildStateIntegrityError(
             f'candidate source documents are inconsistent: {", ".join(document_faults)}'
         )
+    from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.lexical import verify_integrity
-    from daecore.storage.index.profiles import SchemaMismatchError
 
     try:
         verify_integrity(conn)

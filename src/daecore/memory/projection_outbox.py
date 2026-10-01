@@ -264,7 +264,7 @@ def _database_retry_delay(error: BaseException, *, poll_seconds: float) -> float
     import sqlite3
 
     from daecore.storage.database.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
-    from daecore.storage.index.profiles import SchemaMismatchError
+    from daecore.storage.index.errors import SchemaMismatchError
 
     if isinstance(error, SchemaMismatchError):
         return _DATABASE_RETRY_SECONDS
