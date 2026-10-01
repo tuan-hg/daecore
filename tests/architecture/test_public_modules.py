@@ -5,9 +5,10 @@ interface then lives in ``__init__`` and every other module in it is private.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
 the package and the attributes read through them, ``getattr``,
-``import_module``, ``__import__``, import statements inside code strings, and
-dotted string targets such as patch paths. Names composed at run time are
-beyond a static check.
+``import_module`` and ``__import__`` (positional or keyword arguments, with
+relative names resolved as Python resolves them), import statements inside
+code strings, and dotted string targets such as patch paths. Names composed at
+run time are beyond a static check.
 
 Each package's ``assurance`` and ``assurance_provider`` modules are plug-ins
 the assurance package loads by name, so they stay public to that package and
@@ -16,6 +17,7 @@ its tests only.
 from __future__ import annotations
 
 import ast
+import importlib.util
 import re
 import textwrap
 from pathlib import Path
@@ -63,8 +65,42 @@ def _refusal(rel: str, module: str) -> str | None:
     return f'{rel}: {module} is private to {package}; import from {package}'
 
 
-def _literal(node: ast.AST) -> str | None:
+def _literal(node: ast.AST | None) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _argument(call: ast.Call, position: int, keyword: str) -> ast.AST | None:
+    """A call's argument, given by position or by keyword."""
+    if len(call.args) > position:
+        return call.args[position]
+    return next((item.value for item in call.keywords if item.arg == keyword), None)
+
+
+def _module_name(rel: str) -> str:
+    parts = Path(rel).with_suffix('').parts
+    parts = parts[1:] if parts[0] == 'src' else parts
+    return '.'.join(parts[:-1] if parts[-1] == '__init__' else parts)
+
+
+def _package_name(rel: str) -> str:
+    module = _module_name(rel)
+    return module if rel.endswith('__init__.py') else module.rpartition('.')[0]
+
+
+def _anchor(rel: str, node: ast.AST | None) -> str | None:
+    """The package a relative name resolves against: a literal, or the file's own ``__package__`` or ``__name__``."""
+    if isinstance(node, ast.Name) and node.id == '__package__':
+        return _package_name(rel)
+    if isinstance(node, ast.Name) and node.id == '__name__':
+        return _module_name(rel)
+    return _literal(node)
+
+
+def _resolved(name: str, package: str | None) -> str | None:
+    try:
+        return importlib.util.resolve_name(name, package)
+    except (ImportError, ValueError):
+        return None
 
 
 def _dotted(node: ast.AST, aliases: dict[str, str]) -> str | None:
@@ -119,14 +155,23 @@ def _reached_modules(rel: str, tree: ast.AST) -> list[str]:
                 )
                 if owner:
                     modules.append(f'{owner}.{args[1]}')
-            elif name == 'import_module' and len(args) >= 2 and args[0] and args[1] and args[0].startswith('.'):
-                modules.append(args[1] + '.' + args[0].lstrip('.'))
-            elif name == '__import__' and args and args[0]:
-                for keyword in node.keywords:
-                    if keyword.arg == 'fromlist' and isinstance(keyword.value, ast.List | ast.Tuple):
-                        modules.extend(
-                            f'{args[0]}.{item}' for item in map(_literal, keyword.value.elts) if item
-                        )
+            elif name == 'import_module':
+                target = _literal(_argument(node, 0, 'name'))
+                target = target and _resolved(target, _anchor(rel, _argument(node, 1, 'package')))
+                if target:
+                    modules.append(target)
+            elif name == '__import__':
+                target = _literal(_argument(node, 0, 'name'))
+                level = _argument(node, 4, 'level')
+                if target and isinstance(level, ast.Constant) and isinstance(level.value, int) and level.value:
+                    # A positive level is relative to the importing module's package.
+                    target = _resolved('.' * level.value + target, _package_name(rel))
+                if not target:
+                    continue
+                modules.append(target)
+                fromlist = _argument(node, 3, 'fromlist')
+                if isinstance(fromlist, ast.List | ast.Tuple):
+                    modules.extend(f'{target}.{item}' for item in map(_literal, fromlist.elts) if item)
     return modules
 
 
@@ -206,7 +251,14 @@ def test_outside_code_imports_only_published_modules():
         ('src/daecore/cli/example.py', 'import daecore.config\ndaecore.config.loader.load_config()\n'),
         ('src/daecore/cli/example.py', "from daecore import config\ngetattr(config, 'loader')\n"),
         ('src/daecore/cli/example.py', "importlib.import_module('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module('.loader', package='daecore.config')\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module(name='.loader', package='daecore.config')\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module('..config.loader', 'daecore.cli')\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module('..config.loader', __package__)\n"),
         ('src/daecore/cli/example.py', "__import__('daecore.config', fromlist=['loader'])\n"),
+        ('src/daecore/cli/example.py', "__import__('daecore.config', globals(), locals(), ['loader'])\n"),
+        ('src/daecore/cli/example.py', "__import__('config.loader', globals(), locals(), [], 2)\n"),
+        ('tests/architecture/test_baseline_renames.py', "importlib.import_module('daecore.config.loader')\n"),
         ('src/daecore/cli/example.py', "pkgutil.resolve_name('daecore.config:loader')\n"),
         ('tests/config/test_example.py', "mock.patch('daecore.config.loader.load_config')\n"),
         ('tests/cli/test_example.py', "CODE = 'import daecore.config.authority'\n"),
@@ -224,6 +276,9 @@ def test_a_private_module_reach_is_refused(rel, source):
     [
         ('src/daecore/cli/example.py', 'from daecore.config import load_config\n'),
         ('src/daecore/cli/example.py', 'import daecore.config as c\nc.load_config()\n'),
+        ('src/daecore/cli/example.py', "importlib.import_module('daecore.config')\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module('..config', __package__)\n"),
+        ('src/daecore/config/example.py', "importlib.import_module('.loader', __package__)\n"),
         ('tests/cli/test_example.py', "mock.patch('daecore.config.load_config')\n"),
         ('src/daecore/config/example.py', 'from daecore.config.loader import load_config\n'),
         ('src/daecore/assurance/example.py', 'from daecore.config.assurance_provider import X\n'),
