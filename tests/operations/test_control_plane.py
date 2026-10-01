@@ -1100,17 +1100,19 @@ def test_background_unit_uses_its_registered_operation_context(
         )
 
 
-@pytest.mark.parametrize('parent_operation', [
-    'daecore.cli.status',
-    'daecore.cli.refresh',
+@pytest.mark.parametrize(('parent_operation', 'initiator'), [
+    ('daecore.cli.status', Initiator.CLI),
+    ('daecore.cli.refresh', Initiator.CLI),
+    # Maintenance-safe work holds no admission lease, so there is nothing to yield.
+    ('daecore.mcp.health', Initiator.MCP),
 ])
 def test_due_forget_unit_restores_a_foreground_operation(
-    isolated_control: Path, parent_operation: str,
+    isolated_control: Path, parent_operation: str, initiator: Initiator,
 ) -> None:
     from daecore.memory.forget import due_forget_mutation_unit
 
     with operation_scope(
-        parent_operation, initiator=Initiator.CLI,
+        parent_operation, initiator=initiator,
     ) as parent:
         with due_forget_mutation_unit() as admitted:
             assert admitted is True
@@ -1120,6 +1122,19 @@ def test_due_forget_unit_restores_a_foreground_operation(
                 'daecore.background.due_forget_sweep'
             )
         assert current_operation_context() is parent
+        assert parent.active
+
+
+def test_due_forget_unit_refuses_a_closed_caller(isolated_control: Path) -> None:
+    """A caller whose admission could not resume is closed and must stay
+    unusable, maintenance-safe or not."""
+    from daecore.memory.forget import due_forget_mutation_unit
+
+    with operation_scope('daecore.mcp.health', initiator=Initiator.MCP) as parent:
+        parent.close()
+        with pytest.raises(OperationAuthorityError):
+            with due_forget_mutation_unit():
+                pass
 
 
 def test_background_unit_refuses_while_exclusive_admission_is_held(

@@ -127,8 +127,9 @@ def due_forget_mutation_unit():
     Normal CLI and MCP work may construct the canonical store while their own
     operation is active. The due sweep needs a different registered authority,
     so it temporarily yields that caller's admission lease, runs the child,
-    and restores the caller before returning. An already-active sweep is
-    reused rather than admitted twice.
+    and restores the caller before returning; maintenance-safe work holds no
+    lease and yields nothing, and a closed caller is refused. An already-active
+    sweep is reused rather than admitted twice.
     """
 
     from daecore.daemon.maintenance.quiescence import background_mutation_unit
@@ -144,10 +145,6 @@ def due_forget_mutation_unit():
         return
     if current.descriptor.minimum_posture is Posture.OFFLINE:
         yield False
-        return
-    if current.descriptor.safe_during_maintenance:
-        with background_mutation_unit('due-forget-sweep') as admitted:
-            yield admitted
         return
     with yield_operation_admission():
         with background_mutation_unit('due-forget-sweep') as admitted:
