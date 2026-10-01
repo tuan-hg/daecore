@@ -33,7 +33,9 @@ import pytest
 
 from daecore import storage
 from daecore.config import load_config
-from daecore.retrieval import indexer
+from daecore.retrieval import delta, embedders
+from daecore.retrieval.build import global_build, workspace_build
+from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import reconcile as reconcile_mod
 from daecore.retrieval.build.state import (
     PUBLICATION_COMPLETION_META,
@@ -140,7 +142,7 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
 
     with mock.patch.dict(os.environ), \
             mock.patch.object(
-                indexer, "make_embedder", return_value=_FakeEmbedder()
+                embedders, "make_embedder", return_value=_FakeEmbedder()
             ), \
             mock.patch.object(gens_mod, "commit_generation", _wrapped_commit):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
@@ -148,7 +150,7 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
             os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         else:
             os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        return indexer.build_global_index(cfg, load_registry(), **kwargs)
+        return global_build.build_global_index(cfg, load_registry(), **kwargs)
 
 
 def _published_content(index_path: Path) -> str:
@@ -306,9 +308,9 @@ def test_post_flip_deltas_are_pinned_to_the_served_generation(tmp_path, monkeypa
             "inserted": 1, "deleted": 0, "unchanged": 0, "chunk_count": 1,
         }
 
-    monkeypatch.setattr(indexer, "delta_update_for_file", _recording_delta)
+    monkeypatch.setattr(delta, "delta_update_for_file", _recording_delta)
 
-    applier = indexer._post_flip_delta_applier({"ws-a": pcfg}, served=served)
+    applier = build_publication._post_flip_delta_applier({"ws-a": pcfg}, served=served)
     item = SimpleNamespace(
         workspace_id="ws-a",
         source_name="docs",
@@ -359,13 +361,13 @@ def test_publication_delta_decodes_an_authorized_absolute_source(
         ))
         return {"action": "modified"}
 
-    monkeypatch.setattr(indexer, "delta_update_for_file", _recording_delta)
+    monkeypatch.setattr(delta, "delta_update_for_file", _recording_delta)
     item = SimpleNamespace(
         normalized_path="@absolute:" + external.as_posix(),
     )
 
     pcfg = load_config(repo_root=repo)
-    application = indexer._apply_inventory_delta(
+    application = build_publication._apply_inventory_delta(
         pcfg,
         item,
         index_path=tmp_path / "index.db.gen-0002",
@@ -740,8 +742,8 @@ def test_a_crash_after_the_flip_is_completed_without_rebuilding(tmp_path):
         "a completing reconcile can bring it into the served generation.\n",
     )
 
-    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
-        outcome = indexer.complete_interrupted_publication(cfg, load_registry())
+    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()):
+        outcome = build_publication.complete_interrupted_publication(cfg, load_registry())
 
     assert outcome is not None
     assert outcome.complete is True
@@ -763,7 +765,7 @@ def test_recovery_is_declined_when_the_served_generation_completed(tmp_path):
     _root, cfg = _one_workspace(tmp_path)
     _build(cfg)
 
-    assert indexer.complete_interrupted_publication(cfg, load_registry()) is None
+    assert build_publication.complete_interrupted_publication(cfg, load_registry()) is None
 
 
 def test_recovery_is_declined_before_anything_is_published(tmp_path):
@@ -772,7 +774,7 @@ def test_recovery_is_declined_before_anything_is_published(tmp_path):
     # the build it needs.
     _root, cfg = _one_workspace(tmp_path)
 
-    assert indexer.complete_interrupted_publication(cfg, load_registry()) is None
+    assert build_publication.complete_interrupted_publication(cfg, load_registry()) is None
 
 
 def test_recovery_refuses_rather_than_deleting_an_unresolvable_workspaces_files(
@@ -801,8 +803,8 @@ def test_recovery_refuses_rather_than_deleting_an_unresolvable_workspaces_files(
 
     shutil.rmtree(second)
 
-    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
-        outcome = indexer.complete_interrupted_publication(cfg, load_registry())
+    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()):
+        outcome = build_publication.complete_interrupted_publication(cfg, load_registry())
 
     assert outcome is not None
     assert outcome.complete is False
@@ -833,10 +835,10 @@ def test_recovery_refuses_to_empty_a_served_generation_and_honors_the_override(
 
     with mock.patch.dict(os.environ), \
             mock.patch.object(
-                indexer, "make_embedder", return_value=_FakeEmbedder()
+                embedders, "make_embedder", return_value=_FakeEmbedder()
             ):
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        refused = indexer.complete_interrupted_publication(cfg, load_registry())
+        refused = build_publication.complete_interrupted_publication(cfg, load_registry())
 
     assert refused is not None
     assert refused.complete is False
@@ -848,10 +850,10 @@ def test_recovery_refuses_to_empty_a_served_generation_and_honors_the_override(
 
     with mock.patch.dict(os.environ), \
             mock.patch.object(
-                indexer, "make_embedder", return_value=_FakeEmbedder()
+                embedders, "make_embedder", return_value=_FakeEmbedder()
             ):
         os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
-        authorized = indexer.complete_interrupted_publication(cfg, load_registry())
+        authorized = build_publication.complete_interrupted_publication(cfg, load_registry())
 
     assert authorized is not None
     assert authorized.complete is True
@@ -885,10 +887,10 @@ def test_a_scoped_builds_generation_carries_no_earned_attestation(tmp_path):
 
     _write_doc(root, "extra.md", "# Extra\n\nAdded before the scoped update.\n")
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        indexer.build_workspace_index(cfg, load_registry(), "ws-a")
+        workspace_build.build_workspace_index(cfg, load_registry(), "ws-a")
 
     scoped = _served(cfg)
     assert scoped.generation == published.generation + 1
@@ -908,7 +910,7 @@ def test_a_scoped_builds_generation_carries_no_earned_attestation(tmp_path):
     )
     # Not falsely crashed either: recovery declines rather than trying to
     # complete a generation that never began a publication of its own...
-    assert indexer.complete_interrupted_publication(cfg, load_registry()) is None
+    assert build_publication.complete_interrupted_publication(cfg, load_registry()) is None
     # Deep's publication arm must also stay quiet. The stale caller config in
     # this fixture means unrelated config-revision evidence is not asserted.
     assert _retrieval_inspection(cfg).publication_faults == 0
@@ -936,10 +938,10 @@ def test_an_interrupted_predecessor_is_not_reported_as_this_generations_crash(
 
     _write_doc(root, "extra.md", "# Extra\n\nAdded before the scoped update.\n")
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        indexer.build_workspace_index(cfg, load_registry(), "ws-a")
+        workspace_build.build_workspace_index(cfg, load_registry(), "ws-a")
 
     scoped = _served(cfg)
     assert scoped.generation == interrupted.generation + 1
@@ -1006,8 +1008,8 @@ def test_doctor_deep_tracks_a_real_build_through_publication_interruption(
     assert interrupted.publication_faults > 0, interrupted
     assert interrupted.consistency_faults > 0, interrupted
 
-    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
-        assert indexer.complete_interrupted_publication(
+    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()):
+        assert build_publication.complete_interrupted_publication(
             cfg, load_registry()
         ).complete is True
 

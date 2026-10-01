@@ -138,7 +138,7 @@ def test_health_proves_the_memory_plane_without_an_index(configured):
 
 
 def test_health_reports_last_index_duration(indexed):
-    from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+    from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
 
     with closing(storage.open_db(indexed.index_path)) as conn:
         storage.set_meta(conn, LAST_INDEX_DURATION_MS_META, '1234.500')

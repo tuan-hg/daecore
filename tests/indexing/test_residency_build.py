@@ -14,8 +14,9 @@ from daecore.config import load_config
 from daecore.inference import residency
 from daecore.inference.accelerator import MemorySnapshot
 from daecore.operations.contract import Posture
-from daecore.retrieval import indexer
-from daecore.retrieval.build import pipeline
+from daecore.retrieval import embedders, freshness
+from daecore.retrieval.build import facets, global_build, pipeline, reembed
+from daecore.retrieval.build import residency as build_residency
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -47,7 +48,7 @@ def _authority(index_and_store_write_authority):
 @pytest.fixture(autouse=True)
 def _accelerated_embedder(monkeypatch, controlled_embedder_assets):
     monkeypatch.setattr(
-        indexer, "_embedder_providers",
+        embedders, "_embedder_providers",
         lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
     )
 
@@ -165,9 +166,9 @@ def test_offline_required_live_raises_before_any_session(tmp_path, monkeypatch):
     # and the classifier _load are booby-trapped: if the gate let execution
     # reach them the test would see AssertionError, not the escalation.
     cfg = _register_one(tmp_path)
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _EXHAUSTED)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _EXHAUSTED)
     monkeypatch.setattr(
-        indexer, "make_embedder",
+        embedders, "make_embedder",
         mock.Mock(side_effect=AssertionError("embedder loaded before the gate")),
     )
     from daecore.inference.classifier import FacetClassifier
@@ -179,7 +180,7 @@ def test_offline_required_live_raises_before_any_session(tmp_path, monkeypatch):
         ),
     )
     with pytest.raises(residency.ResidencyEscalationRequired):
-        indexer.build_global_index(cfg, load_registry())
+        global_build.build_global_index(cfg, load_registry())
 
 
 def test_gate_offline_but_fenced_still_refuses_when_nothing_fits(tmp_path, monkeypatch):
@@ -188,7 +189,7 @@ def test_gate_offline_but_fenced_still_refuses_when_nothing_fits(tmp_path, monke
     # on an under-budget model load that can freeze the host.
     monkeypatch.delenv("DAECORE_RESIDENCY", raising=False)
     cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db")
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _EXHAUSTED)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _EXHAUSTED)
     fake_ctx = SimpleNamespace(
         descriptor=SimpleNamespace(minimum_posture=Posture.OFFLINE)
     )
@@ -196,7 +197,7 @@ def test_gate_offline_but_fenced_still_refuses_when_nothing_fits(tmp_path, monke
         "daecore.operations.runtime.current_operation_context", lambda: fake_ctx,
     )
     with pytest.raises(residency.ResidencyEscalationRequired) as excinfo:
-        indexer._residency_gate(cfg, residency.BuildClass.FULL)
+        build_residency._residency_gate(cfg, residency.BuildClass.FULL)
     assert excinfo.value.decision.mode is residency.ResidencyMode.OFFLINE_REQUIRED
 
 
@@ -211,7 +212,7 @@ def test_gate_fenced_nothing_fits_refuses_without_loading_models(
     ):
         monkeypatch.delenv(name, raising=False)
     cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db")
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _RAM_STARVED)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _RAM_STARVED)
     fake_ctx = SimpleNamespace(
         descriptor=SimpleNamespace(minimum_posture=Posture.OFFLINE)
     )
@@ -219,7 +220,7 @@ def test_gate_fenced_nothing_fits_refuses_without_loading_models(
         "daecore.operations.runtime.current_operation_context", lambda: fake_ctx,
     )
     with pytest.raises(residency.ResidencyEscalationRequired) as excinfo:
-        indexer._residency_gate(cfg, residency.BuildClass.FULL)
+        build_residency._residency_gate(cfg, residency.BuildClass.FULL)
     assert excinfo.value.decision.rule == "ram-escalation-offline"
 
 
@@ -234,14 +235,14 @@ def test_gate_fenced_with_a_fitting_mode_stays_unannotated(tmp_path, monkeypatch
     ):
         monkeypatch.delenv(name, raising=False)
     cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db")
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _MID)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _MID)
     fake_ctx = SimpleNamespace(
         descriptor=SimpleNamespace(minimum_posture=Posture.OFFLINE)
     )
     monkeypatch.setattr(
         "daecore.operations.runtime.current_operation_context", lambda: fake_ctx,
     )
-    decision = indexer._residency_gate(cfg, residency.BuildClass.FULL)
+    decision = build_residency._residency_gate(cfg, residency.BuildClass.FULL)
     assert decision.mode is residency.ResidencyMode.SEQUENTIAL
     assert decision.rule == "sequential-fit"
     assert "mid_build" not in decision.to_payload()
@@ -253,20 +254,20 @@ def test_reembed_gate_raises_offline_live_before_model_load(tmp_path, monkeypatc
     # this path's embedder load; booby-trap make_embedder to prove no session
     # precedes the escalation.
     cfg = _register_one(tmp_path)
-    monkeypatch.setattr(indexer, "_existing_index_is_populated", lambda p: True)
-    monkeypatch.setattr(indexer, "_reembed_content_drift", lambda c: None)
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _EXHAUSTED)
+    monkeypatch.setattr(global_build, "_existing_index_is_populated", lambda p: True)
+    monkeypatch.setattr(freshness, "_reembed_content_drift", lambda c: None)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _EXHAUSTED)
     monkeypatch.setattr(
-        indexer, "make_embedder",
+        embedders, "make_embedder",
         mock.Mock(side_effect=AssertionError("embedder loaded before reembed gate")),
     )
     with pytest.raises(residency.ResidencyEscalationRequired):
-        indexer.reembed_index(cfg)
+        reembed.reembed_index(cfg)
 
 
 def test_gate_live_offline_raises_and_carries_the_decision(tmp_path, monkeypatch):
     cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db")
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _EXHAUSTED)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _EXHAUSTED)
     fake_ctx = SimpleNamespace(
         descriptor=SimpleNamespace(minimum_posture=Posture.LIVE)
     )
@@ -274,7 +275,7 @@ def test_gate_live_offline_raises_and_carries_the_decision(tmp_path, monkeypatch
         "daecore.operations.runtime.current_operation_context", lambda: fake_ctx,
     )
     with pytest.raises(residency.ResidencyEscalationRequired) as excinfo:
-        indexer._residency_gate(cfg, residency.BuildClass.FULL)
+        build_residency._residency_gate(cfg, residency.BuildClass.FULL)
     assert excinfo.value.decision.mode is residency.ResidencyMode.OFFLINE_REQUIRED
 
 
@@ -294,7 +295,7 @@ def test_gate_ignores_profile_measured_under_a_different_embedder(tmp_path, monk
         embedder_model="daecore/bge-base-lora",
     )
     residency.save_residency_profile(
-        indexer._residency_profile_path(cfg),
+        build_residency._residency_profile_path(cfg),
         residency.ResidencyProfile(
             version=1,
             perf_sig="some-other-embedder|seq512|cpu|-",
@@ -302,8 +303,8 @@ def test_gate_ignores_profile_measured_under_a_different_embedder(tmp_path, monk
             measured_at=1.0,
         ),
     )
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _MID)
-    decision = indexer._residency_gate(cfg, residency.BuildClass.FULL)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _MID)
+    decision = build_residency._residency_gate(cfg, residency.BuildClass.FULL)
     assert decision.mode is residency.ResidencyMode.SEQUENTIAL, decision.rule
     assert decision.rule == "sequential-fit", decision.rule
     assert decision.profile_used is False
@@ -320,7 +321,7 @@ def test_gate_consults_profile_matching_this_embedder(tmp_path, monkeypatch):
         embedder_model="daecore/bge-base-lora",
     )
     residency.save_residency_profile(
-        indexer._residency_profile_path(cfg),
+        build_residency._residency_profile_path(cfg),
         residency.ResidencyProfile(
             version=1,
             perf_sig=f"{cfg.embedder_model}|seq512|cpu|-",
@@ -328,8 +329,8 @@ def test_gate_consults_profile_matching_this_embedder(tmp_path, monkeypatch):
             measured_at=1.0,
         ),
     )
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _MID)
-    decision = indexer._residency_gate(cfg, residency.BuildClass.FULL)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _MID)
+    decision = build_residency._residency_gate(cfg, residency.BuildClass.FULL)
     assert decision.mode is residency.ResidencyMode.CORESIDENT, decision.rule
     assert decision.rule == "coresident-profile", decision.rule
     assert decision.profile_used is True
@@ -352,16 +353,16 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot):
 
         return _E()
 
-    monkeypatch.setattr(indexer, "make_embedder", _fake_make)
-    monkeypatch.setattr(indexer, "_load_ingest_classifier", lambda c, providers=None: clf)
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: snapshot)
+    monkeypatch.setattr(embedders, "make_embedder", _fake_make)
+    monkeypatch.setattr(facets, "_load_ingest_classifier", lambda c, providers=None: clf)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: snapshot)
     monkeypatch.setattr(
         pipeline, "probe_memory_snapshot",
         lambda **_k: events.append("reprobe") or snapshot,
     )
     with mock.patch.dict(os.environ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        indexer.build_global_index(cfg, load_registry())
+        global_build.build_global_index(cfg, load_registry())
     return events
 
 
@@ -409,12 +410,12 @@ def test_cpu_classifier_mode_pins_cpu_providers(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "daecore.inference.classifier.load_default", _fake_load_default,
     )
-    monkeypatch.setattr(indexer, "make_embedder", lambda **_k: _StubEmbedder())
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _MID)
+    monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _MID)
     with mock.patch.dict(os.environ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ["DAECORE_RESIDENCY"] = "cpu"  # forces SEQUENTIAL_CPU_CLASSIFIER
-        indexer.build_global_index(cfg, load_registry())
+        global_build.build_global_index(cfg, load_registry())
     # The classifier is loaded with the CPU provider pin; the GPU-first default
     # (None) would leave the classifier contending for the accelerator.
     assert captured, "the classifier was never loaded"
@@ -442,23 +443,23 @@ def test_constrained_cpu_residency_forces_batch_one_on_the_dense_session(
         observed_caps.append(kwargs.get("cpu_batch_cap"))
         return _StubEmbedder()
 
-    monkeypatch.setattr(indexer, "make_embedder", _make_embedder)
+    monkeypatch.setattr(embedders, "make_embedder", _make_embedder)
     monkeypatch.setattr(
-        indexer, "make_admission_embedder", lambda **_kwargs: _StubEmbedder(),
+        embedders, "make_admission_embedder", lambda **_kwargs: _StubEmbedder(),
     )
     monkeypatch.setattr(
-        indexer,
+        embedders,
         "_embed_providers_for_model",
         lambda _model: ["CPUExecutionProvider"],
     )
     monkeypatch.setattr(
-        indexer, "probe_memory_snapshot", lambda **_kwargs: _CPU_CONSTRAINED,
+        build_residency, "probe_memory_snapshot", lambda **_kwargs: _CPU_CONSTRAINED,
     )
     monkeypatch.setattr(
-        indexer, "_load_ingest_classifier", lambda _cfg, providers=None: None,
+        facets, "_load_ingest_classifier", lambda _cfg, providers=None: None,
     )
 
-    indexer.build_global_index(cfg, load_registry())
+    global_build.build_global_index(cfg, load_registry())
 
     assert residency.CPU_EMBEDDER_CONSTRAINED_BATCH in observed_caps
 
@@ -470,12 +471,12 @@ def test_residency_decision_meta_round_trips(tmp_path, monkeypatch):
     import json
 
     cfg = _register_one(tmp_path)
-    monkeypatch.setattr(indexer, "make_embedder", lambda **_k: _StubEmbedder())
-    monkeypatch.setattr(indexer, "_load_ingest_classifier", lambda c, providers=None: None)
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _ROOMY)
+    monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
+    monkeypatch.setattr(facets, "_load_ingest_classifier", lambda c, providers=None: None)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _ROOMY)
     with mock.patch.dict(os.environ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        indexer.build_global_index(cfg, load_registry())
+        global_build.build_global_index(cfg, load_registry())
     raw = _meta(str(cfg.index_path), "residency_decision")
     assert raw is not None
     payload = json.loads(raw)
@@ -489,17 +490,17 @@ def test_residency_decision_meta_round_trips(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------
 def test_sequential_and_coresident_are_semantically_equivalent(tmp_path, monkeypatch):
     cfg = _register_one(tmp_path)
-    monkeypatch.setattr(indexer, "make_embedder", lambda **_k: _StubEmbedder())
+    monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
     monkeypatch.setattr(
-        indexer, "_load_ingest_classifier", lambda c, providers=None: _StubClassifier(),
+        facets, "_load_ingest_classifier", lambda c, providers=None: _StubClassifier(),
     )
 
     def _build(index_path, snapshot):
-        monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: snapshot)
+        monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: snapshot)
         target_cfg = replace(cfg, index_path=index_path)
         with mock.patch.dict(os.environ):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            indexer.build_global_index(target_cfg, load_registry())
+            global_build.build_global_index(target_cfg, load_registry())
         from daecore.storage.index_generations import read_pointer
 
         return read_pointer(index_path).path
@@ -516,20 +517,20 @@ def test_sequential_and_coresident_are_semantically_equivalent(tmp_path, monkeyp
 # --------------------------------------------------------------------------
 def test_profile_write_is_gated_on_coresident_mode(tmp_path, monkeypatch):
     cfg = _register_one(tmp_path)
-    monkeypatch.setattr(indexer, "make_embedder", lambda **_k: _StubEmbedder())
-    monkeypatch.setattr(indexer, "_load_ingest_classifier", lambda c, providers=None: None)
+    monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
+    monkeypatch.setattr(facets, "_load_ingest_classifier", lambda c, providers=None: None)
     calls: list = []
     monkeypatch.setattr(
-        indexer, "_maybe_write_residency_profile",
+        build_residency, "_maybe_write_residency_profile",
         lambda *a, **k: calls.append(k.get("measured")),
     )
 
     def _build(snapshot):
         calls.clear()
-        monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: snapshot)
+        monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: snapshot)
         with mock.patch.dict(os.environ):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            indexer.build_global_index(cfg, load_registry())
+            global_build.build_global_index(cfg, load_registry())
         return list(calls)
 
     # CORESIDENT auto build -> the writer is consulted.
@@ -542,17 +543,17 @@ def test_profile_write_is_gated_on_coresident_mode(tmp_path, monkeypatch):
 def test_profile_written_when_healthy_not_when_degraded(tmp_path, monkeypatch):
     model = "daecore/bge-base-lora"
     cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db", embedder_model=model)
-    path = indexer._residency_profile_path(cfg)
+    path = build_residency._residency_profile_path(cfg)
     classifier = _StubClassifier()
 
     healthy = {"embed_ms": 40.0, "embed_n": 512, "classify_ms": 20.0, "classify_n": 512}
     prior = {
-        "sig": indexer._ingest_perf_sig(model, classifier),
+        "sig": build_residency._ingest_perf_sig(model, classifier),
         "best": {"embed_ms": 20.0, "classify_ms": 12.0},
     }
 
     # Healthy: within 3x of the prior best -> profile written.
-    indexer._maybe_write_residency_profile(
+    build_residency._maybe_write_residency_profile(
         cfg, classifier, measured=healthy, prior_perf=prior,
     )
     assert path.exists()
@@ -563,14 +564,14 @@ def test_profile_written_when_healthy_not_when_degraded(tmp_path, monkeypatch):
     # mutation: writing when degraded).
     path.unlink()
     degraded = {"embed_ms": 200.0, "embed_n": 512, "classify_ms": 20.0, "classify_n": 512}
-    indexer._maybe_write_residency_profile(
+    build_residency._maybe_write_residency_profile(
         cfg, classifier, measured=degraded, prior_perf=prior,
     )
     assert not path.exists()
 
     # No measured throughput (stub-sized build) -> not proven, nothing written.
     tiny = {"embed_ms": 5.0, "embed_n": 3, "classify_ms": None, "classify_n": 0}
-    indexer._maybe_write_residency_profile(
+    build_residency._maybe_write_residency_profile(
         cfg, classifier, measured=tiny, prior_perf=None,
     )
     assert not path.exists()

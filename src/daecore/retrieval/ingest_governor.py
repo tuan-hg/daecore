@@ -4,9 +4,6 @@ Reactive governor that sizes and paces the embed / classify segments of an
 index build against a system-RAM soft cap, so a large ingest degrades to a
 slow build instead of a frozen machine. Degrades to a no-op when psutil is
 unavailable or the cap is out of range.
-
-The default RAM probe resolves through `daecore.retrieval.indexer` at call
-time, so a monkeypatched `indexer._default_ram_pct_fn` is honored.
 """
 from __future__ import annotations
 
@@ -62,12 +59,11 @@ class _IngestRamGovernor:
         ram_pct_fn=None, floor_batch: int = 1, max_waits: int = 3,
         sleep_s: float = 0.5, note_fn=None,
     ):
-        from daecore.retrieval import indexer as _ix
         self.max_batch = max(1, int(max_batch))
         self.floor_batch = max(1, min(int(floor_batch), self.max_batch))
         self.batch_size = self.max_batch
         cap = cap_pct if cap_pct is not None else _ingest_ram_cap_pct()
-        self._probe = ram_pct_fn if ram_pct_fn is not None else _ix._default_ram_pct_fn()
+        self._probe = ram_pct_fn if ram_pct_fn is not None else _default_ram_pct_fn()
         self.cap = float(cap)
         self.enabled = bool(self._probe) and 0.0 < self.cap < 100.0
         # The cap IS the slowdown line (default 95%): throttle only at/above it,

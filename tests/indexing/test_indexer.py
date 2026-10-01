@@ -1,4 +1,4 @@
-"""daecore.retrieval.indexer — atomic build + reranker import-path regressions.
+"""Atomic global builds and reranker import-path regressions.
 
 The generational build/install primitives (`daecore.storage.index_generations`)
 are exercised independently of the full embed-and-write pipeline so the suite
@@ -17,7 +17,17 @@ pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
 from daecore import storage  # noqa: E402
-from daecore.retrieval import indexer  # noqa: E402
+from daecore.retrieval import (  # noqa: E402
+    embedders,  # noqa: E402
+    freshness,  # noqa: E402
+    workspace_resolution,  # noqa: E402
+)
+from daecore.retrieval.build import (  # noqa: E402
+    discovery,  # noqa: E402
+    global_build,  # noqa: E402
+    reembed,  # noqa: E402
+)
+from daecore.retrieval.build import ingest as build_ingest  # noqa: E402
 from daecore.storage import index_generations as gens  # noqa: E402
 from tests._helpers.evidence_ids import mem_ref  # noqa: E402
 
@@ -65,7 +75,7 @@ def _count_chunks(db_path: Path) -> int:
 class GenerationalBuildSafetyTests(unittest.TestCase):
     """The generational replacement for the retired in-place
     snapshot/restore-on-failure mechanics (`_maybe_snapshot_existing_index`
-    / `_restore_index_snapshot`, deleted from `indexer.py`).
+    / `_restore_index_snapshot`, since deleted).
 
     A build/reembed never mutates the serving file: `begin_generation`
     reserves a fresh `index.db.gen-NNNN` target, the write lands there, and
@@ -114,7 +124,7 @@ class GenerationalBuildSafetyTests(unittest.TestCase):
 
             gen2 = gens.begin_generation(base)
             _build_index_with_chunks(gen2, n=0)  # simulate a destructive partial build
-            indexer._discard_generation(gen2)  # the failure-path cleanup
+            global_build._discard_generation(gen2)  # the failure-path cleanup
 
             self.assertFalse(gen2.exists(), 'the failed generation must be discarded')
             resolved = gens.resolve_index_path(base)
@@ -140,7 +150,7 @@ class GenerationalBuildSafetyTests(unittest.TestCase):
             wal.write_bytes(b'stale-wal-frame')
             shm.write_bytes(b'stale-shm')
 
-            indexer._discard_generation(target)
+            global_build._discard_generation(target)
 
             self.assertFalse(target.exists())
             self.assertFalse(wal.exists(), 'discard must clear the -wal sidecar')
@@ -281,9 +291,9 @@ class ReembedOnlyTests(unittest.TestCase):
             db = Path(tmp) / 'index.db'  # never created
             cfg = self._build_minimal_config(Path(tmp), db)
             with patch.object(
-                indexer, 'build_index', return_value={'chunk_count': 0},
+                global_build, 'build_index', return_value={'chunk_count': 0},
             ) as bi:
-                indexer.reembed_index(cfg)
+                reembed.reembed_index(cfg)
             bi.assert_called_once()
 
     def test_reembed_preserves_chunks_facets_and_swaps_vectors(self):
@@ -300,10 +310,10 @@ class ReembedOnlyTests(unittest.TestCase):
             fake = _RecordingEmbedder(dim=768)
 
             with (
-                patch.object(indexer, 'make_embedder', return_value=fake),
-                patch.object(indexer, '_reembed_content_drift', return_value=None),
+                patch.object(embedders, 'make_embedder', return_value=fake),
+                patch.object(freshness, '_reembed_content_drift', return_value=None),
             ):
-                result = indexer.reembed_index(cfg)
+                result = reembed.reembed_index(cfg)
 
             self.assertEqual(result['mode'], 'reembed')
             self.assertEqual(result['embedded'], 5)
@@ -379,12 +389,12 @@ class ReembedOnlyTests(unittest.TestCase):
             cfg = self._build_minimal_config(Path(tmp), db)
 
             with (
-                patch.object(indexer, 'make_embedder',
+                patch.object(embedders, 'make_embedder',
                              return_value=_RaisingEmbedder()),
-                patch.object(indexer, '_reembed_content_drift', return_value=None),
+                patch.object(freshness, '_reembed_content_drift', return_value=None),
             ):
                 with self.assertRaises(RuntimeError):
-                    indexer.reembed_index(cfg)
+                    reembed.reembed_index(cfg)
 
             conn = storage.open_db(str(db))
             try:
@@ -426,11 +436,11 @@ class ReembedOnlyTests(unittest.TestCase):
             cfg = self._build_minimal_config(Path(tmp), db)
             fake = _RecordingEmbedder(dim=768)
             with (
-                patch.object(indexer, 'make_embedder', return_value=fake) as load,
-                patch.object(indexer, '_reembed_content_drift', return_value=None),
+                patch.object(embedders, 'make_embedder', return_value=fake) as load,
+                patch.object(freshness, '_reembed_content_drift', return_value=None),
             ):
                 with self.assertRaisesRegex(ValueError, 'no canonical occurrence'):
-                    indexer.reembed_index(cfg)
+                    reembed.reembed_index(cfg)
                 load.assert_not_called()
             conn = storage.open_db(str(db))
             try:
@@ -460,11 +470,11 @@ class ReembedOnlyTests(unittest.TestCase):
                 base, is_global=True, registry_signature='REG-SIG-SENTINEL',
             )
             with (
-                patch.object(indexer, 'make_embedder',
+                patch.object(embedders, 'make_embedder',
                              return_value=_RecordingEmbedder(dim=768)),
-                patch.object(indexer, '_reembed_content_drift', return_value=None),
+                patch.object(freshness, '_reembed_content_drift', return_value=None),
             ):
-                indexer.reembed_index(cfg)
+                reembed.reembed_index(cfg)
             conn = storage.open_db(str(db))
             try:
                 self.assertEqual(
@@ -488,13 +498,13 @@ class ReembedOnlyTests(unittest.TestCase):
             )
             cfg = self._build_minimal_config(Path(tmp), db)
             with (
-                patch.object(indexer, '_reembed_content_drift',
+                patch.object(freshness, '_reembed_content_drift',
                              return_value='1 source file(s) changed since the last build'),
-                patch.object(indexer, 'build_index',
+                patch.object(global_build, 'build_index',
                              return_value={'chunk_count': 99}) as bi,
-                patch.object(indexer, '_reembed_core') as core,
+                patch.object(reembed, '_reembed_core') as core,
             ):
-                out = indexer.reembed_index(cfg)
+                out = reembed.reembed_index(cfg)
             bi.assert_called_once()
             core.assert_not_called()
             self.assertEqual(out['chunk_count'], 99)
@@ -520,12 +530,12 @@ class RerankerImportPathTests(unittest.TestCase):
         self.assertTrue(hasattr(lora_reranker, 'make_reranker'))
         self.assertTrue(hasattr(lora_reranker, 'LoraOnnxReranker'))
 
-    def test_managed_embedder_exposes_factory_via_indexer(self):
-        from daecore.retrieval import indexer as _indexer
+    def test_managed_embedder_exposes_factory(self):
+        from daecore.retrieval import embedders
         # `make_embedder` is the entry point that searcher / cli /
-        # server all import. It MUST be on `daecore.retrieval.indexer` (not just on
-        # bare `indexer`) for installed-package mode to work.
-        self.assertTrue(hasattr(_indexer, 'make_embedder'))
+        # server all import. It MUST be on `daecore.retrieval.embedders` (not just on
+        # bare `embedders`) for installed-package mode to work.
+        self.assertTrue(hasattr(embedders, 'make_embedder'))
 
     def test_searcher_imports_use_qualified_paths(self):
         """Read searcher.py source and require all internal-module
@@ -589,9 +599,9 @@ class RefreshScopeLabelTests(unittest.TestCase):
     def test_resolve_forwards_scope_label_to_autodetect(self):
         with tempfile.TemporaryDirectory() as tmp:  # no stanza sources -> autodetect
             with mock.patch.object(
-                indexer, '_autodetect_workspace_config', return_value=None,
+                workspace_resolution, '_autodetect_workspace_config', return_value=None,
             ) as auto:
-                indexer._resolve_workspace_config(
+                workspace_resolution._resolve_workspace_config(
                     self._fake_entry(tmp), embedder_model='m',
                     embed_for_admission=True, scope_label='all workspaces',
                 )
@@ -601,9 +611,9 @@ class RefreshScopeLabelTests(unittest.TestCase):
     def test_resolve_defaults_scope_label_to_none(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
-                indexer, '_autodetect_workspace_config', return_value=None,
+                workspace_resolution, '_autodetect_workspace_config', return_value=None,
             ) as auto:
-                indexer._resolve_workspace_config(
+                workspace_resolution._resolve_workspace_config(
                     self._fake_entry(tmp), embedder_model='m', embed_for_admission=True,
                 )
             self.assertIsNone(auto.call_args.kwargs.get('scope_label'))
@@ -626,11 +636,11 @@ class RefreshScopeLabelTests(unittest.TestCase):
             )
 
             with mock.patch.object(
-                indexer,
+                workspace_resolution,
                 '_autodetect_workspace_config',
                 side_effect=AssertionError('retired-key config must not fall back'),
             ), self.assertRaisesRegex(ConfigError, 'delete live_reindex.enabled'):
-                indexer._resolve_workspace_config(entry, embedder_model='m')
+                workspace_resolution._resolve_workspace_config(entry, embedder_model='m')
 
 
 class DiscoveredAdmissionBandTests(unittest.TestCase):
@@ -644,7 +654,7 @@ class DiscoveredAdmissionBandTests(unittest.TestCase):
                 admission_report=types.SimpleNamespace(discovery_inventory=object()),
             )
             with self.assertRaisesRegex(ValueError, 'no qualified Stage-3 admission bands'):
-                indexer._reconcile_discovered_admission(config, 'docs/a.md', present=True)
+                build_ingest._reconcile_discovered_admission(config, 'docs/a.md', present=True)
 
 
 class DiscoveryInventoryPublicationTests(unittest.TestCase):
@@ -658,8 +668,8 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 discovery_snapshot_required=True,
             )
 
-            with self.assertRaises(indexer.DiscoveryInputsChangedError):
-                indexer._validated_discovery_inventory(config)
+            with self.assertRaises(discovery.DiscoveryInputsChangedError):
+                discovery._validated_discovery_inventory(config)
 
     def test_late_candidate_after_admission_refuses_publication(self):
         from daecore.admission.discovery import capture_discovery_inventory
@@ -677,8 +687,8 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
 
             (docs / 'late.md').write_text('# Late arrival\n', encoding='utf-8')
 
-            with self.assertRaises(indexer.DiscoveryInputsChangedError):
-                indexer._validated_discovery_inventory(config)
+            with self.assertRaises(discovery.DiscoveryInputsChangedError):
+                discovery._validated_discovery_inventory(config)
 
     def test_parser_consumes_the_same_frozen_bytes_as_admission(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -695,7 +705,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 'Content B must never enter the candidate index.\n'
             )
             guide.write_text(original, encoding='utf-8')
-            config = indexer._autodetect_workspace_config(
+            config = workspace_resolution._autodetect_workspace_config(
                 root,
                 embed_for_admission=True,
             )
@@ -706,24 +716,24 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             self.assertTrue(snapshot_paths)
             self.assertTrue(all(path.is_file() for path in snapshot_paths.values()))
 
-            real_collect = indexer._collect_source_chunks
+            real_collect = build_ingest._collect_source_chunks
 
             def mutate_during_collection(cfg, source):
                 guide.write_text(transient, encoding='utf-8')
                 return real_collect(cfg, source)
 
             with mock.patch.object(
-                indexer,
+                build_ingest,
                 '_collect_source_chunks',
                 side_effect=mutate_during_collection,
             ):
-                chunks = indexer._collect_chunks(config)
-            frontmatter, head = indexer._doc_frontmatter(
+                chunks = build_ingest._collect_chunks(config)
+            frontmatter, head = build_ingest._doc_frontmatter(
                 config,
                 'docs/guide.md',
                 {},
             )
-            config = indexer._release_discovery_content_snapshot(config)
+            config = discovery._release_discovery_content_snapshot(config)
             self.assertTrue(snapshot_store.closed)
             guide.write_text(original, encoding='utf-8')
 
@@ -732,9 +742,9 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             self.assertNotIn('Content B must never enter', rendered)
             self.assertEqual(frontmatter.get('type'), 'decision')
             self.assertIn('Operator-authored procedure from snapshot A', head)
-            with self.assertRaises(indexer.DiscoveryInputsChangedError):
-                indexer._collect_chunks(config)
-            indexer._validated_discovery_inventory(config)
+            with self.assertRaises(discovery.DiscoveryInputsChangedError):
+                build_ingest._collect_chunks(config)
+            discovery._validated_discovery_inventory(config)
 
     def test_declared_rejected_candidate_also_parses_from_disk_snapshot(self):
         from daecore.workspace.registry import WorkspaceEntry
@@ -768,33 +778,33 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             )
             # Run the admission/snapshot path with deterministic vectors. This
             # test proves byte custody, not the released model's relevance.
-            with mock.patch.object(indexer, 'make_admission_embedder', return_value=_RecordingEmbedder(3)):
-                config = indexer._resolve_workspace_config(
+            with mock.patch.object(embedders, 'make_admission_embedder', return_value=_RecordingEmbedder(3)):
+                config = workspace_resolution._resolve_workspace_config(
                     entry,
                     embedder_model=storage.EMBED_MODEL,
                     embed_for_admission=True,
                 )
             self.assertIsNotNone(config)
 
-            real_collect = indexer._collect_source_chunks
+            real_collect = build_ingest._collect_source_chunks
 
             def mutate_during_collection(cfg, source):
                 events.write_text(transient, encoding='utf-8')
                 return real_collect(cfg, source)
 
             with mock.patch.object(
-                indexer,
+                build_ingest,
                 '_collect_source_chunks',
                 side_effect=mutate_during_collection,
             ):
-                chunks = indexer._collect_chunks(config)
-            config = indexer._release_discovery_content_snapshot(config)
+                chunks = build_ingest._collect_chunks(config)
+            config = discovery._release_discovery_content_snapshot(config)
             events.write_text(original, encoding='utf-8')
 
             rendered = '\n'.join(chunk['content'] for chunk in chunks)
             self.assertIn('ORIGINAL_SNAPSHOT', rendered)
             self.assertNotIn('TRANSIENT_BUILD_BYTES', rendered)
-            indexer._validated_discovery_inventory(config)
+            discovery._validated_discovery_inventory(config)
 
     def test_late_glob_match_cannot_enter_frozen_source_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -803,12 +813,12 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             docs.mkdir()
             (docs / 'a.md').write_text('# A\n\nApproved source.\n', encoding='utf-8')
             late = docs / 'late.md'
-            config = indexer._autodetect_workspace_config(
+            config = workspace_resolution._autodetect_workspace_config(
                 root,
                 embed_for_admission=True,
             )
             self.assertIsNotNone(config)
-            real_collect = indexer._collect_source_chunks
+            real_collect = build_ingest._collect_source_chunks
 
             def add_late_during_collection(cfg, source):
                 late.write_text(
@@ -818,19 +828,19 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 return real_collect(cfg, source)
 
             with mock.patch.object(
-                indexer,
+                build_ingest,
                 '_collect_source_chunks',
                 side_effect=add_late_during_collection,
             ):
-                chunks = indexer._collect_chunks(config)
+                chunks = build_ingest._collect_chunks(config)
             late.unlink()
             try:
                 rendered = '\n'.join(chunk['content'] for chunk in chunks)
                 self.assertNotIn('LATE_TRANSIENT_BYTES', rendered)
-                indexer._validated_build_source_plan(config)
+                discovery._validated_build_source_plan(config)
             finally:
-                indexer._release_discovery_content_snapshot(config)
-            indexer._validated_discovery_inventory(config)
+                discovery._release_discovery_content_snapshot(config)
+            discovery._validated_discovery_inventory(config)
 
     def test_hot_path_resolution_does_not_retain_candidate_copies(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -839,7 +849,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             docs.mkdir()
             (docs / 'guide.md').write_text('# Guide\n\nStable notes.\n', encoding='utf-8')
 
-            config = indexer._autodetect_workspace_config(
+            config = workspace_resolution._autodetect_workspace_config(
                 root,
                 embed_for_admission=False,
             )
@@ -871,33 +881,33 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 display_name='declared-non-walker',
                 root_path=str(root),
             )
-            config = indexer._resolve_workspace_config(
+            config = workspace_resolution._resolve_workspace_config(
                 entry,
                 embedder_model=storage.EMBED_MODEL,
                 embed_for_admission=True,
             )
             self.assertIsNotNone(config)
-            real_collect = indexer._collect_source_chunks
+            real_collect = build_ingest._collect_source_chunks
 
             def mutate_during_collection(cfg, source):
                 note.write_text(transient, encoding='utf-8')
                 return real_collect(cfg, source)
 
             with mock.patch.object(
-                indexer,
+                build_ingest,
                 '_collect_source_chunks',
                 side_effect=mutate_during_collection,
             ):
-                chunks = indexer._collect_chunks(config)
+                chunks = build_ingest._collect_chunks(config)
             note.write_text(original, encoding='utf-8')
             try:
                 rendered = '\n'.join(chunk['content'] for chunk in chunks)
                 self.assertIn('DECLARED_NON_WALKER_A', rendered)
                 self.assertNotIn('DECLARED_NON_WALKER_B', rendered)
-                indexer._validated_build_source_plan(config)
+                discovery._validated_build_source_plan(config)
             finally:
-                indexer._release_discovery_content_snapshot(config)
-            indexer._validated_discovery_inventory(config)
+                discovery._release_discovery_content_snapshot(config)
+            discovery._validated_discovery_inventory(config)
 
     def test_overlapping_declared_sources_share_one_inventory_entry(self):
         from daecore.workspace.registry import WorkspaceEntry
@@ -921,7 +931,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 display_name='overlap',
                 root_path=str(root),
             )
-            config = indexer._resolve_workspace_config(
+            config = workspace_resolution._resolve_workspace_config(
                 entry,
                 embedder_model=storage.EMBED_MODEL,
                 embed_for_admission=True,
@@ -932,13 +942,13 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 len(config.discovery_content_snapshot_store.source_inventory),
                 1,
             )
-            indexer._validated_build_source_plan(config)
-            indexer._release_discovery_content_snapshot(config)
+            discovery._validated_build_source_plan(config)
+            discovery._release_discovery_content_snapshot(config)
 
 
 class ConcurrentWriterSafetyTests(unittest.TestCase):
-    """The generational replacement for `_atomic_swap_index` (deleted from
-    `indexer.py`), which handled a rename-over-the-serving-file design: on
+    """The generational replacement for `_atomic_swap_index` (since
+    deleted), which handled a rename-over-the-serving-file design: on
     Windows, a serving daemon holding the target open would block the rename,
     so the old code stopped the daemon under an update lock and retried: a
     workaround for a failure class the generational design retires entirely.
@@ -1004,20 +1014,20 @@ class EmbedProviderFilterTests(unittest.TestCase):
     """`_embed_providers_for_model` — registry exclusions on the embed path."""
 
     def test_registered_model_keeps_qualified_cuda(self):
-        from daecore.retrieval import indexer as ix
+        from daecore.retrieval import embedders
 
-        filtered = ix._embed_providers_for_model(
+        filtered = embedders._embed_providers_for_model(
             'daecore/embeddinggemma-300m-memory-ft-v2',
             ['CUDAExecutionProvider', 'CPUExecutionProvider'],
         )
         self.assertEqual(filtered, ['CUDAExecutionProvider', 'CPUExecutionProvider'])
 
     def test_unspecced_model_keeps_cuda(self):
-        from daecore.retrieval import indexer as ix
+        from daecore.retrieval import embedders
 
         providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
         self.assertEqual(
-            ix._embed_providers_for_model('daecore/bge-base-lora', providers),
+            embedders._embed_providers_for_model('daecore/bge-base-lora', providers),
             providers,
         )
 

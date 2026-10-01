@@ -71,7 +71,7 @@ def test_adapter_finishes_and_reobserves_a_published_generation(
         descriptor=SimpleNamespace(operation_type=REFRESH_OFFLINE_OPERATION_TYPE)
     )
     monkeypatch.setattr(
-        "daecore.retrieval.indexer.complete_interrupted_publication",
+        "daecore.retrieval.build.publication.complete_interrupted_publication",
         lambda _config, _registry: SimpleNamespace(complete=True),
     )
     monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: object())
@@ -117,7 +117,7 @@ def test_offline_recovery_cannot_attest_a_publication_that_requires_rebuild(monk
     from daecore.retrieval.build.reconcile import PublicationOutcome
 
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: object())
-    monkeypatch.setattr('daecore.retrieval.indexer.complete_interrupted_publication',
+    monkeypatch.setattr('daecore.retrieval.build.publication.complete_interrupted_publication',
                         lambda *_: PublicationOutcome(complete=False, requires_rebuild=True, reason='root unavailable'))
     descriptor = SimpleNamespace(operation_type=REFRESH_OFFLINE_OPERATION_TYPE)
     plan = SimpleNamespace(request=descriptor, disposition='roll_forward')

@@ -426,7 +426,7 @@ def _converge_data(config, fence) -> dict:
     from daecore.memory import reclassification as restamp
     from daecore.memory.index_projection import converge_projection
     from daecore.reconcile import plan_current, stored_fingerprints_for
-    from daecore.retrieval.indexer import make_embedder
+    from daecore.retrieval.embedders import make_embedder
     from daecore.retrieval.rebuild import rebuild_in_maintenance
     from daecore.storage.index_generations import index_exists, read_pointer
 

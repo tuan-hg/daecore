@@ -33,7 +33,7 @@ def discovered_index(corpus, monkeypatch):
     from daecore import storage
     from daecore.admission.prototypes import load_prototypes
     from daecore.config import authority_config_path, load_config
-    from daecore.retrieval.indexer import build_global_index
+    from daecore.retrieval.build.global_build import build_global_index
     from daecore.workspace.registry import load_registry
     from tests._helpers.model_stubs import model_free_release_stack
 
@@ -55,7 +55,7 @@ def discovered_index(corpus, monkeypatch):
 
     with model_free_release_stack():
         monkeypatch.setattr(
-            "daecore.retrieval.indexer.make_admission_embedder", lambda **_kw: AdmissionEmbedder()
+            "daecore.retrieval.embedders.make_admission_embedder", lambda **_kw: AdmissionEmbedder()
         )
         config = load_config()
         build_global_index(config, load_registry())
@@ -103,7 +103,7 @@ def test_a_published_hybrid_manifest_routes_live_edits_to_both_owners(discovered
     from watchdog.observers.polling import PollingObserver
 
     from daecore.daemon import sync_policy
-    from daecore.retrieval import indexer
+    from daecore.retrieval import delta as delta_module
     from daecore.server.lifecycle import ServingContext
     from tests._helpers.watching import wait_for
 
@@ -128,8 +128,8 @@ def test_a_published_hybrid_manifest_routes_live_edits_to_both_owners(discovered
 
     monkeypatch.setattr(watchdog.observers, 'Observer', observer_factory)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
-    monkeypatch.setattr(indexer, 'delta_update_discovered_file', discovered)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_discovered_file', discovered)
     with ServingContext(config) as serving:
         serving.watchers.start_corpus()
         assert observers and observers[0].is_alive()

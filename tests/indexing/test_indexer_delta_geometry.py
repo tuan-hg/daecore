@@ -6,7 +6,8 @@ from unittest.mock import patch
 import pytest
 
 from daecore import storage
-from daecore.retrieval import indexer
+from daecore.retrieval import delta
+from daecore.retrieval.build import global_build, reembed
 from tests._helpers.chunk_geometry import character_geometry
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 from tests.indexing.test_indexer_delta import (
@@ -29,7 +30,7 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
 
     source.write_text('## Large\n\n' + ('x' * 3000) + '\n', encoding='utf-8')
     with _stub_embedder():
-        indexer.delta_update_for_file(config, source)
+        delta.delta_update_for_file(config, source)
 
     conn = storage.open_db(str(config.index_path))
     try:
@@ -58,7 +59,7 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
 
     source.write_text(f'## Small\n\n{BODY_A}\n', encoding='utf-8')
     with _stub_embedder():
-        indexer.delta_update_for_file(config, source)
+        delta.delta_update_for_file(config, source)
 
     conn = storage.open_db(str(config.index_path))
     try:
@@ -95,9 +96,9 @@ def test_reembed_falls_back_when_geometry_metadata_is_absent(
 
     with (
         _stub_embedder(),
-        patch.object(indexer, "build_index", return_value={"mode": "full"}) as rebuild,
+        patch.object(global_build, "build_index", return_value={"mode": "full"}) as rebuild,
     ):
-        result = indexer.reembed_index(config)
+        result = reembed.reembed_index(config)
 
     assert result == {"mode": "full"}
     rebuild.assert_called_once_with(config)
@@ -134,7 +135,7 @@ def test_delta_does_not_insert_parser_rows_removed_by_canonicalization(
             return_value=_EmptyCanonicalGeometry(),
         ),
     ):
-        indexer.delta_update_for_file(config, source)
+        delta.delta_update_for_file(config, source)
 
     conn = storage.open_db(str(config.index_path))
     try:
@@ -168,7 +169,7 @@ def test_delta_refuses_index_without_geometry_version_metadata(
         storage.PassageGeometryMismatchError,
         match="geometry_version",
     ):
-        indexer.delta_update_for_file(config, source)
+        delta.delta_update_for_file(config, source)
 
 
 def test_deletion_delta_refuses_index_without_geometry_version_metadata(
@@ -192,4 +193,4 @@ def test_deletion_delta_refuses_index_without_geometry_version_metadata(
         storage.PassageGeometryMismatchError,
         match="geometry_version",
     ):
-        indexer.delta_update_for_file(config, source)
+        delta.delta_update_for_file(config, source)

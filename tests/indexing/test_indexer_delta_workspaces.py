@@ -11,7 +11,9 @@ import pytest
 
 from daecore import storage
 from daecore.config import Config
-from daecore.retrieval import indexer
+from daecore.retrieval import delta
+from daecore.retrieval.build import ingest as build_ingest
+from daecore.retrieval.build import source as build_source
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.execution_profile import stamp_embedding_execution
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
@@ -70,18 +72,18 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
                 config = self._cfg_for(repo, workspace_id)
                 source = config.sources[0]
                 source_file = repo / "docs" / "notes.md"
-                parsed, outcome = indexer._parse_source_path(
+                parsed, outcome = build_source._parse_source_path(
                     source,
                     source_file,
                     repo,
                 )
                 storage.begin_ingestion_report(
                     conn,
-                    **indexer._ingestion_report_header(config),
+                    **build_ingest._ingestion_report_header(config),
                 )
                 storage.upsert_ingestion_entries(
                     conn,
-                    indexer._ingestion_entries_for_parse(
+                    build_ingest._ingestion_entries_for_parse(
                         config,
                         source,
                         source_file,
@@ -128,7 +130,7 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
         self.file_a.write_text(f"## Alpha A2\n\n{BODY_C}\n")
 
         with _stub_embedder():
-            result = indexer.delta_update_for_file(
+            result = delta.delta_update_for_file(
                 self._cfg_for(self.repo_a, self._WS_A),
                 self.file_a,
             )
@@ -146,7 +148,7 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
         self.file_a.unlink()
 
         with _stub_embedder():
-            result = indexer.delta_update_for_file(
+            result = delta.delta_update_for_file(
                 self._cfg_for(self.repo_a, self._WS_A),
                 self.file_a,
             )

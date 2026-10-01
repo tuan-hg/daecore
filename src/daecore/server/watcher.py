@@ -307,7 +307,8 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
     policy governs only discovery candidacy.
     """
 
-    from daecore.retrieval.indexer import _matching_source, normalize_source_path
+    from daecore.retrieval.build.source import normalize_source_path
+    from daecore.retrieval.delta import _matching_source
 
     try:
         rel_path = normalize_source_path(abs_path, Path(config.repo_root))
@@ -581,10 +582,8 @@ def _refused_queue_outcome():
 def _workspace_inventory_paths(config: Config) -> list[Path]:
     """Current and formerly-indexed source paths for one registered workspace."""
     from daecore import storage
-    from daecore.retrieval.indexer import (
-        _current_source_file_map,
-        _source_path_to_abs,
-    )
+    from daecore.retrieval.build.source import _source_path_to_abs
+    from daecore.retrieval.freshness import _current_source_file_map
 
     current = _current_source_file_map(config)
     # The index read is authoritative for deletions: files that vanished from
@@ -706,7 +705,7 @@ class WatcherService:
 
         from dataclasses import replace as _replace
 
-        from daecore.retrieval.indexer import _resolve_workspace_config
+        from daecore.retrieval.workspace_resolution import _resolve_workspace_config
         from daecore.workspace.registry import load_registry
 
         reg = load_registry()
@@ -854,7 +853,7 @@ class WatcherService:
         and defers without spending that retry budget.
         """
         from daecore import storage
-        from daecore.retrieval.indexer import (
+        from daecore.retrieval.delta import (
             delta_update_discovered_file,
             delta_update_for_file,
             unchanged_source_projection,
@@ -2208,7 +2207,7 @@ class WatcherService:
         the others, and it is counted rather than folded into a healthy-looking
         total. Substage costs sum across workspaces.
         """
-        from daecore.retrieval.indexer import files_changed_since_indexed
+        from daecore.retrieval.freshness import files_changed_since_indexed
 
         ws_map = self._workspace_config_map()
         configs = list(ws_map.values()) if ws_map else [config]

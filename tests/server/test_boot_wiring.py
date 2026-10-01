@@ -231,7 +231,7 @@ def test_partial_watch_scheduling_reports_actual_and_requested_coverage(monkeypa
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_startup_replays_an_offline_edit_and_publishes_its_real_counts(monkeypatch, tmp_path):
     from daecore.config import LiveReindexConfig
-    from daecore.retrieval import indexer
+    from daecore.retrieval import delta as delta_module
 
     root, = _workspaces(tmp_path, ['watched'])
     (root / 'docs').mkdir()
@@ -248,7 +248,7 @@ def test_startup_replays_an_offline_edit_and_publishes_its_real_counts(monkeypat
 
     monkeypatch.setattr(observers, 'Observer', PollingObserver)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     config = replace(config_for_index(index), live_reindex=LiveReindexConfig(quiet_window_ms=10, max_wait_ms=20))
     with lifecycle.ServingContext(config) as serving:
         serving.watchers.start_corpus()

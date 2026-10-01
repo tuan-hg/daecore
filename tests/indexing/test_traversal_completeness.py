@@ -21,7 +21,7 @@ from daecore.filesystem_walk import (
     walk_files,
 )
 from daecore.parsers import expand_paths
-from daecore.retrieval import indexer
+from daecore.retrieval.build import discovery
 
 
 def _write_documents(root, count: int) -> None:
@@ -84,10 +84,10 @@ def test_incomplete_admission_inventory_blocks_authoritative_publication(
         discovery_snapshot_required=True,
     )
     with pytest.raises(
-        indexer.DiscoveryInputsChangedError,
+        discovery.DiscoveryInputsChangedError,
         match='admission snapshot is incomplete',
     ):
-        indexer._require_complete_discovery_snapshot(config)
+        discovery._require_complete_discovery_snapshot(config)
 
 
 def test_invalid_utf8_repo_ignore_file_is_inert(tmp_path):

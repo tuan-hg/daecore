@@ -9,7 +9,9 @@ import pytest
 from daecore import storage
 from daecore.filesystem_walk import physical_path
 from daecore.parsers.auto import parse_auto_outcome
-from daecore.retrieval import indexer
+from daecore.retrieval import workspace_resolution
+from daecore.retrieval.build import discovery
+from daecore.retrieval.build import ingest as build_ingest
 from daecore.workspace.registry import WorkspaceEntry
 
 _BODY = (
@@ -45,7 +47,7 @@ def _resolved_hybrid_config(tmp_path: Path):
         '[[workspace."ws-hybrid".sources]]\nname = "docs"\n'
         'path_glob = "docs/guide.md"',
     )
-    config = indexer._resolve_workspace_config(
+    config = workspace_resolution._resolve_workspace_config(
         entry,
         embedder_model=storage.EMBED_MODEL,
         persistent_admission_cache=False,
@@ -61,7 +63,7 @@ def test_declared_sources_cannot_hide_an_unqualified_discovery_model(tmp_path):
     repo.mkdir()
     entry = _stanza_workspace(repo, 'ws-invalid', '[[workspace."ws-invalid".sources]]\nname = "docs"\npath_glob = "docs/*.md"')
     with pytest.raises(UnqualifiedAdmissionEmbedder, match='qualified models:'):
-        indexer._resolve_workspace_config(entry, embedder_model='unqualified/model', persistent_admission_cache=False)
+        workspace_resolution._resolve_workspace_config(entry, embedder_model='unqualified/model', persistent_admission_cache=False)
 
 
 def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path):
@@ -76,14 +78,14 @@ def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path
         '[[workspace."ws-hybrid".sources]]\nname = "covered"\n'
         'path_glob = "docs/covered.md"',
     )
-    config = indexer._resolve_workspace_config(
+    config = workspace_resolution._resolve_workspace_config(
         entry,
         embedder_model=storage.EMBED_MODEL,
         persistent_admission_cache=False,
     )
     assert config is not None
 
-    files = indexer._collect_source_files(config)
+    files = discovery._collect_source_files(config)
     assert files.count(covered.resolve()) == 1
     assert files.count(remainder.resolve()) == 1
     assert {item.rel_path for item in config.admission_report.admitted} == {
@@ -106,8 +108,8 @@ def test_declared_overlap_finalizes_without_redundant_discovery_admission(
     config, document = _resolved_hybrid_config(tmp_path)
     source = next(item for item in config.sources if item.origin == "declared")
     outcome = parse_auto_outcome(document, source.name, {}, config.repo_root)
-    entries = tuple(indexer._ingestion_report_seed_entries(config)) + tuple(
-        indexer._ingestion_entries_for_parse(
+    entries = tuple(build_ingest._ingestion_report_seed_entries(config)) + tuple(
+        build_ingest._ingestion_entries_for_parse(
             config,
             source,
             document,
@@ -132,7 +134,7 @@ def test_declared_overlap_finalizes_without_redundant_discovery_admission(
         storage.init_schema(conn, embed_dim=3)
         storage.begin_ingestion_report(
             conn,
-            **indexer._ingestion_report_header(config),
+            **build_ingest._ingestion_report_header(config),
         )
         storage.upsert_ingestion_entries(conn, entries)
         summary = storage.finalize_ingestion_report(conn, "ws-hybrid")
@@ -158,7 +160,7 @@ def test_long_declared_overlap_uses_logical_path_identity(tmp_path):
         f'path_glob = "{relative.as_posix()}"',
     )
 
-    config = indexer._resolve_workspace_config(
+    config = workspace_resolution._resolve_workspace_config(
         entry,
         embedder_model=storage.EMBED_MODEL,
         persistent_admission_cache=False,

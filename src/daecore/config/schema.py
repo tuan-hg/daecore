@@ -380,7 +380,7 @@ class Config:
     # Global-index mode fields. `is_global` is set True by the loader for all
     # served configs — the index lives at `~/.daecore/index.db` and every chunk
     # is tagged with `workspace_id`. Default False for hand-built / sub-configs
-    # (e.g. per-workspace indexer.py sub-configs which legitimately use the
+    # (e.g. the per-workspace sub-configs a build makes, which legitimately use the
     # else-branch of index_signature logic). `workspace_id` is the active
     # workspace's id (set by the global build / absorb per-workspace pass; None
     # for the top-level daemon config). `registry_signature` is the global

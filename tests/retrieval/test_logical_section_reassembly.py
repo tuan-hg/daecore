@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from daecore.retrieval.indexer import group_logical_sections
+from daecore.retrieval.build.source import group_logical_sections
 
 
 def _c(source_path, section_path, content='x'):

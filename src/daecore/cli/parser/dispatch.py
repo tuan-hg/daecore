@@ -449,7 +449,7 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
             or getattr(args, 'reembed_only', False)
         ):
             from daecore.cli.retrieval_commands.refresh import _refresh_workspace_root
-            from daecore.retrieval.indexer import _workspace_refresh_requires_global
+            from daecore.retrieval.build.workspace_build import _workspace_refresh_requires_global
             from daecore.workspace.registry import load_registry
             from daecore.workspace.scope import workspace_owning_path
 

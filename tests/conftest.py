@@ -37,7 +37,7 @@ host dependence. Pinning at the root closes the class instead of tracking the
 set by hand.
 
 Three seams, because independent decisions bind `probe_memory_snapshot` in
-their own module namespaces: the build kernel's gate (`retrieval.indexer`,
+their own module namespaces: the build kernel's gate (`retrieval.build.residency`,
 `retrieval.build.pipeline`) and the daemon's pre-build decision
 (`retrieval.resource_posture`). Pinning one does not cover the others.
 
@@ -138,11 +138,12 @@ def _fence_home_activation(monkeypatch):
 @pytest.fixture(autouse=True)
 def _pin_roomy_residency_probe(monkeypatch):
     """Pin every residency probe seam to a roomy snapshot (host-independent)."""
-    from daecore.retrieval import indexer, resource_posture
+    from daecore.retrieval import resource_posture
     from daecore.retrieval.build import pipeline
+    from daecore.retrieval.build import residency as build_residency
 
     monkeypatch.delenv("DAECORE_RESIDENCY", raising=False)
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
     monkeypatch.setattr(pipeline, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
     monkeypatch.setattr(
         resource_posture, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT,
@@ -692,9 +693,9 @@ def controlled_embedder_assets(tmp_path, monkeypatch):
 @pytest.fixture
 def controlled_embedder(controlled_embedder_assets, monkeypatch):
     """Real build and publication plumbing with deterministic model inputs."""
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders
     from tests._helpers.embedders import FakeEmbedder
 
     embedder = FakeEmbedder(dim=768)
-    monkeypatch.setattr(indexer, 'make_embedder', lambda *_args, **_kwargs: embedder)
+    monkeypatch.setattr(embedders, 'make_embedder', lambda *_args, **_kwargs: embedder)
     return embedder

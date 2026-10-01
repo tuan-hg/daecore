@@ -16,7 +16,7 @@ from unittest import mock
 
 from daecore import storage
 from daecore.config import SourceConfig
-from daecore.retrieval import indexer
+from daecore.retrieval import workspace_resolution
 from daecore.workspace.registry import Registry
 from tests.retrieval._workspace_manifest_support import (
     persist_workspace_manifest,
@@ -45,7 +45,7 @@ class ManifestTests:
             self._root,
             'ws-1', (SourceConfig(name='notes', path='ghost_dir', glob='*.md', recursive=False),),
         )
-        cfg = indexer._workspace_config_from_manifest('ws-1', self._root, index_path)
+        cfg = workspace_resolution._workspace_config_from_manifest('ws-1', self._root, index_path)
         assert cfg is not None
         assert cfg.sources[0].name == 'notes'
         assert cfg.sources[0].path == 'ghost_dir'
@@ -60,11 +60,11 @@ class ManifestTests:
             conn.commit()
         finally:
             conn.close()
-        assert indexer._workspace_config_from_manifest('absent', self._root, index_path) is None
+        assert workspace_resolution._workspace_config_from_manifest('absent', self._root, index_path) is None
 
     def test_absent_index_returns_none_without_creating_db(self):
         index_path = self._root / 'nope.db'
-        assert indexer._workspace_config_from_manifest('ws', self._root, index_path) is None
+        assert workspace_resolution._workspace_config_from_manifest('ws', self._root, index_path) is None
         assert not index_path.exists(), 'manifest read must not create an empty index DB'
 
     def test_corrupt_manifest_returns_none(self):
@@ -72,8 +72,8 @@ class ManifestTests:
         conn = storage.open_db(str(index_path))
         try:
             storage.init_schema(conn)
-            storage.set_meta(conn, indexer._ws_source_manifest_key('ws-x'), '{not json')
+            storage.set_meta(conn, workspace_resolution._ws_source_manifest_key('ws-x'), '{not json')
             conn.commit()
         finally:
             conn.close()
-        assert indexer._workspace_config_from_manifest('ws-x', self._root, index_path) is None
+        assert workspace_resolution._workspace_config_from_manifest('ws-x', self._root, index_path) is None

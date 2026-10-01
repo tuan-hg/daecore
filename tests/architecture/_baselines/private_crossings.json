@@ -57,7 +57,7 @@
   "_embedder_providers": {
    "row": "row 9",
    "consumers": [
-    "daecore.retrieval.indexer",
+    "daecore.retrieval.embedders",
     "daecore.retrieval.resource_posture",
     "daecore.server.lifecycle"
    ]
@@ -152,30 +152,11 @@
    ]
   }
  },
- "daecore.retrieval.indexer": {
-  "_autodetect_workspace_config": {
-   "row": "row 4",
-   "consumers": [
-    "daecore.cli.absorb_commands"
-   ]
-  },
-  "_classify_and_stamp_facets": {
-   "row": "row 4",
-   "consumers": [
-    "daecore.memory.reclassification"
-   ]
-  },
+ "daecore.retrieval.build.discovery": {
   "_collect_source_files": {
    "row": "row 4",
    "consumers": [
     "daecore.cli.absorb_commands"
-   ]
-  },
-  "_current_source_file_map": {
-   "row": "row 4",
-   "consumers": [
-    "daecore.server.watcher",
-    "daecore.setup.install.planning"
    ]
   },
   "_discovery_candidate_inventory": {
@@ -184,12 +165,53 @@
     "daecore.setup.install.planning"
    ]
   },
-  "_embed_compat_mismatch": {
+  "_validated_build_source_plan": {
    "row": "row 4",
    "consumers": [
-    "daecore.memory.index_projection"
+    "daecore.setup.install.apply"
    ]
   },
+  "_ws_discovery_inventory_key": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.setup.install.planning"
+   ]
+  }
+ },
+ "daecore.retrieval.build.facets": {
+  "_classify_and_stamp_facets": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.memory.reclassification"
+   ]
+  }
+ },
+ "daecore.retrieval.build.source": {
+  "_source_path_to_abs": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.server.watcher"
+   ]
+  }
+ },
+ "daecore.retrieval.build.workspace_build": {
+  "_workspace_refresh_requires_global": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.cli.parser.dispatch",
+    "daecore.setup.install.planning"
+   ]
+  }
+ },
+ "daecore.retrieval.delta": {
+  "_matching_source": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.server.watcher"
+   ]
+  }
+ },
+ "daecore.retrieval.embedders": {
   "_embed_providers_for_model": {
    "row": "row 4",
    "consumers": [
@@ -200,6 +222,21 @@
    "row": "row 4",
    "consumers": [
     "daecore.cli.retrieval_commands.refresh"
+   ]
+  }
+ },
+ "daecore.retrieval.freshness": {
+  "_current_source_file_map": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.server.watcher",
+    "daecore.setup.install.planning"
+   ]
+  },
+  "_embed_compat_mismatch": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.memory.index_projection"
    ]
   },
   "_index_is_stale": {
@@ -215,56 +252,26 @@
     "daecore.setup.install.planning"
    ]
   },
-  "_matching_source": {
-   "row": "row 4",
-   "consumers": [
-    "daecore.server.watcher"
-   ]
-  },
   "_read_existing_facets": {
    "row": "row 4",
    "consumers": [
     "daecore.memory.reclassification"
+   ]
+  }
+ },
+ "daecore.retrieval.workspace_resolution": {
+  "_autodetect_workspace_config": {
+   "row": "row 4",
+   "consumers": [
+    "daecore.cli.absorb_commands"
    ]
   },
   "_resolve_workspace_config": {
    "row": "row 4",
    "consumers": [
     "daecore.cli.absorb_commands",
-    "daecore.server.watcher"
-   ]
-  },
-  "_source_path_to_abs": {
-   "row": "row 4",
-   "consumers": [
-    "daecore.server.watcher"
-   ]
-  },
-  "_validated_build_source_plan": {
-   "row": "row 4",
-   "consumers": [
-    "daecore.setup.install.apply"
-   ]
-  },
-  "_workspace_refresh_requires_global": {
-   "row": "row 4",
-   "consumers": [
-    "daecore.cli.parser.dispatch",
-    "daecore.setup.install.planning"
-   ]
-  },
-  "_ws_discovery_inventory_key": {
-   "row": "row 4",
-   "consumers": [
-    "daecore.setup.install.planning"
-   ]
-  }
- },
- "daecore.retrieval.workspace_resolution": {
-  "_resolve_workspace_config": {
-   "row": "row 4",
-   "consumers": [
     "daecore.memory.reclassification",
+    "daecore.server.watcher",
     "daecore.setup.install.planning",
     "daecore.setup.refresh_snapshot"
    ]

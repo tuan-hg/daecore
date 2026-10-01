@@ -952,12 +952,13 @@ def _home(tmp_path, monkeypatch, _daecore_env_isolation):
 
 
 def _build_global(global_config, registry):
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders
+    from daecore.retrieval.build import global_build
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        return indexer.build_global_index(
+        return global_build.build_global_index(
             global_config,
             registry,
             target_encryption_key=_INDEX_KEY,
@@ -1115,7 +1116,7 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
     duplicate model construction.
     """
     from daecore.admission import cascade as admission_cascade
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders, workspace_resolution
 
     repo = tmp_path / "repo-c"
     docs = repo / "docs"
@@ -1142,7 +1143,7 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
 
 
     with (
-        mock.patch.object(indexer, "make_embedder", side_effect=_factory),
+        mock.patch.object(embedders, "make_embedder", side_effect=_factory),
         mock.patch.object(
             admission_cascade,
             "load_student_model",
@@ -1152,7 +1153,7 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
         # Stage-3 embedding is opt-in: `embed_for_admission=True` is the index
         # BUILD path; the signature-fold / recall / watcher callers resolve
         # without it. This test pins the model memoization ON that opt-in path.
-        cfg = indexer._autodetect_workspace_config(
+        cfg = workspace_resolution._autodetect_workspace_config(
             repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", embed_for_admission=True,
         )
 
@@ -1175,7 +1176,7 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
     onnxruntime on those hot paths and the daemon spawn-loops past the relay
     timeout.
     """
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders, workspace_resolution
 
     repo = tmp_path / "repo-d"
     docs = repo / "docs"
@@ -1198,9 +1199,9 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
         calls["n"] += 1
         return _FakeEmbedder()
 
-    with mock.patch.object(indexer, "make_embedder", side_effect=_factory):
+    with mock.patch.object(embedders, "make_embedder", side_effect=_factory):
         # Default path (embed_for_admission omitted) -- the hot-path callers.
-        cfg = indexer._autodetect_workspace_config(repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+        cfg = workspace_resolution._autodetect_workspace_config(repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert cfg is not None, "autodetect must still build a config (fail-open admit)"
     assert calls["n"] == 0, (
@@ -1223,10 +1224,10 @@ def _ambient_operation_authority(index_and_store_write_authority):
 
 def test_an_unqualified_embedder_stops_the_build_instead_of_skipping_the_workspace(tmp_path):
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
-    from daecore.retrieval import indexer
+    from daecore.retrieval import workspace_resolution
 
     repo = tmp_path / 'repo'
     repo.mkdir()
     (repo / 'README.md').write_text('# Note\n\nRoot-level prose left UNSURE by Stage-1.\n', encoding='utf-8')
     with pytest.raises(UnqualifiedAdmissionEmbedder):
-        indexer._autodetect_workspace_config(repo, embedder_model='daecore/unqualified', embed_for_admission=True)
+        workspace_resolution._autodetect_workspace_config(repo, embedder_model='daecore/unqualified', embed_for_admission=True)

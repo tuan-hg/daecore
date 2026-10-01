@@ -30,6 +30,7 @@ from daecore.retrieval.build.contract import (
     SourceRevision,
     SourceSnapshotItem,
 )
+from daecore.retrieval.build.discovery import _freeze_build_source_plan
 from daecore.retrieval.build.identity import source_revision_from_configs
 from daecore.retrieval.build.inventory import (
     InventoryUnreadableError,
@@ -38,7 +39,6 @@ from daecore.retrieval.build.inventory import (
     diff_inventories,
 )
 from daecore.retrieval.build.state import initialize_build_state
-from daecore.retrieval.indexer import _freeze_build_source_plan
 from tests._helpers.build_contract import make_build_semantic_contract
 
 

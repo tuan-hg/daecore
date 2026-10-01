@@ -856,7 +856,8 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     from daecore.config import load_config
     from daecore.inference import classifier
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders
+    from daecore.retrieval.build import global_build
     from daecore.storage import index_generations as gens
     from daecore.workspace.registry import load_registry, register_workspace
     from tests.indexing.test_global_build import (
@@ -885,7 +886,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
             pass
 
     monkeypatch.setattr(classifier, "load_default", lambda *args, **kwargs: Model())
-    monkeypatch.setattr(indexer, "make_embedder", lambda **kwargs: _FakeEmbedder())
+    monkeypatch.setattr(embedders, "make_embedder", lambda **kwargs: _FakeEmbedder())
     from daecore.retrieval.build import identity as build_identity
     from tests._helpers.chunk_geometry import character_geometry
 
@@ -897,7 +898,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     monkeypatch.setattr(build_identity, 'stage_embedder_bundle', lambda _model: bundle)
     monkeypatch.setattr(build_identity, 'passage_geometry_for_config', lambda *a, **kw: character_geometry())
     with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
-        indexer.build_global_index(config, load_registry())
+        global_build.build_global_index(config, load_registry())
     conn = storage.open_db(config.index_path)
     try:
         for name, value in package_fingerprints(RECONCILE_RULES, config=config).items():
@@ -1059,7 +1060,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
         assert plan_current(config) == ()
         assert [r.name for r in plan_current(config, verify_stamps=True)] == ['classifier']
     monkeypatch.setattr(
-        "daecore.retrieval.indexer.make_embedder",
+        "daecore.retrieval.embedders.make_embedder",
         lambda **kw: pytest.fail("unchanged vectors must be reused"),
     )
     if fail_after_restamp:

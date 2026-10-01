@@ -9,7 +9,8 @@ import pytest
 
 from daecore import storage
 from daecore.config import load_config
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders
+from daecore.retrieval.build import facets, global_build
 from daecore.storage.index_generations import read_pointer
 from daecore.workspace.registry import load_registry, register_workspace
 from tests._helpers.model_stubs import model_free_release_stack
@@ -81,10 +82,10 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
 
     def _build():
         with mock.patch.dict(os.environ), \
-             mock.patch.object(indexer, "make_embedder", return_value=_RecordingEmbedder()), \
-             mock.patch.object(indexer, "_load_ingest_classifier", return_value=_CountingClassifier()):
+             mock.patch.object(embedders, "make_embedder", return_value=_RecordingEmbedder()), \
+             mock.patch.object(facets, "_load_ingest_classifier", return_value=_CountingClassifier()):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            return indexer.build_global_index(cfg, load_registry())
+            return global_build.build_global_index(cfg, load_registry())
 
     revision_columns = "source_uid, revision_occurrence_id, updated_at"
     _build()

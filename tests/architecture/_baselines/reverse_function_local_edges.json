@@ -104,7 +104,7 @@
   "operations/recovery.py"
  ],
  "retrieval->server": [
-  "retrieval/indexer.py"
+  "retrieval/build/publication.py"
  ],
  "setup->cli": [
   "setup/cli.py",

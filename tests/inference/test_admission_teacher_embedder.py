@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from daecore.inference.admission_teacher import AdmissionTeacherEmbedder
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders
 
 
 @dataclass(frozen=True)
@@ -158,9 +158,9 @@ def test_admission_factory_compacts_with_an_uncapped_tokenizer(monkeypatch):
     tokenizer = _CloneableTokenizer()
     inner = _Inner()
     inner.model = SimpleNamespace(tokenizer=tokenizer)
-    monkeypatch.setattr(indexer, "make_embedder", lambda **_kwargs: inner)
+    monkeypatch.setattr(embedders, "make_embedder", lambda **_kwargs: inner)
 
-    teacher = indexer.make_admission_embedder(model_id="test/model")
+    teacher = embedders.make_admission_embedder(model_id="test/model")
     list(teacher.embed([
         " ".join(str(value) for value in range(1_000))
     ]))

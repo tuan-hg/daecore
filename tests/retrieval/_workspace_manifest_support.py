@@ -6,7 +6,7 @@ from pathlib import Path
 from daecore import storage
 from daecore.admission.cascade import AdmissionReport
 from daecore.admission.discovery import DiscoveryInventory
-from daecore.retrieval import indexer
+from daecore.retrieval import workspace_resolution
 
 
 def persist_workspace_manifest(
@@ -30,8 +30,8 @@ def persist_workspace_manifest(
         storage.init_schema(conn)
         storage.set_meta(
             conn,
-            indexer._ws_source_manifest_key(workspace_id),
-            json.dumps(indexer._workspace_manifest_payload(sources, report)),
+            workspace_resolution._ws_source_manifest_key(workspace_id),
+            json.dumps(workspace_resolution._workspace_manifest_payload(sources, report)),
         )
         conn.commit()
     finally:

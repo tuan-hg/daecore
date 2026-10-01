@@ -3,11 +3,13 @@ from unittest import mock
 
 import pytest
 
+from daecore import storage
+from daecore.inference import providers
 from daecore.inference.providers import (
     admission_intra_op_threads,
     resident_session_options,
 )
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders
 
 
 def test_admission_auto_uses_bounded_smt_capacity() -> None:
@@ -97,10 +99,10 @@ def test_admission_gets_bulk_threads_and_pinned_batch_geometry() -> None:
             "daecore.inference.providers.admission_intra_op_threads",
             return_value=12,
         ),
-        mock.patch.object(indexer.storage, "check_model_allowed"),
-        mock.patch.object(indexer, "query_path_providers", side_effect=AssertionError("admission must not use the query GPU route")),
+        mock.patch.object(storage, "check_model_allowed"),
+        mock.patch.object(providers, "query_path_providers", side_effect=AssertionError("admission must not use the query GPU route")),
     ):
-        result = indexer.make_admission_embedder(
+        result = embedders.make_admission_embedder(
             model_id="daecore/embeddinggemma-300m-memory-ft-v2",
         )
 

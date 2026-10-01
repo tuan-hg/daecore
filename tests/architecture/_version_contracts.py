@@ -420,7 +420,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'config.geometry-identity',
             'src/daecore/daemon/sync_policy.py:SYNC_POLICY_SCHEMA_VERSION':
                 'daemon.sync-policy',
-            'src/daecore/retrieval/indexer.py:_DISCOVERY_INVENTORY_SCHEMA':
+            'src/daecore/retrieval/build/discovery.py:_DISCOVERY_INVENTORY_SCHEMA':
                 'retrieval.discovery-inventory',
             'src/daecore/retrieval/workspace_resolution.py:_WORKSPACE_MANIFEST_SCHEMA':
                 'retrieval.workspace-source-manifest',

@@ -29,7 +29,8 @@ class PreparedWithdrawal:
 def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_hash: str):
     """Keep a copied generation unserved until membership preimages are rechecked."""
     from daecore.memory.projection_outbox import enqueue_query_result_withdrawals
-    from daecore.retrieval.indexer import _discard_generation, _ws_discovery_inventory_key
+    from daecore.retrieval.build.discovery import _ws_discovery_inventory_key
+    from daecore.retrieval.build.global_build import _discard_generation
     from daecore.retrieval.workspace_resolution import _ws_source_manifest_key
 
     base = Path(config.index_path)

@@ -45,7 +45,7 @@ def native_file(source, name='feedback_choice.md'):
 
 
 def test_both_observers_route_native_content_only_to_its_consented_store_owner(native_events, monkeypatch):
-    from daecore.retrieval import indexer
+    from daecore.retrieval import delta
 
     harness, sources = native_events
     path = native_file(sources[0])
@@ -63,8 +63,8 @@ def test_both_observers_route_native_content_only_to_its_consented_store_owner(n
         raise AssertionError('native content entered corpus delta work')
 
     monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
-    monkeypatch.setattr(indexer, 'delta_update_for_file', forbidden)
-    monkeypatch.setattr(indexer, 'delta_update_discovered_file', forbidden)
+    monkeypatch.setattr(delta, 'delta_update_for_file', forbidden)
+    monkeypatch.setattr(delta, 'delta_update_discovered_file', forbidden)
     for observer in harness.observers:
         harness.emit(FileModifiedEvent(str(path)), observer=observer)
     wait_for(lambda: harness.receipts('native_memory_sync'))

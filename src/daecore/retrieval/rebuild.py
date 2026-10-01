@@ -186,7 +186,7 @@ def rebuild_index(
     Fenced restore/transfer can observe roots without changing configuration; every
     ordinary refresh also publishes those observations to the registry.
     """
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build, reembed, workspace_build
 
     if reembed_only:
         if not persist_workspace_availability:
@@ -196,7 +196,7 @@ def rebuild_index(
         if (workspace_config_overrides is not None or precommit_validator is not None
                 or workspace_source_preimages is not None or yield_to_manual_priority):
             raise ValueError('embedding-only rebuild received unsupported publication controls')
-        return indexer.reembed_index(config, generation_activator=generation_activator)
+        return reembed.reembed_index(config, generation_activator=generation_activator)
     if workspace_id is not None:
         if not persist_workspace_availability:
             raise ValueError('read-only workspace observations require a fenced whole-index rebuild')
@@ -211,7 +211,7 @@ def rebuild_index(
             options['expected_source_preimages'] = workspace_source_preimages[workspace_id]
         if yield_to_manual_priority:
             options['yield_to_manual_priority'] = True
-        return indexer.build_workspace_index(config, registry, workspace_id, **options)
+        return workspace_build.build_workspace_index(config, registry, workspace_id, **options)
     options = {}
     for name, value in (
         ('workspace_config_overrides', workspace_config_overrides),
@@ -227,7 +227,7 @@ def rebuild_index(
         options['yield_to_manual_priority'] = True
     if not persist_workspace_availability:
         options['persist_workspace_availability'] = False
-    return indexer.build_global_index(config, registry, **options)
+    return global_build.build_global_index(config, registry, **options)
 
 
 def rebuild_while_leased(config, registry):
@@ -236,16 +236,16 @@ def rebuild_while_leased(config, registry):
     The caller also owns residency deferral and its serving-resource lock.
     Cooperative manual preemption stays enabled for this entry point.
     """
-    from daecore.retrieval.indexer import _build_global_index_leased
+    from daecore.retrieval.build.global_build import _build_global_index_leased
 
     return _build_global_index_leased(config, registry, yield_to_manual_priority=True)
 
 
 def complete_interrupted_publication(config, registry):
     """Finish the already-selected generation; never replace it on failure."""
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import publication as build_publication
 
-    return indexer.complete_interrupted_publication(config, registry)
+    return build_publication.complete_interrupted_publication(config, registry)
 
 
 def rebuild_in_maintenance(

@@ -19,7 +19,10 @@ import pytest
 
 from daecore import storage
 from daecore.config import load_config
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
+from daecore.retrieval.build import discovery as discovery_module
+from daecore.retrieval.build import facets as facets_module
+from daecore.retrieval.build import global_build, workspace_build
 from daecore.storage.index_generations import (
     GenerationCandidateExistsError,
     generation_path,
@@ -114,10 +117,10 @@ def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
 
 def _build_global(global_config, registry, *, cold=False):
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        return indexer.build_global_index(global_config, registry, cold=cold)
+        return global_build.build_global_index(global_config, registry, cold=cold)
 
 
 def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
@@ -155,7 +158,7 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
         assert storage.get_meta(conn, "publication_evidence") is not None
     finally:
         conn.close()
-    assert indexer._index_is_stale(cfg) is False
+    assert freshness._index_is_stale(cfg) is False
 
 
 @pytest.mark.parametrize("declared,keep_guide", [(False, False), (False, True), (True, True)])
@@ -211,19 +214,19 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
 
     config = load_config(repo_root=repo)
     assert config.registry_signature != old_config.registry_signature
-    assert indexer._index_is_stale(config) is True
-    resolved = indexer._resolve_workspace_config(
+    assert freshness._index_is_stale(config) is True
+    resolved = workspace_resolution._resolve_workspace_config(
         entry, embedder_model=config.embedder_model,
         manifest_index_path=config.index_path, persistent_admission_cache=False,
     )
     assert resolved is not None
-    assert discovered.resolve() not in indexer._collect_source_files(resolved)
+    assert discovered.resolve() not in discovery_module._collect_source_files(resolved)
     if declared:
-        assert configured.resolve() in indexer._collect_source_files(resolved)
+        assert configured.resolve() in discovery_module._collect_source_files(resolved)
         assert _corpus_event_route(resolved, configured) == "declared"
 
     if not declared and not keep_guide:
-        with pytest.raises(indexer.EmptyRebuildError, match="refusing to wipe it"):
+        with pytest.raises(discovery_module.EmptyRebuildError, match="refusing to wipe it"):
             _build_global(config, load_registry())
         assert indexed_rows(config) == before
         monkeypatch.setenv("DAECORE_ALLOW_EMPTY_REBUILD", "1")
@@ -236,7 +239,7 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
     assert after == {key: value for key, value in before.items() if key[0] in retained_paths}
     assert discovered.is_file() and configured.is_file()
     assert _corpus_event_route(resolved, discovered) is None
-    assert indexer._index_is_stale(config) is False
+    assert freshness._index_is_stale(config) is False
     if declared:
         configured.unlink()
         # After a deletion, the sealed parser receipt still routes the event
@@ -260,8 +263,8 @@ def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_
             embedded.extend(texts)
             return super().embed(texts, batch_size=batch_size, parallel=parallel)
 
-    monkeypatch.setattr(indexer, 'make_embedder', lambda *_a, **_kw: CountingEmbedder())
-    first = indexer.build_global_index(cfg, load_registry())
+    monkeypatch.setattr(embedders, 'make_embedder', lambda *_a, **_kw: CountingEmbedder())
+    first = global_build.build_global_index(cfg, load_registry())
     assert len(embedded) == 1
     assert first['metrics']['vectors_embedded'] == 1
     assert first['metrics']['vectors_reused_candidate'] == 0
@@ -273,7 +276,7 @@ def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_
     finally:
         conn.close()
     # A full source rebuild can reuse the single vector for all six occurrences.
-    second = indexer.build_global_index(cfg, load_registry())
+    second = global_build.build_global_index(cfg, load_registry())
     assert len(embedded) == 1
     assert second['metrics']['vectors_embedded'] == 0
     assert second['metrics']['vectors_reused_candidate'] + second['metrics']['vectors_reused_serving'] == 1
@@ -334,10 +337,10 @@ def test_global_build_refuses_incomplete_discovery_before_model_work(tmp_path):
     )
 
     with mock.patch.object(
-        indexer, "_resolve_workspace_config", return_value=incomplete,
-    ), mock.patch.object(indexer, "_load_ingest_classifier") as classifier:
+        workspace_resolution, "_resolve_workspace_config", return_value=incomplete,
+    ), mock.patch.object(facets_module, "_load_ingest_classifier") as classifier:
         with pytest.raises(
-            indexer.DiscoveryInputsChangedError,
+            discovery_module.DiscoveryInputsChangedError,
             match="FileExistsError",
         ):
             _build_global(cfg, load_registry())
@@ -491,12 +494,12 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
 
     def _build(*, cold=False):
         with mock.patch.dict(os.environ), \
-             mock.patch.object(indexer, "make_embedder",
+             mock.patch.object(embedders, "make_embedder",
                                return_value=_RecordingEmbedder()), \
-             mock.patch.object(indexer, "_load_ingest_classifier",
+             mock.patch.object(facets_module, "_load_ingest_classifier",
                                return_value=_CountingClassifier()):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            return indexer.build_global_index(cfg, load_registry(), cold=cold)
+            return global_build.build_global_index(cfg, load_registry(), cold=cold)
 
     # Cold build: classifier runs, memory content is embedded.
     _build()
@@ -590,10 +593,10 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
 
     def _build():
         with mock.patch.dict(os.environ), mock.patch.object(
-            indexer, "make_embedder", return_value=_RecordingEmbedder()
+            embedders, "make_embedder", return_value=_RecordingEmbedder()
         ):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            return indexer.build_global_index(cfg, load_registry())
+            return global_build.build_global_index(cfg, load_registry())
 
     # Cold build at clamp=512 (no live index yet -- nothing to warm-reuse from).
     monkeypatch.setattr("daecore.config.effective_embedder_max_seq", lambda _m: 512)
@@ -681,11 +684,11 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
         encoding="utf-8",
     )
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_RaisingEmbedder()
+        embedders, "make_embedder", return_value=_RaisingEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         with pytest.raises(RuntimeError):
-            indexer.build_global_index(cfg, load_registry())
+            global_build.build_global_index(cfg, load_registry())
 
     # The pointer must still name the pre-failure generation, byte-identical —
     # the failed build's target was never installed.
@@ -771,13 +774,13 @@ def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
         raise RuntimeError("retain completed candidate")
 
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer,
+        embedders,
         "make_embedder",
         return_value=_FakeEmbedder(),
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         with pytest.raises(RuntimeError, match="retain completed candidate"):
-            indexer.build_global_index(
+            global_build.build_global_index(
                 cfg,
                 load_registry(),
                 precommit_validator=_retain_candidate,
@@ -839,13 +842,13 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
                 for _ in texts
             ]
 
-    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
          mock.patch.object(
-             indexer,
+             facets_module,
              "_load_ingest_classifier",
              return_value=_FailSecondClassifier(),
          ), pytest.raises(RuntimeError, match="injected classifier failure"):
-        indexer.build_global_index(cfg, load_registry())
+        global_build.build_global_index(cfg, load_registry())
 
     assert first_calls["n"] == 2
     candidate = generation_path(cfg.index_path, 1)
@@ -872,13 +875,13 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
                 for _ in texts
             ]
 
-    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
          mock.patch.object(
-             indexer,
+             facets_module,
              "_load_ingest_classifier",
              return_value=_ResumeClassifier(),
          ):
-        result = indexer.build_global_index(cfg, load_registry())
+        result = global_build.build_global_index(cfg, load_registry())
 
     assert result["metrics"]["candidate_adopted"] is True
     assert resumed_calls["n"] == 1
@@ -915,14 +918,14 @@ def test_declared_sections_are_classified_and_keep_their_declaration_across_a_re
                 raise RuntimeError("injected classifier failure")
             return [FacetStamps(("mechanism",), dict(posteriors), self.version, self.tau_version) for _ in texts]
 
-    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(indexer, "_load_ingest_classifier", return_value=_Classifier()), \
+    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
+         mock.patch.object(facets_module, "_load_ingest_classifier", return_value=_Classifier()), \
          pytest.raises(RuntimeError, match="injected classifier failure"):
-        indexer.build_global_index(cfg, load_registry())
+        global_build.build_global_index(cfg, load_registry())
     calls.update(n=0, fail=False)
-    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(indexer, "_load_ingest_classifier", return_value=_Classifier()):
-        result = indexer.build_global_index(cfg, load_registry())
+    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
+         mock.patch.object(facets_module, "_load_ingest_classifier", return_value=_Classifier()):
+        result = global_build.build_global_index(cfg, load_registry())
 
     assert result["metrics"]["candidate_adopted"] is True and calls["n"] == 1
     conn = storage.open_db(cfg.index_path)
@@ -997,10 +1000,10 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
                 for _ in texts
             ]
 
-    monkeypatch.setattr(indexer, "_IngestRamGovernor", _Governor)
-    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(indexer, "_load_ingest_classifier", return_value=_Classifier()):
-        indexer.build_global_index(cfg, load_registry())
+    monkeypatch.setattr(ingest_governor, "_IngestRamGovernor", _Governor)
+    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
+         mock.patch.object(facets_module, "_load_ingest_classifier", return_value=_Classifier()):
+        global_build.build_global_index(cfg, load_registry())
 
     captured = capsys.readouterr().err.lower()
     assert len(governors) == 1
@@ -1035,12 +1038,12 @@ def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(
     _build_global(cfg, load_registry())
 
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer,
+        embedders,
         "make_embedder",
         side_effect=AssertionError("warm build constructed the embedder"),
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        result = indexer.build_global_index(cfg, load_registry())
+        result = global_build.build_global_index(cfg, load_registry())
 
     assert result["embedded"] == 0
     assert result["cached"] >= 1
@@ -1068,12 +1071,12 @@ def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
     (a / "docs" / "a.md").unlink()
 
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        with pytest.raises(indexer.EmptyRebuildError):
-            indexer.build_global_index(cfg, load_registry())
+        with pytest.raises(discovery_module.EmptyRebuildError):
+            global_build.build_global_index(cfg, load_registry())
 
     ptr_after = read_pointer(cfg.index_path)
     assert ptr_after is not None
@@ -1120,12 +1123,12 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
         raise RuntimeError("retain completed candidate")
 
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         with pytest.raises(RuntimeError, match="retain completed candidate"):
-            indexer.build_global_index(
+            global_build.build_global_index(
                 cfg,
                 load_registry(),
                 precommit_validator=fail_after_candidate,
@@ -1135,12 +1138,12 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
     assert candidate.exists()
 
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        with pytest.raises(indexer.EmptyRebuildError, match="now match 0 files"):
-            indexer.build_global_index(cfg, load_registry())
+        with pytest.raises(discovery_module.EmptyRebuildError, match="now match 0 files"):
+            global_build.build_global_index(cfg, load_registry())
 
     pointer_after = read_pointer(cfg.index_path)
     assert pointer_after is not None
@@ -1168,9 +1171,9 @@ def test_scoped_refresh_preserves_an_interrupted_global_candidate(tmp_path):
     pointer = read_pointer(cfg.index_path)
     assert pointer is not None
 
-    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
          pytest.raises(RuntimeError, match="retain candidate"):
-        indexer.build_global_index(
+        global_build.build_global_index(
             cfg,
             load_registry(),
             precommit_validator=lambda _path: (_ for _ in ()).throw(
@@ -1181,7 +1184,7 @@ def test_scoped_refresh_preserves_an_interrupted_global_candidate(tmp_path):
     candidate = generation_path(cfg.index_path, pointer.generation + 1)
     before = candidate.read_bytes()
     with pytest.raises(GenerationCandidateExistsError, match="unserved index candidate"):
-        indexer.build_workspace_index(cfg, load_registry(), "ws-a")
+        workspace_build.build_workspace_index(cfg, load_registry(), "ws-a")
     assert candidate.read_bytes() == before
 
 
@@ -1236,11 +1239,11 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
     (a / "docs" / "a.md").unlink()
 
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
-        result = indexer.build_global_index(cfg, load_registry())
+        result = global_build.build_global_index(cfg, load_registry())
     assert result["chunk_count"] == 0
     history = MemoryStore(cfg, create=False)
     try:
@@ -1269,13 +1272,13 @@ def test_build_index_wrapper_raises_without_registry(tmp_path):
     assert load_registry().workspaces == ()
     _sync_stanzas()
     cfg = load_config(repo_root=a)
-    with pytest.raises(indexer.EmptyRebuildError):
-        indexer.build_index(cfg)
+    with pytest.raises(discovery_module.EmptyRebuildError):
+        global_build.build_index(cfg)
 
 
 def test_global_build_has_one_shipping_corpus_kernel() -> None:
-    assert not hasattr(indexer, "_build_global_index_core")
-    assert not hasattr(indexer, "build_index_into")
+    assert not hasattr(global_build, "_build_global_index_core")
+    assert not hasattr(global_build, "build_index_into")
 
 
 def test_build_index_wrapper_records_duration(tmp_path):
@@ -1293,14 +1296,14 @@ def test_build_index_wrapper_records_duration(tmp_path):
     _sync_stanzas()
     cfg = load_config(repo_root=a)
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        result = indexer.build_index(cfg)
-    assert indexer.LAST_INDEX_DURATION_MS_META in result
+        result = global_build.build_index(cfg)
+    assert global_build.LAST_INDEX_DURATION_MS_META in result
     conn = storage.open_db(str(cfg.index_path))
     try:
-        stored = storage.get_meta(conn, indexer.LAST_INDEX_DURATION_MS_META)
+        stored = storage.get_meta(conn, global_build.LAST_INDEX_DURATION_MS_META)
     finally:
         conn.close()
     assert stored is not None

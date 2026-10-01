@@ -249,7 +249,7 @@ def _project_memories(
     reuse_inference_artifacts: bool,
 ) -> MemoryProjectionMetrics:
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
-    from daecore.retrieval import indexer as ix
+    from daecore.retrieval import embedders
 
     cache_source = (
         serving
@@ -282,11 +282,11 @@ def _project_memories(
                     ),
                 ),
                 embedder=embedder,
-                embedder_factory=lambda: ix.make_embedder(
-                    providers=ix._embedder_providers(),
+                embedder_factory=lambda: embedders.make_embedder(
+                    providers=embedders._embedder_providers(),
                     model_id=contract.embedder_model,
                 ),
-                embed_batch_size=ix.EMBED_BATCH_SIZE,
+                embed_batch_size=embedders.EMBED_BATCH_SIZE,
                 now_epoch=now_epoch,
                 on_progress=lambda counts: progress.set_note(
                     f'{counts.projected:,} processed · {counts.embedded:,} embedded'
@@ -379,7 +379,11 @@ def run_candidate_pipeline(
     candidate. Structural reads from the serving generation remain available
     for source-loss guards and stable projection identity, but classifier
     stamps and corpus or memory vectors are recomputed."""
-    from daecore.retrieval import indexer as ix
+    from daecore import envconf
+    from daecore.retrieval import embedders, ingest_governor, workspace_resolution
+    from daecore.retrieval.build import discovery, facets
+    from daecore.retrieval.build import ingest as build_ingest
+    from daecore.retrieval.build import residency as build_residency
 
     if not reuse_inference_artifacts and (
         compatibility is not None or finalized_candidate
@@ -409,7 +413,7 @@ def run_candidate_pipeline(
                 if reuse_inference_artifacts and serving.payloads is None:
                     reuse_inference_artifacts = False
                     term.step('warn', 'Stored retrieval payloads cannot be reused; rebuilding from sources and canonical memory.', stream=sys.stderr)
-        previous_counts = ix._read_source_counts(serving) if serving is not None else {}
+        previous_counts = discovery._read_source_counts(serving) if serving is not None else {}
         started_epoch = int(time.time())
         started_micro = time.time()
         from daecore.schema_versions import INDEX_SCHEMA_VERSION
@@ -448,8 +452,8 @@ def run_candidate_pipeline(
         candidate_activity.__enter__()
         candidate_activity_open = True
         checkpoint_cadence = WalCheckpointCadence()
-        governor = ix._IngestRamGovernor(
-            ix.EMBED_BATCH_SIZE,
+        governor = ingest_governor._IngestRamGovernor(
+            embedders.EMBED_BATCH_SIZE,
             note_fn=lambda text: note_sink["write"](text),
         )
         with metrics.measure("write"):
@@ -596,11 +600,11 @@ def run_candidate_pipeline(
                 workspace_count = 0
                 storage.begin_ingestion_report(
                     conn,
-                    **ix._ingestion_report_header(pcfg),
+                    **build_ingest._ingestion_report_header(pcfg),
                 )
                 storage.upsert_ingestion_entries(
                     conn,
-                    ix._ingestion_report_seed_entries(pcfg),
+                    build_ingest._ingestion_report_seed_entries(pcfg),
                 )
                 conn.commit()
                 pending_ingestion_entries = []
@@ -646,7 +650,7 @@ def run_candidate_pipeline(
                     _config=pcfg,
                 ):
                     _pending.extend(
-                        ix._ingestion_entries_for_parse(
+                        build_ingest._ingestion_entries_for_parse(
                             _config,
                             source,
                             path,
@@ -813,11 +817,11 @@ def run_candidate_pipeline(
         workspace_counts = dict(per_workspace)
         for prepared in workspaces:
             entry = prepared.entry
-            ix._guard_declared_source_data_loss(
+            discovery._guard_declared_source_data_loss(
                 prepared.config,
                 previous_counts.get(entry.workspace_id, {}),
                 workspace_id=entry.workspace_id,
-                allow_empty=bool(ix.envconf.get("DAECORE_ALLOW_EMPTY_REBUILD")),
+                allow_empty=bool(envconf.get("DAECORE_ALLOW_EMPTY_REBUILD")),
                 other_chunk_count=workspace_counts.get(entry.workspace_id, 0),
             )
         if rows_need_staging:
@@ -854,7 +858,7 @@ def run_candidate_pipeline(
             "WHERE r.atom_id=a.atom_id AND r.memory_id IS NULL)"
         ):
             missing += 1
-            embed_units += ix._estimate_embed_progress_units_from_len(
+            embed_units += build_residency._estimate_embed_progress_units_from_len(
                 int(length or 0), contract.embedder_model,
             )
         # Facet sweep 1: stamp everything that needs no model forward
@@ -878,7 +882,7 @@ def run_candidate_pipeline(
                     cancel_requested=cancel_requested,
                 )
         metrics.facets_reused += facet_prepare.reused
-        classify_units = ix._estimate_classify_progress_units(
+        classify_units = build_residency._estimate_classify_progress_units(
             facet_prepare.model_sections
         )
         reuse_activity.stop(
@@ -907,14 +911,14 @@ def run_candidate_pipeline(
                 batch_sections = len(plan["clf_idx"])
                 if not batch_sections:
                     return
-                base = ix._estimate_classify_progress_units(
+                base = build_residency._estimate_classify_progress_units(
                     embedded_classifications
                 )
-                span = ix._estimate_classify_progress_units(
+                span = build_residency._estimate_classify_progress_units(
                     embedded_classifications + batch_sections
                 ) - base
                 classify_started = time.perf_counter()
-                ix._run_classify(
+                facets._run_classify(
                     classifier,
                     [plan],
                     progress=ingest_progress,
@@ -965,8 +969,8 @@ def run_candidate_pipeline(
                 refreshed = probe_memory_snapshot(refresh=True)
                 residency_pressure = _boundary_pressure(refreshed)
             if missing and embedder is None:
-                embedder = ix.make_embedder(
-                    providers=ix._embedder_providers(),
+                embedder = embedders.make_embedder(
+                    providers=embedders._embedder_providers(),
                     model_id=contract.embedder_model,
                 )
             # One bar spans two different kinds of work at two different rates.
@@ -995,7 +999,7 @@ def run_candidate_pipeline(
                     vector_metrics = embed_missing_vectors(
                         conn,
                         embedder,
-                        batch_size=ix.EMBED_BATCH_SIZE,
+                        batch_size=embedders.EMBED_BATCH_SIZE,
                         checkpoint_cadence=checkpoint_cadence,
                         governor=governor,
                         on_progress=_embed_progress,
@@ -1010,7 +1014,7 @@ def run_candidate_pipeline(
             and vector_metrics.embedded
         ):
             metrics.repeated_work_upper_bound_items = min(
-                ix.EMBED_BATCH_SIZE,
+                embedders.EMBED_BATCH_SIZE,
                 metrics.vectors_reused_candidate + vector_metrics.embedded,
             )
 
@@ -1150,9 +1154,9 @@ def run_candidate_pipeline(
                 if embedded_classifications
                 else None
             )
-            ix._record_ingest_perf(
+            build_residency._record_ingest_perf(
                 conn,
-                ix._ingest_perf_sig(contract.embedder_model, classifier),
+                build_residency._ingest_perf_sig(contract.embedder_model, classifier),
                 embed_ms=embed_ms_per_chunk,
                 embed_n=vector_metrics.embedded,
                 classify_ms=classify_ms_per_chunk,
@@ -1179,7 +1183,7 @@ def run_candidate_pipeline(
             for prepared in workspaces:
                 entry = prepared.entry
                 pcfg = prepared.config
-                ix._persist_workspace_source_metadata(
+                workspace_resolution._persist_workspace_source_metadata(
                     conn,
                     workspace_id=entry.workspace_id,
                     config=pcfg,

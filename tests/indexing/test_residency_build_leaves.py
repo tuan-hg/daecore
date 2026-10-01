@@ -6,7 +6,8 @@ is host-independent (no probe, no GPU, no real model) and pins one fault model.
 """
 from __future__ import annotations
 
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders
+from daecore.retrieval.build import residency as build_residency
 
 
 # --------------------------------------------------------------------------
@@ -16,23 +17,23 @@ class TestCoresidentPerfNotDegraded:
     def test_missing_measurement_cannot_prove_health(self):
         # No measured ms this build -> cannot be called healthy. Killing
         # mutation: returning True on None -> profile written from nothing.
-        assert indexer._coresident_perf_not_degraded(None, 10.0) is False
+        assert build_residency._coresident_perf_not_degraded(None, 10.0) is False
 
     def test_missing_prior_best_is_not_a_regression(self):
         # First run under a stack has no baseline; a real measurement is proof.
-        assert indexer._coresident_perf_not_degraded(120.0, None) is True
+        assert build_residency._coresident_perf_not_degraded(120.0, None) is True
 
     def test_within_factor_is_healthy(self):
-        assert indexer._coresident_perf_not_degraded(150.0, 50.0, factor=3.0) is True
+        assert build_residency._coresident_perf_not_degraded(150.0, 50.0, factor=3.0) is True
 
     def test_beyond_factor_is_degraded(self):
         # 4x slower than best -> degraded. THE killing mutation for
         # "profile written when degraded": flip to True here.
-        assert indexer._coresident_perf_not_degraded(200.0, 50.0, factor=3.0) is False
+        assert build_residency._coresident_perf_not_degraded(200.0, 50.0, factor=3.0) is False
 
     def test_factor_boundary_is_inclusive_healthy(self):
-        assert indexer._coresident_perf_not_degraded(150.0, 50.0, factor=3.0) is True
-        assert indexer._coresident_perf_not_degraded(150.01, 50.0, factor=3.0) is False
+        assert build_residency._coresident_perf_not_degraded(150.0, 50.0, factor=3.0) is True
+        assert build_residency._coresident_perf_not_degraded(150.01, 50.0, factor=3.0) is False
 
 
 # --------------------------------------------------------------------------
@@ -64,8 +65,8 @@ class TestBuildEmbedderLease:
             made.append(sess)
             return sess
 
-        monkeypatch.setattr(indexer, "make_embedder", _fake_make)
-        lease = indexer._BuildEmbedderLease(
+        monkeypatch.setattr(embedders, "make_embedder", _fake_make)
+        lease = embedders._BuildEmbedderLease(
             model_id=model_id,
             providers=providers,
             cpu_batch_cap=cpu_batch_cap,

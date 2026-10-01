@@ -1,4 +1,4 @@
-"""indexer.delta_update_for_file — stub-embedder unit tests.
+"""delta.delta_update_for_file — stub-embedder unit tests.
 
 Complements `tests/test_delta_update.py` (real embedder, slow ~10 s) by
 exercising the same action paths with a patched embedder so the suite runs
@@ -27,7 +27,8 @@ from unittest.mock import patch
 
 from daecore import storage
 from daecore.config import Config, LiveReindexConfig, SourceConfig
-from daecore.retrieval import indexer
+from daecore.retrieval import delta, workspace_resolution
+from daecore.retrieval.build import global_build
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 
 _EMBED_DIM = 768
@@ -49,7 +50,7 @@ BODY_C = "Third section body inserted during a modify-flow assertion here."
 _WSID = "ws-a"
 
 # Regression guard: `delta_update_for_file` must resolve the generation pointer
-# before its exists-gate (indexer.py ~L1600). Under the generational layout the
+# before its exists-gate. Under the generational layout the
 # bare index.db is retired by prune_generations, so a raw gate would make every
 # delta a silent no-op until the next full refresh. Fixed in src; this suite
 # keeps production's exact call shape as the guard.
@@ -190,8 +191,8 @@ def _seed_via_global_core(cfg: Config) -> dict:
         # here, so an empty stanza carries the contract).
         from tests._authority_fixtures import sync_authority_with_registry
         sync_authority_with_registry()
-    with patch.object(indexer, "_resolve_workspace_config", return_value=cfg):
-        return indexer.build_global_index(cfg, load_registry())
+    with patch.object(workspace_resolution, "_resolve_workspace_config", return_value=cfg):
+        return global_build.build_global_index(cfg, load_registry())
 
 
 def _seeded_index(cfg: Config, f: Path, content: str) -> None:
@@ -242,7 +243,7 @@ class DeltaUpdateTests(unittest.TestCase):
         new_file = self.repo / "docs" / "new.md"
         new_file.write_text(f"## Fresh\n\n{BODY_A}\n")
         with _stub_embedder():
-            r = indexer.delta_update_for_file(self.cfg, new_file)
+            r = delta.delta_update_for_file(self.cfg, new_file)
 
         self.assertEqual(r["action"], "created")
         self.assertEqual(r["inserted"], 1)
@@ -278,7 +279,7 @@ class DeltaUpdateTests(unittest.TestCase):
             f"## Section C\n\n{BODY_C}\n"
         )
         with _stub_embedder():
-            r = indexer.delta_update_for_file(self.cfg, self.f)
+            r = delta.delta_update_for_file(self.cfg, self.f)
 
         self.assertEqual(r["action"], "modified")
         self.assertEqual(r["inserted"], 1)
@@ -320,7 +321,7 @@ class DeltaUpdateTests(unittest.TestCase):
                 side_effect=AssertionError("delta rescanned the full report"),
             ),
         ):
-            result = indexer.delta_update_for_file(self.cfg, self.f)
+            result = delta.delta_update_for_file(self.cfg, self.f)
 
         self.assertEqual(result["action"], "modified")
         conn = storage.open_db(str(self.cfg.index_path))
@@ -348,7 +349,7 @@ class DeltaUpdateTests(unittest.TestCase):
         with _stub_embedder(), self.assertRaises(
             storage.IngestionReportIntegrityError
         ):
-            indexer.delta_update_for_file(discovered_cfg, self.f)
+            delta.delta_update_for_file(discovered_cfg, self.f)
 
         self.assertEqual(_facet_snapshot(self.cfg.index_path), before)
         conn = storage.open_db(str(self.cfg.index_path))
@@ -447,7 +448,7 @@ class DeltaUpdateTests(unittest.TestCase):
 
         target.unlink()
         with _stub_embedder():
-            r = indexer.delta_update_for_file(cfg, target)
+            r = delta.delta_update_for_file(cfg, target)
 
         self.assertEqual(r["action"], "deleted")
         self.assertEqual(r["inserted"], 0)
@@ -512,7 +513,7 @@ class DeltaUpdateTests(unittest.TestCase):
         outside = self.repo / "elsewhere.md"
         outside.write_text(f"## Off\n\n{BODY_A}\n")
         # no_match fires before any DB or embedder access.
-        r = indexer.delta_update_for_file(self.cfg, outside)
+        r = delta.delta_update_for_file(self.cfg, outside)
 
         self.assertEqual(r["action"], "no_match")
         self.assertEqual(r["inserted"], 0)
@@ -528,15 +529,15 @@ class DeltaUpdateTests(unittest.TestCase):
     def test_no_chunks_action(self) -> None:
         """File present, content unchanged → `no_chunks` action; DB untouched.
 
-        Production note: `no_chunks` is set at indexer.py:809 when
+        Production note: `delta_update_for_file` sets `no_chunks` when
         `file_exists=True` AND there is nothing to insert or delete AND
         the file already had chunks in the DB (existing_id_set is non-empty).
         An empty file that never produced chunks takes the `created` branch
-        (existing_id_set is empty → line 804 fires).  This test pins the
+        (existing_id_set is empty).  This test pins the
         unchanged-content sub-case.
         """
         with _stub_embedder():
-            r = indexer.delta_update_for_file(self.cfg, self.f)
+            r = delta.delta_update_for_file(self.cfg, self.f)
 
         self.assertEqual(r["action"], "no_chunks")
         self.assertEqual(r["inserted"], 0)
@@ -562,7 +563,7 @@ class DeltaUpdateTests(unittest.TestCase):
         )
 
         with _stub_embedder():
-            result = indexer.delta_update_for_file(csv_cfg, malformed)
+            result = delta.delta_update_for_file(csv_cfg, malformed)
 
         self.assertEqual(result["action"], "created")
         self.assertEqual(result["inserted"], 0)
@@ -580,9 +581,9 @@ class DeltaUpdateTests(unittest.TestCase):
     def test_rollback_on_exception_leaves_db_unchanged(self) -> None:
         """Exception inside the BEGIN block triggers rollback; DB stays intact.
 
-        `storage.set_meta` runs at indexer.py:793, after all DELETE/INSERT
-        operations but before `conn.commit()`.  Raising there exercises the
-        `except: conn.rollback()` branch at line 797.  The chunk count must
+        `storage.set_meta` runs in `delta_update_for_file` after all DELETE/INSERT
+        operations but before `conn.commit()`.  Raising there exercises its
+        `except: conn.rollback()` branch.  The chunk count must
         be identical to the pre-call value.
         """
         call_count = [0]
@@ -605,7 +606,7 @@ class DeltaUpdateTests(unittest.TestCase):
         with patch.object(storage, 'set_meta', side_effect=_raising_set_meta):
             with _stub_embedder():
                 with self.assertRaises(RuntimeError):
-                    indexer.delta_update_for_file(self.cfg, self.f)
+                    delta.delta_update_for_file(self.cfg, self.f)
 
         after = _chunk_count(self.cfg.index_path)
         self.assertEqual(
@@ -684,7 +685,7 @@ class DeltaDurabilityTests(unittest.TestCase):
         before_nonce = _meta(self.cfg.index_path, "rebuild_nonce")
         self.a.write_text(f"## Alpha\n\n{BODY_A}\n\n## Gamma\n\n{BODY_C}\n")
         with _stub_embedder():
-            indexer.delta_update_for_file(self.cfg, self.a)
+            delta.delta_update_for_file(self.cfg, self.a)
         after_nonce = _meta(self.cfg.index_path, "rebuild_nonce")
         self.assertNotEqual(
             before_nonce,
@@ -706,7 +707,7 @@ class DeltaDurabilityTests(unittest.TestCase):
             "precondition: the generational build leaves no bare index.db",
         )
         before = _meta(self.cfg.index_path, "rebuild_nonce")
-        indexer._bump_index_watermark(self.cfg)
+        delta._bump_index_watermark(self.cfg)
         after = _meta(self.cfg.index_path, "rebuild_nonce")
         self.assertNotEqual(
             before, after,
@@ -735,7 +736,7 @@ class DeltaDurabilityTests(unittest.TestCase):
         )
 
         with _stub_embedder():
-            r = indexer.delta_update_for_file(self.cfg, self.a)
+            r = delta.delta_update_for_file(self.cfg, self.a)
         # Atom ordinals distinguish both siblings before vector/FTS insertion.
         self.assertEqual(r["action"], "modified")
         self.assertEqual(_source_path_count(self.cfg.index_path, "docs/a.md"), 2)

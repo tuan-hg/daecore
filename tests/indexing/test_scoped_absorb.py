@@ -28,12 +28,11 @@ if _SRC not in _sys.path:
     _sys.path.insert(0, _SRC)
 
 from daecore import storage  # noqa: E402
-from daecore.retrieval import indexer as _indexer  # noqa: E402
-from daecore.retrieval.indexer import (  # noqa: E402
-    EmptyRebuildError,
-    build_global_index,
-    build_workspace_index,
-)
+from daecore.retrieval.build import discovery  # noqa: E402
+from daecore.retrieval.build import residency as build_residency  # noqa: E402
+from daecore.retrieval.build.discovery import EmptyRebuildError  # noqa: E402
+from daecore.retrieval.build.global_build import build_global_index  # noqa: E402
+from daecore.retrieval.build.workspace_build import build_workspace_index  # noqa: E402
 
 # Builds (global AND scoped — build_workspace_index VACUUM-INTO-copies the
 # serving generation and commits via pointer flip) install generationally:
@@ -123,7 +122,7 @@ def _load_config(root: Path, index_path: Path) -> object:
 def _patch_embedder(seed: int = 0, *, geometry=None):
     """Keep valid staged identity and deterministic inference for each build."""
     with model_free_release_stack(geometry=geometry), mock.patch(
-        "daecore.retrieval.indexer.make_embedder",
+        "daecore.retrieval.embedders.make_embedder",
         return_value=_FakeEmbedder(dim=_DIM, seed=seed),
     ):
         yield
@@ -195,7 +194,7 @@ class TestFallbacksToFullRebuild:
         cfg = _load_config(root_a, index_path)
 
         called = [False]
-        with mock.patch("daecore.retrieval.indexer.build_global_index",
+        with mock.patch("daecore.retrieval.build.global_build.build_global_index",
                         side_effect=self._sentinel_rebuild(called)):
             with _patch_embedder():
                 build_workspace_index(cfg, registry, "ws-a")
@@ -214,7 +213,7 @@ class TestFallbacksToFullRebuild:
         cfg = _load_config(root_a, index_path)
 
         called = [False]
-        with mock.patch("daecore.retrieval.indexer.build_global_index",
+        with mock.patch("daecore.retrieval.build.global_build.build_global_index",
                         side_effect=self._sentinel_rebuild(called)):
             with _patch_embedder():
                 build_workspace_index(cfg, registry, "ws-a")
@@ -255,7 +254,7 @@ class TestFallbacksToFullRebuild:
         from daecore.retrieval.rebuild import rebuild_index
 
         with mock.patch(
-            "daecore.retrieval.indexer.build_global_index",
+            "daecore.retrieval.build.global_build.build_global_index",
             return_value={"status": "rebuilt"},
         ) as rebuild:
             with _patch_embedder():
@@ -315,8 +314,8 @@ class TestManifestWritten:
         cfg_anchor = _load_config(root_anchor, index_path)
 
         with _patch_embedder(seed=1), mock.patch(
-            'daecore.retrieval.indexer._validated_discovery_inventory',
-            wraps=_indexer._validated_discovery_inventory,
+            'daecore.retrieval.build.discovery._validated_discovery_inventory',
+            wraps=discovery._validated_discovery_inventory,
         ) as global_validate:
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
@@ -363,7 +362,7 @@ class TestManifestWritten:
             admission_report=admission_report,
             discovery_content_snapshot_store=admission_report.content_snapshot_store,
         )
-        toml_less_cfg = _indexer._freeze_build_source_plan(toml_less_cfg)
+        toml_less_cfg = discovery._freeze_build_source_plan(toml_less_cfg)
 
         def _fake_resolve(entry, *, embedder_model, embed_for_admission=False,
                           manifest_index_path=None):
@@ -371,10 +370,10 @@ class TestManifestWritten:
                 return toml_less_cfg
             return None
 
-        with mock.patch("daecore.retrieval.indexer._resolve_workspace_config",
+        with mock.patch("daecore.retrieval.workspace_resolution._resolve_workspace_config",
                         side_effect=_fake_resolve), mock.patch(
-            'daecore.retrieval.indexer._validated_discovery_inventory',
-            wraps=_indexer._validated_discovery_inventory,
+            'daecore.retrieval.build.discovery._validated_discovery_inventory',
+            wraps=discovery._validated_discovery_inventory,
         ) as scoped_validate:
             with _patch_embedder(seed=2):
                 with mock.patch.dict(os.environ):
@@ -770,7 +769,7 @@ class TestScopedAbsorbLateFailureAtomic:
             raise RuntimeError("injected late in-transaction failure")
 
         with mock.patch.object(
-            _indexer, "_record_ingest_perf", side_effect=_boom,
+            build_residency, "_record_ingest_perf", side_effect=_boom,
         ):
             with _patch_embedder(seed=9):
                 with mock.patch.dict(os.environ):

@@ -356,7 +356,7 @@ def converge_projection(
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, OutboxDrainer
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Authority, Effect
-    from daecore.retrieval.indexer import _embed_compat_mismatch
+    from daecore.retrieval.freshness import _embed_compat_mismatch
     from daecore.storage.index_generations import generation_lease, index_exists
     from daecore.sync.consent import imported_record_is_eligible
 

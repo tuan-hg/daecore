@@ -11,8 +11,9 @@ import numpy as np
 import pytest
 
 from daecore import storage
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import reembed
+from daecore.retrieval.build import reembed as reembed_module
 from daecore.retrieval.build.state import BuildStateIntegrityError
 from daecore.storage import index_generations as gens
 from tests.indexing import test_indexer as indexer_tests
@@ -28,8 +29,8 @@ def operation(tmp_path, monkeypatch):
         base = tmp_path / 'index.db'
         texts = case._seed_real_index(base, dim=4, n=6, embedder_model='old/model')
         config = case._build_minimal_config(tmp_path, base)
-        monkeypatch.setattr(indexer, '_reembed_content_drift', lambda _: None)
-        monkeypatch.setattr(indexer, 'EMBED_BATCH_SIZE', 2)
+        monkeypatch.setattr(freshness, '_reembed_content_drift', lambda _: None)
+        monkeypatch.setattr(embedders, 'EMBED_BATCH_SIZE', 2)
         yield config, base, texts
     finally:
         case.doCleanups()
@@ -83,7 +84,7 @@ def test_failed_initialization_restores_copied_vectors(operation, monkeypatch):
     with monkeypatch.context() as injected:
         injected.setattr(reembed, 'write_checkpoint', interrupt)
         with pytest.raises(RuntimeError, match='checkpoint interrupted'):
-            indexer.reembed_index(config)
+            reembed_module.reembed_index(config)
     target = gens.generation_path(base, 1)
     assert _vectors(target) == original
     assert _vectors(base) == original
@@ -93,8 +94,8 @@ def test_failed_initialization_restores_copied_vectors(operation, monkeypatch):
         assert storage.get_meta(conn, 'reembed_checkpoint') is None
     finally:
         conn.close()
-    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: Embedder())
-    result = indexer.reembed_index(config)
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **_: Embedder())
+    result = reembed_module.reembed_index(config)
     assert result['cached'] == 0 and result['embedded'] == len(texts)
 
 
@@ -125,9 +126,9 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
             writer.close()
 
     model = Embedder(fail_call=2, before_batch=prove_no_write_lock_during_inference)
-    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: model)
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **_: model)
     with pytest.raises(RuntimeError, match='model interrupted'):
-        indexer.reembed_index(config)
+        reembed_module.reembed_index(config)
     saved = _vectors(candidate)
     assert len(saved) == 2
     assert _vectors(base) == original
@@ -135,8 +136,8 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
     assert not _checkpoint(candidate)['ready']
 
     resumed = Embedder(before_batch=prove_no_write_lock_during_inference)
-    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: resumed)
-    result = indexer.reembed_index(config)
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **_: resumed)
+    result = reembed_module.reembed_index(config)
     assert result['cached'] == 2 and result['embedded'] == 4 and result['chunk_count'] == 7
     assert {t for batch in resumed.calls for t in batch} == set(texts) - saved.keys()
     assert gens.resolve_index_path(base) == candidate
@@ -163,7 +164,7 @@ def test_completed_vectors_resume_without_loading_model(operation, monkeypatch, 
     original = _vectors(base)
     model = Embedder()
     with monkeypatch.context() as injected:
-        injected.setattr(indexer, 'make_embedder', lambda **_: model)
+        injected.setattr(embedders, 'make_embedder', lambda **_: model)
         if failure == 'metadata':
             set_meta = storage.set_meta
 
@@ -179,7 +180,7 @@ def test_completed_vectors_resume_without_loading_model(operation, monkeypatch, 
 
             injected.setattr(gens, 'commit_generation', fail_publication)
         with pytest.raises(RuntimeError, match='interrupted'):
-            indexer.reembed_index(config)
+            reembed_module.reembed_index(config)
     target = gens.generation_path(base, 1)
     saved = _vectors(target)
     assert len(saved) == len(texts)
@@ -189,8 +190,8 @@ def test_completed_vectors_resume_without_loading_model(operation, monkeypatch, 
     def forbidden_load(**kwargs):
         pytest.fail('completed vectors must not load a model again')
 
-    monkeypatch.setattr(indexer, 'make_embedder', forbidden_load)
-    result = indexer.reembed_index(config)
+    monkeypatch.setattr(embedders, 'make_embedder', forbidden_load)
+    result = reembed_module.reembed_index(config)
     assert result['cached'] == len(texts) and result['embedded'] == 0
     assert _vectors(base) == saved
     assert _checkpoint(target)['ready']
@@ -199,9 +200,9 @@ def test_completed_vectors_resume_without_loading_model(operation, monkeypatch, 
 @pytest.mark.parametrize('change', ['source', 'configuration', 'embedding'])
 def test_changed_inputs_cannot_resume_old_vectors(operation, monkeypatch, change):
     config, base, texts = operation
-    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: Embedder(fail_call=2))
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **_: Embedder(fail_call=2))
     with pytest.raises(RuntimeError, match='model interrupted'):
-        indexer.reembed_index(config)
+        reembed_module.reembed_index(config)
     target = gens.generation_path(base, 1)
     saved = _vectors(target)
     if change == 'source':
@@ -218,8 +219,8 @@ def test_changed_inputs_cannot_resume_old_vectors(operation, monkeypatch, change
 
         monkeypatch.setattr(identity, 'embedding_semantic_sha256_for_config', lambda *a, **k: 'f' * 64)
     model = Embedder()
-    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: model)
-    result = indexer.reembed_index(config)
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **_: model)
+    result = reembed_module.reembed_index(config)
     assert result['cached'] == 0 and result['embedded'] == len(texts)
     assert len([t for batch in model.calls for t in batch]) == len(texts)
     quarantined = [p for p in base.parent.glob('*.quarantined-*') if not p.name.endswith(('-wal', '-shm'))]
@@ -239,7 +240,7 @@ def test_source_changes_prevent_publication(operation, monkeypatch, change_at):
         conn.close()
 
     model = Embedder(before_batch=change_source if change_at == 'inference' else None)
-    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: model)
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **_: model)
 
     def activate(*args, source_drift_validator, **kwargs):
         change_source()
@@ -248,7 +249,7 @@ def test_source_changes_prevent_publication(operation, monkeypatch, change_at):
         raise reembed.ReembedSourceChanged(drift)
 
     with pytest.raises(reembed.ReembedSourceChanged, match='index changed'):
-        indexer.reembed_index(config, generation_activator=activate if change_at == 'activation' else None)
+        reembed_module.reembed_index(config, generation_activator=activate if change_at == 'activation' else None)
     assert gens.read_pointer(base) is None
     assert gens.generation_path(base, 1).exists()
 
@@ -269,11 +270,11 @@ def test_invalid_batch_saves_no_partial_vectors(operation, monkeypatch, bad_outp
                     outputs[-1][0] = np.nan
             return outputs
 
-    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: InvalidEmbedder())
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **_: InvalidEmbedder())
     # Payload geometry is checked before references or sign codes publish.
     expected_error = ValueError if bad_output == 'dimension' else BuildStateIntegrityError
     with pytest.raises(expected_error):
-        indexer.reembed_index(config)
+        reembed_module.reembed_index(config)
     assert len(_vectors(gens.generation_path(base, 1))) == 2
     assert len(_vectors(base)) == 6
     assert gens.read_pointer(base) is None
@@ -285,9 +286,9 @@ def test_process_death_keeps_committed_batch_for_resume(operation, monkeypatch, 
 
     config, base, texts = operation
     # Prepare the same candidate through the public operation, before inference.
-    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: Embedder(fail_call=1))
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **_: Embedder(fail_call=1))
     with pytest.raises(RuntimeError, match='model interrupted'):
-        indexer.reembed_index(config)
+        reembed_module.reembed_index(config)
     target = gens.generation_path(base, 1)
     child = r'''
 import sys
@@ -311,8 +312,8 @@ raise AssertionError('armed process should have exited before cleanup')
     assert gens.read_pointer(base) is None
     model = Embedder()
     load = Mock(return_value=model)
-    monkeypatch.setattr(indexer, 'make_embedder', load)
-    result = indexer.reembed_index(config)
+    monkeypatch.setattr(embedders, 'make_embedder', load)
+    result = reembed_module.reembed_index(config)
     assert result['cached'] == batch_size and result['embedded'] == len(texts) - batch_size
     if batch_size == len(texts):
         load.assert_not_called()

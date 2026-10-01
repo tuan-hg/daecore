@@ -53,7 +53,8 @@ class SessionSitesUseResidentOptionsTests:
     """Resident embedder construction keeps bounded execution options."""
 
     def test_fastembed_gets_thread_cap(self) -> None:
-        from daecore.retrieval import indexer
+        from daecore import storage
+        from daecore.retrieval import embedders
 
         captured = {}
         sentinel = object()
@@ -74,9 +75,9 @@ class SessionSitesUseResidentOptionsTests:
                 'daecore.inference.providers.resident_intra_op_threads',
                 return_value=3,
             ),
-            mock.patch.object(indexer.storage, 'check_model_allowed'),
+            mock.patch.object(storage, 'check_model_allowed'),
         ):
-            result = indexer.make_embedder(
+            result = embedders.make_embedder(
                 providers=['CPUExecutionProvider'],
                 model_id='daecore/embeddinggemma-300m-memory-ft-v2',
             )
@@ -86,8 +87,9 @@ class SessionSitesUseResidentOptionsTests:
         assert captured['specific_model_path'] == 'managed-bundle'
 
     def test_qualified_vulkan_embedder_keeps_its_provider_chain(self) -> None:
+        from daecore import storage
         from daecore.inference import embedding
-        from daecore.retrieval import indexer
+        from daecore.retrieval import embedders
 
         captured = {}
         sentinel = object()
@@ -107,9 +109,9 @@ class SessionSitesUseResidentOptionsTests:
                 'create_embedder',
                 side_effect=create,
             ),
-            mock.patch.object(indexer.storage, 'check_model_allowed'),
+            mock.patch.object(storage, 'check_model_allowed'),
         ):
-            result = indexer.make_embedder(
+            result = embedders.make_embedder(
                 providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'],
                 model_id='daecore/embeddinggemma-300m-memory-ft-v2',
             )

@@ -17,7 +17,7 @@ from daecore.config import (
 )
 from daecore.filesystem_walk import physical_path
 from daecore.parsers.auto import parse_auto_outcome
-from daecore.retrieval import indexer
+from daecore.retrieval.build import ingest as build_ingest
 
 
 def _config(tmp_path: Path, *, report=None, origin="declared") -> Config:
@@ -55,7 +55,7 @@ def test_declared_parse_produces_matching_admission_and_parser_entries(tmp_path)
     source = config.sources[0]
     outcome = parse_auto_outcome(path, source.name, {}, tmp_path)
 
-    entries = indexer._ingestion_entries_for_parse(
+    entries = build_ingest._ingestion_entries_for_parse(
         config,
         source,
         path,
@@ -83,7 +83,7 @@ def test_parser_evidence_names_post_filter_zero_chunks(tmp_path):
     outcome = parse_auto_outcome(path, source.name, {}, tmp_path)
     assert outcome.chunks
 
-    entries = indexer._ingestion_entries_for_parse(
+    entries = build_ingest._ingestion_entries_for_parse(
         config,
         source,
         path,
@@ -146,7 +146,7 @@ def test_discovered_parse_reuses_hash_bound_admission_decision(tmp_path):
     source = config.sources[0]
     outcome = parse_auto_outcome(path, source.name, {}, tmp_path)
 
-    entries = indexer._ingestion_entries_for_parse(
+    entries = build_ingest._ingestion_entries_for_parse(
         config,
         source,
         path,
@@ -154,7 +154,7 @@ def test_discovered_parse_reuses_hash_bound_admission_decision(tmp_path):
         outcome.chunks,
     )
 
-    seeded = indexer._ingestion_report_seed_entries(config)
+    seeded = build_ingest._ingestion_report_seed_entries(config)
     assert len(seeded) == 1
     admission = seeded[0]
     assert admission.reason == verdict.reason
@@ -192,7 +192,7 @@ def test_discovered_parse_uses_prefix_free_logical_source_path(tmp_path):
     source = config.sources[0]
     outcome = parse_auto_outcome(path, source.name, {}, tmp_path)
 
-    entries = indexer._ingestion_entries_for_parse(
+    entries = build_ingest._ingestion_entries_for_parse(
         config,
         source,
         physical_path(path),
@@ -209,7 +209,7 @@ def test_report_header_contains_hashes_not_source_bodies(tmp_path):
     path.write_text("## Secret\n\nThis body must not enter report metadata.\n", encoding="utf-8")
     config = _config(tmp_path)
 
-    header = indexer._ingestion_report_header(config)
+    header = build_ingest._ingestion_report_header(config)
 
     assert header["source_manifest_sha256"]
     assert header["admission_snapshot_sha256"] is None
@@ -219,7 +219,7 @@ def test_report_header_contains_hashes_not_source_bodies(tmp_path):
 def test_discovered_report_without_admission_snapshot_is_incomplete(tmp_path):
     config = _config(tmp_path, origin="discovered")
 
-    header = indexer._ingestion_report_header(config)
+    header = build_ingest._ingestion_report_header(config)
 
     assert header["enumeration_complete"] is False
     assert header["enumeration_error"] == "AdmissionSnapshotUnavailable"
@@ -254,11 +254,11 @@ def test_admission_snapshot_identity_ignores_traversal_counters(tmp_path):
 
     assert inventory == recounted_inventory
     assert (
-        indexer._ingestion_report_header(first)["admission_snapshot_sha256"]
-        == indexer._ingestion_report_header(second)["admission_snapshot_sha256"]
+        build_ingest._ingestion_report_header(first)["admission_snapshot_sha256"]
+        == build_ingest._ingestion_report_header(second)["admission_snapshot_sha256"]
     )
-    assert indexer._ingestion_report_header(first)["files_seen"] == 20
-    assert indexer._ingestion_report_header(second)["files_seen"] == 21
+    assert build_ingest._ingestion_report_header(first)["files_seen"] == 20
+    assert build_ingest._ingestion_report_header(second)["files_seen"] == 21
 
 
 def test_report_seed_contains_every_discovery_decision_before_parsing(tmp_path):
@@ -293,7 +293,7 @@ def test_report_seed_contains_every_discovery_decision_before_parsing(tmp_path):
     )
     config = _config(tmp_path, report=report, origin="discovered")
 
-    entries = indexer._ingestion_report_seed_entries(config)
+    entries = build_ingest._ingestion_report_seed_entries(config)
 
     assert [
         (entry.entry_kind, entry.source_name, entry.source_path, entry.verdict)

@@ -80,7 +80,6 @@
  "server->admission",
  "server->agent_use",
  "server->assurance",
- "server->inference",
  "server->operations",
  "server->security",
  "server->sentinel",

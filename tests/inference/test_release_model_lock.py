@@ -6,7 +6,7 @@ import pytest
 from daecore import envconf, storage
 from daecore.config import parse_authority_document
 from daecore.inference import classifier, lora_reranker
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders
 from tests._config_factory import load_test_config
 
 
@@ -72,7 +72,7 @@ def test_runtime_factories_refuse_unknown_ids_before_model_work(monkeypatch) -> 
         lambda _model: (_ for _ in ()).throw(AssertionError('registry reached')),
     )
     with pytest.raises(ValueError, match='release model'):
-        indexer.make_embedder(
+        embedders.make_embedder(
             providers=['CPUExecutionProvider'], model_id='other/embedder'
         )
     with pytest.raises(ValueError, match='release model'):

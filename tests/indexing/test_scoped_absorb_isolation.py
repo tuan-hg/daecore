@@ -7,7 +7,7 @@ from unittest import mock
 import pytest
 
 from daecore import storage
-from daecore.retrieval.indexer import build_workspace_index
+from daecore.retrieval.build.workspace_build import build_workspace_index
 from daecore.storage.documents import document_id, read_document_by_id
 from daecore.workspace.registry import Registry
 from tests._helpers.chunk_geometry import character_geometry

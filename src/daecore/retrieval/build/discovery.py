@@ -1,0 +1,553 @@
+"""Which files each declared source matches: the discovery inventory, the frozen source
+plan, collection and preimage checks, and the declared-source data-loss guard."""
+from __future__ import annotations
+
+import hashlib
+import sys
+from pathlib import Path
+
+from daecore import term
+from daecore.config import Config
+from daecore.parsers import expand_paths
+
+_DISCOVERY_INVENTORY_SCHEMA = 2
+
+
+class DiscoveryInputsChangedError(RuntimeError):
+    """Discovery inputs changed after admission and before publication."""
+
+
+class DiscoveryInputsDriftedError(DiscoveryInputsChangedError):
+    """Admitted inputs drifted on disk while the build ran.
+
+    Pure drift, distinct from an integrity failure: the built artifact was
+    parsed exclusively from the frozen admission snapshot, so it contains only
+    vetted content and is safe to publish — the changed files are merely
+    absent from it. Publication-time callers may treat this as a note rather
+    than a discard; a snapshot that is unavailable, incomplete, or
+    unrevalidatable stays the base class and remains fail-closed.
+    """
+
+
+def _ws_discovery_inventory_key(workspace_id: str) -> str:
+    return f'workspace_discovery_inventory:{workspace_id}'
+
+
+def _discovery_candidate_inventory(config: Config) -> dict:
+    """Return a fresh content-addressed candidate inventory."""
+    from daecore.admission.discovery import capture_discovery_inventory
+    from daecore.admission.ignore_policy import compiled_patterns_cached
+
+    return _discovery_inventory_payload(
+        capture_discovery_inventory(
+            Path(config.repo_root),
+            ignore_rules=compiled_patterns_cached(
+                tuple(getattr(config, 'ignore_patterns', ()))
+            ),
+            policy_hash=getattr(config, 'policy_hash', None),
+        ),
+    )
+
+
+def _discovery_inventory_payload(snapshot) -> dict:
+    """Serialize an immutable admission snapshot for index metadata."""
+    return {
+        'schema_version': _DISCOVERY_INVENTORY_SCHEMA,
+        'complete': bool(snapshot.complete),
+        'candidates': [
+            {'path': item.rel_path, 'sha256': item.sha256}
+            for item in snapshot.candidates
+        ],
+        'ignore_sha256': snapshot.ignore_sha256,
+        'directories_seen': int(snapshot.directories_seen),
+        'files_seen': int(snapshot.files_seen),
+        **({'error': snapshot.error} if snapshot.error else {}),
+    }
+
+
+def _discovery_inventory_identity_payload(snapshot) -> dict:
+    """Serialize only facts that identify admission's candidate snapshot."""
+
+    return {
+        'schema_version': _DISCOVERY_INVENTORY_SCHEMA,
+        'complete': bool(snapshot.complete),
+        'candidates': [
+            {'path': item.rel_path, 'sha256': item.sha256}
+            for item in snapshot.candidates
+        ],
+        'ignore_sha256': snapshot.ignore_sha256,
+        **({'error': snapshot.error} if snapshot.error else {}),
+    }
+
+
+def _frozen_discovery_inventory(config: Config) -> dict:
+    """Return admission's frozen snapshot, or an explicit incomplete receipt."""
+    frozen = getattr(config, 'discovery_inventory', None)
+    if frozen is None:
+        return {
+            'schema_version': _DISCOVERY_INVENTORY_SCHEMA,
+            'complete': False,
+            'candidates': [],
+            'ignore_sha256': None,
+            'directories_seen': 0,
+            'files_seen': 0,
+            'error': 'AdmissionSnapshotUnavailable',
+        }
+    return _discovery_inventory_payload(frozen)
+
+
+def _workspace_declared_present(config: Config) -> bool:
+    """True when the workspace's stanza declares sovereign sources.
+
+    Declared presence is a property of the resolved config (source origin),
+    never of any repository-local file: a `daecore.toml` in the workspace
+    root is inert under the single configuration authority.
+    """
+    return any(source.origin != 'discovered' for source in config.sources)
+
+
+def _workspace_discovery_eligible(config: Config) -> bool:
+    """True when the discovery lane participates in this workspace's corpus."""
+    return (not _workspace_declared_present(config)) or config.discovery.cascade
+
+
+def _require_complete_discovery_snapshot(config: Config):
+    """Reject an authoritative admission receipt before expensive build work."""
+    frozen = getattr(config, 'discovery_inventory', None)
+    if frozen is None:
+        if getattr(config, 'discovery_snapshot_required', False):
+            raise DiscoveryInputsChangedError(
+                'workspace discovery admission snapshot is unavailable; retry the build'
+            )
+        return None
+    if not frozen.complete:
+        cause = f' ({frozen.error})' if frozen.error else ''
+        raise DiscoveryInputsChangedError(
+            'workspace discovery admission snapshot is incomplete'
+            f'{cause}; retry the build'
+        )
+    return frozen
+
+
+def _validated_discovery_inventory(config: Config) -> dict:
+    """Revalidate and return the exact snapshot admission evaluated.
+
+    The fresh walk is only a publication guard.  Its result is never persisted
+    in place of the admission snapshot: if any path, content hash, ignore file,
+    or completeness state differs, the build is discarded.
+    """
+    frozen = _require_complete_discovery_snapshot(config)
+    if frozen is None:
+        return _frozen_discovery_inventory(config)
+    from daecore.admission.discovery import capture_discovery_inventory
+    from daecore.admission.ignore_policy import compiled_patterns_cached
+
+    current = capture_discovery_inventory(
+        Path(config.repo_root),
+        ignore_rules=compiled_patterns_cached(
+            tuple(getattr(config, 'ignore_patterns', ()))
+        ),
+        policy_hash=getattr(config, 'policy_hash', None),
+    )
+    if current != frozen:
+        raise DiscoveryInputsDriftedError(
+            'workspace discovery inputs changed after admission; retry the build'
+        )
+    return _discovery_inventory_payload(frozen)
+
+
+def _pin_build_authority_revision(config: Config, registry) -> Config:
+    """Pin the corpus plane represented by the build's registry snapshot.
+
+    Intake may commit a registry+authority transaction after a caller loaded
+    its process config but before it enters the build core.  Re-resolving the
+    corpus plane here makes that already-committed snapshot the build preimage
+    while preserving the caller's process-stable and hard-geometry settings.
+    Synthetic configs carry no configuration geometry identity and stay untouched.
+    """
+    if getattr(config, 'authority_geometry_hash', None) is None:
+        return config
+
+    from daecore.config import (
+        config_from_authority,
+        load_authority,
+        project_corpus_plane,
+        validate_authority_document,
+    )
+
+    doc = load_authority('ordinary')
+    validate_authority_document(doc, registry)
+    requested = config_from_authority(doc, registry=registry)
+    return project_corpus_plane(config, requested)
+
+
+def _config_revision_gate(
+    resolved_configs,
+    *,
+    root_config=None,
+    registry=None,
+) -> str | None:
+    """Pre-flip recheck of the configuration-authority revision.
+
+    Every build pins the corpus-policy hash each workspace resolved under.
+    Immediately before the pointer flip the live authority document must
+    still be valid and still produce the same hash for every built
+    workspace; otherwise the candidate is withheld (its reusable work stays
+    on disk exactly like a pre-flip interruption) and the daemon's observer
+    converges on the newest revision. Serving continues on the prior
+    generation throughout. Returns the neutral withhold reason, or ``None``
+    to publish. A synthetic root config contributes no full authority
+    signature, but resolved workspace policy hashes and the supplied registry
+    snapshot still participate.
+    """
+    from daecore.config import (
+        AuthorityConfigError,
+        config_from_authority,
+        load_authority,
+        validate_authority_document,
+        workspace_policy_hash,
+    )
+    from daecore.observability.event_log import append_reindex_event
+
+    resolved_configs = tuple(resolved_configs)
+    participating = [
+        cfg for cfg in resolved_configs
+        if getattr(cfg, 'policy_hash', None) is not None
+        and getattr(cfg, 'workspace_id', None)
+    ]
+    pinned_geometry = getattr(root_config, 'authority_geometry_hash', None)
+    if not participating and pinned_geometry is None:
+        return None
+    try:
+        doc = load_authority('ordinary')
+        from daecore.workspace.registry import load_registry
+
+        current_registry = load_registry()
+        validate_authority_document(doc, current_registry)
+        current_config = config_from_authority(doc, registry=current_registry)
+        current_geometry = current_config.authority_geometry_hash
+    except (AuthorityConfigError, OSError, ValueError):
+        append_reindex_event(
+            'config_publication_withheld', 'warn',
+            scope='*',
+            reason='global-config-invalid',
+        )
+        return 'global-config-invalid'
+    if (
+        pinned_geometry is not None
+        and current_geometry != pinned_geometry
+    ):
+        append_reindex_event(
+            'config_publication_withheld', 'warn',
+            scope='*',
+            reason='hard-config-revision-advanced',
+        )
+        return 'hard-config-revision-advanced'
+    if (
+        registry is not None
+        and current_registry.signature() != registry.signature()
+    ):
+        append_reindex_event(
+            'config_publication_withheld', 'warn',
+            scope='*',
+            reason='config-revision-advanced',
+        )
+        return 'config-revision-advanced'
+    pinned_signature = getattr(root_config, 'registry_signature', None)
+    if (
+        pinned_geometry is not None
+        and pinned_signature is not None
+        and current_config.registry_signature != pinned_signature
+    ):
+        append_reindex_event(
+            'config_publication_withheld', 'warn',
+            scope='*',
+            reason='config-revision-advanced',
+        )
+        return 'config-revision-advanced'
+    if registry is not None:
+        for cfg in resolved_configs:
+            if not getattr(cfg, 'workspace_id', None):
+                continue
+            sampled = registry.get(cfg.workspace_id)
+            current_entry = current_registry.get(cfg.workspace_id)
+            if (sampled != current_entry or current_entry is None
+                    or current_entry.disabled
+                    or current_entry.availability not in {'available', 'catchup'}):
+                append_reindex_event('config_publication_withheld', 'warn',
+                                     scope=cfg.workspace_id, reason='workspace-availability-changed')
+                return 'workspace-availability-changed'
+    for cfg in participating:
+        workspace_id = str(cfg.workspace_id)
+        try:
+            current = workspace_policy_hash(doc, workspace_id)
+        except AuthorityConfigError:
+            current = None
+        if current != cfg.policy_hash:
+            append_reindex_event(
+                'config_publication_withheld', 'warn',
+                scope=workspace_id,
+                reason='config-revision-advanced',
+            )
+            return 'config-revision-advanced'
+    return None
+
+
+def _freeze_build_source_plan(config: Config) -> Config:
+    """Freeze exact per-source path membership and any non-walker bytes."""
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    if snapshot_store is None or snapshot_store.has_source_plan:
+        return config
+    paths_by_source = {
+        source.name: tuple(expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ))
+        for source in config.sources
+    }
+    snapshot_store.freeze_source_plan(config.repo_root, paths_by_source)
+    return config
+
+
+def _validated_build_source_plan(config: Config) -> None:
+    """Refuse when current source membership or bytes differ from resolution."""
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    if snapshot_store is None:
+        return
+    from daecore.admission.discovery import CandidateFingerprint
+    from daecore.storage.schema import sha256_file
+
+    try:
+        snapshot_store.validate_snapshots()
+        current_paths = tuple(sorted(set(_collect_source_files(config))))
+        current = tuple(sorted(
+            (
+                CandidateFingerprint(
+                    rel_path=snapshot_store.source_key(config.repo_root, path),
+                    sha256=sha256_file(path),
+                )
+                for path in current_paths
+            ),
+            key=lambda item: item.rel_path,
+        ))
+    except (OSError, ValueError) as exc:
+        raise DiscoveryInputsChangedError(
+            'workspace source plan could not be revalidated; retry the build'
+        ) from exc
+    if current != snapshot_store.source_inventory:
+        raise DiscoveryInputsDriftedError(
+            'workspace source membership or content changed after resolution; '
+            'retry the build'
+        )
+
+
+def _release_discovery_content_snapshot(config: Config) -> Config:
+    """Delete transient candidate copies while retaining one-shot metadata."""
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    if snapshot_store is None:
+        return config
+    snapshot_store.close()
+    return config
+
+
+def _collect_source_files(config: Config) -> list[Path]:
+    """All resolved file paths backing the configured sources."""
+    out: list[Path] = []
+    for source in config.sources:
+        for src in expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ):
+            if src.is_file():
+                out.append(src.resolve())
+    return out
+
+
+def _validate_source_preimages(
+    preimages: tuple[tuple[Path, str], ...] | None,
+) -> None:
+    """Refuse an approved build when its exact source bytes have changed."""
+    if preimages is None:
+        return
+
+    for path, expected_hash in preimages:
+        try:
+            actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise RuntimeError(
+                f'approved source file is no longer readable: {path}: {exc}'
+            ) from exc
+        if actual_hash != expected_hash:
+            raise RuntimeError(
+                f'approved source file changed before index publication: {path}'
+            )
+
+
+class EmptyRebuildError(RuntimeError):
+    """Raised when a rebuild would produce zero chunks against an existing
+    non-empty index. The atomic-rebuild restore path will reinstate the
+    prior index from the snapshot. Set `DAECORE_ALLOW_EMPTY_REBUILD=1` to
+    explicitly proceed (e.g. when intentionally clearing an index).
+    """
+
+
+def _read_source_counts(conn) -> dict[str, dict[str, int]]:
+    """Per-workspace, per-source CORPUS chunk counts from an open index conn.
+
+    `{workspace_id: {source_name: count}}`, restricted to corpus rows
+    (`memory_id IS NULL`) so a memory projection carrying an origin
+    `workspace_id` never inflates a source's count. Read BEFORE a rebuild's
+    reset/delete so the per-source data-loss guard can compare "rows this
+    source previously contributed" against "files it resolves to now".
+    Returns {} on any read failure — the guard then simply cannot fire
+    (a missing prior signal must never itself block a build).
+    """
+    try:
+        rows = conn.execute(
+            'SELECT workspace_id, source, COUNT(*) AS n FROM chunks '
+            'WHERE memory_id IS NULL GROUP BY workspace_id, source'
+        ).fetchall()
+    except Exception:  # noqa: BLE001 — a prior-count read failure disables the
+        # guard, never blocks the build.
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    for row in rows:
+        wsid = (row['workspace_id'] if hasattr(row, 'keys') else row[0]) or ''
+        name = (row['source'] if hasattr(row, 'keys') else row[1]) or ''
+        count = int(row['n'] if hasattr(row, 'keys') else row[2])
+        out.setdefault(wsid, {})[name] = count
+    return out
+
+
+def _sources_matching_zero_files(cfg: Config) -> set[str]:
+    """Names of `cfg.sources` whose path/glob currently resolves to NO files.
+
+    A moved directory, a typo'd glob, or a renamed file extension makes
+    `expand_paths` return empty WITHOUT raising — the exact silent collapse a
+    declared `[[sources]]` entry suffers when its content is a NON-walker
+    suffix (`.rst`, code, yaml, adoc) that the discovery lane cannot re-admit
+    (`admission.discovery` only sweeps `{.md,.txt,.jsonl}`). Surfaced so the
+    per-source data-loss guard can refuse to delete a previously-indexed
+    source's rows when its glob has silently gone empty.
+
+    A resolution ERROR (not an empty match) is treated as NON-zero: the real
+    chunk-collection pass surfaces it, and the guard must not false-trip on a
+    transiently unreadable path.
+    """
+    zero: set[str] = set()
+    snapshot_store = getattr(cfg, 'discovery_content_snapshot_store', None)
+    for source in cfg.sources:
+        try:
+            if snapshot_store is not None and snapshot_store.has_source_plan:
+                # The data-loss gate belongs to the admitted build revision.
+                # A source removed after admission is publication drift, not a
+                # retroactive zero-match that may void hours of frozen work.
+                has_file = bool(
+                    snapshot_store.planned_source_paths(
+                        cfg.repo_root,
+                        source.name,
+                    )
+                )
+            else:
+                has_file = any(
+                    p.is_file() for p in expand_paths(
+                        source.path, source.path_glob, source.glob,
+                        source.recursive, cfg.repo_root,
+                        exclude_globs=source.exclude_globs,
+                    )
+                )
+        except Exception:  # noqa: BLE001 — a resolution error is not a zero-match.
+            has_file = True
+        if not has_file:
+            zero.add(source.name)
+    return zero
+
+
+def _guard_declared_source_data_loss(
+    cfg: Config,
+    prev_counts_by_source: dict[str, int],
+    *,
+    workspace_id: str,
+    allow_empty: bool,
+    other_chunk_count: int,
+) -> None:
+    """Fail-CLOSED per-source data-loss guard (finer-grained sibling of the
+    whole-index empty-rebuild guard).
+
+    THE GAP THIS CLOSES: under two-lane hybrid discovery, a declared source
+    over non-markdown content (`docs/**/*.rst`, code, yaml) can silently
+    collapse to zero matches (dir rename / glob typo) while a stray README
+    keeps the discovery lane — and therefore the WHOLE workspace — non-empty.
+    The whole-index empty guard keys off total-zero, so it never fires; the
+    rebuild's delete-before-reinsert then wipes every row that source
+    contributed, and the discovery lane cannot re-admit those suffixes
+    (`admission.discovery` = `{.md,.txt,.jsonl}`). Result: indexed knowledge gone,
+    no error, no warning.
+
+    Polarity note: the admission cascade fails OPEN (uncertain → admit + flag)
+    to avoid MISSING new knowledge; this rebuild guard fails CLOSED to avoid
+    DESTROYING already-indexed knowledge. Both protect knowledge — keep them
+    distinct. The operator override is the SAME `DAECORE_ALLOW_EMPTY_REBUILD`
+    the whole-index guard already uses.
+
+    ALWAYS warns (stderr) for every zero-matching source — even on a first
+    build with nothing yet to lose — so the operator SEES a source that
+    silently matched nothing (the Lane-B declared-source-zero review control).
+    REFUSES (raises `EmptyRebuildError`) only when a zero-matching source
+    PREVIOUSLY contributed indexed rows, unless `allow_empty` is set (then it
+    warns that the drop is proceeding). `other_chunk_count` is how many chunks
+    the workspace still resolves from OTHER sources — surfaced so the operator
+    sees exactly how the collapse stayed masked.
+    """
+    zero_names = _sources_matching_zero_files(cfg)
+    if not zero_names:
+        return
+    collapsed = sorted(
+        (name, prev_counts_by_source.get(name, 0))
+        for name in zero_names
+        if prev_counts_by_source.get(name, 0) > 0
+    )
+    for name in sorted(zero_names):
+        prev = prev_counts_by_source.get(name, 0)
+        prev_note = (
+            f' (previously contributed {prev} indexed row(s))' if prev else ''
+        )
+        term.step(
+            'warn',
+            'declared source matched no files',
+            detail=(
+                f'{name!r} in workspace {workspace_id!r}{prev_note}; '
+                f'{other_chunk_count} chunk(s) still resolve from other sources'
+            ),
+            stream=sys.stderr,
+        )
+    if not collapsed:
+        return
+    names = ", ".join(f"{n!r} ({c} row(s))" for n, c in collapsed)
+    if allow_empty:
+        term.step(
+            'warn',
+            'source removal explicitly allowed',
+            detail=(
+                'DAECORE_ALLOW_EMPTY_REBUILD is set; dropping previously indexed '
+                f'content for zero-matching source(s): {names}'
+            ),
+            stream=sys.stderr,
+        )
+        return
+    raise EmptyRebuildError(
+        f"declared source(s) in workspace {workspace_id!r} now match 0 files "
+        f"but previously contributed indexed rows: {names}. Refusing to "
+        f"silently drop that content — the discovery lane cannot re-admit "
+        f"non-markdown suffixes, so the whole-index empty guard does not catch "
+        f"this. Check the source path/glob for a moved directory or a typo. "
+        f"Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force the drop."
+    )

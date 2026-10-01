@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders
 
 
 class _FakeTokenizer:
@@ -56,8 +56,8 @@ def _lease(monkeypatch):
         made.append(session)
         return session
 
-    monkeypatch.setattr(indexer, "make_embedder", _fake_make)
-    return indexer._BuildEmbedderLease(
+    monkeypatch.setattr(embedders, "make_embedder", _fake_make)
+    return embedders._BuildEmbedderLease(
         model_id="daecore/embed",
         providers=("WebGpuExecutionProvider",),
     ), made
@@ -107,7 +107,7 @@ def test_full_release_drops_both_sessions(monkeypatch) -> None:
 
 
 def test_admission_embedder_refuses_an_unbounded_tokenizer(monkeypatch) -> None:
-    monkeypatch.setattr(indexer, "make_embedder", lambda **_kwargs: object())
+    monkeypatch.setattr(embedders, "make_embedder", lambda **_kwargs: object())
 
     with pytest.raises(RuntimeError, match="cloneable tokenizer"):
-        indexer.make_admission_embedder(model_id="daecore/embed")
+        embedders.make_admission_embedder(model_id="daecore/embed")

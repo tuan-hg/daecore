@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import storage
-from daecore.retrieval import indexer
+from daecore.retrieval import freshness, workspace_resolution
 
 INDEXED_AT = 100.0
 ROWS = {
@@ -88,14 +88,14 @@ def _register(monkeypatch, *workspace_ids, files):
         lambda: SimpleNamespace(enabled_workspaces=lambda: entries),
     )
     monkeypatch.setattr(
-        indexer,
+        workspace_resolution,
         '_resolve_workspace_config',
         lambda entry, **_kw: SimpleNamespace(workspace_id=entry.workspace_id),
     )
     # Only registered workspaces have files; the root config resolves to none,
     # which is what made the old whole-index diff read every row as removed.
     monkeypatch.setattr(
-        indexer,
+        freshness,
         '_current_source_identities',
         lambda config, **_kw: dict(files.get(config.workspace_id, {})),
     )
@@ -122,7 +122,7 @@ def test_each_workspace_is_compared_against_its_own_rows(
         'ws-b': _present(ROWS['ws-b']),
     })
 
-    assert indexer._reembed_content_drift(shared_index) is None
+    assert freshness._reembed_content_drift(shared_index) is None
 
 
 def test_an_index_of_another_schema_is_drift_that_names_its_schema(
@@ -136,7 +136,7 @@ def test_an_index_of_another_schema_is_drift_that_names_its_schema(
     })
     _write_meta(shared_index.index_path, 'schema_version', '25')
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         f'the served index uses index schema 25, not {INDEX_SCHEMA_VERSION}'
     )
 
@@ -149,7 +149,7 @@ def test_a_source_removed_from_one_workspace_is_counted_once(
         'ws-b': {},
     })
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         '1 indexed source file(s) no longer exist'
     )
 
@@ -162,7 +162,7 @@ def test_a_source_modified_in_any_workspace_is_drift(
         'ws-b': _present(ROWS['ws-b'], mtime=INDEXED_AT + 5),
     })
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         '1 source file(s) changed since the last build'
     )
 
@@ -179,7 +179,7 @@ def test_a_file_is_compared_against_its_own_rows_not_the_global_watermark(
     })
     _write_meta(shared_index.index_path, 'indexed_at', '200.0')
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         '1 source file(s) changed since the last build'
     )
 
@@ -194,7 +194,7 @@ def test_a_file_written_in_the_same_second_as_its_rows_is_not_newer(
         'ws-b': _present(ROWS['ws-b'], mtime=INDEXED_AT + 0.9),
     })
 
-    assert indexer._reembed_content_drift(shared_index) is None
+    assert freshness._reembed_content_drift(shared_index) is None
 
 
 def test_an_indexed_workspace_that_is_no_longer_enabled_is_drift(
@@ -203,7 +203,7 @@ def test_an_indexed_workspace_that_is_no_longer_enabled_is_drift(
     """A full build drops a disabled workspace's rows; a re-embed must not keep them."""
     _register(monkeypatch, 'ws-a', files={'ws-a': _present(ROWS['ws-a'])})
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         '1 indexed workspace(s) are no longer enabled'
     )
 
@@ -219,7 +219,7 @@ def test_an_enabled_workspace_with_sources_but_no_rows_is_drift(
         'ws-c': _present(('c/one.md',), mtime=10.0),
     })
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         'workspace ws-c has no indexed rows'
     )
 
@@ -236,11 +236,11 @@ def test_a_memory_only_index_may_always_re_embed(shared_index, monkeypatch):
         conn.close()
     _register(monkeypatch, files={})
 
-    assert indexer._reembed_content_drift(shared_index) is None
+    assert freshness._reembed_content_drift(shared_index) is None
 
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: None)
 
-    assert indexer._reembed_content_drift(shared_index) is None
+    assert freshness._reembed_content_drift(shared_index) is None
 
 
 def test_a_workspace_without_a_build_pinned_source_set_is_drift(
@@ -261,9 +261,9 @@ def test_a_workspace_without_a_build_pinned_source_set_is_drift(
             return None
         return SimpleNamespace(workspace_id=entry.workspace_id)
 
-    monkeypatch.setattr(indexer, '_resolve_workspace_config', _resolve)
+    monkeypatch.setattr(workspace_resolution, '_resolve_workspace_config', _resolve)
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         'workspace ws-b has no build-pinned source set for its current policy'
     )
     assert resolutions == [True, True]
@@ -284,9 +284,9 @@ def test_a_workspace_that_fails_to_resolve_is_drift_rather_than_an_error(
             raise ValueError('stanza missing')
         return SimpleNamespace(workspace_id=entry.workspace_id)
 
-    monkeypatch.setattr(indexer, '_resolve_workspace_config', _resolve)
+    monkeypatch.setattr(workspace_resolution, '_resolve_workspace_config', _resolve)
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         'workspace ws-b could not be resolved (stanza missing)'
     )
 
@@ -303,7 +303,7 @@ def test_the_check_never_raises(shared_index, monkeypatch):
         'daecore.workspace.registry.load_registry', _broken_registry,
     )
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         'the content drift check could not run (ValueError: registry is malformed)'
     )
 
@@ -323,9 +323,9 @@ def test_the_first_deciding_workspace_ends_the_check(
             raise AssertionError('ws-b was resolved after the verdict')
         return SimpleNamespace(workspace_id=entry.workspace_id)
 
-    monkeypatch.setattr(indexer, '_resolve_workspace_config', _resolve)
+    monkeypatch.setattr(workspace_resolution, '_resolve_workspace_config', _resolve)
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         '2 source file(s) changed since the last build'
     )
 
@@ -348,7 +348,7 @@ def test_indexed_rows_that_belong_to_no_workspace_are_drift(
     finally:
         conn.close()
 
-    assert indexer._reembed_content_drift(shared_index) == (
+    assert freshness._reembed_content_drift(shared_index) == (
         '1 indexed source file(s) belong to no workspace'
     )
 
@@ -372,6 +372,6 @@ def test_the_check_reads_the_watermark_a_daemon_has_not_checkpointed(
         wal = Path(shared_index.index_path + '-wal')
         assert wal.exists() and wal.stat().st_size > 0
 
-        assert indexer._reembed_content_drift(shared_index) is None
+        assert freshness._reembed_content_drift(shared_index) is None
     finally:
         writer.close()

@@ -44,7 +44,8 @@ AUTO_PROVENANCE_REGISTER = frozenset({
     'src/daecore/model_ids.py', 'src/daecore/parsers/__init__.py',
     'src/daecore/parsers/auto.py',
     'src/daecore/parsers/builtin.py',
-    'src/daecore/retrieval/indexer.py', 'src/daecore/retrieval/build/identity.py',
+    'src/daecore/retrieval/embedders.py', 'src/daecore/retrieval/build/identity.py',
+    'src/daecore/retrieval/build/source.py',
     'src/daecore/retrieval/projection.py',
     'src/daecore/storage/schema.py',
 })

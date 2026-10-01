@@ -13,12 +13,10 @@ from pathlib import Path
 
 from daecore import envconf, storage
 from daecore.config import Config
+from daecore.inference.providers import query_path_providers
 from daecore.observability import profile_io as _profile_io
-from daecore.retrieval.indexer import (
-    _index_is_stale,
-    make_embedder,
-    query_path_providers,
-)
+from daecore.retrieval.embedders import make_embedder
+from daecore.retrieval.freshness import _index_is_stale
 from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
 
 # ---------------------------------------------------------------------------

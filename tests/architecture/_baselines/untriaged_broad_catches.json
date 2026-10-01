@@ -161,22 +161,28 @@
  "src/daecore/retrieval/build/facets.py": {
   "facet_cache_for_window: except Exception": 2
  },
+ "src/daecore/retrieval/build/global_build.py": {
+  "_record_last_index_duration: except Exception as exc": 1
+ },
+ "src/daecore/retrieval/build/reembed.py": {
+  "_reembed_core: except Exception": 1
+ },
  "src/daecore/retrieval/corpus_date.py": {
   "_git_commit_date_single: except Exception": 1,
   "_git_head: except Exception": 1,
   "_git_repo_dates: except Exception": 1
  },
- "src/daecore/retrieval/indexer.py": {
+ "src/daecore/retrieval/delta.py": {
   "_bump_index_watermark: except Exception": 1,
+  "delta_update_for_file: except Exception": 1,
+  "unchanged_source_projection: except Exception": 1
+ },
+ "src/daecore/retrieval/freshness.py": {
   "_index_is_stale: except Exception": 2,
   "_read_existing_embeddings: except Exception": 2,
   "_read_existing_facets: except Exception": 1,
-  "_record_last_index_duration: except Exception as exc": 1,
   "_reembed_content_drift_reason: except Exception as exc": 2,
-  "_reembed_core: except Exception": 1,
-  "delta_update_for_file: except Exception": 1,
-  "files_changed_since_indexed: except Exception": 1,
-  "unchanged_source_projection: except Exception": 1
+  "files_changed_since_indexed: except Exception": 1
  },
  "src/daecore/retrieval/ingest_governor.py": {
   "_ingest_ram_cap_pct: except Exception": 1

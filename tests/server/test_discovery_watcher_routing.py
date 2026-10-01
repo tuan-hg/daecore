@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.retrieval import indexer
+from daecore.retrieval import delta as delta_module
+from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.watch_specs import derive_watch_specs
 from daecore.server import watcher
 
@@ -46,7 +47,7 @@ def test_new_supported_file_uses_discovery_in_hybrid_workspace(
         admission_report=_report(),
     )
     monkeypatch.setattr(
-        "daecore.retrieval.indexer._matching_source",
+        "daecore.retrieval.delta._matching_source",
         lambda _config, _path: None,
     )
 
@@ -65,7 +66,7 @@ def test_declared_match_precedes_ignore_policy_live_route(tmp_path, monkeypatch)
         ignore_patterns=("docs/**",),
     )
     monkeypatch.setattr(
-        "daecore.retrieval.indexer._matching_source",
+        "daecore.retrieval.delta._matching_source",
         lambda _config, _path: (SimpleNamespace(origin="declared"), "docs/private.md"),
     )
 
@@ -83,7 +84,7 @@ def test_carried_ignore_policy_suppresses_discovery_live_route(tmp_path, monkeyp
         ignore_patterns=("docs/**",),
     )
     monkeypatch.setattr(
-        "daecore.retrieval.indexer._matching_source",
+        "daecore.retrieval.delta._matching_source",
         lambda _config, _path: None,
     )
 
@@ -98,7 +99,7 @@ def test_repo_ignore_file_edit_is_inert(tmp_path, monkeypatch):
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
     monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
     monkeypatch.setattr(
-        "daecore.retrieval.indexer._matching_source",
+        "daecore.retrieval.delta._matching_source",
         lambda _config, _path: None,
     )
 
@@ -124,7 +125,7 @@ def test_routing_never_reads_repository_ignore_files(tmp_path, monkeypatch):
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
     monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
     monkeypatch.setattr(
-        "daecore.retrieval.indexer._matching_source",
+        "daecore.retrieval.delta._matching_source",
         lambda _config, _path: None,
     )
 
@@ -196,12 +197,12 @@ def test_discovery_delta_preserves_declared_sources(tmp_path, monkeypatch):
     )
     seen = {}
     monkeypatch.setattr(
-        indexer,
+        build_ingest,
         "_reconcile_discovered_admission",
         lambda candidate, *_args, **_kwargs: candidate,
     )
     monkeypatch.setattr(
-        indexer,
+        delta_module,
         "_sources_from_admission_report",
         lambda *_args, **_kwargs: (new_discovered,),
     )
@@ -210,9 +211,9 @@ def test_discovery_delta_preserves_declared_sources(tmp_path, monkeypatch):
         seen["sources"] = updated.sources
         return {"action": "created"}
 
-    monkeypatch.setattr(indexer, "delta_update_for_file", _delta)
+    monkeypatch.setattr(delta_module, "delta_update_for_file", _delta)
 
-    result, updated = indexer.delta_update_discovered_file(config, document)
+    result, updated = delta_module.delta_update_discovered_file(config, document)
 
     assert result == {"action": "created"}
     assert updated.sources == (declared, new_discovered)
@@ -314,7 +315,7 @@ def test_deleted_non_admission_format_uses_a_read_only_report_lookup(watched_cor
 
     monkeypatch.setattr(storage, 'open_db', forbidden)
     monkeypatch.setattr(storage, 'read_ingestion_report_entries', entries)
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     harness.emit(FileDeletedEvent(str(path)))
     wait_for(lambda: harness.receipts('deleted'))
     assert writes == [('ws-test', path)]

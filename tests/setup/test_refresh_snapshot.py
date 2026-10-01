@@ -22,7 +22,8 @@ from daecore.admission.discovery import (
 from daecore.config import SourceConfig
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.paths import home
-from daecore.retrieval import indexer
+from daecore.retrieval import workspace_resolution
+from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.workspace_resolution import _sources_to_manifest_data
 from daecore.setup import refresh_snapshot
 from daecore.work import WorkArea
@@ -66,7 +67,7 @@ def test_source_less_resolution_uses_the_approved_authority_document(
         seen['base'] = base_config
         return replace(base_config, repo_root=root, sources=())
 
-    monkeypatch.setattr(indexer, '_autodetect_workspace_config', autodetect)
+    monkeypatch.setattr(workspace_resolution, '_autodetect_workspace_config', autodetect)
 
     resolved = _resolve_workspace_config(
         entry,
@@ -231,8 +232,8 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
         config = frozen.workspace_configs["ws-a"]
         assert config.admission_report is not None
         parsed = parse_auto_outcome(document, source.name, {}, workspace)
-        entries = tuple(indexer._ingestion_report_seed_entries(config)) + tuple(
-            indexer._ingestion_entries_for_parse(
+        entries = tuple(build_ingest._ingestion_report_seed_entries(config)) + tuple(
+            build_ingest._ingestion_entries_for_parse(
                 config,
                 config.sources[0],
                 document,
@@ -245,7 +246,7 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
             storage.init_schema(conn, embed_dim=3)
             storage.begin_ingestion_report(
                 conn,
-                **indexer._ingestion_report_header(config),
+                **build_ingest._ingestion_report_header(config),
             )
             storage.upsert_ingestion_entries(conn, entries)
             summary = storage.finalize_ingestion_report(conn, "ws-a")

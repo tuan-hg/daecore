@@ -210,8 +210,8 @@ def test_config_discovery_field_has_safe_default_for_bare_construction():
 # ---------------------------------------------------------------------------
 
 def test_hybrid_default_cascade_admits_both_lanes(tmp_path, monkeypatch):
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path, sources=_docs_source("ws-a"),
@@ -219,7 +219,7 @@ def test_hybrid_default_cascade_admits_both_lanes(tmp_path, monkeypatch):
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "STRAY.md", _STRAY_PROSE)  # not covered by the stanza source
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files, "declared source must still resolve"
@@ -229,8 +229,8 @@ def test_hybrid_default_cascade_admits_both_lanes(tmp_path, monkeypatch):
 def test_hybrid_no_discovery_table_still_defaults_cascade_on(tmp_path, monkeypatch):
     """A stanza with no `[discovery]` table at all still gets the
     install-everything default (cascade = true), not an implicit off."""
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path, sources=_docs_source("ws-a"),
@@ -238,7 +238,7 @@ def test_hybrid_no_discovery_table_still_defaults_cascade_on(tmp_path, monkeypat
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "STRAY.md", _STRAY_PROSE)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     assert cfg.discovery.cascade is True
     files = {p for p in _collect_source_files(cfg)}
@@ -250,8 +250,8 @@ def test_hybrid_no_discovery_table_still_defaults_cascade_on(tmp_path, monkeypat
 # ---------------------------------------------------------------------------
 
 def test_cascade_false_declared_lane_only_and_never_invokes_cascade(tmp_path, monkeypatch):
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path, sources=_docs_source("ws-a"), cascade=False,
@@ -267,7 +267,7 @@ def test_cascade_false_declared_lane_only_and_never_invokes_cascade(tmp_path, mo
         return real(*args, **kwargs)
 
     with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
-        cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+        cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert cfg is not None
     assert cfg.discovery.cascade is False
@@ -285,13 +285,13 @@ def test_sourceless_stanza_is_discovery_only(tmp_path, monkeypatch):
     """A stanza that declares no sources resolves through convention
     discovery alone (`_merge_discovery_lane` is only reachable from the
     declared branch)."""
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(monkeypatch, tmp_path)
     _write(repo, "docs/a.md", _PROSE_A)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files
@@ -302,8 +302,8 @@ def test_repo_local_config_files_are_inert(tmp_path, monkeypatch):
     resolution follows the stanza; a repo ignore file that would exclude
     `docs/` has no effect, and a repo toml declaring different sources is
     silently ignored (the migration imports such files exactly once)."""
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(monkeypatch, tmp_path)
     _write(repo, "docs/a.md", _PROSE_A)
@@ -313,7 +313,7 @@ def test_repo_local_config_files_are_inert(tmp_path, monkeypatch):
         'schema_version = 1\n\n[[sources]]\nname = "other"\npath = "elsewhere"\n',
     )
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files, (
@@ -334,8 +334,8 @@ def test_declared_source_indexes_through_ignore_policy(tmp_path, monkeypatch, ca
     # stanza sources and matched by ignore policy still indexes: removal from
     # a declared source is expressed with exclude_globs (or by editing the
     # source), never by ignore.
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path,
@@ -346,7 +346,7 @@ def test_declared_source_indexes_through_ignore_policy(tmp_path, monkeypatch, ca
     _write(repo, "docs/keep.md", _PROSE_A)
     _write(repo, "docs/scratch.md", _PROSE_B)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "keep.md").resolve() in files
@@ -360,8 +360,8 @@ def test_global_ignore_layer_governs_discovery_lane(tmp_path, monkeypatch):
     # The installation [ignore] layer composes with the stanza layer for
     # the discovery remainder: a stray file matched by the GLOBAL layer is
     # not admitted, while the declared lane is untouched.
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path,
@@ -371,7 +371,7 @@ def test_global_ignore_layer_governs_discovery_lane(tmp_path, monkeypatch):
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "STRAY.md", _STRAY_PROSE)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files
@@ -381,8 +381,8 @@ def test_global_ignore_layer_governs_discovery_lane(tmp_path, monkeypatch):
 
 
 def test_exclude_globs_carve_out_declared_source_files(tmp_path, monkeypatch):
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path,
@@ -392,7 +392,7 @@ def test_exclude_globs_carve_out_declared_source_files(tmp_path, monkeypatch):
     _write(repo, "docs/keep.md", _PROSE_A)
     _write(repo, "docs/scratch.md", _PROSE_B)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "keep.md").resolve() in files
@@ -400,15 +400,15 @@ def test_exclude_globs_carve_out_declared_source_files(tmp_path, monkeypatch):
 
 
 def test_empty_ignore_policy_does_not_touch_declared_sources(tmp_path, monkeypatch):
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path, sources=_docs_source("ws-a"),
     )
     _write(repo, "docs/a.md", _PROSE_A)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
     files = {p for p in _collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files
@@ -425,8 +425,8 @@ def test_cross_lane_source_name_collision_resolved(tmp_path, monkeypatch):
     (`_source_name_for_dir` returns the bare dir name) -- the merge must
     re-suffix the discovery one rather than silently colliding (which would
     break the minted `recall_docs` MCP tool registration downstream)."""
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path, sources=_docs_source("ws-a"),
@@ -434,7 +434,7 @@ def test_cross_lane_source_name_collision_resolved(tmp_path, monkeypatch):
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "docs/notes.txt", _PROSE_B)
 
-    cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
 
     names = [s.name for s in cfg.sources]
@@ -453,8 +453,8 @@ def test_cross_lane_source_name_collision_resolved(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_skip_discovery_lane_flag_bypasses_merge_directly(tmp_path, monkeypatch):
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path, sources=_docs_source("ws-a"),
@@ -470,7 +470,7 @@ def test_skip_discovery_lane_flag_bypasses_merge_directly(tmp_path, monkeypatch)
         return real(*args, **kwargs)
 
     with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
-        cfg = indexer._resolve_workspace_config(
+        cfg = workspace_resolution._resolve_workspace_config(
             _entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", skip_discovery_lane=True,
         )
 
@@ -543,7 +543,7 @@ def test_hybrid_default_does_not_load_embedder(tmp_path, monkeypatch):
     load the Stage-3 embedder even when the discovery lane leaves an UNSURE
     remainder file -- same contract `_autodetect_workspace_config` already
     gives the source-less path (daemon crash-loop regression class)."""
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders, workspace_resolution
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path, sources=_docs_source("ws-a"),
@@ -557,13 +557,13 @@ def test_hybrid_default_does_not_load_embedder(tmp_path, monkeypatch):
         return _FakeEmbedder()
 
     with (
-        mock.patch.object(indexer, "make_embedder", side_effect=_factory),
+        mock.patch.object(embedders, "make_embedder", side_effect=_factory),
         mock.patch(
             "daecore.admission.cascade.load_student_model",
             return_value=_AbstainingStudent(),
         ),
     ):
-        cfg = indexer._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+        cfg = workspace_resolution._resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert cfg is not None
     assert calls["n"] == 0, "default (no embed_for_admission) must never load a model"
@@ -573,8 +573,8 @@ def test_hybrid_build_path_loads_embedder_once(tmp_path, monkeypatch):
     """The real index-BUILD path (embed_for_admission=True) DOES load the
     Stage-3 embedder for the discovery lane (a trusted, non-cold-start
     centroid resolves the stray file), memoized to exactly one instance."""
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import embedders, workspace_resolution
+    from daecore.retrieval.build.discovery import _collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path, sources=_docs_source("ws-a"),
@@ -588,13 +588,13 @@ def test_hybrid_build_path_loads_embedder_once(tmp_path, monkeypatch):
         return _FakeEmbedder()
 
     with (
-        mock.patch.object(indexer, "make_embedder", side_effect=_factory),
+        mock.patch.object(embedders, "make_embedder", side_effect=_factory),
         mock.patch(
             "daecore.admission.cascade.load_student_model",
             return_value=_AbstainingStudent(),
         ),
     ):
-        cfg = indexer._resolve_workspace_config(
+        cfg = workspace_resolution._resolve_workspace_config(
             _entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", embed_for_admission=True,
         )
 
@@ -626,7 +626,8 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
     import os
 
     from daecore.config import load_config
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders
+    from daecore.retrieval.build import global_build
     from daecore.workspace.registry import load_registry
 
     repo = _stanza_workspace(
@@ -641,10 +642,10 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
 
     cfg = load_config(repo_root=repo)
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder768()
+        embedders, "make_embedder", return_value=_FakeEmbedder768()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        indexer.build_global_index(
+        global_build.build_global_index(
             cfg,
             load_registry(),
             target_encryption_key=_INDEX_KEY,
@@ -687,8 +688,9 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
     import os
 
     from daecore.config import load_config
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval import embedders, workspace_resolution
+    from daecore.retrieval.build import global_build
+    from daecore.retrieval.build.discovery import _collect_source_files
     from daecore.workspace.registry import load_registry
 
     repo = _stanza_workspace(
@@ -703,10 +705,10 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
 
     cfg = load_config(repo_root=repo)
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder768()
+        embedders, "make_embedder", return_value=_FakeEmbedder768()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        indexer.build_global_index(
+        global_build.build_global_index(
             cfg,
             load_registry(),
             target_encryption_key=_INDEX_KEY,
@@ -735,7 +737,7 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
         "daecore.storage.index_key.resolve_index_key",
         return_value=_INDEX_KEY,
     ):
-        pinned = indexer._resolve_workspace_config(
+        pinned = workspace_resolution._resolve_workspace_config(
             _entry("ws-m2", repo, "repo"), embedder_model=cfg.embedder_model,
             manifest_index_path=cfg.index_path,
         )
@@ -758,7 +760,7 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
     # cascade (the pre-guard fail-open path) — proves the manifest is what pins it.
     calls["n"] = 0
     with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
-        indexer._resolve_workspace_config(
+        workspace_resolution._resolve_workspace_config(
             _entry("ws-m2", repo, "repo"), embedder_model=cfg.embedder_model,
         )
     assert calls["n"] >= 1, (

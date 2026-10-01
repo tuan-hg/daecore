@@ -118,7 +118,7 @@ dependencies = [
     # `_uv_exe` (cli/update_commands.py) and only falls back to `pipx runpip`
     # when neither PATH nor the venv has one.
     "uv>=0.5",
-    # psutil backs the ingest RAM governor (retrieval/indexer._IngestRamGovernor):
+    # psutil backs the ingest RAM governor (retrieval/ingest_governor._IngestRamGovernor):
     # it reads system memory% to throttle the embed/classify forward-pass spike
     # under a soft cap on small machines. Import-guarded — a missing psutil
     # degrades the governor to a no-op rather than failing ingest — but declared

@@ -21,7 +21,7 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli.absorb_commands import cmd_absorb
-from daecore.retrieval import indexer
+from daecore.retrieval.build import workspace_build
 from daecore.storage.index_generations import index_exists
 from daecore.workspace.registry import load_registry
 from tests._helpers.model_stubs import model_free_release_stack
@@ -215,7 +215,7 @@ def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
         lambda **_kwargs: pytest.fail("disabled intake requested approval"),
     )
     monkeypatch.setattr(
-        "daecore.retrieval.indexer.build_workspace_index",
+        "daecore.retrieval.build.workspace_build.build_workspace_index",
         lambda *_args, **_kwargs: pytest.fail("disabled intake built an index"),
     )
 
@@ -242,7 +242,7 @@ def test_absorb_build_failure_keeps_registry_and_returns_partial(tmp_path, capsy
     )
     args = SimpleNamespace(path=str(root), yes=True)
     with mock.patch.object(
-        indexer, "build_workspace_index", side_effect=RuntimeError("boom"),
+        workspace_build, "build_workspace_index", side_effect=RuntimeError("boom"),
     ):
         rc = cmd_absorb(args)
 
@@ -266,7 +266,7 @@ def test_repeat_absorb_repairs_a_registered_workspace_without_a_publication(
         body='# Guide\n\nEnough durable content to index this workspace.\n',
     )
     with mock.patch.object(
-        indexer,
+        workspace_build,
         'build_workspace_index',
         side_effect=RuntimeError('first build interrupted'),
     ):
@@ -291,7 +291,7 @@ def test_absorb_withholds_ready_when_global_fallback_publication_is_incomplete(
         body="# Guide\n\nEnough durable content to enter the index.\n",
     )
     monkeypatch.setattr(
-        "daecore.retrieval.indexer.build_workspace_index",
+        "daecore.retrieval.build.workspace_build.build_workspace_index",
         lambda *_args, **_kwargs: {
             "chunk_count": 1,
             "workspaces": 1,
@@ -490,7 +490,7 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
         }
 
     monkeypatch.setattr(
-        'daecore.retrieval.indexer.build_workspace_index',
+        'daecore.retrieval.build.workspace_build.build_workspace_index',
         build,
     )
     monkeypatch.setattr(
@@ -556,7 +556,7 @@ def test_absorb_refuses_when_approved_source_plan_becomes_stale(
     built = []
     monkeypatch.setattr('daecore.cli.approval.approve_binary', approve)
     monkeypatch.setattr(
-        'daecore.retrieval.indexer.build_workspace_index',
+        'daecore.retrieval.build.workspace_build.build_workspace_index',
         lambda *_args, **_kwargs: built.append(True),
     )
 
@@ -613,7 +613,7 @@ def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
         raise residency.ResidencyEscalationRequired(decision)
 
     args = SimpleNamespace(path=str(root), yes=True)
-    with mock.patch.object(indexer, "build_workspace_index", _escalate):
+    with mock.patch.object(workspace_build, "build_workspace_index", _escalate):
         rc = cmd_absorb(args)
 
     assert rc == exit_codes.PARTIAL

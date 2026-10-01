@@ -14,7 +14,9 @@ import daecore.admission.cascade as admission
 from daecore import storage
 from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.config import load_config
-from daecore.retrieval import indexer
+from daecore.retrieval import delta as delta_module
+from daecore.retrieval import embedders, workspace_resolution
+from daecore.retrieval.build import discovery, global_build
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.storage.schema import canonical_json
 from daecore.workspace.registry import (
@@ -88,7 +90,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         return result
 
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer,
+        embedders,
         "make_embedder",
         return_value=_FakeEmbedder(),
     ), mock.patch.object(
@@ -97,7 +99,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         pipeline_then_edit,
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        indexer.build_global_index(config, load_registry())
+        global_build.build_global_index(config, load_registry())
 
     conn = storage.open_db(config.index_path)
     try:
@@ -130,7 +132,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         ignore_rules=policy.ignore_rules,
         policy_hash=policy.policy_hash, bands=RELEASE_BANDS,
     )
-    identity_payload = indexer._discovery_inventory_identity_payload(
+    identity_payload = discovery._discovery_inventory_identity_payload(
         current_admission.discovery_inventory
     )
     expected_snapshot = hashlib.sha256(
@@ -138,7 +140,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     ).hexdigest()
     assert report.admission_snapshot_sha256 == expected_snapshot
 
-    watcher_config = indexer._autodetect_workspace_config(
+    watcher_config = workspace_resolution._autodetect_workspace_config(
         repo,
         embedder_model=config.embedder_model,
         embed_for_admission=False,
@@ -160,11 +162,11 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         encoding="utf-8",
     )
     with mock.patch.object(
-        indexer,
+        embedders,
         "make_embedder",
         return_value=_FakeEmbedder(),
     ):
-        delta, watcher_config = indexer.delta_update_discovered_file(
+        delta, watcher_config = delta_module.delta_update_discovered_file(
             watcher_config,
             new_document,
         )
@@ -180,7 +182,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         conn.close()
 
     new_document.write_text("", encoding="utf-8")
-    delta, watcher_config = indexer.delta_update_discovered_file(
+    delta, watcher_config = delta_module.delta_update_discovered_file(
         watcher_config,
         new_document,
     )
@@ -198,4 +200,4 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
 
     document.unlink()
     with pytest.raises(storage.IngestionReportIntegrityError):
-        indexer.delta_update_for_file(watcher_config, document)
+        delta_module.delta_update_for_file(watcher_config, document)

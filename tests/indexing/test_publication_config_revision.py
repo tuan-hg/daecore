@@ -20,7 +20,8 @@ import pytest
 from daecore import storage
 from daecore.config import load_config
 from daecore.paths import home
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders
+from daecore.retrieval.build import discovery, global_build, workspace_build
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.storage.index_generations import read_pointer
 from daecore.workspace.registry import (
@@ -84,10 +85,10 @@ def _docs_stanza(wsid: str, *, ignore: str | None = None) -> str:
 
 def _build(config):
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, 'make_embedder', return_value=_FakeEmbedder(),
+        embedders, 'make_embedder', return_value=_FakeEmbedder(),
     ):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
-        return indexer.build_global_index(config, load_registry())
+        return global_build.build_global_index(config, load_registry())
 
 
 def _receipt_kinds() -> list[str]:
@@ -105,7 +106,7 @@ def test_fresh_home_template_revision_allows_publication(tmp_path):
     config = load_config()
 
     assert not (home() / 'daecore.toml').exists()
-    assert indexer._config_revision_gate([], root_config=config) is None
+    assert discovery._config_revision_gate([], root_config=config) is None
 
 
 def test_intake_without_policy_hash_still_checks_root_availability(tmp_path):
@@ -120,7 +121,7 @@ def test_intake_without_policy_hash_still_checks_root_availability(tmp_path):
     entry = registry.get('ws-a')
     assert replace_workspace_if_current(entry, replace(entry, availability='missing', availability_revision=1))
     intake = replace(config, workspace_id='ws-a', policy_hash=None)
-    assert indexer._config_revision_gate([intake], root_config=config, registry=registry) == 'workspace-availability-changed'
+    assert discovery._config_revision_gate([intake], root_config=config, registry=registry) == 'workspace-availability-changed'
     assert 'config_publication_withheld' in _receipt_kinds()
 
 
@@ -393,7 +394,7 @@ def test_scoped_workspace_build_rechecks_the_revision(tmp_path):
     published = read_pointer(config.index_path)
     assert published is not None
 
-    real_validate = indexer._validate_source_preimages
+    real_validate = discovery._validate_source_preimages
 
     def validate_then_edit_config(expected):
         sync_authority_with_registry({
@@ -403,12 +404,12 @@ def test_scoped_workspace_build_rechecks_the_revision(tmp_path):
         return real_validate(expected)
 
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, 'make_embedder', return_value=_FakeEmbedder(),
+        embedders, 'make_embedder', return_value=_FakeEmbedder(),
     ), mock.patch.object(
-        indexer, '_validate_source_preimages', validate_then_edit_config,
+        discovery, '_validate_source_preimages', validate_then_edit_config,
     ):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
-        result = indexer.build_workspace_index(
+        result = workspace_build.build_workspace_index(
             load_config(), load_registry(), 'ws-a',
         )
 

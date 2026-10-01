@@ -35,7 +35,9 @@ def test_refresh_build_paths_do_not_write_around_terminal_renderer() -> None:
     """Raw prints corrupt the lifecycle rail and leave frozen progress rows."""
     root = Path(__file__).resolve().parents[2]
     paths = [
-        root / 'src' / 'daecore' / 'retrieval' / 'indexer.py',
+        root / 'src' / 'daecore' / 'retrieval' / 'delta.py',
+        root / 'src' / 'daecore' / 'retrieval' / 'embedders.py',
+        root / 'src' / 'daecore' / 'retrieval' / 'freshness.py',
         *(root / 'src' / 'daecore' / 'retrieval' / 'build').glob('*.py'),
     ]
     offenders: list[str] = []

@@ -258,7 +258,7 @@ class TestHealthSnapshot:
     def test_last_index_duration_reader_is_read_only(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore import storage
-        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+        from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
         from daecore.server import transport as server_daemon
 
         index_path = tmp_path / 'index.db'
@@ -291,7 +291,7 @@ class TestHealthSnapshot:
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore import storage
-        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+        from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
         from daecore.server import transport as server_daemon
 
         index_path = tmp_path / 'index.db'
@@ -332,7 +332,7 @@ class TestHealthSnapshot:
     def test_last_index_duration_reader_ignores_invalid_metadata(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore import storage
-        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+        from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
         from daecore.server import transport as server_daemon
 
         index_path = tmp_path / 'index.db'

@@ -12,7 +12,9 @@ import pytest
 import daecore.admission.cascade as admission
 from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.config import AuthorityConfigError
-from daecore.retrieval import indexer, workspace_resolution
+from daecore.retrieval import workspace_resolution
+from daecore.retrieval import workspace_resolution as workspace_resolution_module
+from daecore.retrieval.build import discovery
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._authority_fixtures import write_authority
 
@@ -48,7 +50,7 @@ def test_workspace_resolution_propagates_invalid_authority(
     (home / "daecore.toml").write_bytes(b"\xff")
 
     with pytest.raises(AuthorityConfigError):
-        indexer._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+        workspace_resolution_module._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
 
 def test_policy_revision_drift_between_hybrid_lanes_aborts_resolution(
@@ -74,8 +76,8 @@ def test_policy_revision_drift_between_hybrid_lanes_aborts_resolution(
     monkeypatch.setattr(
         workspace_resolution, "_discovery_lane_report", _stale_policy_report
     )
-    with pytest.raises(indexer.DiscoveryInputsChangedError, match="changed"):
-        indexer._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    with pytest.raises(discovery.DiscoveryInputsChangedError, match="changed"):
+        workspace_resolution_module._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
 
 def test_repo_daecoreignore_directory_is_inert(tmp_path):

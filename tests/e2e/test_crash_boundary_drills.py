@@ -95,8 +95,9 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         INTERNAL_OPERATION_TYPES,
     )
     from daecore.operations.runtime import operation_scope
-    from daecore.retrieval import indexer
-    from daecore.retrieval.build import pipeline
+    from daecore.retrieval import embedders
+    from daecore.retrieval.build import global_build, pipeline
+    from daecore.retrieval.build import residency as build_residency
     from daecore.workspace.registry import (
         Registry,
         WorkspaceEntry,
@@ -114,7 +115,7 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         vram_total_mb=49152.0, vram_free_mb=40960.0, vram_source='drill',
         ram_total_mb=65536.0, ram_available_mb=49152.0, ram_source='drill',
     )
-    indexer.probe_memory_snapshot = lambda **_k: roomy
+    build_residency.probe_memory_snapshot = lambda **_k: roomy
     pipeline.probe_memory_snapshot = lambda **_k: roomy
 
 
@@ -127,7 +128,7 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
             return [np.ones(768, dtype=np.float32) for _ in texts]
 
 
-    indexer.make_embedder = lambda *_a, **_k: _ConstantEmbedder()
+    embedders.make_embedder = lambda *_a, **_k: _ConstantEmbedder()
     from tests._helpers.build_contract import install_controlled_embedder_assets
 
     install_controlled_embedder_assets(Path(os.environ['DAECORE_MODELS_HOME']), pytest.MonkeyPatch())
@@ -175,7 +176,7 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'],
         initiator=Initiator.SCHEDULER,
     ):
-        result = indexer.build_global_index(config, load_registry())
+        result = global_build.build_global_index(config, load_registry())
 
     incomplete = result.get('publication_incomplete')
     if incomplete:

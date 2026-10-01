@@ -51,7 +51,7 @@ def test_file_completion_follows_its_last_durable_window(monkeypatch, tmp_path):
     events: list[str] = []
     monkeypatch.setattr(build_source, "_planned_paths", lambda *_: (source_file,))
     monkeypatch.setattr(
-        "daecore.retrieval.indexer._parse_source_path",
+        "daecore.retrieval.build.source._parse_source_path",
         lambda *_: (chunks, SimpleNamespace(status="ok")),
     )
 

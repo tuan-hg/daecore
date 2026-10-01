@@ -78,10 +78,10 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
     monkeypatch, capsys,
 ):
     from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders
 
     monkeypatch.setattr(
-        indexer,
+        embedders,
         "_embedder_providers",
         lambda: ["WebGpuExecutionProvider", "CPUExecutionProvider"],
     )
@@ -143,9 +143,9 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
 
 
 def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkeypatch):
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders
 
-    monkeypatch.setattr(indexer, "_embedder_providers", lambda: [])
+    monkeypatch.setattr(embedders, "_embedder_providers", lambda: [])
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None,
     )
@@ -183,10 +183,10 @@ def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkey
 
 
 def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders
 
     monkeypatch.setattr(
-        indexer, "_embedder_providers", lambda: ["CPUExecutionProvider"],
+        embedders, "_embedder_providers", lambda: ["CPUExecutionProvider"],
     )
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None,
@@ -286,11 +286,11 @@ def test_plain_refresh_promotes_a_hard_config_swap_to_global_cold(
         'daecore.inference.accelerator.detect_accelerator_status',
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build, workspace_build
 
     calls: list[bool] = []
     monkeypatch.setattr(
-        indexer,
+        global_build,
         'build_global_index',
         lambda *_args, cold=False, **_kwargs: calls.append(cold) or {
             'chunk_count': 2,
@@ -300,7 +300,7 @@ def test_plain_refresh_promotes_a_hard_config_swap_to_global_cold(
         },
     )
     monkeypatch.setattr(
-        indexer,
+        workspace_build,
         'build_workspace_index',
         lambda *_args, **_kwargs: pytest.fail('hard swap used scoped refresh'),
     )
@@ -339,11 +339,11 @@ def test_approved_install_refresh_stays_scoped_before_the_first_generation(
         'daecore.inference.accelerator.detect_accelerator_status',
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build, workspace_build
 
     scoped = []
     monkeypatch.setattr(
-        indexer,
+        workspace_build,
         'build_workspace_index',
         lambda *_args, **kwargs: scoped.append(kwargs) or {
             'chunk_count': 2,
@@ -353,7 +353,7 @@ def test_approved_install_refresh_stays_scoped_before_the_first_generation(
         },
     )
     monkeypatch.setattr(
-        indexer,
+        global_build,
         'build_global_index',
         lambda *_args, **_kwargs: pytest.fail(
             'approved workspace refresh widened to every workspace'
@@ -404,11 +404,11 @@ def test_plain_hard_refresh_is_installation_wide_from_an_unregistered_cwd(
         'daecore.inference.accelerator.detect_accelerator_status',
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build, workspace_build
 
     calls: list[bool] = []
     monkeypatch.setattr(
-        indexer,
+        global_build,
         'build_global_index',
         lambda *_args, cold=False, **_kwargs: calls.append(cold) or {
             'chunk_count': 2,
@@ -418,7 +418,7 @@ def test_plain_hard_refresh_is_installation_wide_from_an_unregistered_cwd(
         },
     )
     monkeypatch.setattr(
-        indexer,
+        workspace_build,
         'build_workspace_index',
         lambda *_args, **_kwargs: pytest.fail('hard swap used scoped refresh'),
     )
@@ -451,10 +451,10 @@ def test_reembed_only_refuses_a_pending_hard_config_swap(
     monkeypatch.setattr(
         retrieval, '_hard_refresh_required', lambda _config: True,
     )
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import reembed
 
     monkeypatch.setattr(
-        indexer,
+        reembed,
         'reembed_index',
         lambda *_args, **_kwargs: pytest.fail('hard swap reached re-embedding'),
     )
@@ -597,10 +597,10 @@ def test_refresh_proceeds_to_global_when_registered(monkeypatch, tmp_path):
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
     calls: list[str] = []
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
 
     monkeypatch.setattr(
-        indexer,
+        global_build,
         "build_global_index",
         # **_kwargs: the scoped fallback forwards yield_to_manual_priority;
         # this test is about routing, not preemption.
@@ -640,10 +640,10 @@ def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
     cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
     calls: list[str] = []
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
 
     monkeypatch.setattr(
-        indexer,
+        global_build,
         "build_global_index",
         lambda _cfg, _reg: calls.append("global")
         or {"chunk_count": 1, "cached": 0, "embedded": 1, "workspaces": 1},
@@ -664,7 +664,7 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
     capsys,
 ):
     from daecore.cli import exit_codes
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
 
     other = tmp_path / "other-repo"
     other.mkdir()
@@ -681,7 +681,7 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
     )
     monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
     monkeypatch.setattr(
-        indexer,
+        global_build,
         "build_global_index",
         lambda *_args, **_kwargs: {
             "chunk_count": 2,
@@ -730,14 +730,14 @@ def _global_refresh_config(monkeypatch, tmp_path):
 
 def _refuse_build(monkeypatch):
     """Fail loudly if a rebuild is started; recovery must replace it."""
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
 
     def _boom(*_args, **_kwargs):
         raise AssertionError(
             "a rebuild was started over an interrupted publication"
         )
 
-    monkeypatch.setattr(indexer, "build_global_index", _boom)
+    monkeypatch.setattr(global_build, "build_global_index", _boom)
 
 
 def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
@@ -747,7 +747,7 @@ def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
     # generation is already fresher than the one it replaced, so refresh
     # FINISHES its publication rather than paying for a whole new build.
     from daecore.cli import exit_codes
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import publication as build_publication
     from daecore.retrieval.build.reconcile import PublicationOutcome
 
     config = _global_refresh_config(monkeypatch, tmp_path)
@@ -758,7 +758,7 @@ def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
         seen.append((cfg, registry))
         return PublicationOutcome(complete=True, rounds=2, applied_created=1)
 
-    monkeypatch.setattr(indexer, "complete_interrupted_publication", _complete)
+    monkeypatch.setattr(build_publication, "complete_interrupted_publication", _complete)
 
     rc = retrieval.cmd_refresh(
         SimpleNamespace(
@@ -784,13 +784,13 @@ def test_refresh_all_is_non_success_when_the_publication_cannot_be_completed(
     # Recovery that does not converge still leaves the generation SERVED; the
     # only thing withheld is the success claim.
     from daecore.cli import exit_codes
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import publication as build_publication
     from daecore.retrieval.build.reconcile import PublicationOutcome
 
     _global_refresh_config(monkeypatch, tmp_path)
     _refuse_build(monkeypatch)
     monkeypatch.setattr(
-        indexer,
+        build_publication,
         "complete_interrupted_publication",
         lambda *_a, **_k: PublicationOutcome(
             complete=False, reason="the source inventory could not be captured",
@@ -816,15 +816,16 @@ def test_refresh_all_rebuilds_normally_when_no_publication_was_interrupted(
     # `None` is the "nothing to complete" signal; a healthy home must still get
     # the rebuild it asked for.
     from daecore.cli import exit_codes
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
+    from daecore.retrieval.build import publication as build_publication
 
     _global_refresh_config(monkeypatch, tmp_path)
     calls: list[str] = []
     monkeypatch.setattr(
-        indexer, "complete_interrupted_publication", lambda *_a, **_k: None,
+        build_publication, "complete_interrupted_publication", lambda *_a, **_k: None,
     )
     monkeypatch.setattr(
-        indexer,
+        global_build,
         "build_global_index",
         lambda *_a, **_k: calls.append("global")
         or {"chunk_count": 4, "cached": 0, "embedded": 4},
@@ -844,19 +845,20 @@ def test_refresh_all_cold_skips_publication_resume_and_forwards_cold(
     monkeypatch, tmp_path,
 ):
     from daecore.cli import exit_codes
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
+    from daecore.retrieval.build import publication as build_publication
 
     _global_refresh_config(monkeypatch, tmp_path)
     calls: list[bool] = []
     monkeypatch.setattr(
-        indexer,
+        build_publication,
         "complete_interrupted_publication",
         lambda *_a, **_k: pytest.fail(
             "an explicit cold rebuild must not return through warm recovery"
         ),
     )
     monkeypatch.setattr(
-        indexer,
+        global_build,
         "build_global_index",
         lambda *_a, cold=False, **_k: calls.append(cold)
         or {
@@ -887,14 +889,15 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
     # that IS being served -- reporting exit 0 would tell CI the index is
     # attested current when nothing proved it.
     from daecore.cli import exit_codes
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
+    from daecore.retrieval.build import publication as build_publication
 
     _global_refresh_config(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        indexer, "complete_interrupted_publication", lambda *_a, **_k: None,
+        build_publication, "complete_interrupted_publication", lambda *_a, **_k: None,
     )
     monkeypatch.setattr(
-        indexer,
+        global_build,
         "build_global_index",
         lambda *_a, **_k: {
             "chunk_count": 4,
@@ -924,7 +927,8 @@ def test_scoped_refresh_never_probes_for_an_interrupted_publication(
     # delta updates never attest a publication, so probing there would attach
     # completion semantics to a build that cannot earn them.
     from daecore.cli import exit_codes
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
+    from daecore.retrieval.build import publication as build_publication
 
     repo = tmp_path / "registered-repo"
     repo.mkdir()
@@ -943,9 +947,9 @@ def test_scoped_refresh_never_probes_for_an_interrupted_publication(
     def _boom(*_a, **_k):
         raise AssertionError("the scoped path probed for a crashed publication")
 
-    monkeypatch.setattr(indexer, "complete_interrupted_publication", _boom)
+    monkeypatch.setattr(build_publication, "complete_interrupted_publication", _boom)
     monkeypatch.setattr(
-        indexer,
+        global_build,
         "build_global_index",
         lambda *_a, **_k: {"chunk_count": 3, "cached": 0, "embedded": 3},
         raising=False,
@@ -983,10 +987,10 @@ def test_refresh_reembed_only_bypasses_cwd_gate_when_registry_nonempty(
     cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
     calls: list[str] = []
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import reembed
 
     monkeypatch.setattr(
-        indexer,
+        reembed,
         "reembed_index",
         lambda _cfg, **_kwargs: calls.append("reembed")
         or {"chunk_count": 2, "cached": 0, "embedded": 2, "mode": "reembed"},
@@ -1051,21 +1055,21 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
         "daecore.workspace.registry.load_registry", lambda: object(), raising=False
     )
 
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import workspace_build
 
     # Bare `refresh` routes to the SCOPED per-workspace core (default). It is still
     # a full rebuild — no incremental command-mode.
     monkeypatch.setattr(
-        indexer,
+        workspace_build,
         "build_workspace_index",
         lambda _cfg, _reg, _ws: calls.append("full")
         or {"chunk_count": 0, "cached": 0, "embedded": 0},
         raising=False,
     )
     # The incremental builder no longer exists; assert no attribute lookup of it.
-    assert not hasattr(indexer, "build_index_incremental")
+    assert not hasattr(workspace_build, "build_index_incremental")
     # And the deleted single-repo build core is gone.
-    assert not hasattr(indexer, "_build_index_core")
+    assert not hasattr(workspace_build, "_build_index_core")
 
     assert retrieval.cmd_refresh(args) == 0
 
@@ -1100,14 +1104,14 @@ def test_refresh_scopes_to_cwd_workspace_when_multiple_registered(monkeypatch, t
     monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     calls: list[tuple] = []
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build, workspace_build
     monkeypatch.setattr(
-        indexer, "build_workspace_index",
+        workspace_build, "build_workspace_index",
         lambda _c, _reg, ws: calls.append(("scoped", ws)) or {"chunk_count": 2, "cached": 0, "embedded": 2},
         raising=False,
     )
     monkeypatch.setattr(
-        indexer, "build_global_index",
+        global_build, "build_global_index",
         lambda _c, _reg: calls.append(("global", None)) or {"chunk_count": 9},
         raising=False,
     )
@@ -1125,10 +1129,10 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
     monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     calls: list[str] = []
-    from daecore.retrieval import indexer
-    monkeypatch.setattr(indexer, "build_global_index",
+    from daecore.retrieval.build import global_build, workspace_build
+    monkeypatch.setattr(global_build, "build_global_index",
                         lambda _c, _reg: calls.append("global") or {"chunk_count": 9}, raising=False)
-    monkeypatch.setattr(indexer, "build_workspace_index",
+    monkeypatch.setattr(workspace_build, "build_workspace_index",
                         lambda _c, _reg, _ws: calls.append("scoped") or {"chunk_count": 2}, raising=False)
     rc = retrieval.cmd_refresh(
         SimpleNamespace(incremental=False, reembed_only=False, rebuild_global=True)
@@ -1185,13 +1189,13 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
     )
     import numpy as np
 
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders
 
     class _FakeEmbedder:
         def embed(self, texts, batch_size=None, parallel=None):
             return [np.ones(768, dtype=np.float32) for _ in texts]
 
-    monkeypatch.setattr(indexer, "make_embedder", lambda **_kw: _FakeEmbedder())
+    monkeypatch.setattr(embedders, "make_embedder", lambda **_kw: _FakeEmbedder())
     monkeypatch.delenv("DAECORE_CLASSIFIER_DIR", raising=False)
 
     assert retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False)) == exit_codes.PARTIAL
@@ -1229,15 +1233,15 @@ def _patch_build_global(monkeypatch, result=None):
     # Patch BOTH build paths (default scoped + `--all` global) and a stub
     # registry so the daemon-notice tail is exercised model-free regardless of
     # which path the test's args select.
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build, workspace_build
     if result is None:
         result = {"chunk_count": 1, "cached": 0, "embedded": 1, "workspaces": 1}
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry", lambda: object(), raising=False
     )
-    monkeypatch.setattr(indexer, "build_global_index", lambda _c, _reg: result, raising=False)
+    monkeypatch.setattr(global_build, "build_global_index", lambda _c, _reg: result, raising=False)
     monkeypatch.setattr(
-        indexer, "build_workspace_index", lambda _c, _reg, _ws: result, raising=False
+        workspace_build, "build_workspace_index", lambda _c, _reg, _ws: result, raising=False
     )
 
 

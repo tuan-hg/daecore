@@ -92,14 +92,8 @@
   "daecore.parsers.builtin"
  ],
  "retrieval": [
-  "daecore.retrieval.build.facets",
-  "daecore.retrieval.build.pipeline",
-  "daecore.retrieval.build.source",
   "daecore.retrieval.dense",
-  "daecore.retrieval.indexer",
-  "daecore.retrieval.ingest_governor",
-  "daecore.retrieval.resource_budget",
-  "daecore.retrieval.workspace_resolution"
+  "daecore.retrieval.resource_budget"
  ],
  "server": [
   "daecore.server.application",

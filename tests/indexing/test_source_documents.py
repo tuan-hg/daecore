@@ -17,7 +17,8 @@ import pytest
 from daecore import storage
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents import HeadingLocator, match_heading
-from daecore.retrieval import indexer
+from daecore.retrieval import delta, workspace_resolution
+from daecore.retrieval.build import global_build
 from daecore.storage import documents
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 from tests._helpers.model_stubs import model_free_release_stack
@@ -106,8 +107,8 @@ def workspace(tmp_path):
 
 
 def _build(cfg: Config, *, cold: bool = False) -> None:
-    with mock.patch.object(indexer, '_resolve_workspace_config', return_value=cfg):
-        indexer.build_global_index(cfg, load_registry(), cold=cold)
+    with mock.patch.object(workspace_resolution, '_resolve_workspace_config', return_value=cfg):
+        global_build.build_global_index(cfg, load_registry(), cold=cold)
 
 
 def _documents(cfg: Config) -> dict[str, tuple]:
@@ -152,7 +153,7 @@ def test_per_file_full_and_cold_builds_record_identical_documents(workspace) -> 
     )
     (workspace / 'docs' / 'added.md').write_text('# Added File\n\nFresh words.\n', encoding='utf-8')
     for path in (guide, workspace / 'docs' / 'named.md', workspace / 'docs' / 'added.md'):
-        indexer.delta_update_for_file(cfg, path)
+        delta.delta_update_for_file(cfg, path)
     by_delta = _documents(cfg)
     assert by_delta['docs/guide.md'][0].input_sha256 != first['docs/guide.md'][0].input_sha256
     assert by_delta['docs/named.md'][0].declared_name == 'renamed-note'
@@ -175,7 +176,7 @@ def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(w
     first = _documents(cfg)
     assert set(first) == {' guide.md'}
     source.write_text('# Guide\n\nChanged evidence.\n', encoding='utf-8')
-    indexer.delta_update_for_file(cfg, source)
+    delta.delta_update_for_file(cfg, source)
     changed = _documents(cfg)
     assert set(changed) == {' guide.md'}
     assert changed[' guide.md'][0].id == first[' guide.md'][0].id
@@ -199,7 +200,7 @@ def test_a_changed_resolver_contract_recomputes_every_document(workspace) -> Non
         conn.close()
 
     with pytest.raises(storage.PassageGeometryMismatchError, match='document rules'):
-        indexer.delta_update_for_file(cfg, workspace / 'docs' / 'guide.md')
+        delta.delta_update_for_file(cfg, workspace / 'docs' / 'guide.md')
     _build(cfg)
 
     assert _documents(cfg) == built
@@ -223,7 +224,7 @@ def test_a_document_write_failure_keeps_the_served_passages_and_document(workspa
 
     def update():
         if mode == 'delta':
-            indexer.delta_update_for_file(cfg, guide)
+            delta.delta_update_for_file(cfg, guide)
         else:
             _build(cfg)
 
@@ -306,7 +307,7 @@ def test_deleting_a_file_removes_only_its_document(workspace) -> None:
     notes = workspace / 'notes' / 'field-notes.txt'
     notes.unlink()
 
-    result = indexer.delta_update_for_file(cfg, notes)
+    result = delta.delta_update_for_file(cfg, notes)
 
     assert result['action'] == 'deleted'
     after = _documents(cfg)
@@ -327,7 +328,7 @@ def test_a_renamed_heading_is_found_again_by_the_words_beneath_it(workspace) -> 
     guide = workspace / 'docs' / 'guide.md'
     guide.write_text(GUIDE.replace('## Deep Dive {#deep}', '## Renamed Dive {#deep}'),
                      encoding='utf-8')
-    indexer.delta_update_for_file(cfg, guide)
+    delta.delta_update_for_file(cfg, guide)
 
     after, text = _documents(cfg)['docs/guide.md']
     from daecore.documents import outline_document

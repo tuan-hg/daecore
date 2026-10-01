@@ -17,8 +17,8 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.retrieval import indexer  # noqa: E402
-from daecore.retrieval.indexer import _IngestRamGovernor  # noqa: E402
+from daecore.retrieval import ingest_governor  # noqa: E402
+from daecore.retrieval.ingest_governor import _IngestRamGovernor  # noqa: E402
 
 
 def _const(pct):
@@ -51,7 +51,7 @@ class GovernorDisabledTests(unittest.TestCase):
     def test_disabled_when_no_psutil(self):
         # ram_pct_fn=None falls to the real probe; simulate "psutil absent" by
         # making the default probe factory return None.
-        with mock.patch.object(indexer, '_default_ram_pct_fn', return_value=None):
+        with mock.patch.object(ingest_governor, '_default_ram_pct_fn', return_value=None):
             g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=None, sleep_s=0)
         self.assertFalse(g.enabled)
         self.assertEqual(g.before_batch(), 64)

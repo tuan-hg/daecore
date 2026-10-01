@@ -1,4 +1,4 @@
-"""indexer.delta_update_for_file — chunk-level incremental updates.
+"""delta.delta_update_for_file — chunk-level incremental updates.
 
 Encrypted vector storage with a deterministic release-model test double. The model
 delivery contract is tested separately; this module locks delta behavior:
@@ -27,7 +27,9 @@ import pytest
 
 from daecore import storage
 from daecore.config import ArchiveConfig, Config, LiveReindexConfig, SourceConfig
-from daecore.retrieval import indexer
+from daecore.retrieval import delta, freshness, workspace_resolution
+from daecore.retrieval.build import facets, global_build
+from daecore.retrieval.build import source as build_source
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -85,8 +87,8 @@ def _seed(cfg: Config) -> dict:
         # here, so an empty stanza carries the contract).
         from tests._authority_fixtures import sync_authority_with_registry
         sync_authority_with_registry()
-    with mock.patch.object(indexer, "_resolve_workspace_config", return_value=cfg):
-        return indexer.build_global_index(cfg, load_registry())
+    with mock.patch.object(workspace_resolution, "_resolve_workspace_config", return_value=cfg):
+        return global_build.build_global_index(cfg, load_registry())
 
 
 def _chunk_count(db_path: Path) -> int:
@@ -135,7 +137,7 @@ class DeltaUpdateTests:
 
     def test_no_change_yields_no_chunks_action(self) -> None:
         """File untouched → all chunks unchanged, no inserts/deletes."""
-        r = indexer.delta_update_for_file(self.cfg, self.f)
+        r = delta.delta_update_for_file(self.cfg, self.f)
         assert r["action"] == "no_chunks"
         assert r["inserted"] == 0
         assert r["deleted"] == 0
@@ -148,7 +150,7 @@ class DeltaUpdateTests:
             f"## H2 B\n\n{LONG_BODY_B}\n\n"
             f"## H2 C\n\n{LONG_BODY_C}\n"
         )
-        r = indexer.delta_update_for_file(self.cfg, self.f)
+        r = delta.delta_update_for_file(self.cfg, self.f)
         assert r["action"] == "modified"
         assert r["inserted"] == 1
         assert r["deleted"] == 0
@@ -158,7 +160,7 @@ class DeltaUpdateTests:
     def test_delete_file_removes_all_its_chunks(self) -> None:
         """File gone from disk → all rows where source_path matches dropped."""
         self.f.unlink()
-        r = indexer.delta_update_for_file(self.cfg, self.f)
+        r = delta.delta_update_for_file(self.cfg, self.f)
         assert r["action"] == "deleted"
         assert r["deleted"] == 2
         assert _chunk_count(self.cfg.index_path) == 0
@@ -167,7 +169,7 @@ class DeltaUpdateTests:
         """A daemon replacement cannot strand rows deleted during downtime."""
         self.f.unlink()
 
-        changed = indexer.files_changed_since_indexed(self.cfg).paths
+        changed = freshness.files_changed_since_indexed(self.cfg).paths
 
         assert self.f.resolve() in changed
 
@@ -178,7 +180,7 @@ class DeltaUpdateTests:
         self.f.rename(moved)
         assert moved.stat().st_mtime_ns == original_mtime
 
-        changed = indexer.files_changed_since_indexed(self.cfg).paths
+        changed = freshness.files_changed_since_indexed(self.cfg).paths
 
         assert self.f.resolve() in changed
         assert moved.resolve() in changed
@@ -196,7 +198,7 @@ class DeltaUpdateTests:
         finally:
             conn.close()
 
-        changed = indexer.files_changed_since_indexed(self.cfg).paths
+        changed = freshness.files_changed_since_indexed(self.cfg).paths
 
         assert (self.repo / "foreign" / "missing.md").resolve() not in changed
 
@@ -212,14 +214,14 @@ class DeltaUpdateTests:
         finally:
             conn.close()
 
-        changed = indexer.files_changed_since_indexed(
+        changed = freshness.files_changed_since_indexed(
             replace(self.cfg, workspace_id=None),
         ).paths
 
         assert (self.repo / "foreign" / "missing.md").resolve() not in changed
 
     def test_startup_change_sweep_reports_its_substages(self) -> None:
-        report = indexer.files_changed_since_indexed(self.cfg)
+        report = freshness.files_changed_since_indexed(self.cfg)
 
         assert report.enumerated == 1
         assert set(report.substages) == {"enumeration_ms", "stat_ms", "compare_ms"}
@@ -229,12 +231,12 @@ class DeltaUpdateTests:
         """A file that projects to no chunks is not re-detected as new each start."""
         empty = self.repo / "docs" / "heading-only.md"
         empty.write_text("# Heading only\n")
-        r = indexer.delta_update_for_file(self.cfg, empty)
+        r = delta.delta_update_for_file(self.cfg, empty)
         assert r["inserted"] == 0
         assert _chunk_count(self.cfg.index_path) == 2
 
         for _ in range(2):
-            report = indexer.files_changed_since_indexed(self.cfg)
+            report = freshness.files_changed_since_indexed(self.cfg)
             assert empty.resolve() not in report.paths
 
     def test_startup_change_sweep_reattempts_an_unsettled_parse(self) -> None:
@@ -246,8 +248,8 @@ class DeltaUpdateTests:
         """
         empty = self.repo / "docs" / "heading-only.md"
         empty.write_text("# Heading only\n")
-        indexer.delta_update_for_file(self.cfg, empty)
-        assert empty.resolve() not in indexer.files_changed_since_indexed(self.cfg).paths
+        delta.delta_update_for_file(self.cfg, empty)
+        assert empty.resolve() not in freshness.files_changed_since_indexed(self.cfg).paths
 
         for disposition in ("unreadable", "malformed", "unsupported"):
             conn = storage.open_db(self.cfg.index_path)
@@ -261,7 +263,7 @@ class DeltaUpdateTests:
             finally:
                 conn.close()
 
-            assert empty.resolve() in indexer.files_changed_since_indexed(self.cfg).paths, disposition
+            assert empty.resolve() in freshness.files_changed_since_indexed(self.cfg).paths, disposition
 
     def test_startup_change_sweep_keeps_mtime_replay_when_the_inventory_is_unreadable(self) -> None:
         """An index whose inventory cannot be read still replays edits.
@@ -275,10 +277,10 @@ class DeltaUpdateTests:
         os.utime(edited, (future, future))
 
         with mock.patch.object(
-            indexer, "_indexed_source_paths",
+            freshness, "_indexed_source_paths",
             side_effect=sqlite3.OperationalError("no such table"),
         ):
-            report = indexer.files_changed_since_indexed(self.cfg)
+            report = freshness.files_changed_since_indexed(self.cfg)
 
         # The edit replays through the watermark; nothing is called new or
         # deleted on the strength of an inventory that could not be read, and
@@ -290,42 +292,42 @@ class DeltaUpdateTests:
         """Deleting a remembered zero-chunk file is replayed, then forgotten."""
         empty = self.repo / "docs" / "heading-only.md"
         empty.write_text("# Heading only\n")
-        indexer.delta_update_for_file(self.cfg, empty)
+        delta.delta_update_for_file(self.cfg, empty)
         empty.unlink()
 
-        first = indexer.files_changed_since_indexed(self.cfg)
+        first = freshness.files_changed_since_indexed(self.cfg)
         assert empty.resolve() in first.paths
-        r = indexer.delta_update_for_file(self.cfg, empty)
+        r = delta.delta_update_for_file(self.cfg, empty)
         assert r["action"] == "deleted"
-        second = indexer.files_changed_since_indexed(self.cfg)
+        second = freshness.files_changed_since_indexed(self.cfg)
         assert empty.resolve() not in second.paths
 
     def test_delta_flags_unchanged_content_against_the_previous_parse(self) -> None:
         """An mtime-only touch is flagged; a real edit and a new file are not."""
-        touched = indexer.delta_update_for_file(self.cfg, self.f)
+        touched = delta.delta_update_for_file(self.cfg, self.f)
         assert touched["content_unchanged"] is True
 
         self.f.write_text(
             f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n\n"
             f"## H2 C\n\n{LONG_BODY_C}\n"
         )
-        edited = indexer.delta_update_for_file(self.cfg, self.f)
+        edited = delta.delta_update_for_file(self.cfg, self.f)
         assert edited["content_unchanged"] is False
 
         fresh = self.repo / "docs" / "fresh.md"
         fresh.write_text(f"## Fresh\n\n{LONG_BODY_A}\n")
-        created = indexer.delta_update_for_file(self.cfg, fresh)
+        created = delta.delta_update_for_file(self.cfg, fresh)
         assert created["content_unchanged"] is False
 
         self.f.unlink()
-        deleted = indexer.delta_update_for_file(self.cfg, self.f)
+        deleted = delta.delta_update_for_file(self.cfg, self.f)
         assert deleted["content_unchanged"] is None
 
     def test_create_new_file_inserts_chunks(self) -> None:
         """A second file under the same source glob picks up its own chunks."""
         new_file = self.repo / "docs" / "fresh.md"
         new_file.write_text(f"## Fresh\n\n{LONG_BODY_A}\n")
-        r = indexer.delta_update_for_file(self.cfg, new_file)
+        r = delta.delta_update_for_file(self.cfg, new_file)
         assert r["action"] == "created"
         assert r["inserted"] == 1
         assert _chunk_count(self.cfg.index_path) == 3
@@ -334,7 +336,7 @@ class DeltaUpdateTests:
         """File outside any source glob → no_match, DB untouched."""
         outside = self.repo / "elsewhere.md"
         outside.write_text(f"## Off\n\n{LONG_BODY_A}\n")
-        r = indexer.delta_update_for_file(self.cfg, outside)
+        r = delta.delta_update_for_file(self.cfg, outside)
         assert r["action"] == "no_match"
         assert _chunk_count(self.cfg.index_path) == 2
 
@@ -365,7 +367,7 @@ class PathRoundTripTests:
 
             # What does normalize_source_path produce given the absolute
             # path watchdog would report?
-            normalized = indexer.normalize_source_path(f, repo)
+            normalized = build_source.normalize_source_path(f, repo)
             assert normalized == stored
 
 
@@ -415,7 +417,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             # Edit ONLY the frontmatter; the H2 body is byte-identical, so the
             # H2 chunk id does not change -> it is an `unchanged` chunk.
             f.write_text(self._doc("2026-05-31", sealed=True), encoding="utf-8")
-            result = indexer.delta_update_for_file(cfg, f)
+            result = delta.delta_update_for_file(cfg, f)
 
             # The H2 chunk was not re-inserted (its content is unchanged); the
             # only inserts/deletes are the preamble chunk that carries the
@@ -431,7 +433,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
 
             # A source-only header edit can also restore the same passage.
             f.write_text(self._doc("2026-05-31"), encoding="utf-8")
-            result = indexer.delta_update_for_file(cfg, f)
+            result = delta.delta_update_for_file(cfg, f)
             restored = self._h2_row(cfg.index_path)
             assert restored['id'] == h2_id
             assert restored['corpus_state'] == 'live'
@@ -460,7 +462,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
                     for src in cfg.sources
                 ),
             )
-            result = indexer.delta_update_for_file(sealed_cfg, f)
+            result = delta.delta_update_for_file(sealed_cfg, f)
             assert result["inserted"] == 0
             assert result["deleted"] == 0
             assert result["unchanged"] >= 1
@@ -471,7 +473,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             restored_cfg = dataclasses.replace(
                 sealed_cfg, archive=ArchiveConfig(live_globs=('docs/note.md',)),
             )
-            restored = indexer.delta_update_for_file(restored_cfg, f)
+            restored = delta.delta_update_for_file(restored_cfg, f)
             assert restored['inserted'] == 0
             assert restored['deleted'] == 0
             assert restored['facets_restamped']
@@ -491,7 +493,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             _seed(cfg)
 
             f.write_text(doc, encoding="utf-8")  # identical
-            result = indexer.delta_update_for_file(cfg, f)
+            result = delta.delta_update_for_file(cfg, f)
             assert result["inserted"] == 0
             assert result["deleted"] == 0
             assert not result["facets_restamped"]
@@ -511,7 +513,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             nonce_before = _meta(cfg.index_path, 'rebuild_nonce')
 
             f.write_text(self._doc("2026-05-31", sealed=True), encoding="utf-8")
-            indexer.delta_update_for_file(cfg, f)
+            delta.delta_update_for_file(cfg, f)
 
             # Publication remains valid, its invalidation marker advances, and
             # the surviving passage carries the current facets.
@@ -550,7 +552,7 @@ class FreshnessWatermarkTests:
             import time as _time
             real_time = _time.time
             with mock.patch('time.time', lambda: real_time() + 10):
-                indexer.delta_update_for_file(cfg, f)
+                delta.delta_update_for_file(cfg, f)
 
             indexed_at_after = _meta(cfg.index_path, "indexed_at")
             nonce_after = _meta(cfg.index_path, "rebuild_nonce")
@@ -581,7 +583,7 @@ class UnchangedProjectionShortCircuitTests:
         nonce_before = _meta(self.cfg.index_path, "rebuild_nonce")
         os.utime(self.f, None)  # the mtime moves, the bytes do not
 
-        result = indexer.unchanged_source_projection(self.cfg, self.f)
+        result = delta.unchanged_source_projection(self.cfg, self.f)
 
         assert result is not None
         assert result["action"] == "no_chunks"
@@ -596,18 +598,18 @@ class UnchangedProjectionShortCircuitTests:
         self.f.write_text(
             f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 C\n\n{LONG_BODY_C}\n"
         )
-        assert indexer.unchanged_source_projection(self.cfg, self.f) is None
+        assert delta.unchanged_source_projection(self.cfg, self.f) is None
 
         fresh = self.repo / "docs" / "fresh.md"
         fresh.write_text(f"## Fresh\n\n{LONG_BODY_A}\n")
-        assert indexer.unchanged_source_projection(self.cfg, fresh) is None
+        assert delta.unchanged_source_projection(self.cfg, fresh) is None
 
         self.f.unlink()
-        assert indexer.unchanged_source_projection(self.cfg, self.f) is None
+        assert delta.unchanged_source_projection(self.cfg, self.f) is None
 
     def test_an_unreadable_index_is_not_an_answer(self) -> None:
         cfg = replace(self.cfg, index_path=self.repo / "nowhere" / "index.db")
-        assert indexer.unchanged_source_projection(cfg, self.f) is None
+        assert delta.unchanged_source_projection(cfg, self.f) is None
 
     def test_a_file_another_source_now_owns_falls_through(self) -> None:
         """A renamed or reordered `[[sources]]` block re-projects its file
@@ -615,22 +617,22 @@ class UnchangedProjectionShortCircuitTests:
         renamed = replace(
             self.cfg, sources=(replace(self.cfg.sources[0], name="renamed"),),
         )
-        assert indexer.unchanged_source_projection(renamed, self.f) is None
-        assert indexer.unchanged_source_projection(self.cfg, self.f) is not None
+        assert delta.unchanged_source_projection(renamed, self.f) is None
+        assert delta.unchanged_source_projection(self.cfg, self.f) is not None
 
     def test_the_answer_never_takes_a_write_handle(self) -> None:
         with mock.patch.object(
             storage, "open_db", side_effect=AssertionError("write handle"),
         ):
-            assert indexer.unchanged_source_projection(self.cfg, self.f) is not None
+            assert delta.unchanged_source_projection(self.cfg, self.f) is not None
 
     def test_a_stale_embedding_identity_is_left_to_the_delta(self) -> None:
         """The delta refuses an index whose embedding identity moved and the
         watcher pauses on that refusal; a replay must not hide the drift."""
         with mock.patch.object(
-            indexer, "_embed_compat_mismatch", return_value="contract moved",
+            freshness, "_embed_compat_mismatch", return_value="contract moved",
         ):
-            assert indexer.unchanged_source_projection(self.cfg, self.f) is None
+            assert delta.unchanged_source_projection(self.cfg, self.f) is None
 
 
 class _CountingClassifier:
@@ -672,7 +674,7 @@ class DeltaStampReuseTests:
         self.cfg = _make_config(self.repo)
         self.classifier = _CountingClassifier()
         with mock.patch.object(
-            indexer, "_load_ingest_classifier", return_value=self.classifier,
+            facets, "_load_ingest_classifier", return_value=self.classifier,
         ):
             _seed(self.cfg)
 
@@ -700,9 +702,9 @@ class DeltaStampReuseTests:
             f"## H2 C\n\n{LONG_BODY_C}\n"
         )
         with mock.patch.object(
-            indexer, "_load_ingest_classifier", return_value=self.classifier,
+            facets, "_load_ingest_classifier", return_value=self.classifier,
         ):
-            result = indexer.delta_update_for_file(self.cfg, self.f)
+            result = delta.delta_update_for_file(self.cfg, self.f)
 
         assert result["inserted"] == 1
         assert result["unchanged"] == 2
@@ -715,9 +717,9 @@ class DeltaStampReuseTests:
         self.classifier.seen.clear()
         os.utime(self.f, None)
         with mock.patch.object(
-            indexer, "_load_ingest_classifier", return_value=self.classifier,
+            facets, "_load_ingest_classifier", return_value=self.classifier,
         ):
-            result = indexer.delta_update_for_file(self.cfg, self.f)
+            result = delta.delta_update_for_file(self.cfg, self.f)
         assert result["action"] == "no_chunks"
         assert self.classifier.seen == []
 

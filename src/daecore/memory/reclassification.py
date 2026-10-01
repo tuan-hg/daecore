@@ -166,7 +166,7 @@ def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
     `row_table` ('chunks' or 'chunk_parents') and, for passages, `parent_id`:
     facets belong to canonical semantic units, so overflow passages inherit
     their parent's stamp instead of being classified on slice content (see the
-    ingest-time invariant in `retrieval/indexer.py`). The coordinator owns
+    ingest-time invariant in `retrieval/build/facets.py`). The coordinator owns
     every enabled corpus workspace. Corpus rows without a workspace identity
     are outside the current index contract and refuse the transition.
     Disabled workspace rows may persist in the serving index until the next
@@ -348,7 +348,8 @@ def _restamp_corpus_chunks(
     import time
 
     from daecore import storage
-    from daecore.retrieval.indexer import _classify_and_stamp_facets, _read_existing_facets
+    from daecore.retrieval.build.facets import _classify_and_stamp_facets
+    from daecore.retrieval.freshness import _read_existing_facets
     from daecore.storage.schema import FACET_STAMP_COLUMNS as stamp_fields
     conn = storage.open_db(config.index_path)
     try:

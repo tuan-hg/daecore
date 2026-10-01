@@ -226,7 +226,8 @@ def test_published_nested_workspace_extends_coverage_and_keeps_scope_and_replay_
     from watchdog.events import FileModifiedEvent
 
     from daecore.config import authority_config_path
-    from daecore.retrieval import indexer, rebuild
+    from daecore.retrieval import delta as delta_module
+    from daecore.retrieval import freshness, rebuild
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
     from tests._helpers.watching import wait_for
 
@@ -249,7 +250,7 @@ def test_published_nested_workspace_extends_coverage_and_keeps_scope_and_replay_
         calls.append((config.workspace_id, path))
         return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
                 'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     outer_file = harness.root / 'docs' / 'outer.md'
     nested_file = nested / 'docs' / 'inner.md'
     for path in (outer_file, nested_file):
@@ -259,12 +260,12 @@ def test_published_nested_workspace_extends_coverage_and_keeps_scope_and_replay_
     assert calls == [('ws-test', outer_file), ('ws-nested', nested_file)]
     calls.clear()
     if unreadable_sweep:
-        original_sweep = indexer.files_changed_since_indexed
+        original_sweep = freshness.files_changed_since_indexed
         def partial(config):
             if config.workspace_id == 'ws-nested':
                 raise OSError('nested workspace inventory unreadable')
             return original_sweep(config)
-        monkeypatch.setattr(indexer, 'files_changed_since_indexed', partial)
+        monkeypatch.setattr(freshness, 'files_changed_since_indexed', partial)
     harness.restart()
     wait_for(lambda: len(calls) == 2)
     sweep = harness.receipts('watcher_sweep')[-1]

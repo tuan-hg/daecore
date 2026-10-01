@@ -132,7 +132,7 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
 
     monkeypatch.setattr(build_source, "_planned_paths", lambda *_: (source_file,))
     monkeypatch.setattr(
-        "daecore.retrieval.indexer._parse_source_path",
+        "daecore.retrieval.build.source._parse_source_path",
         lambda *_args: (
             [{"content": "abcdefghijk", "source_path": "notes.txt"}],
             SimpleNamespace(),

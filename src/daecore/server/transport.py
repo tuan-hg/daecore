@@ -1996,7 +1996,7 @@ def _load_last_index_duration_ms(index_path: Path) -> tuple[bool, float | None]:
 
         if not index_exists(index_path):
             return True, None
-        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+        from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
 
         # The daemon is reading the generation it serves, so a live WAL is the
         # normal state. The forensic default would refuse it and health would

@@ -8,10 +8,6 @@ the stanza-without-sources convention path), and the per-workspace source
 manifest lets hot paths (recall tools, watcher) reuse the build-pinned
 source set without re-running discovery. Repository-local `daecore.toml`
 and `.daecoreignore` files are inert — never read, never watched.
-
-Embedder access and build-pipeline helpers resolve through
-`daecore.retrieval.indexer` at call time, so a monkeypatched
-`indexer.<name>` is honored regardless of which module hosts the caller.
 """
 from __future__ import annotations
 
@@ -25,6 +21,7 @@ from pathlib import Path
 from daecore import storage
 from daecore.config import Config, SourceConfig
 from daecore.filesystem_walk import resolved_logical_path
+from daecore.retrieval.build import discovery
 from daecore.storage.index_generations import index_exists
 from daecore.term import task as _term_task
 
@@ -155,7 +152,7 @@ def _classify_discovery_workspace(
     import daecore.admission.cascade as _admission
     from daecore.admission.prototypes import admission_bands
     from daecore.inference.model.registry import admission_embedder_fingerprint
-    from daecore.retrieval import indexer as _ix
+    from daecore.retrieval import embedders
 
     effective_model = embedder_model or storage.EMBED_MODEL
     fingerprint = (
@@ -169,18 +166,18 @@ def _classify_discovery_workspace(
             return list(
                 embed_lease.embed_admission(
                     texts,
-                    batch_size=_ix.EMBED_BATCH_SIZE,
+                    batch_size=embedders.EMBED_BATCH_SIZE,
                 )
             )
         if not model_holder:
-            model_holder.append(_ix.make_admission_embedder(
+            model_holder.append(embedders.make_admission_embedder(
                 model_id=effective_model,
             ))
         model = model_holder[0]
         return list(
             model.embed(
                 texts,
-                batch_size=_ix.EMBED_BATCH_SIZE,
+                batch_size=embedders.EMBED_BATCH_SIZE,
                 parallel=None,
             )
         )
@@ -242,7 +239,7 @@ def _autodetect_workspace_config(
     """
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.config import load_config
-    from daecore.retrieval import indexer as _ix
+    from daecore.retrieval.build import discovery as discovery_module
 
     try:
         report = _classify_discovery_workspace(
@@ -281,8 +278,8 @@ def _autodetect_workspace_config(
             discovery_snapshot_required=embed_for_admission,
             discovery_content_snapshot_store=snapshot_store,
         )
-        return _ix._freeze_build_source_plan(resolved)
-    except _ix.DiscoveryInputsChangedError:
+        return discovery_module._freeze_build_source_plan(resolved)
+    except discovery_module.DiscoveryInputsChangedError:
         # A build resolved under a superseded authority revision must stop;
         # publishing its partial source plan would violate the pinned policy.
         raise
@@ -626,7 +623,7 @@ def _discovery_lane_report(
     convention and additive discovery use identical model/cache semantics.
     """
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
-    from daecore.retrieval import indexer as _ix
+    from daecore.retrieval.build import discovery as discovery_module
 
     try:
         return _classify_discovery_workspace(
@@ -643,7 +640,7 @@ def _discovery_lane_report(
             ignore_rules=ignore_rules,
             policy_hash=policy_hash,
         )
-    except (UnqualifiedAdmissionEmbedder, _ix.DiscoveryInputsChangedError):
+    except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError):
         raise
     except Exception as e:  # noqa: BLE001 -- discovery lane is additive; a
         # bug or a walk failure here must never break the declared lane.
@@ -694,7 +691,7 @@ def _merge_discovery_lane(
 
     import daecore.admission.ignore_policy as _ignore_policy
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
-    from daecore.retrieval import indexer as _ix
+    from daecore.retrieval.build import discovery as discovery_module
 
     if not cfg.discovery.cascade:
         return cfg
@@ -717,7 +714,7 @@ def _merge_discovery_lane(
         if inventory is None or inventory.ignore_sha256 != cfg.policy_hash:
             if report.content_snapshot_store is not None:
                 report.content_snapshot_store.close()
-            raise _ix.DiscoveryInputsChangedError(
+            raise discovery_module.DiscoveryInputsChangedError(
                 "corpus policy changed while resolving workspace sources"
             )
         snapshot_store = report.content_snapshot_store
@@ -733,7 +730,7 @@ def _merge_discovery_lane(
         )
         declared_paths = {
             resolved_logical_path(path)
-            for path in _ix._collect_source_files(cfg)
+            for path in discovery_module._collect_source_files(cfg)
         }
 
         # Declared ownership removes an overlapping path from the discovery
@@ -791,7 +788,7 @@ def _merge_discovery_lane(
             reserved_names=tuple(source.name for source in cfg.sources),
         )
         return dataclasses.replace(cfg, sources=cfg.sources + discovered_sources)
-    except (UnqualifiedAdmissionEmbedder, _ix.DiscoveryInputsChangedError):
+    except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError):
         raise
     except Exception as e:  # noqa: BLE001 -- this whole lane is additive; any
         # bug here must fail open to the declared (sovereign) config, never
@@ -864,7 +861,7 @@ def _resolve_workspace_config(
     import dataclasses
 
     from daecore.config import config_from_authority, resolve_workspace_policy
-    from daecore.retrieval import indexer as _ix
+    from daecore.retrieval.build import discovery as discovery_module
     root = Path(entry.root_path)
     if not root.is_dir():
         print(
@@ -895,7 +892,7 @@ def _resolve_workspace_config(
                 return mcfg
         if manifest_only:
             return None
-        return _ix._autodetect_workspace_config(
+        return _autodetect_workspace_config(
             root, embedder_model=embedder_model, embed_for_admission=embed_for_admission,
             scope_label=scope_label,
             persistent_admission_cache=persistent_admission_cache,
@@ -992,5 +989,41 @@ def _resolve_workspace_config(
                 resolved,
                 discovery_content_snapshot_store=DiscoveryContentSnapshotStore(),
             )
-        resolved = _ix._freeze_build_source_plan(resolved)
+        resolved = discovery_module._freeze_build_source_plan(resolved)
     return resolved
+
+
+def _persist_workspace_source_metadata(
+    conn,
+    *,
+    workspace_id: str,
+    config: Config,
+) -> None:
+    """Replace one workspace's generation-pinned source metadata atomically."""
+
+    manifest_key = _ws_source_manifest_key(workspace_id)
+    inventory_key = discovery._ws_discovery_inventory_key(workspace_id)
+    storage.delete_meta(conn, manifest_key)
+    storage.delete_meta(conn, inventory_key)
+    report = config.admission_report
+    storage.set_meta(
+        conn,
+        manifest_key,
+        json.dumps(
+            _workspace_manifest_payload(config.sources, report),
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+    )
+    discovery_eligible = discovery._workspace_discovery_eligible(config)
+    if not discovery_eligible or report is None:
+        return
+    storage.set_meta(
+        conn,
+        inventory_key,
+        json.dumps(
+            discovery._frozen_discovery_inventory(config),
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+    )

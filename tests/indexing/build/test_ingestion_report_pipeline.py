@@ -98,7 +98,7 @@ def test_workspace_window_reports_typed_zero_chunk_outcome(
     source_file, source, config = _source_config(tmp_path, "empty.txt", "")
     parsed = []
 
-    with caplog.at_level(logging.WARNING, logger="daecore.retrieval.indexer"):
+    with caplog.at_level(logging.WARNING, logger="daecore.retrieval.build.source"):
         windows = list(build_source.iter_workspace_chunk_windows(
             config,
             max_groups=10,

@@ -360,7 +360,7 @@ def perform_workspace_intake(
 
 def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
     """Revalidate the identity, registry, config, and exact source file set."""
-    from daecore.retrieval.indexer import _collect_source_files
+    from daecore.retrieval.build.discovery import _collect_source_files
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import workspace_at_root
 
@@ -901,8 +901,8 @@ def _cmd_absorb(args, *, flow) -> int:
     source_mode = 'authority' if is_update else 'autodetect'
     cfg = None
     with term.task('Resolving sources', stream=sys.stderr) as t:
-        from daecore.retrieval import indexer as _indexer
-        from daecore.retrieval.indexer import _collect_source_files
+        from daecore.retrieval import workspace_resolution
+        from daecore.retrieval.build.discovery import _collect_source_files
 
         try:
             with term.suspend_live_output(stream=sys.stderr):
@@ -910,7 +910,7 @@ def _cmd_absorb(args, *, flow) -> int:
 
                 root_config = load_config()
                 if is_update:
-                    cfg = _indexer._resolve_workspace_config(
+                    cfg = workspace_resolution._resolve_workspace_config(
                         registered,
                         embedder_model=root_config.embedder_model,
                         embed_for_admission=True,
@@ -924,7 +924,7 @@ def _cmd_absorb(args, *, flow) -> int:
                         None,
                         ignore_patterns=ignore_input,
                     )
-                    cfg = _indexer._autodetect_workspace_config(
+                    cfg = workspace_resolution._autodetect_workspace_config(
                         root,
                         embedder_model=root_config.embedder_model,
                         embed_for_admission=True,

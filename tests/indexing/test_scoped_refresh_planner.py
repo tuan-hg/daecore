@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from daecore import storage
 from daecore.config import Config
-from daecore.retrieval import indexer
+from daecore.retrieval.build import global_build, workspace_build
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -70,7 +70,7 @@ def test_scoped_refresh_planner_never_stages_a_missing_bundle(
         _unexpected_stage,
     )
 
-    assert indexer._workspace_refresh_requires_global(
+    assert workspace_build._workspace_refresh_requires_global(
         _config(tmp_path, db),
         registry,
         "ws-a",
@@ -109,17 +109,17 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
         lambda _config, **_kwargs: geometry,
     )
     monkeypatch.setattr(
-        indexer,
+        global_build,
         "_resolve_rebuild_source",
         lambda _base: (db, False),
     )
 
     config = _config(tmp_path, db)
-    assert indexer._workspace_refresh_requires_global(config, registry, "ws-a")
+    assert workspace_build._workspace_refresh_requires_global(config, registry, "ws-a")
     conn = storage.open_db(db)
     try:
         storage.set_meta(conn, "embedding_semantic_sha256", "e" * 64)
         conn.commit()
     finally:
         conn.close()
-    assert not indexer._workspace_refresh_requires_global(config, registry, "ws-a")
+    assert not workspace_build._workspace_refresh_requires_global(config, registry, "ws-a")

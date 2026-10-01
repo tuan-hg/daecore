@@ -10,7 +10,7 @@ import pytest
 from watchdog.events import FileCreatedEvent, FileModifiedEvent
 
 from daecore import storage
-from daecore.retrieval import indexer
+from daecore.retrieval import delta as delta_module
 from daecore.server import watcher
 from daecore.server.watcher_state import read_corpus_pause
 from daecore.storage import index_generations as gens
@@ -28,7 +28,7 @@ def test_recovery_of_a_missing_index_does_not_create_an_empty_database(watched_c
     def missing(*_args, **_kwargs):
         raise FileNotFoundError('the index disappeared')
 
-    monkeypatch.setattr(indexer, 'delta_update_for_file', missing)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', missing)
     harness.emit(FileModifiedEvent(str(document)))
     wait_for(lambda: [row for row in harness.receipts('error')
                       if 'scope blocked' in row.get('error', '')])
@@ -55,7 +55,7 @@ def test_only_a_later_publication_rearms_a_blocked_scope(watched_corpus, monkeyp
         return {'action': 'modified', 'source_path': 'docs/guide.md',
                 'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
 
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     harness.emit(FileModifiedEvent(str(document)))
     blocked = wait_for(lambda: [row for row in harness.receipts('error')
                                if 'scope blocked' in row.get('error', '')])
@@ -109,7 +109,7 @@ def test_geometry_drift_pauses_once_without_reporting_recovery(watched_corpus, m
         calls.append(path)
         raise error_type('index contract changed')
 
-    monkeypatch.setattr(indexer, 'delta_update_for_file', drift)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', drift)
     harness.emit(*(FileCreatedEvent(str(path)) for path in paths))
     wait_for(lambda: harness.receipts('watcher_paused'))
     harness.emit(FileModifiedEvent(str(paths[-1])))
@@ -137,7 +137,7 @@ def test_recovery_retries_only_bad_files_and_keeps_healthy_files_live(watched_co
         return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
                 'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
 
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     harness.emit(*(FileCreatedEvent(str(path)) for path in paths))
     if permanent:
         row = wait_for(lambda: [row for row in harness.receipts('error')
@@ -173,7 +173,7 @@ def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(w
         return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
                 'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
 
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     try:
         harness.emit(FileCreatedEvent(str(bad)), FileCreatedEvent(str(good)))
         assert first_recovery.wait(5)
@@ -214,7 +214,7 @@ def test_foreground_observation_defers_inventory_work_and_can_run_between_paths(
                 'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
 
     monkeypatch.setattr(os, 'scandir', observed_scan)
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     if fence_at_start:
         controller.request_quiescence('foreground observation before recovery')
     try:

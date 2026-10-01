@@ -6,7 +6,8 @@ from unittest import mock
 
 from daecore import storage
 from daecore.config import SourceConfig, config_from_source_payload
-from daecore.retrieval import indexer
+from daecore.retrieval import workspace_resolution
+from daecore.retrieval.build import discovery
 from daecore.retrieval.workspace_resolution import configured_source_entries
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests.retrieval._workspace_manifest_support import (
@@ -37,7 +38,7 @@ def test_serialize_rebuild_round_trips_every_source_field(tmp_path):
         ),
         SourceConfig(name="globonly", path_glob="docs/**/*.md", recursive=False),
     )
-    data = indexer._sources_to_manifest_data(sources)
+    data = workspace_resolution._sources_to_manifest_data(sources)
 
     rebuilt = config_from_source_payload(
         json.loads(json.dumps(data)),
@@ -57,12 +58,12 @@ def test_manifest_hash_tamper_falls_back(tmp_path):
     conn = storage.open_db(str(index_path))
     try:
         raw = json.loads(
-            storage.get_meta(conn, indexer._ws_source_manifest_key("ws-tamper"))
+            storage.get_meta(conn, workspace_resolution._ws_source_manifest_key("ws-tamper"))
         )
         raw["config"]["sources"][0]["path"] = "other"
         storage.set_meta(
             conn,
-            indexer._ws_source_manifest_key("ws-tamper"),
+            workspace_resolution._ws_source_manifest_key("ws-tamper"),
             json.dumps(raw),
         )
         conn.commit()
@@ -73,7 +74,7 @@ def test_manifest_hash_tamper_falls_back(tmp_path):
         "daecore.workspace.registry.load_registry",
         return_value=Registry(),
     ):
-        assert indexer._workspace_config_from_manifest(
+        assert workspace_resolution._workspace_config_from_manifest(
             "ws-tamper",
             tmp_path,
             index_path,
@@ -83,7 +84,7 @@ def test_manifest_hash_tamper_falls_back(tmp_path):
 def test_verified_empty_manifest_remains_authoritatively_empty(tmp_path):
     index_path = persist_workspace_manifest(tmp_path, "ws-empty", ())
 
-    config = indexer._workspace_config_from_manifest(
+    config = workspace_resolution._workspace_config_from_manifest(
         "ws-empty",
         tmp_path,
         index_path,
@@ -130,7 +131,7 @@ def test_manifest_reuse_requires_the_current_policy_hash(tmp_path, monkeypatch):
         },
     )
 
-    config = indexer._resolve_workspace_config(
+    config = workspace_resolution._resolve_workspace_config(
         entry,
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         manifest_index_path=index_path,
@@ -147,8 +148,8 @@ def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path)
     conn = storage.open_db(str(index_path))
     try:
         storage.init_schema(conn)
-        manifest_key = indexer._ws_source_manifest_key("ws")
-        inventory_key = indexer._ws_discovery_inventory_key("ws")
+        manifest_key = workspace_resolution._ws_source_manifest_key("ws")
+        inventory_key = discovery._ws_discovery_inventory_key("ws")
         storage.set_meta(conn, manifest_key, "stale-manifest")
         storage.set_meta(conn, inventory_key, "stale-inventory")
 
@@ -157,7 +158,7 @@ def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path)
             path="docs",
             glob="*.md",
         )
-        indexer._persist_workspace_source_metadata(
+        workspace_resolution._persist_workspace_source_metadata(
             conn,
             workspace_id="ws",
             config=SimpleNamespace(
@@ -291,7 +292,7 @@ def test_manifest_only_resolution_returns_the_build_pinned_source_set(
         tmp_path, monkeypatch, pinned_under_current_policy=True,
     )
 
-    config = indexer._resolve_workspace_config(
+    config = workspace_resolution._resolve_workspace_config(
         entry,
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         manifest_index_path=index_path,
@@ -314,11 +315,11 @@ def test_manifest_only_resolution_refuses_to_walk_on_a_manifest_miss(
     )
     walked = []
     monkeypatch.setattr(
-        indexer, "_autodetect_workspace_config",
+        workspace_resolution, "_autodetect_workspace_config",
         lambda *args, **kwargs: walked.append(args) or None,
     )
 
-    assert indexer._resolve_workspace_config(
+    assert workspace_resolution._resolve_workspace_config(
         entry,
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         manifest_index_path=index_path,

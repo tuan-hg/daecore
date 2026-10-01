@@ -12,7 +12,7 @@ import pytest
 
 from daecore import storage
 from daecore.inference.profile import ModelRole, circuit
-from daecore.retrieval import indexer
+from daecore.retrieval import delta, embedders, freshness
 
 
 @pytest.fixture(autouse=True)
@@ -43,17 +43,17 @@ class TestDeltaCompatGate:
         stamp_active_embedding_execution(meta_conn)
 
     def test_missing_execution_identity_pauses_live_updates(self, meta_conn):
-        fault = indexer._embed_compat_mismatch(meta_conn)
+        fault = freshness._embed_compat_mismatch(meta_conn)
         assert fault is not None
         assert 'complete embedding execution identity' in fault
 
     def test_matching_contract_admits_inserts(self, meta_conn):
         self._stamp_active(meta_conn)
-        assert indexer._embed_compat_mismatch(meta_conn) is None
+        assert freshness._embed_compat_mismatch(meta_conn) is None
 
     def test_changed_contract_pauses_live_updates(self, meta_conn):
         storage.set_meta(meta_conn, 'embed_compat_contract', 'future.embed.v9')
-        fault = indexer._embed_compat_mismatch(meta_conn)
+        fault = freshness._embed_compat_mismatch(meta_conn)
         assert fault is not None
         assert 'refresh --all' in fault
 
@@ -93,7 +93,7 @@ class TestDeltaCompatGate:
                 detail=None,
             ),
         )
-        fault = indexer._embed_compat_mismatch(meta_conn)
+        fault = freshness._embed_compat_mismatch(meta_conn)
         assert fault is not None
         assert 'int4-cuda' in fault
 
@@ -110,9 +110,9 @@ class _RecordingEmbedder:
 
 class TestBoundedDeltaBatches:
     def test_resident_session_embeds_in_bounded_batches(self, monkeypatch):
-        monkeypatch.setattr(indexer, 'EMBED_BATCH_SIZE', 4)
+        monkeypatch.setattr(embedders, 'EMBED_BATCH_SIZE', 4)
         embedder = _RecordingEmbedder()
-        out = indexer._embed_delta_texts(
+        out = delta._embed_delta_texts(
             [f'chunk {i}' for i in range(10)],
             document_embedder=embedder,
             model_id='release/embedder',
@@ -126,10 +126,10 @@ class TestBoundedDeltaBatches:
         # Deletions, renames, and unchanged-content events embed nothing:
         # they must not resolve (or cold-construct) any session.
         monkeypatch.setattr(
-            indexer, 'make_embedder',
+            embedders, 'make_embedder',
             lambda **_kw: pytest.fail('no session may be built for zero texts'),
         )
-        out = indexer._embed_delta_texts(
+        out = delta._embed_delta_texts(
             [], document_embedder=None, model_id='release/embedder',
         )
         assert out == []
@@ -147,7 +147,7 @@ class TestBoundedDeltaBatches:
                 raise circuit.ResidencyRefused('corpus embedding is cooling')
 
         with pytest.raises(circuit.ResidencyRefused):
-            indexer._embed_delta_texts(
+            delta._embed_delta_texts(
                 ['chunk'],
                 document_embedder=_Refusing(),
                 model_id='release/embedder',
@@ -157,21 +157,21 @@ class TestBoundedDeltaBatches:
     def test_resident_failure_and_success_feed_the_shared_breaker(
         self, monkeypatch,
     ):
-        monkeypatch.setattr(indexer, 'EMBED_BATCH_SIZE', 4)
+        monkeypatch.setattr(embedders, 'EMBED_BATCH_SIZE', 4)
 
         class _Exploding:
             def embed(self, *_a, **_k):
                 raise RuntimeError('device removed')
 
         with pytest.raises(RuntimeError, match='device removed'):
-            indexer._embed_delta_texts(
+            delta._embed_delta_texts(
                 ['chunk'],
                 document_embedder=_Exploding(),
                 model_id='release/embedder',
             )
         snapshot = circuit.snapshot(ModelRole.CORPUS_EMBEDDING)
         assert snapshot.consecutive_failures == 1
-        indexer._embed_delta_texts(
+        delta._embed_delta_texts(
             ['chunk'],
             document_embedder=_RecordingEmbedder(),
             model_id='release/embedder',
@@ -248,7 +248,7 @@ class TestResidentDeltaEmbedder:
         # count this a second time.
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
             with pytest.raises(circuit.ResidencyRefused, match='no provider'):
-                indexer._embed_delta_texts(
+                delta._embed_delta_texts(
                     ['a'], document_embedder=serving.delta_embedder,
                     model_id=serving.config().embedder_model,
                 )

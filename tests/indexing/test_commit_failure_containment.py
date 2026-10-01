@@ -34,7 +34,9 @@ import pytest
 
 from daecore import storage
 from daecore.config import load_config
-from daecore.retrieval import indexer
+from daecore.retrieval import freshness
+from daecore.retrieval.build import discovery, global_build, reembed, workspace_build
+from daecore.retrieval.build import ingest as build_ingest
 from daecore.storage import index_generations as gens
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -86,10 +88,10 @@ def _reembed_harness(tmp_path, monkeypatch):
     from daecore.retrieval.build import identity
     from tests._helpers.chunk_geometry import character_geometry
 
-    monkeypatch.setattr(indexer, '_existing_index_is_populated', lambda _p: True)
-    monkeypatch.setattr(indexer, '_reembed_layout_drift', lambda _p: None)
-    monkeypatch.setattr(indexer, '_reembed_geometry_drift', lambda _p, _g: None)
-    monkeypatch.setattr(indexer, '_reembed_content_drift', lambda _c: None)
+    monkeypatch.setattr(global_build, '_existing_index_is_populated', lambda _p: True)
+    monkeypatch.setattr(freshness, '_reembed_layout_drift', lambda _p: None)
+    monkeypatch.setattr(freshness, '_reembed_geometry_drift', lambda _p, _g: None)
+    monkeypatch.setattr(freshness, '_reembed_content_drift', lambda _c: None)
     monkeypatch.setattr(storage, 'infer_embed_dim', lambda _m: 768)
     monkeypatch.setattr(identity, 'stage_embedder_bundle', lambda _m: tmp_path / 'bundle')
     monkeypatch.setattr(
@@ -102,7 +104,7 @@ def _reembed_harness(tmp_path, monkeypatch):
         'embedding_semantic_sha256_for_config',
         lambda _config, embedder_bundle_path=None: '0' * 64,
     )
-    monkeypatch.setattr(indexer, '_reembed_core', lambda *_a, **_k: {})
+    monkeypatch.setattr(reembed, '_reembed_core', lambda *_a, **_k: {})
     return config, base
 
 
@@ -113,7 +115,7 @@ def test_reembed_keeps_the_generation_when_commit_fails_after_the_replacement(
     _flip_then_fail_commit(monkeypatch)
 
     with pytest.raises(gens.PointerDurabilityError):
-        indexer.reembed_index(config)
+        reembed.reembed_index(config)
 
     built = gens.generation_path(base, 1)
     assert built.exists(), (
@@ -132,7 +134,7 @@ def test_reembed_retains_progress_on_a_pre_commit_failure(
     _fail_before_commit(monkeypatch)
 
     with pytest.raises(gens.IndexIntegrityError):
-        indexer.reembed_index(config)
+        reembed.reembed_index(config)
 
     assert gens.generation_path(base, 1).exists()
     assert gens.read_pointer(base) is None
@@ -170,18 +172,18 @@ def _workspace_harness(tmp_path, monkeypatch):
     ])
 
     monkeypatch.setattr(
-        indexer, '_workspace_refresh_requires_global', lambda *_a, **_k: False,
+        workspace_build, '_workspace_refresh_requires_global', lambda *_a, **_k: False,
     )
     monkeypatch.setattr(storage, 'infer_embed_dim', lambda _m: 768)
-    monkeypatch.setattr(indexer, '_collect_chunks', lambda _cfg, **_kwargs: [])
+    monkeypatch.setattr(build_ingest, '_collect_chunks', lambda _cfg, **_kwargs: [])
     monkeypatch.setattr(
-        indexer, '_build_workspace_rows_into', lambda *_a, **_k: {'chunk_count': 1},
+        workspace_build, '_build_workspace_rows_into', lambda *_a, **_k: {'chunk_count': 1},
     )
-    monkeypatch.setattr(indexer, '_publication_drift_notes', lambda *_a, **_k: [])
+    monkeypatch.setattr(freshness, '_publication_drift_notes', lambda *_a, **_k: [])
     # This harness owns only the exception boundary around pointer commit.
     # Authority-revision withholding has its own end-to-end suite; a synthetic
     # in-memory registry has no on-disk authority pair for that gate to prove.
-    monkeypatch.setattr(indexer, '_config_revision_gate', lambda *_a, **_k: None)
+    monkeypatch.setattr(discovery, '_config_revision_gate', lambda *_a, **_k: None)
     from daecore.retrieval.build import identity
     from tests._helpers.chunk_geometry import character_geometry
 
@@ -197,7 +199,7 @@ def test_workspace_build_keeps_the_generation_when_commit_fails_after_the_replac
     _flip_then_fail_commit(monkeypatch)
 
     with pytest.raises(gens.PointerDurabilityError):
-        indexer.build_workspace_index(
+        workspace_build.build_workspace_index(
             config, registry, 'ws-a', workspace_config_override=pcfg,
         )
 
@@ -217,7 +219,7 @@ def test_workspace_build_still_discards_the_target_on_a_pre_commit_failure(
     _fail_before_commit(monkeypatch)
 
     with pytest.raises(gens.IndexIntegrityError):
-        indexer.build_workspace_index(
+        workspace_build.build_workspace_index(
             config, registry, 'ws-a', workspace_config_override=pcfg,
         )
 

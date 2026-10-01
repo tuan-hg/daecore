@@ -624,12 +624,14 @@ def _refresh_install_plan_currentness(
         return False, 'no workspace was approved for refresh', None
     try:
         from daecore import storage
-        from daecore.retrieval.indexer import (
-            _current_source_file_map,
+        from daecore.retrieval.build.discovery import (
             _discovery_candidate_inventory,
+            _ws_discovery_inventory_key,
+        )
+        from daecore.retrieval.freshness import (
+            _current_source_file_map,
             _index_is_stale,
             _indexed_at_threshold,
-            _ws_discovery_inventory_key,
         )
         from daecore.retrieval.workspace_resolution import _resolve_workspace_config
         from daecore.storage.index_generations import resolve_index_path
@@ -990,7 +992,7 @@ def prepare_install(opts: InstallOptions, *, flow) -> InstallPlan:
             detail=refresh_detail,
         )
         if refresh_plan.action == 'refresh':
-            from daecore.retrieval.indexer import _workspace_refresh_requires_global
+            from daecore.retrieval.build.workspace_build import _workspace_refresh_requires_global
             from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
             from daecore.workspace.registry import Registry, load_registry
 

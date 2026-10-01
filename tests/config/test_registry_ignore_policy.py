@@ -91,7 +91,15 @@ registry_signature(registry, 'embedder', 'reranker')
 blocked = {
     'daecore.admission.cascade',
     'daecore.admission.prototypes',
-    'daecore.retrieval.indexer',
+    'daecore.retrieval.build.discovery',
+    'daecore.retrieval.build.global_build',
+    'daecore.retrieval.build.ingest',
+    'daecore.retrieval.build.publication',
+    'daecore.retrieval.build.residency',
+    'daecore.retrieval.build.workspace_build',
+    'daecore.retrieval.delta',
+    'daecore.retrieval.embedders',
+    'daecore.retrieval.freshness',
     'numpy',
 }
 print(json.dumps(sorted(blocked.intersection(sys.modules))))

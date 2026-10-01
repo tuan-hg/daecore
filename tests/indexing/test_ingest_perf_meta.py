@@ -9,8 +9,8 @@ and the never-raises telemetry contract.
 import json
 import sqlite3
 
-import daecore.retrieval.indexer as ix
 from daecore import storage
+from daecore.retrieval.build import residency as build_residency
 
 
 def _conn():
@@ -22,14 +22,14 @@ def _conn():
 
 
 def _rec(conn):
-    raw = storage.get_meta(conn, ix.INGEST_PERF_META)
+    raw = storage.get_meta(conn, build_residency.INGEST_PERF_META)
     return json.loads(raw) if raw else None
 
 
 def test_below_min_chunks_records_nothing():
     conn = _conn()
-    ix._record_ingest_perf(
-        conn, 'sig', embed_ms=50.0, embed_n=ix._INGEST_PERF_MIN_CHUNKS - 1,
+    build_residency._record_ingest_perf(
+        conn, 'sig', embed_ms=50.0, embed_n=build_residency._INGEST_PERF_MIN_CHUNKS - 1,
         classify_ms=70.0, classify_n=3,
     )
     assert _rec(conn) is None
@@ -37,7 +37,7 @@ def test_below_min_chunks_records_nothing():
 
 def test_first_run_sets_sig_last_and_best():
     conn = _conn()
-    ix._record_ingest_perf(
+    build_residency._record_ingest_perf(
         conn, 'sigA', embed_ms=64.0, embed_n=1000, classify_ms=70.0, classify_n=800,
     )
     rec = _rec(conn)
@@ -51,8 +51,8 @@ def test_first_run_sets_sig_last_and_best():
 def test_regression_updates_last_but_keeps_best():
     # The doctor's WARN keys off exactly this shape: last >> best, same sig.
     conn = _conn()
-    ix._record_ingest_perf(conn, 'sigA', embed_ms=64.0, embed_n=1000)
-    ix._record_ingest_perf(conn, 'sigA', embed_ms=514.0, embed_n=13000)
+    build_residency._record_ingest_perf(conn, 'sigA', embed_ms=64.0, embed_n=1000)
+    build_residency._record_ingest_perf(conn, 'sigA', embed_ms=514.0, embed_n=13000)
     rec = _rec(conn)
     assert rec['last']['embed_ms'] == 514.0
     assert rec['best']['embed_ms'] == 64.0
@@ -60,8 +60,8 @@ def test_regression_updates_last_but_keeps_best():
 
 def test_faster_run_lowers_best():
     conn = _conn()
-    ix._record_ingest_perf(conn, 'sigA', embed_ms=90.0, embed_n=1000)
-    ix._record_ingest_perf(conn, 'sigA', embed_ms=64.0, embed_n=1000)
+    build_residency._record_ingest_perf(conn, 'sigA', embed_ms=90.0, embed_n=1000)
+    build_residency._record_ingest_perf(conn, 'sigA', embed_ms=64.0, embed_n=1000)
     assert _rec(conn)['best']['embed_ms'] == 64.0
 
 
@@ -69,8 +69,8 @@ def test_signature_change_resets_the_baseline():
     # A deliberately bigger model must start a NEW baseline, not read as a
     # regression against the old stack's best.
     conn = _conn()
-    ix._record_ingest_perf(conn, 'sigA', embed_ms=20.0, embed_n=1000)
-    ix._record_ingest_perf(conn, 'sigB', embed_ms=200.0, embed_n=1000)
+    build_residency._record_ingest_perf(conn, 'sigA', embed_ms=20.0, embed_n=1000)
+    build_residency._record_ingest_perf(conn, 'sigB', embed_ms=200.0, embed_n=1000)
     rec = _rec(conn)
     assert rec['sig'] == 'sigB'
     assert rec['best'] == {'embed_ms': 200.0}
@@ -81,10 +81,10 @@ def test_partial_run_records_only_its_own_segments():
     # value in `last` (the doctor treats a missing segment as not-measured),
     # while `best` keeps folding forward under the same sig.
     conn = _conn()
-    ix._record_ingest_perf(
+    build_residency._record_ingest_perf(
         conn, 'sigA', embed_ms=64.0, embed_n=1000, classify_ms=70.0, classify_n=800,
     )
-    ix._record_ingest_perf(conn, 'sigA', embed_ms=66.0, embed_n=1000)
+    build_residency._record_ingest_perf(conn, 'sigA', embed_ms=66.0, embed_n=1000)
     rec = _rec(conn)
     assert 'classify_ms' not in rec['last']
     assert rec['best'] == {'embed_ms': 64.0, 'classify_ms': 70.0}
@@ -92,12 +92,12 @@ def test_partial_run_records_only_its_own_segments():
 
 def test_corrupt_prior_payload_is_replaced_not_fatal():
     conn = _conn()
-    storage.set_meta(conn, ix.INGEST_PERF_META, '{not json')
-    ix._record_ingest_perf(conn, 'sigA', embed_ms=64.0, embed_n=1000)
+    storage.set_meta(conn, build_residency.INGEST_PERF_META, '{not json')
+    build_residency._record_ingest_perf(conn, 'sigA', embed_ms=64.0, embed_n=1000)
     assert _rec(conn)['best'] == {'embed_ms': 64.0}
 
 
 def test_telemetry_never_raises_into_ingest():
     conn = _conn()
     conn.close()  # any storage call now raises ProgrammingError
-    ix._record_ingest_perf(conn, 'sigA', embed_ms=64.0, embed_n=1000)
+    build_residency._record_ingest_perf(conn, 'sigA', embed_ms=64.0, embed_n=1000)

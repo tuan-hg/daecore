@@ -14,7 +14,8 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import storage
-from daecore.retrieval import indexer
+from daecore.retrieval import freshness
+from daecore.retrieval.build import global_build
 
 CHECKPOINTED = 'nonce-in-the-main-file'
 LIVE = 'nonce-only-in-the-wal'
@@ -74,7 +75,7 @@ def served_index_with_live_wal(tmp_path, monkeypatch):
     storage.set_meta(writer, 'rebuild_nonce', LIVE)
     storage.set_meta(writer, 'config_hash', LIVE_CONFIG_HASH)
     storage.set_meta(writer, 'indexed_at', '100.0')
-    storage.set_meta(writer, indexer.LAST_INDEX_DURATION_MS_META, LIVE_DURATION_MS)
+    storage.set_meta(writer, global_build.LAST_INDEX_DURATION_MS_META, LIVE_DURATION_MS)
     writer.commit()
     wal = db.with_name('index.db-wal')
     assert wal.exists() and wal.stat().st_size > 0, (
@@ -91,7 +92,7 @@ def test_served_rebuild_nonce_reads_the_live_wal_snapshot(
     served_index_with_live_wal: Path,
 ):
     """The narrow-gap token has to be the one a stopped daemon will leave."""
-    assert indexer._served_rebuild_nonce(served_index_with_live_wal) == LIVE
+    assert global_build._served_rebuild_nonce(served_index_with_live_wal) == LIVE
 
 
 def test_populated_probe_sees_an_index_a_daemon_is_serving(
@@ -103,7 +104,7 @@ def test_populated_probe_sees_an_index_a_daemon_is_serving(
     False here lets a 0-chunk rebuild replace a populated index and expands
     re-embeds into full rebuilds, for as long as a daemon is up.
     """
-    assert indexer._existing_index_is_populated(str(served_index_with_live_wal))
+    assert global_build._existing_index_is_populated(str(served_index_with_live_wal))
 
 
 def test_staleness_check_reads_the_config_hash_a_daemon_just_wrote(
@@ -124,7 +125,7 @@ def test_staleness_check_reads_the_config_hash_a_daemon_just_wrote(
         repo_root=served_index_with_live_wal.parent,
     )
 
-    assert indexer._index_is_stale(config) is False
+    assert freshness._index_is_stale(config) is False
 
 
 def test_health_reads_the_last_index_duration_from_the_served_generation(

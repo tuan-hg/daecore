@@ -23,7 +23,7 @@ def seed_indexed_document(
     from daecore import storage
     from daecore.filesystem_walk import logical_relative_path
     from daecore.parsers.auto import parse_auto_outcome
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import ingest as build_ingest
 
     document.write_text(content, encoding="utf-8")
     source_path = logical_relative_path(document, config.repo_root)
@@ -54,13 +54,13 @@ def seed_indexed_document(
     )
     storage.begin_ingestion_report(
         conn,
-        **indexer._ingestion_report_header(config),
+        **build_ingest._ingestion_report_header(config),
     )
     storage.upsert_ingestion_entries(
         conn,
-        tuple(indexer._ingestion_report_seed_entries(config))
+        tuple(build_ingest._ingestion_report_seed_entries(config))
         + tuple(
-            indexer._ingestion_entries_for_parse(
+            build_ingest._ingestion_entries_for_parse(
                 config,
                 source,
                 document,

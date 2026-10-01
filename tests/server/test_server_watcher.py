@@ -16,7 +16,8 @@ from watchdog.events import (
     FileMovedEvent,
 )
 
-from daecore.retrieval import indexer
+from daecore.retrieval import delta as delta_module
+from daecore.retrieval import freshness
 from daecore.server import watcher
 from daecore.server.watcher_state import clear_corpus_pause, latch_corpus_pause
 from daecore.workspace.registry import set_workspace_disabled
@@ -61,7 +62,7 @@ def deltas(monkeypatch):
         return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
                 'inserted': 0, 'deleted': 0, 'unchanged': 3, 'chunk_count': 3}
 
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     return calls
 
 
@@ -114,13 +115,13 @@ def test_unmodified_projection_keeps_the_reader_and_skips_delta_and_admission(wa
     assert reader is not None
     no_op = {'action': 'no_chunks', 'source_path': 'docs/guide.md', 'inserted': 0,
              'deleted': 0, 'unchanged': 3, 'chunk_count': 3, 'content_unchanged': True}
-    monkeypatch.setattr(indexer, 'unchanged_source_projection', lambda *_args: no_op)
+    monkeypatch.setattr(delta_module, 'unchanged_source_projection', lambda *_args: no_op)
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError('unchanged bytes reached delta or admission')
 
-    monkeypatch.setattr(indexer, 'delta_update_for_file', forbidden)
-    monkeypatch.setattr(indexer, 'delta_update_discovered_file', forbidden)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', forbidden)
+    monkeypatch.setattr(delta_module, 'delta_update_discovered_file', forbidden)
     harness.emit(FileModifiedEvent(str(path)))
     row = wait_for(lambda: harness.receipts('no_chunks'))[0]
     assert row['content_unchanged'] is True and row['unchanged'] == 3
@@ -141,7 +142,7 @@ def test_startup_replay_claim_is_used_only_by_its_first_attempt(watched_corpus, 
         return {'action': 'modified', 'source_path': 'docs/guide.md', 'inserted': 1,
                 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
 
-    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     harness.restart()
     first = wait_for(lambda: harness.receipts('modified'))[0]
     assert first.get('replay', False) is (not first_fails)
@@ -165,7 +166,7 @@ def test_a_routing_refusal_releases_the_startup_claim(watched_corpus, monkeypatc
     harness = watched_corpus
     path = write_document(harness)
     policy = {'automatic': True}
-    sweep = indexer.files_changed_since_indexed
+    sweep = freshness.files_changed_since_indexed
 
     def swept(config):
         report = sweep(config)
@@ -173,7 +174,7 @@ def test_a_routing_refusal_releases_the_startup_claim(watched_corpus, monkeypatc
         return report
 
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=policy['automatic']))
-    monkeypatch.setattr(indexer, 'files_changed_since_indexed', swept)
+    monkeypatch.setattr(freshness, 'files_changed_since_indexed', swept)
     harness.restart()
     assert harness.receipts('watcher_sweep')[-1]['replay_count'] == 1
     assert deltas == []

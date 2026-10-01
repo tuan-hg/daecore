@@ -8,7 +8,8 @@ from unittest.mock import patch
 import pytest
 
 from daecore import storage
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders, freshness
+from daecore.retrieval.build import reembed
 from daecore.storage import index_generations as generations
 from tests.indexing import test_indexer as _indexer_tests
 
@@ -62,12 +63,12 @@ def test_reembed_uses_pair_activator_and_stamps_corpus_execution():
 
             with (
                 patch.object(
-                    indexer, 'make_embedder',
+                    embedders, 'make_embedder',
                     return_value=_indexer_tests._RecordingEmbedder(dim=768),
                 ),
-                patch.object(indexer, '_reembed_content_drift', return_value=None),
+                patch.object(freshness, '_reembed_content_drift', return_value=None),
             ):
-                indexer.reembed_index(
+                reembed.reembed_index(
                     config, generation_activator=activate,
                 )
 

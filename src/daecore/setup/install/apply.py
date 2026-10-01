@@ -424,7 +424,7 @@ def _apply_refresh_install_plan(
         )
         return 1
     if plan.frozen_inputs is not None:
-        from daecore.retrieval.indexer import (
+        from daecore.retrieval.build.discovery import (
             DiscoveryInputsDriftedError,
             _validated_build_source_plan,
         )

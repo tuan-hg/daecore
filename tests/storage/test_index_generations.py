@@ -803,8 +803,8 @@ def _pin_roomy_residency_probe(monkeypatch):
     running the suite.
     """
     from daecore.inference.accelerator import MemorySnapshot
-    from daecore.retrieval import indexer
     from daecore.retrieval.build import pipeline
+    from daecore.retrieval.build import residency as build_residency
 
     roomy = MemorySnapshot(
         vram_total_mb=49152.0,
@@ -814,13 +814,13 @@ def _pin_roomy_residency_probe(monkeypatch):
         ram_available_mb=49152.0,
         ram_source='test-roomy',
     )
-    monkeypatch.setattr(indexer, 'probe_memory_snapshot', lambda **_k: roomy)
+    monkeypatch.setattr(build_residency, 'probe_memory_snapshot', lambda **_k: roomy)
     monkeypatch.setattr(pipeline, 'probe_memory_snapshot', lambda **_k: roomy)
 
 
 def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch):
     from daecore.config import load_config
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     _pin_roomy_residency_probe(monkeypatch)
@@ -834,7 +834,7 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
     registry = Registry()
 
     with pytest.raises(RuntimeError, match='semantic proof failed'):
-        indexer._build_global_index_leased(
+        global_build._build_global_index_leased(
             config,
             registry,
             precommit_validator=lambda _path: (_ for _ in ()).throw(
@@ -857,7 +857,7 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
 def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatch):
     """An environmental publication failure preserves resumable work."""
     from daecore.config import load_config
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
     from daecore.storage.index_key import IndexKeyUnavailable
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
@@ -877,7 +877,7 @@ def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatc
     monkeypatch.setattr(ig, 'commit_generation', fake_commit)
 
     with pytest.raises(IndexKeyUnavailable):
-        indexer._build_global_index_leased(config, registry)
+        global_build._build_global_index_leased(config, registry)
 
     assert not pointer_path(config.index_path).exists()
     candidates = list(tmp_path.glob('index.db.gen-*'))

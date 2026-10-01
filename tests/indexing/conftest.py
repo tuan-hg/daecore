@@ -33,9 +33,9 @@ ROOMY_SNAPSHOT = MemorySnapshot(
 @pytest.fixture(autouse=True)
 def _residency_probe_and_home(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    from daecore.retrieval import indexer
     from daecore.retrieval.build import pipeline
+    from daecore.retrieval.build import residency as build_residency
 
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
+    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
     monkeypatch.setattr(pipeline, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
     yield

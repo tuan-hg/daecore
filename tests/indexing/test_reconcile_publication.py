@@ -22,7 +22,8 @@ import pytest
 
 from daecore import storage
 from daecore.config import load_config
-from daecore.retrieval import indexer
+from daecore.retrieval import embedders
+from daecore.retrieval.build import discovery, global_build, workspace_build
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.retrieval.build import reconcile as reconcile_mod
 from daecore.retrieval.build.state import read_publication_state
@@ -103,14 +104,14 @@ def _build(cfg, *, after_pipeline=None, **kwargs):
 
     with mock.patch.dict(os.environ), \
             mock.patch.object(
-                indexer, "make_embedder", return_value=_FakeEmbedder()
+                embedders, "make_embedder", return_value=_FakeEmbedder()
             ), \
             mock.patch.object(
                 pipeline_mod, "run_candidate_pipeline", _wrapped
             ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        return indexer.build_global_index(cfg, load_registry(), **kwargs)
+        return global_build.build_global_index(cfg, load_registry(), **kwargs)
 
 
 def _published_sources(index_path: Path) -> set[str]:
@@ -393,7 +394,7 @@ def test_reconciling_away_every_chunk_still_refuses_to_wipe_the_index(tmp_path):
     assert pointer_before is not None
     live_bytes = pointer_before.path.read_bytes()
 
-    with pytest.raises(indexer.EmptyRebuildError):
+    with pytest.raises(discovery.EmptyRebuildError):
         _build(
             cfg,
             after_pipeline=lambda: (root / "docs" / "a.md").unlink(),
@@ -464,10 +465,10 @@ def test_the_scoped_workspace_path_never_re_attests_publication(tmp_path):
 
     _write_doc(root, "extra.md", "# Extra\n\nAdded before the scoped update.\n")
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        indexer.build_workspace_index(cfg, load_registry(), "ws-a")
+        workspace_build.build_workspace_index(cfg, load_registry(), "ws-a")
 
     after = _publication_state()
     assert after == before, (

@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from daecore.admission import prototypes
-from daecore.retrieval import indexer
+from daecore.retrieval import workspace_resolution
 
 
 @dataclasses.dataclass
@@ -61,7 +61,7 @@ class AdmissionLoaderTuiTests:
                 classify.return_value = _report()
                 buf = io.StringIO()
                 with redirect_stderr(buf):
-                    cfg = indexer._autodetect_workspace_config(
+                    cfg = workspace_resolution._autodetect_workspace_config(
                         root, embedder_model='m', embed_for_admission=embed_for_admission,
                     )
                 return cfg, buf.getvalue(), classify
@@ -93,7 +93,7 @@ class AdmissionLoaderTuiTests:
                  ):
                 buf = io.StringIO()
                 with redirect_stderr(buf):
-                    indexer._autodetect_workspace_config(
+                    workspace_resolution._autodetect_workspace_config(
                         root, embedder_model='m', embed_for_admission=True,
                     )
                 assert root.name in buf.getvalue()

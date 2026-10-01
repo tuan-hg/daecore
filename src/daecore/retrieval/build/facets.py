@@ -24,11 +24,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import time
 from contextlib import closing
 from dataclasses import dataclass
 
 from daecore import storage
+from daecore.config import Config
+from daecore.retrieval.build import ingest as build_ingest
+from daecore.retrieval.build import source as build_source
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
@@ -39,7 +43,10 @@ from daecore.retrieval.build.state import (
     verify_stage_membership,
 )
 from daecore.retrieval.build.vectors import BuildCancelled
+from daecore.retrieval.recall_policy import FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE
 from daecore.storage.schema import FACET_PROVENANCE_KEYS, FACET_STAMP_COLUMNS, digest_bytes
+from daecore.term import Progress
+from daecore.term import task as _term_task
 
 # A batch can exceed this target only to finish one logical section.
 FACET_BATCH_ROW_BUDGET = 480
@@ -94,9 +101,9 @@ def facet_cache_for_window(
     if serving is None or storage.get_meta(serving, 'schema_version') != str(INDEX_SCHEMA_VERSION):
         return {}
     from daecore.inference.classifier import FacetStamps
-    from daecore.retrieval import indexer as ix
+    from daecore.retrieval.build import source as build_source_module
 
-    groups = ix.group_logical_sections(chunks)
+    groups = build_source_module.group_logical_sections(chunks)
     ids = [
         storage.chunk_id(
             group[0].get("content") or "",
@@ -246,7 +253,7 @@ def _prepare_facet_order(conn) -> None:
     Sweep 1 deliberately leaves model work NULL: freezing identities once
     prevents those deferred rows from being visited repeatedly.
     """
-    from daecore.retrieval.indexer import logical_section_key
+    from daecore.retrieval.build.source import logical_section_key
 
     def group_key(workspace, path, section, identity):
         # File locality keeps per-window frontmatter/date caches useful even
@@ -463,7 +470,6 @@ def _process_batch(
     stamped without cache or model, and sections needing the model —
     deferred when `defer_model_sections`, classified here otherwise.
     """
-    from daecore.retrieval import indexer as ix
 
     reused = deterministic = model_sections = 0
     by_workspace: dict[str | None, list[dict]] = {}
@@ -491,7 +497,7 @@ def _process_batch(
                     contract,
                     reuse_inference_artifacts=reuse_inference_artifacts,
                 )
-                plan = ix._plan_facets(
+                plan = _plan_facets(
                     cfg,
                     planned_rows,
                     classifier=classifier,
@@ -522,7 +528,7 @@ def _process_batch(
                     - cache_hits
                     - (0 if defer_model_sections else len(model_indices))
                 )
-                ix._stamp_chunks_from_plan(_reduced_plan(plan, keep))
+                _stamp_chunks_from_plan(_reduced_plan(plan, keep))
             deferred_parent_ids = {
                 r["id"] for r in parents if id(r) in deferred_row_ids
             }
@@ -684,3 +690,332 @@ def classify_missing_facets(
     )
     conn.commit()
     return classified
+
+
+def _section_text(group: list[dict]) -> str:
+    """Reassembled text of one logical section (fragments joined in part
+    order — `group_logical_sections` already sorted them)."""
+    return "\n\n".join((c.get('content') or '') for c in group)
+
+
+def _load_ingest_classifier(config: Config, *, providers=None):
+    """The classifier for this ingest pass, or None.
+
+    Sources are `embedding_eligible` by default, so this normally defers to the
+    serving module's `available()` check: a workspace with no model bundle pays
+    only the cheap directory probe and gets None (deterministic/NULL stamping).
+    Returns None early only when every source has opted out.
+
+    `providers` pins the classifier's ONNX execution providers; the build passes
+    the CPU list under sequential-cpu-classifier residency so the classifier
+    yields the accelerator to the embedder. None keeps the active profile's
+    bulk-classification placement.
+    """
+    if not any(getattr(s, 'embedding_eligible', False) for s in config.sources):
+        return None
+    from daecore.inference import classifier as cc
+    return cc.load_default(providers=providers)
+
+
+def _plan_facets(
+    config: Config,
+    chunks: list[dict],
+    *,
+    classifier=None,
+    facet_cache: dict | None = None,
+    workspace_id: str | None = None,
+) -> dict | None:
+    """Plan the ingest classify pass over `chunks` WITHOUT touching the GPU.
+
+    Resolves the deterministic facets and the warm-cache hits, returning a plan
+    dict (`groups` / `det` / `corpus_dates` / `clf_idx` / `clf_stamps` /
+    `discovered_source_names`) the caller feeds to `_run_classify` (the one
+    batched model pass) and then to `_stamp_chunks_from_plan`. The split lets
+    the global core size ONE progress bar up front: `len(plan['clf_idx'])` is
+    the GPU work this workspace adds. Returns None for an empty chunk list
+    (nothing to stamp).
+
+    Labels are the classifier's. A declared type -- a frontmatter ``type``
+    naming a current facet, else a source named for one -- is kept as
+    provenance and never stands in for classification. Every section of an
+    ``embedding_eligible`` source goes to `clf_idx` (the classifier, run
+    later), declared or not; a warm `facet_cache` hit reuses a well-formed
+    prior stamp verbatim (keyed by the workspace-scoped chunk id, invalidated
+    on a classifier/tau version change). A section no classifier stamps keeps
+    the unclassified ``observation`` residual with NULL
+    posteriors/versions/confidence, whatever it declares.
+
+    Source admission provenance is already resolved on each ``SourceConfig``;
+    the plan carries that immutable mapping to the stamping boundary.
+    """
+    if not chunks:
+        return None
+    from daecore.retrieval import facet_classifier as _fc
+
+    groups = build_source.group_logical_sections(chunks)
+
+    # Sources whose chunks may be CLASSIFIER-stamped — eligible by default; a
+    # source opts out with `embedding_eligible = false`. A declaration is
+    # recorded for every source, eligible or not; it gates nothing.
+    eligible_sources = {
+        s.name for s in config.sources if getattr(s, 'embedding_eligible', False)
+    }
+    from daecore.retrieval.corpus_date import resolve_corpus_date
+
+    fm_cache: dict = {}
+    date_cache: dict = {}
+    det = []
+    corpus_dates: list[str | None] = []
+    for group in groups:
+        first = group[0]
+        sp = first.get('source_path')
+        doc_fm, doc_head = build_ingest._doc_frontmatter(config, sp, fm_cache)
+        resolved = _fc.resolve_deterministic_facets(doc_fm)
+        if resolved.content_type is None:
+            # An operator's source named for a facet (`decisions`) declares it
+            # for the file's sections when the file itself declares nothing.
+            facet_ct = _FACET_SOURCE_CONTENT_TYPE.get(first.get('source'))
+            if facet_ct is not None:
+                resolved = _fc.DeterministicFacets(content_type=facet_ct, source='source_name')
+        det.append(resolved)
+        # Resolve from the file HEAD (not the parsed section body) so the
+        # frontmatter + in-body marker tiers see real markers; the git tier is
+        # fail-soft. Cached per source_path because a document spans many
+        # sections: without the cache an undated multi-section doc would shell
+        # out to git (rev-parse + log) once per section instead of once.
+        # Stamped onto every chunk of the group below.
+        if sp in date_cache:
+            corpus_dates.append(date_cache[sp])
+        else:
+            resolved = resolve_corpus_date(
+                sp, doc_head, doc_fm, repo_root=config.repo_root,
+            )
+            date_cache[sp] = resolved
+            corpus_dates.append(resolved)
+
+    # Batch the classifier over every section that needs it — one model pass
+    # per facet for the whole file/corpus instead of one per section. A
+    # warm-rebuild cache (`facet_cache`, keyed by chunk_id) reuses a prior
+    # stamp verbatim for an unchanged section, so unchanged corpus is never
+    # re-run on the GPU. Invalidation keys are the classifier identity
+    # (classifier_version + tau_version): a model or threshold update leaves
+    # the cached version mismatched, so those sections re-classify.
+    clf_idx: list[int] = []
+    clf_stamps: dict[int, object] = {}
+    if classifier is not None and eligible_sources:
+        cache = facet_cache or {}
+        cur_ver = getattr(classifier, 'version', None)
+        cur_tau = getattr(classifier, 'tau_version', None)
+        for i, group in enumerate(groups):
+            if group[0].get('source') not in eligible_sources:
+                continue
+            first = group[0]
+            # Workspace-aware key: in the global index the stored chunk id is
+            # workspace-scoped (storage.chunk_id prepends workspace_id), and
+            # _read_existing_facets keys the cache by that STORED id. A bare
+            # 3-arg key would never hit the global cache (silent dead cache).
+            # The single core passes workspace_id=None → falsy → unchanged
+            # 3-arg key, byte-identical to the stored single-repo id.
+            cid = storage.chunk_id(
+                first.get('content') or '',
+                first.get('source_path') or '',
+                first.get('section_path'),
+                workspace_id=workspace_id,
+            )
+            hit = cache.get(cid)
+            if (hit is not None
+                    and getattr(hit, 'classifier_version', None) == cur_ver
+                    and getattr(hit, 'tau_version', None) == cur_tau
+                    and _well_formed_stamp(hit, getattr(classifier, 'tau', None))):
+                clf_stamps[i] = hit          # warm-cache hit: skip the GPU
+            else:
+                clf_idx.append(i)
+    return {
+        'groups': groups,
+        'det': det,
+        'corpus_dates': corpus_dates,
+        'clf_idx': clf_idx,
+        'clf_stamps': clf_stamps,
+    }
+
+
+def _run_classify(
+    classifier,
+    plans: list[dict],
+    *,
+    progress=None,
+    progress_base: int = 0,
+    progress_span: int | None = None,
+    governor=None,
+    show_progress: bool = True,
+) -> None:
+    """Run the classifier over every plan's pending sections in
+    ONE batched pass and scatter the stamps back into each plan's `clf_stamps`.
+
+    `plans` is a list of `_plan_facets` results (one per workspace) — the
+    classifier is a global singleton, so all workspaces' eligible sections
+    classify together in a single model pass. With `progress` given, advance
+    that SHARED bar across `[progress_base, progress_base + progress_span]`
+    (the global core's unified `ingesting` bar); otherwise own a private
+    `ingesting (classify)` bar (the single-doc delta path). A caller already
+    showing an indeterminate preparation phase can set ``show_progress=False``
+    to avoid manufacturing a percentage across dynamic parse windows. No-op
+    when nothing needs classifying or `classifier` is None.
+    """
+    if classifier is None:
+        return
+    texts: list[str] = []
+    scatter: list[tuple[dict, int]] = []
+    for plan in plans:
+        for gi in plan['clf_idx']:
+            texts.append(_section_text(plan['groups'][gi]))
+            scatter.append((plan, gi))
+    if not texts:
+        return
+    span = progress_span if progress_span is not None else len(texts)
+
+    if progress is None and show_progress:
+        # Delta path: surface the classifier identity and own the bar. version
+        # is the artifact id (dir name + weights-hash prefix); ASCII, cp1252-safe.
+        _clf_ver = getattr(classifier, 'version', None)
+        with _term_task('loading classifier', stream=sys.stderr) as _ct:
+            _ct.stop(detail=str(_clf_ver) if _clf_ver else 'comprehension')
+    # Self-bar is lazily constructed on the first callback because the unit
+    # total ((facet x batch) forward passes) is the classifier's to compute.
+    _bar: list[Progress] = []
+
+    def _on_progress(done: int, total: int) -> None:
+        # Pace-only throttle between the classifier's (facet x batch) forward
+        # passes when RAM is tight (no batch resize -> identical facet stamps).
+        if governor is not None:
+            governor.pace()
+        if progress is not None:
+            # Map forward-pass fraction onto this segment of the shared bar.
+            # done/total is monotonic, so the mapped position never regresses.
+            frac = (done / total) if total else 1.0
+            progress.update(progress_base + min(span, round(frac * span)))
+            return
+        if show_progress and not _bar:
+            # Enter the renderer so it can borrow an enclosing lifecycle rail.
+            # Constructing Progress without entering it bypasses that ownership
+            # handshake and makes every bounded classify window emit a separate
+            # captured progress record.
+            owned = Progress('Classifying source sections', total)
+            owned.__enter__()
+            _bar.append(owned)
+        if _bar:
+            _bar[0].update(done)
+
+    try:
+        results = classifier.classify_batch(texts, on_progress=_on_progress)
+    except BaseException:
+        # A failed classify pass must render the bar as failed, not green — the
+        # direct close() (no context manager here) needs the status. The shared
+        # bar is the caller's to close.
+        if _bar:
+            import sys as _sys
+
+            _bar[0].__exit__(*_sys.exc_info())
+        raise
+    else:
+        if _bar:
+            _bar[0].close()
+    # strict: results come from classify_batch over exactly scatter's texts; a
+    # short result list means stamps landing on the wrong groups, never "less work".
+    for (plan, gi), res in zip(scatter, results, strict=True):
+        plan['clf_stamps'][gi] = res
+    if progress is not None:
+        # Land the segment exactly on its boundary (rounding may have stopped a
+        # unit short) so the embed/memory segments start from the right base.
+        progress.update(progress_base + span)
+
+
+def _well_formed_stamp(stamp, facets) -> bool:
+    """Whether a cached classifier stamp can be reused as it stands: labels
+    and a finite probability for every facet the live classifier scores. A
+    damaged stamp is classified again rather than carried forward."""
+    import math
+
+    labels = tuple(getattr(stamp, 'content_types', None) or ())
+    posteriors = getattr(stamp, 'posteriors', None)
+    if not labels or not isinstance(posteriors, dict) or not posteriors:
+        return False
+    if any(isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value)
+           or not 0 <= value <= 1 for value in posteriors.values()):
+        return False
+    return not facets or (set(posteriors) == set(facets)
+                          and set(labels) <= {*facets, 'observation'})
+
+
+def _stamp_chunks_from_plan(plan: dict) -> None:
+    """Write the resolved facet columns onto the plan's chunk dicts in place —
+    any classifier stamps scattered by `_run_classify`, else the unclassified
+    residual — and record each section's declared type as provenance. No GPU
+    work; safe to call whether or not the classify pass ran.
+    """
+    from daecore.memory.coordinates import ContentType, primary_content_type
+    from daecore.memory.schema import derive_facet_confidence
+    groups = plan['groups']
+    det = plan['det']
+    corpus_dates = plan['corpus_dates']
+    clf_stamps = plan['clf_stamps']
+    for i, (group, d, corpus_date) in enumerate(
+        zip(groups, det, corpus_dates, strict=True)
+    ):
+        content_type = ContentType.OBSERVATION.value
+        content_types: list[str] | None = [content_type]
+        facet_confidence = None
+        facet_posteriors = None
+        classifier_version = None
+        tau_version = None
+        stamps = clf_stamps.get(i)
+        if stamps is not None:
+            content_types = list(stamps.content_types)
+            content_type = primary_content_type(content_types)
+            facet_posteriors = stamps.posteriors
+            classifier_version = stamps.classifier_version
+            tau_version = stamps.tau_version
+            facet_confidence = derive_facet_confidence(
+                content_types,
+                facet_posteriors,
+                classifier_version,
+                tau_version,
+            )
+        for c in group:
+            c['content_type'] = content_type
+            c['content_types'] = list(content_types) if content_types else None
+            c['facet_confidence'] = facet_confidence
+            c['facet_posteriors'] = dict(facet_posteriors) if facet_posteriors else None
+            c['classifier_version'] = classifier_version
+            c['tau_version'] = tau_version
+            c['corpus_date'] = corpus_date
+            # Provenance, stored beside the labels by every row writer.
+            c['declared_types'] = [d.content_type] if d.content_type is not None else None
+            c['declared_by'] = d.source if d.content_type is not None else None
+
+
+def _classify_and_stamp_facets(
+    config: Config,
+    chunks: list[dict],
+    *,
+    classifier=None,
+    facet_cache: dict | None = None,
+    workspace_id: str | None = None,
+) -> None:
+    """Plan, classify, and stamp `chunks` in place — the single-doc delta path's
+    self-contained classify pass (own `ingesting (classify)` bar). The global
+    rebuild drives the three steps directly so it can share one `ingesting` bar
+    across embed + classify + memory; this wrapper keeps the delta caller's
+    contract unchanged.
+
+    Admission provenance is part of the resolved source config, so the delta
+    and full-build paths stamp the same coordinates without a side channel.
+    """
+    plan = _plan_facets(
+        config, chunks, classifier=classifier,
+        facet_cache=facet_cache, workspace_id=workspace_id,
+    )
+    if plan is None:
+        return
+    _run_classify(classifier, [plan])
+    _stamp_chunks_from_plan(plan)

@@ -68,7 +68,7 @@ def test_corpus_pauses_are_isolated_by_workspace_scope(monkeypatch, tmp_path):
 
 def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
     from daecore.server.watcher_state import latch_corpus_pause, read_corpus_pause
 
     latch_corpus_pause(
@@ -84,13 +84,13 @@ def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path
             'daecore.storage.index_generations.generation_lease'
         ) as generation_lease,
         patch.object(
-            indexer, '_build_global_index_leased', return_value={'ok': True},
+            global_build, '_build_global_index_leased', return_value={'ok': True},
         ),
-        patch.object(indexer, '_record_last_index_duration'),
+        patch.object(global_build, '_record_last_index_duration'),
     ):
         generation_lease.return_value.__enter__.return_value = None
         generation_lease.return_value.__exit__.return_value = False
-        result = indexer.build_global_index(config, registry)
+        result = global_build.build_global_index(config, registry)
 
     assert result['ok'] is True
     assert read_corpus_pause() is None
@@ -98,7 +98,7 @@ def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path
 
 def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import global_build
     from daecore.server.watcher_state import latch_corpus_pause, read_corpus_pause
 
     latch_corpus_pause(
@@ -111,14 +111,14 @@ def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
     with (
         patch('daecore.storage.index_generations.generation_lease') as lease,
         patch.object(
-            indexer,
+            global_build,
             '_build_global_index_leased',
             return_value={'publication_incomplete': 'sources did not settle'},
         ),
     ):
         lease.return_value.__enter__.return_value = None
         lease.return_value.__exit__.return_value = False
-        indexer.build_global_index(config, SimpleNamespace(workspaces=[object()]))
+        global_build.build_global_index(config, SimpleNamespace(workspaces=[object()]))
 
     assert read_corpus_pause(scope='ws-a') is not None
 

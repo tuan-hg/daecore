@@ -93,7 +93,7 @@ def _render_refresh_preflight(
     from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
     from daecore.config import effective_embedder_max_seq
     from daecore.inference.accelerator import accelerator_notice
-    from daecore.retrieval import indexer
+    from daecore.retrieval import embedders
 
     state = state or rebuild.inspect_rebuild(config)
     if reembed_only:
@@ -113,11 +113,11 @@ def _render_refresh_preflight(
     )
     raw_providers: tuple[str, ...] = ()
     try:
-        raw_providers = tuple(indexer._embedder_providers())
+        raw_providers = tuple(embedders._embedder_providers())
         # Registry-filtered: preflight must name what embedding will actually
         # run on, and the demotion warning fires here, before the build.
         providers = tuple(
-            indexer._embed_providers_for_model(embedder_model, raw_providers)
+            embedders._embed_providers_for_model(embedder_model, raw_providers)
         )
     except Exception:  # noqa: BLE001 - the build owns authoritative provider setup
         providers = ()

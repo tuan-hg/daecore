@@ -95,11 +95,11 @@ def test_shutdown_does_not_wait_past_its_deadline_for_observer_start(monkeypatch
 
 
 def test_observer_stops_while_the_startup_sweep_is_still_owned(watched_corpus, monkeypatch):
-    from daecore.retrieval import indexer
+    from daecore.retrieval import freshness
     from daecore.server.lifecycle import close_serving, get_context
 
     entered, release = threading.Event(), threading.Event()
-    scan = indexer.files_changed_since_indexed
+    scan = freshness.files_changed_since_indexed
 
     def delayed(config):
         entered.set()
@@ -108,7 +108,7 @@ def test_observer_stops_while_the_startup_sweep_is_still_owned(watched_corpus, m
 
     close_serving()
     serving = get_context()
-    monkeypatch.setattr(indexer, 'files_changed_since_indexed', delayed)
+    monkeypatch.setattr(freshness, 'files_changed_since_indexed', delayed)
     serving.run_background('start-watcher', serving.watchers.start_corpus)
     try:
         assert entered.wait(5)
@@ -127,7 +127,7 @@ def test_observer_stops_while_the_startup_sweep_is_still_owned(watched_corpus, m
 def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline(watched_corpus, monkeypatch, native):
     from watchdog.events import FileModifiedEvent
 
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import source as build_source
 
     harness = watched_corpus
     if native:
@@ -142,14 +142,14 @@ def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline
         harness.restart()
     observer = harness.observers[-1]
     entered, release = threading.Event(), threading.Event()
-    normalize = indexer.normalize_source_path
+    normalize = build_source.normalize_source_path
 
     def delayed(*args, **kwargs):
         entered.set()
         assert release.wait(5)
         return normalize(*args, **kwargs)
 
-    monkeypatch.setattr(indexer, 'normalize_source_path', delayed)
+    monkeypatch.setattr(build_source, 'normalize_source_path', delayed)
     path = harness.root / 'docs' / 'guide.md'
     path.write_text('# Guide\n', encoding='utf-8')
     watch = next(iter(observer.emitters)).watch

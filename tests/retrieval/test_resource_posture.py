@@ -125,10 +125,10 @@ def test_profile_path_matches_the_build_kernel_location():
     # If they diverge, a measured profile could widen the kernel's decision
     # while the CLI ignores it and over-escalates to offline. Killing mutation:
     # resolving the profile from <home>/state instead of beside the index.
-    from daecore.retrieval import indexer
+    from daecore.retrieval.build import residency as build_residency
 
     config = SimpleNamespace(index_path="some/dir/index.db")
-    assert rp._residency_profile_path(config) == indexer._residency_profile_path(config)
+    assert rp._residency_profile_path(config) == build_residency._residency_profile_path(config)
 
 
 def test_serving_index_resolves_reads_false_on_broken_pointer(monkeypatch):

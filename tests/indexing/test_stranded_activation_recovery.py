@@ -30,7 +30,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.config import load_config
-from daecore.retrieval import indexer
+from daecore.retrieval.build import global_build, workspace_build
 from daecore.storage import index_generations as gens
 
 
@@ -59,7 +59,7 @@ def test_workspace_refresh_projection_reports_global_instead_of_raising(tmp_path
         workspaces=entries, enabled_workspaces=lambda: entries,
     )
 
-    assert indexer._workspace_refresh_requires_global(
+    assert workspace_build._workspace_refresh_requires_global(
         config, registry, 'ws-a',
     ) is True
 
@@ -80,9 +80,9 @@ def test_workspace_build_falls_back_to_the_global_rebuild_that_heals(
         healed['called'] = True
         return {'chunk_count': 1}
 
-    monkeypatch.setattr(indexer, 'build_global_index', _global_build)
+    monkeypatch.setattr(global_build, 'build_global_index', _global_build)
 
-    result = indexer.build_workspace_index(config, registry, 'ws-a')
+    result = workspace_build.build_workspace_index(config, registry, 'ws-a')
 
     assert healed['called'] is True, (
         'the scoped build must reach the global rebuild that heals the pointer'
