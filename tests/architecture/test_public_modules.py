@@ -12,8 +12,8 @@ A call counts when it names one of those functions as an attribute
 (``importlib.import_module``), through ``getattr``, or by a name that means the
 function in that file: the builtin while the file never rebinds it, a star
 import's own name, or a name the file binds exactly once to the function (by
-import, assignment, unpacking, annotation or assignment expression), chains
-included. Its arguments
+import, assignment including literal unpacking with nested or starred targets,
+annotated assignment or assignment expression), chains included. Its arguments
 bind as Python binds them, literal ``*`` and ``**`` unpacking expanded with
 later keys winning, signed integer levels folded, and relative names resolved
 as Python resolves them. Values computed at run time, names bound more than
@@ -111,18 +111,25 @@ def _positional(nodes: list[ast.AST]) -> tuple[list[ast.AST], bool]:
     return out, True
 
 
-def _mapping(node: ast.Dict) -> dict[str, ast.AST]:
-    """A literal mapping's entries as Python builds them: later keys win, literal ``**`` expands
-    in place, and an unknown ``**`` may override every key before it."""
+def _mapping(node: ast.Dict) -> tuple[dict[str, ast.AST], bool]:
+    """A literal mapping's entries as Python builds them, and whether an unknown entry may have
+    overridden keys set before the mapping: later keys win, literal ``**`` expands in place, and an
+    unknown ``**`` or key, nested ones included, may override every key before it."""
     out: dict[str, ast.AST] = {}
+    unknown = False
     for key, value in zip(node.keys, node.values, strict=True):
         if key is None and isinstance(value, ast.Dict):
-            out.update(_mapping(value))
+            inner, inner_unknown = _mapping(value)
+            if inner_unknown:
+                out.clear()
+                unknown = True
+            out.update(inner)
         elif key is None or _literal(key) is None:
             out.clear()
+            unknown = True
         else:
             out[_literal(key)] = value
-    return out
+    return out, unknown
 
 
 def _bound(call: ast.Call, parameters: tuple[str, ...]) -> dict[str, ast.AST]:
@@ -133,7 +140,8 @@ def _bound(call: ast.Call, parameters: tuple[str, ...]) -> dict[str, ast.AST]:
         if item.arg is not None:
             bound[item.arg] = item.value
         elif isinstance(item.value, ast.Dict):
-            bound.update(_mapping(item.value))
+            # An unknown entry cannot rebind a parameter already given: Python refuses duplicates.
+            bound.update(_mapping(item.value)[0])
     return bound
 
 
@@ -153,18 +161,37 @@ def _meaning(value: ast.AST, callables: dict[str, str]) -> str | None:
     return None
 
 
+def _unpacked(target: ast.AST, value: ast.AST):
+    """``(name, value)`` for each name a target takes from a literal value, unpacking nested and
+    starred targets as Python does; a starred name takes a list, never a function."""
+    if isinstance(target, ast.Name):
+        yield target.id, value
+        return
+    if not isinstance(target, ast.Tuple | ast.List) or not isinstance(value, ast.Tuple | ast.List):
+        return
+    values, known = _positional(value.elts)
+    stars = [index for index, item in enumerate(target.elts) if isinstance(item, ast.Starred)]
+    if not known or len(stars) > 1:
+        return
+    if not stars:
+        if len(values) != len(target.elts):
+            return
+        pairs = list(zip(target.elts, values, strict=True))
+    else:
+        star, after = stars[0], len(target.elts) - stars[0] - 1
+        if len(values) < len(target.elts) - 1:
+            return
+        pairs = [*zip(target.elts[:star], values[:star], strict=True),
+                 *zip(target.elts[star + 1:], values[len(values) - after:], strict=True)]
+    for item, inner in pairs:
+        yield from _unpacked(item, inner)
+
+
 def _assignments(node: ast.AST):
     """``(name, value)`` for each name a statement or expression assigns from a known expression."""
     if isinstance(node, ast.Assign):
         for target in node.targets:
-            if isinstance(target, ast.Name):
-                yield target.id, node.value
-            elif isinstance(target, ast.Tuple | ast.List) and isinstance(node.value, ast.Tuple | ast.List) \
-                    and len(target.elts) == len(node.value.elts) \
-                    and not any(isinstance(item, ast.Starred) for item in (*target.elts, *node.value.elts)):
-                for item, value in zip(target.elts, node.value.elts, strict=True):
-                    if isinstance(item, ast.Name):
-                        yield item.id, value
+            yield from _unpacked(target, node.value)
     elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
         yield node.target.id, node.value
     elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
@@ -453,6 +480,9 @@ def test_outside_code_imports_only_published_modules():
         ('src/daecore/cli/example.py', "(load := importlib.import_module)('.loader', 'daecore.config')\n"),
         ('src/daecore/cli/example.py', "from importlib import *\nimport_module('.loader', 'daecore.config')\n"),
         ('src/daecore/cli/example.py', "load = getattr(importlib, 'import_module')\nload('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py',
+         "(load,), other = (importlib.import_module,), 1\nload('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "load, *other = importlib.import_module, 1\nload('.loader', 'daecore.config')\n"),
         ('tests/architecture/test_baseline_renames.py', "importlib.import_module('daecore.config.loader')\n"),
         ('src/daecore/cli/example.py', "pkgutil.resolve_name('daecore.config:loader')\n"),
         ('tests/config/test_example.py', "mock.patch('daecore.config.loader.load_config')\n"),
@@ -480,6 +510,9 @@ def test_a_private_module_reach_is_refused(rel, source):
         # The last `name` wins: the interface.
         ('src/daecore/cli/example.py',
          "importlib.import_module(**{'name': '.loader', 'name': 'daecore.config', 'package': 'daecore.config'})\n"),
+        # The nested unknown mapping may replace `name`, so the call's target is unknown.
+        ('src/daecore/cli/example.py',
+         "importlib.import_module(**{'name': '.loader', 'package': 'daecore.config', **{**overrides}})\n"),
         # `load` is rebound, so its call is not an import.
         ('src/daecore/cli/example.py',
          "from importlib import import_module as load\nload = lambda name, package: name\n"
