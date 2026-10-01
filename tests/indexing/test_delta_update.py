@@ -11,7 +11,7 @@ delivery contract is tested separately; this module locks delta behavior:
   - Action labels: created / modified / deleted / no_match / no_chunks
     are stable contract surface for the SSE consumer.
   - Meta bumps: `indexed_at` and `rebuild_nonce` move on every applied
-    delta so `_index_is_stale` doesn't false-positive on next start.
+    delta so `index_is_stale` doesn't false-positive on next start.
 """
 from __future__ import annotations
 
@@ -87,7 +87,7 @@ def _seed(cfg: Config) -> dict:
         # here, so an empty stanza carries the contract).
         from tests._authority_fixtures import sync_authority_with_registry
         sync_authority_with_registry()
-    with mock.patch.object(workspace_resolution, "_resolve_workspace_config", return_value=cfg):
+    with mock.patch.object(workspace_resolution, "resolve_workspace_config", return_value=cfg):
         return global_build.build_global_index(cfg, load_registry())
 
 
@@ -499,7 +499,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             assert not result["facets_restamped"]
 
     def test_index_not_marked_fresh_while_facets_stale(self) -> None:
-        # After the frontmatter edit + delta, an _index_is_stale check must not
+        # After the frontmatter edit + delta, an index_is_stale check must not
         # find the just-updated chunk carrying stale metadata. We assert the
         # stamped value directly (the re-stamp ran inside the same transaction
         # that bumped indexed_at), so a "fresh" index is also a correct one.
@@ -528,7 +528,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
 
 class FreshnessWatermarkTests:
     """A delta must bump `indexed_at` and `rebuild_nonce` so the next
-    process restart's `_index_is_stale` check doesn't trigger an
+    process restart's `index_is_stale` check doesn't trigger an
     unnecessary background-rebuild on top of the already-applied delta.
     """
 
@@ -630,7 +630,7 @@ class UnchangedProjectionShortCircuitTests:
         """The delta refuses an index whose embedding identity moved and the
         watcher pauses on that refusal; a replay must not hide the drift."""
         with mock.patch.object(
-            freshness, "_embed_compat_mismatch", return_value="contract moved",
+            freshness, "embed_compat_mismatch", return_value="contract moved",
         ):
             assert delta.unchanged_source_projection(self.cfg, self.f) is None
 

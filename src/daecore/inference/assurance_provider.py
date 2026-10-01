@@ -133,8 +133,8 @@ def _model_graphs(
     )
     from daecore.inference.model.registry import filter_embed_providers
     from daecore.inference.providers import (
-        _embedder_providers,
         bulk_classifier_providers,
+        embedder_providers,
         query_path_providers,
         rerank_providers,
         write_classifier_providers,
@@ -154,7 +154,7 @@ def _model_graphs(
     add(
         "corpus-embedder",
         embedder_graph,
-        filter_embed_providers(embedder, _embedder_providers()),
+        filter_embed_providers(embedder, embedder_providers()),
     )
     add(
         "query-embedder",

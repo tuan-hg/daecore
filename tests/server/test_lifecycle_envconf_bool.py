@@ -34,7 +34,7 @@ def test_stale_index_rebuild_requires_explicit_opt_in(warm_context, monkeypatch,
         else:
             monkeypatch.setenv(name, value)
     # Staleness and native model work are independent cost boundaries here.
-    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda _c: True)
+    monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _c: True)
     monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
     ))

@@ -83,19 +83,19 @@ def _workspace_has_published_manifest(entry: Any) -> bool:
     try:
         from daecore.config import load_config
         from daecore.retrieval.workspace_resolution import (
-            _workspace_manifest_envelope,
+            workspace_manifest_envelope,
         )
 
         config = load_config()
         return (
-            _workspace_manifest_envelope(entry.workspace_id, config.index_path)
+            workspace_manifest_envelope(entry.workspace_id, config.index_path)
             is not None
         )
     except Exception:  # noqa: BLE001 - uncertainty must resume, never skip, repair
         return False
 
 
-def _prospective_workspace_policy(
+def prospective_workspace_policy(
     doc, workspace_id: str, sources, discovery, ignore_patterns=(),
 ):
     """Effective corpus policy this workspace has once its stanza exists.
@@ -248,7 +248,7 @@ def preview_workspace_intake(
         payload = packaged_authority_template_bytes()
         authority_existed = False
     current = parse_authority_document(payload, source=active_path)
-    policy = _prospective_workspace_policy(
+    policy = prospective_workspace_policy(
         current,
         entry.workspace_id,
         sources,
@@ -360,7 +360,7 @@ def perform_workspace_intake(
 
 def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
     """Revalidate the identity, registry, config, and exact source file set."""
-    from daecore.retrieval.build.discovery import _collect_source_files
+    from daecore.retrieval.build.discovery import collect_source_files
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import workspace_at_root
 
@@ -399,7 +399,7 @@ def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
         if ignore_hash != plan.ignore_hash:
             return 'workspace ignore input changed after absorb plan resolution'
     try:
-        current_files = tuple(sorted(_collect_source_files(plan.workspace_config)))
+        current_files = tuple(sorted(collect_source_files(plan.workspace_config)))
     except Exception as exc:  # noqa: BLE001 - source preflight fails closed
         return f'could not revalidate resolved source files: {exc}'
     if current_files != plan.resolved_files:
@@ -902,7 +902,7 @@ def _cmd_absorb(args, *, flow) -> int:
     cfg = None
     with term.task('Resolving sources', stream=sys.stderr) as t:
         from daecore.retrieval import workspace_resolution
-        from daecore.retrieval.build.discovery import _collect_source_files
+        from daecore.retrieval.build.discovery import collect_source_files
 
         try:
             with term.suspend_live_output(stream=sys.stderr):
@@ -910,21 +910,21 @@ def _cmd_absorb(args, *, flow) -> int:
 
                 root_config = load_config()
                 if is_update:
-                    cfg = workspace_resolution._resolve_workspace_config(
+                    cfg = workspace_resolution.resolve_workspace_config(
                         registered,
                         embedder_model=root_config.embedder_model,
                         embed_for_admission=True,
                         scope_label=root.name,
                     )
                 else:
-                    intake_policy = _prospective_workspace_policy(
+                    intake_policy = prospective_workspace_policy(
                         load_authority('ordinary'),
                         ident.workspace_id,
                         (),
                         None,
                         ignore_patterns=ignore_input,
                     )
-                    cfg = workspace_resolution._autodetect_workspace_config(
+                    cfg = workspace_resolution.autodetect_workspace_config(
                         root,
                         embedder_model=root_config.embedder_model,
                         embed_for_admission=True,
@@ -948,7 +948,7 @@ def _cmd_absorb(args, *, flow) -> int:
             report = cfg.admission_report
             indexable = bool(report is not None and report.admitted)
             if indexable:
-                resolved_files = tuple(sorted(_collect_source_files(cfg)))
+                resolved_files = tuple(sorted(collect_source_files(cfg)))
                 n_sources = len(cfg.sources)
                 indexable = n_sources > 0 and bool(resolved_files)
             else:

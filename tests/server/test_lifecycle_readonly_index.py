@@ -40,7 +40,7 @@ def test_queryless_searcher_does_not_schedule_or_check_build_debt(monkeypatch, t
     if index_exists:
         _index(path)
     monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
-    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda _cfg: pytest.fail('queryless read checked build debt'))
+    monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _cfg: pytest.fail('queryless read checked build debt'))
     monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
     with lifecycle.ServingContext(_config(path)) as serving:
         reader = serving.searcher(allow_build=False)
@@ -56,7 +56,7 @@ def test_stale_index_is_served_without_rebuild_by_default(monkeypatch, tmp_path)
     path = tmp_path / 'index.db'
     _index(path)
     checks = []
-    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda config: (checks.append(config), True)[1])
+    monkeypatch.setattr(lifecycle, 'index_is_stale', lambda config: (checks.append(config), True)[1])
     monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
     monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     with lifecycle.ServingContext(_config(path)) as serving:
@@ -94,7 +94,7 @@ def test_real_drift_errors_are_preserved_without_rebuilding(monkeypatch, tmp_pat
         raise error_type('the index does not match')
 
     monkeypatch.setattr(lifecycle, 'SemanticSearcher', unavailable)
-    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda _cfg: False)
+    monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _cfg: False)
     monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
     with lifecycle.ServingContext(_config(path)) as serving:
         with pytest.raises(error_type, match='does not match'):
@@ -113,7 +113,7 @@ def test_opted_in_background_rebuild_is_dispatched_once(monkeypatch, tmp_path):
         assert release.wait(5)
         return True
 
-    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda _cfg: True)
+    monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _cfg: True)
     monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
     with lifecycle.ServingContext(_config(path)) as serving:
         monkeypatch.setattr(serving, 'rebuild', rebuild)

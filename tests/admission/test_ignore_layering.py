@@ -11,9 +11,9 @@ from __future__ import annotations
 import daecore.admission.ignore_policy as ignore_policy
 from daecore.admission.ignore_policy import (
     _compile_ignore,
-    _is_ignored,
     compile_pattern_layers,
     dir_is_pruned,
+    is_ignored,
     negation_descend_prefixes,
 )
 
@@ -30,9 +30,9 @@ def test_compile_pattern_layers_matches_joined_text_compile() -> None:
 
 def test_layer_order_is_rule_order() -> None:
     rules = compile_pattern_layers(['*.log'], ['!keep.log'])
-    assert _is_ignored('keep.log', rules) is False
+    assert is_ignored('keep.log', rules) is False
     reversed_rules = compile_pattern_layers(['!keep.log'], ['*.log'])
-    assert _is_ignored('keep.log', reversed_rules) is True
+    assert is_ignored('keep.log', reversed_rules) is True
 
 
 def test_dir_pruned_without_negation() -> None:
@@ -91,21 +91,21 @@ def test_no_negations_yields_no_prefixes() -> None:
 
 def test_single_star_never_crosses_a_directory_separator() -> None:
     rules = _rules('docs/*.md')
-    assert _is_ignored('docs/guide.md', rules) is True
-    assert _is_ignored('docs/archive/guide.md', rules) is False
+    assert is_ignored('docs/guide.md', rules) is True
+    assert is_ignored('docs/archive/guide.md', rules) is False
 
 
 def test_double_star_crosses_zero_or_more_directories() -> None:
     rules = _rules('docs/**/*.md')
-    assert _is_ignored('docs/guide.md', rules) is True
-    assert _is_ignored('docs/archive/guide.md', rules) is True
+    assert is_ignored('docs/guide.md', rules) is True
+    assert is_ignored('docs/archive/guide.md', rules) is True
 
 
 def test_directory_suffix_does_not_match_a_regular_file_with_same_name() -> None:
     rules = _rules('cache/')
-    assert _is_ignored('cache', rules, is_dir=False) is False
-    assert _is_ignored('cache', rules, is_dir=True) is True
-    assert _is_ignored('cache/nested/item.md', rules) is True
+    assert is_ignored('cache', rules, is_dir=False) is False
+    assert is_ignored('cache', rules, is_dir=True) is True
+    assert is_ignored('cache/nested/item.md', rules) is True
 
 
 def test_literal_policy_avoids_the_recursive_glob_matcher(monkeypatch) -> None:
@@ -118,10 +118,10 @@ def test_literal_policy_avoids_the_recursive_glob_matcher(monkeypatch) -> None:
         ignore_policy, '_glob_matches', unexpected_recursive_match,
     )
 
-    assert _is_ignored('src/node_modules/pkg/index.js', rules) is True
-    assert _is_ignored('node_modules/keep/index.js', rules) is False
-    assert _is_ignored('src/node_modules', rules, is_dir=True) is True
-    assert _is_ignored('src/app.py', rules) is False
+    assert is_ignored('src/node_modules/pkg/index.js', rules) is True
+    assert is_ignored('node_modules/keep/index.js', rules) is False
+    assert is_ignored('src/node_modules', rules, is_dir=True) is True
+    assert is_ignored('src/app.py', rules) is False
 
 
 def test_indexed_evaluator_matches_the_ordered_rule_contract() -> None:
@@ -170,7 +170,7 @@ def test_indexed_evaluator_matches_the_ordered_rule_contract() -> None:
 
     for path in paths:
         for is_dir in (False, True):
-            assert _is_ignored(path, rules, is_dir=is_dir) is ordered_reference(
+            assert is_ignored(path, rules, is_dir=is_dir) is ordered_reference(
                 path, is_dir=is_dir,
             )
 
@@ -179,5 +179,5 @@ def test_excluded_directory_siblings_stay_excluded_when_child_is_reallowed() -> 
     rules = _rules('docs', '!docs/keep.md')
     prefixes = negation_descend_prefixes(rules)
     assert dir_is_pruned('docs', rules, prefixes) is False
-    assert _is_ignored('docs/keep.md', rules) is False
-    assert _is_ignored('docs/drop.md', rules) is True
+    assert is_ignored('docs/keep.md', rules) is False
+    assert is_ignored('docs/drop.md', rules) is True

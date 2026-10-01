@@ -121,7 +121,7 @@ def _sources_from_admission_report(
         if name in used_names:
             base, suffix = name, 2
             while name in used_names:
-                name = _admission._cap_source_name(
+                name = _admission.cap_source_name(
                     f"{base}_{suffix}", salt=str(suffix)
                 )
                 suffix += 1
@@ -200,7 +200,7 @@ def _classify_discovery_workspace(
         )
 
 
-def _autodetect_workspace_config(
+def autodetect_workspace_config(
     root: Path, *, embedder_model: str | None = None, embed_for_admission: bool = False,
     scope_label: str | None = None, persistent_admission_cache: bool = True,
     reuse_admission_decisions: bool = True,
@@ -224,7 +224,7 @@ def _autodetect_workspace_config(
     without embedding, leaving this False: student abstentions fail open (and
     load no model). The registry-signature fold never calls this
     function for convention-only workspaces at all -- it uses a cheap sentinel
-    instead (see `_resolve_workspace_config`). A no-embed
+    instead (see `resolve_workspace_config`). A no-embed
     pass over-admits slightly vs the build, but the index built WITH the embed is
     authoritative, so an over-listed source merely yields an empty recall tool or
     a no-op delta. When the embedder can't be loaded (or isn't requested),
@@ -305,7 +305,7 @@ def _ws_source_manifest_key(workspace_id: str) -> str:
     return f"workspace_source_manifest:{workspace_id}"
 
 
-def _sources_to_manifest_data(sources) -> dict:
+def sources_to_manifest_data(sources) -> dict:
     """Serialize a resolved source tuple to a source-payload `data` dict.
 
     Emits exactly the fields `loader._parse_source` reads, so a round-trip through
@@ -365,7 +365,7 @@ def _workspace_manifest_payload(sources, admission_report=None) -> dict[str, obj
         raise ValueError("discovery source manifests require an admission receipt")
     material: dict[str, object] = {
         "schema": _WORKSPACE_MANIFEST_SCHEMA,
-        "config": _sources_to_manifest_data(sources),
+        "config": sources_to_manifest_data(sources),
         "admission_report": report_payload,
     }
     digest = hashlib.sha256(
@@ -400,7 +400,7 @@ def _verified_workspace_manifest(payload: object) -> dict[str, object] | None:
     return payload if claimed == expected else None
 
 
-def _workspace_manifest_envelope(workspace_id: str, index_path):
+def workspace_manifest_envelope(workspace_id: str, index_path):
     """Read and verify one workspace manifest from the served generation."""
     if not index_exists(index_path):
         return None
@@ -419,7 +419,7 @@ def _workspace_sources_from_manifest(workspace_id: str, index_path):
     try:
         from daecore.config import parse_sources
 
-        envelope = _workspace_manifest_envelope(workspace_id, index_path)
+        envelope = workspace_manifest_envelope(workspace_id, index_path)
         if envelope is None:
             return None
         data = envelope.get("config")
@@ -443,7 +443,7 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
     """
     try:
         from daecore.config import load_config
-        envelope = _workspace_manifest_envelope(workspace_id, index_path)
+        envelope = workspace_manifest_envelope(workspace_id, index_path)
         if envelope is None:
             return None
         sources = _workspace_sources_from_manifest(workspace_id, index_path)
@@ -730,7 +730,7 @@ def _merge_discovery_lane(
         )
         declared_paths = {
             resolved_logical_path(path)
-            for path in discovery_module._collect_source_files(cfg)
+            for path in discovery_module.collect_source_files(cfg)
         }
 
         # Declared ownership removes an overlapping path from the discovery
@@ -801,7 +801,7 @@ def _merge_discovery_lane(
         return cfg
 
 
-def _resolve_workspace_config(
+def resolve_workspace_config(
     entry, *, embedder_model: str, embed_for_admission: bool = False,
     manifest_index_path=None, scope_label: str | None = None,
     skip_discovery_lane: bool = False,
@@ -892,7 +892,7 @@ def _resolve_workspace_config(
                 return mcfg
         if manifest_only:
             return None
-        return _autodetect_workspace_config(
+        return autodetect_workspace_config(
             root, embedder_model=embedder_model, embed_for_admission=embed_for_admission,
             scope_label=scope_label,
             persistent_admission_cache=persistent_admission_cache,
@@ -1002,7 +1002,7 @@ def _persist_workspace_source_metadata(
     """Replace one workspace's generation-pinned source metadata atomically."""
 
     manifest_key = _ws_source_manifest_key(workspace_id)
-    inventory_key = discovery._ws_discovery_inventory_key(workspace_id)
+    inventory_key = discovery.ws_discovery_inventory_key(workspace_id)
     storage.delete_meta(conn, manifest_key)
     storage.delete_meta(conn, inventory_key)
     report = config.admission_report

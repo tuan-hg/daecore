@@ -356,7 +356,7 @@ def converge_projection(
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, OutboxDrainer
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Authority, Effect
-    from daecore.retrieval.freshness import _embed_compat_mismatch
+    from daecore.retrieval.freshness import embed_compat_mismatch
     from daecore.storage.index_generations import generation_lease, index_exists
     from daecore.sync.consent import imported_record_is_eligible
 
@@ -383,7 +383,7 @@ def converge_projection(
                 require_coverage(conn)
                 if (
                     storage.get_meta(conn, 'embedder_fingerprint') != embed_model_fingerprint(config.embedder_model)
-                    or _embed_compat_mismatch(conn) is not None
+                    or embed_compat_mismatch(conn) is not None
                 ):
                     raise RuntimeError('memory projection requires a compatible rebuilt index')
                 rows = conn.execute(

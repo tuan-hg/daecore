@@ -43,17 +43,17 @@ class TestDeltaCompatGate:
         stamp_active_embedding_execution(meta_conn)
 
     def test_missing_execution_identity_pauses_live_updates(self, meta_conn):
-        fault = freshness._embed_compat_mismatch(meta_conn)
+        fault = freshness.embed_compat_mismatch(meta_conn)
         assert fault is not None
         assert 'complete embedding execution identity' in fault
 
     def test_matching_contract_admits_inserts(self, meta_conn):
         self._stamp_active(meta_conn)
-        assert freshness._embed_compat_mismatch(meta_conn) is None
+        assert freshness.embed_compat_mismatch(meta_conn) is None
 
     def test_changed_contract_pauses_live_updates(self, meta_conn):
         storage.set_meta(meta_conn, 'embed_compat_contract', 'future.embed.v9')
-        fault = freshness._embed_compat_mismatch(meta_conn)
+        fault = freshness.embed_compat_mismatch(meta_conn)
         assert fault is not None
         assert 'refresh --all' in fault
 
@@ -93,7 +93,7 @@ class TestDeltaCompatGate:
                 detail=None,
             ),
         )
-        fault = freshness._embed_compat_mismatch(meta_conn)
+        fault = freshness.embed_compat_mismatch(meta_conn)
         assert fault is not None
         assert 'int4-cuda' in fault
 

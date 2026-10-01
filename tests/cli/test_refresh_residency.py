@@ -720,7 +720,7 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
         plans.append(workspace_id)
         return False
 
-    monkeypatch.setattr(workspace_build, '_workspace_refresh_requires_global', plan)
+    monkeypatch.setattr(workspace_build, 'workspace_refresh_requires_global', plan)
     monkeypatch.setattr(rp, '_decide_for_build_class', lambda *_: pytest.fail('unexpected escalation'))
     args = SimpleNamespace(workspace_root=tmp_path / ('outside' if scope == 'unregistered' else 'a'))
     assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE

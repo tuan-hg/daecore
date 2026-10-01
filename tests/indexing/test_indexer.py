@@ -451,7 +451,7 @@ class ReembedOnlyTests(unittest.TestCase):
                 conn.close()
 
     def test_reembed_global_index_stamps_registry_signature(self):
-        # The global branch must write registry_signature (what _index_is_stale
+        # The global branch must write registry_signature (what index_is_stale
         # reads for is_global), NOT index_signature — else the next global
         # refresh sees a config-hash mismatch and discards the reembed with a
         # full rebuild. Mutation guard: an unconditional index_signature() (the
@@ -588,7 +588,7 @@ class RefreshScopeLabelTests(unittest.TestCase):
     """The --all/global build labels the 'detecting relevant files' spinner
     'all workspaces'; the single-workspace build leaves it None so the spinner
     names the workspace dir (`scope_label or root.name`). Pins the threading
-    from `_resolve_workspace_config` into `_autodetect_workspace_config`.
+    from `resolve_workspace_config` into `autodetect_workspace_config`.
     """
 
     def _fake_entry(self, root):
@@ -599,9 +599,9 @@ class RefreshScopeLabelTests(unittest.TestCase):
     def test_resolve_forwards_scope_label_to_autodetect(self):
         with tempfile.TemporaryDirectory() as tmp:  # no stanza sources -> autodetect
             with mock.patch.object(
-                workspace_resolution, '_autodetect_workspace_config', return_value=None,
+                workspace_resolution, 'autodetect_workspace_config', return_value=None,
             ) as auto:
-                workspace_resolution._resolve_workspace_config(
+                workspace_resolution.resolve_workspace_config(
                     self._fake_entry(tmp), embedder_model='m',
                     embed_for_admission=True, scope_label='all workspaces',
                 )
@@ -611,9 +611,9 @@ class RefreshScopeLabelTests(unittest.TestCase):
     def test_resolve_defaults_scope_label_to_none(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
-                workspace_resolution, '_autodetect_workspace_config', return_value=None,
+                workspace_resolution, 'autodetect_workspace_config', return_value=None,
             ) as auto:
-                workspace_resolution._resolve_workspace_config(
+                workspace_resolution.resolve_workspace_config(
                     self._fake_entry(tmp), embedder_model='m', embed_for_admission=True,
                 )
             self.assertIsNone(auto.call_args.kwargs.get('scope_label'))
@@ -637,10 +637,10 @@ class RefreshScopeLabelTests(unittest.TestCase):
 
             with mock.patch.object(
                 workspace_resolution,
-                '_autodetect_workspace_config',
+                'autodetect_workspace_config',
                 side_effect=AssertionError('retired-key config must not fall back'),
             ), self.assertRaisesRegex(ConfigError, 'delete live_reindex.enabled'):
-                workspace_resolution._resolve_workspace_config(entry, embedder_model='m')
+                workspace_resolution.resolve_workspace_config(entry, embedder_model='m')
 
 
 class DiscoveredAdmissionBandTests(unittest.TestCase):
@@ -705,7 +705,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 'Content B must never enter the candidate index.\n'
             )
             guide.write_text(original, encoding='utf-8')
-            config = workspace_resolution._autodetect_workspace_config(
+            config = workspace_resolution.autodetect_workspace_config(
                 root,
                 embed_for_admission=True,
             )
@@ -779,7 +779,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             # Run the admission/snapshot path with deterministic vectors. This
             # test proves byte custody, not the released model's relevance.
             with mock.patch.object(embedders, 'make_admission_embedder', return_value=_RecordingEmbedder(3)):
-                config = workspace_resolution._resolve_workspace_config(
+                config = workspace_resolution.resolve_workspace_config(
                     entry,
                     embedder_model=storage.EMBED_MODEL,
                     embed_for_admission=True,
@@ -813,7 +813,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             docs.mkdir()
             (docs / 'a.md').write_text('# A\n\nApproved source.\n', encoding='utf-8')
             late = docs / 'late.md'
-            config = workspace_resolution._autodetect_workspace_config(
+            config = workspace_resolution.autodetect_workspace_config(
                 root,
                 embed_for_admission=True,
             )
@@ -837,7 +837,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             try:
                 rendered = '\n'.join(chunk['content'] for chunk in chunks)
                 self.assertNotIn('LATE_TRANSIENT_BYTES', rendered)
-                discovery._validated_build_source_plan(config)
+                discovery.validated_build_source_plan(config)
             finally:
                 discovery._release_discovery_content_snapshot(config)
             discovery._validated_discovery_inventory(config)
@@ -849,7 +849,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             docs.mkdir()
             (docs / 'guide.md').write_text('# Guide\n\nStable notes.\n', encoding='utf-8')
 
-            config = workspace_resolution._autodetect_workspace_config(
+            config = workspace_resolution.autodetect_workspace_config(
                 root,
                 embed_for_admission=False,
             )
@@ -881,7 +881,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 display_name='declared-non-walker',
                 root_path=str(root),
             )
-            config = workspace_resolution._resolve_workspace_config(
+            config = workspace_resolution.resolve_workspace_config(
                 entry,
                 embedder_model=storage.EMBED_MODEL,
                 embed_for_admission=True,
@@ -904,7 +904,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 rendered = '\n'.join(chunk['content'] for chunk in chunks)
                 self.assertIn('DECLARED_NON_WALKER_A', rendered)
                 self.assertNotIn('DECLARED_NON_WALKER_B', rendered)
-                discovery._validated_build_source_plan(config)
+                discovery.validated_build_source_plan(config)
             finally:
                 discovery._release_discovery_content_snapshot(config)
             discovery._validated_discovery_inventory(config)
@@ -931,7 +931,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 display_name='overlap',
                 root_path=str(root),
             )
-            config = workspace_resolution._resolve_workspace_config(
+            config = workspace_resolution.resolve_workspace_config(
                 entry,
                 embedder_model=storage.EMBED_MODEL,
                 embed_for_admission=True,
@@ -942,7 +942,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 len(config.discovery_content_snapshot_store.source_inventory),
                 1,
             )
-            discovery._validated_build_source_plan(config)
+            discovery.validated_build_source_plan(config)
             discovery._release_discovery_content_snapshot(config)
 
 
@@ -1011,12 +1011,12 @@ class ConcurrentWriterSafetyTests(unittest.TestCase):
 
 
 class EmbedProviderFilterTests(unittest.TestCase):
-    """`_embed_providers_for_model` — registry exclusions on the embed path."""
+    """`embed_providers_for_model` — registry exclusions on the embed path."""
 
     def test_registered_model_keeps_qualified_cuda(self):
         from daecore.retrieval import embedders
 
-        filtered = embedders._embed_providers_for_model(
+        filtered = embedders.embed_providers_for_model(
             'daecore/embeddinggemma-300m-memory-ft-v2',
             ['CUDAExecutionProvider', 'CPUExecutionProvider'],
         )
@@ -1027,7 +1027,7 @@ class EmbedProviderFilterTests(unittest.TestCase):
 
         providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
         self.assertEqual(
-            embedders._embed_providers_for_model('daecore/bge-base-lora', providers),
+            embedders.embed_providers_for_model('daecore/bge-base-lora', providers),
             providers,
         )
 

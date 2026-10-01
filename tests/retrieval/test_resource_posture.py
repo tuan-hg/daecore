@@ -226,7 +226,7 @@ def test_decide_forwards_daecore_residency_override(monkeypatch):
 
 def test_pre_admission_prices_the_detected_cpu_embedder(monkeypatch):
     monkeypatch.setattr(rp, "probe_memory_snapshot", lambda *a, **k: _snapshot())
-    monkeypatch.setattr(rp, "_embedder_providers", lambda: ["CPUExecutionProvider"])
+    monkeypatch.setattr(rp, "embedder_providers", lambda: ["CPUExecutionProvider"])
     captured = {}
 
     def _fake_decide(build_class, snapshot, **kwargs):

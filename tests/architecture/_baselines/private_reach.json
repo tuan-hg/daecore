@@ -24,8 +24,7 @@
  ],
  "daecore.admission.ignore_policy": [
   "_compile_ignore",
-  "_glob_matches",
-  "_is_ignored"
+  "_glob_matches"
  ],
  "daecore.admission.prototypes": [
   "_band_for_score",
@@ -405,7 +404,6 @@
  ],
  "daecore.inference.providers": [
   "_cuda_dlls_preloaded",
-  "_embedder_providers",
   "_ensure_cuda_ready"
  ],
  "daecore.memory.engine": [
@@ -535,19 +533,15 @@
   "_observer_class"
  ],
  "daecore.retrieval.build.discovery": [
-  "_collect_source_files",
   "_config_revision_gate",
   "_discovery_inventory_identity_payload",
   "_freeze_build_source_plan",
   "_release_discovery_content_snapshot",
   "_require_complete_discovery_snapshot",
   "_validate_source_preimages",
-  "_validated_build_source_plan",
-  "_validated_discovery_inventory",
-  "_ws_discovery_inventory_key"
+  "_validated_discovery_inventory"
  ],
  "daecore.retrieval.build.facets": [
-  "_classify_and_stamp_facets",
   "_load_ingest_classifier"
  ],
  "daecore.retrieval.build.global_build": [
@@ -618,8 +612,7 @@
   "_hydrate_vector_window"
  ],
  "daecore.retrieval.build.workspace_build": [
-  "_build_workspace_rows_into",
-  "_workspace_refresh_requires_global"
+  "_build_workspace_rows_into"
  ],
  "daecore.retrieval.context_composer": [
   "_corpus_item",
@@ -634,7 +627,6 @@
  "daecore.retrieval.delta": [
   "_bump_index_watermark",
   "_embed_delta_texts",
-  "_matching_source",
   "_sources_from_admission_report"
  ],
  "daecore.retrieval.dense": [
@@ -647,14 +639,10 @@
   "_observe_working_set"
  ],
  "daecore.retrieval.embedders": [
-  "_BuildEmbedderLease",
-  "_embed_providers_for_model",
-  "_embedder_providers"
+  "_BuildEmbedderLease"
  ],
  "daecore.retrieval.freshness": [
   "_current_source_identities",
-  "_embed_compat_mismatch",
-  "_index_is_stale",
   "_indexed_source_paths",
   "_publication_drift_notes",
   "_reembed_content_drift",
@@ -675,7 +663,6 @@
  ],
  "daecore.retrieval.resource_posture": [
   "_decide_for_build_class",
-  "_embedder_providers",
   "_residency_profile_path",
   "_residency_skip_path",
   "_serving_index_resolves"
@@ -685,14 +672,11 @@
   "_first_stage"
  ],
  "daecore.retrieval.workspace_resolution": [
-  "_autodetect_workspace_config",
   "_cached_authority_document",
   "_classify_discovery_workspace",
   "_discovery_lane_report",
   "_persist_workspace_source_metadata",
-  "_resolve_workspace_config",
   "_sources_from_admission_report",
-  "_sources_to_manifest_data",
   "_workspace_config_from_manifest",
   "_workspace_manifest_payload",
   "_ws_source_manifest_key"
@@ -726,7 +710,6 @@
   "_corpus_revision_is_applied"
  ],
  "daecore.server.lifecycle": [
-  "_index_is_stale",
   "_profile",
   "_profile_io"
  ],

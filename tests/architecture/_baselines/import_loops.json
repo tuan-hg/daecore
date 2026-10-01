@@ -91,10 +91,6 @@
   "daecore.parsers.auto",
   "daecore.parsers.builtin"
  ],
- "retrieval": [
-  "daecore.retrieval.dense",
-  "daecore.retrieval.resource_budget"
- ],
  "server": [
   "daecore.server.application",
   "daecore.server.lifecycle",

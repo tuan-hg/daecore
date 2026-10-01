@@ -6,7 +6,7 @@ import sys
 import time
 
 from daecore import envconf, storage, term
-from daecore.inference.providers import _embedder_providers
+from daecore.inference.providers import embedder_providers
 from daecore.observability import profile_io as _profile_io
 
 
@@ -46,7 +46,7 @@ def _embedder_seq_len(model_id: str | None) -> int:
 _provider_filter_noticed = False
 
 
-def _embed_providers_for_model(model_id: str, providers=None) -> list[str]:
+def embed_providers_for_model(model_id: str, providers=None) -> list[str]:
     """Execution providers for serving `model_id`'s registered embed graph.
 
     Resolves the bulk-path providers when none are given, then removes any
@@ -62,7 +62,7 @@ def _embed_providers_for_model(model_id: str, providers=None) -> list[str]:
     """
     global _provider_filter_noticed
     resolved = (
-        list(providers) if providers is not None else _embedder_providers()
+        list(providers) if providers is not None else embedder_providers()
     )
     from daecore.inference.model.registry import filter_embed_providers
 
@@ -110,7 +110,7 @@ def make_embedder(
     _emit_embed_init('entry')
     if providers is None:
         t = time.perf_counter()
-        providers = _embedder_providers()
+        providers = embedder_providers()
         _emit_embed_init('provider_resolve', (time.perf_counter() - t) * 1000)
     effective = model_id or storage.EMBED_MODEL
     t = time.perf_counter()
@@ -120,7 +120,7 @@ def make_embedder(
     # Registry exclusions apply to explicit provider lists too: an explicit
     # CUDA request for a graph with no CUDA realization is the same broken
     # session either way.
-    providers = _embed_providers_for_model(effective, providers)
+    providers = embed_providers_for_model(effective, providers)
     _profile_io.profile_write(
         f"daecore profile: embed_init.state branch=managed "
         f"model={effective} providers={providers}"

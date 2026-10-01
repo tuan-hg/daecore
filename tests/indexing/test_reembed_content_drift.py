@@ -89,7 +89,7 @@ def _register(monkeypatch, *workspace_ids, files):
     )
     monkeypatch.setattr(
         workspace_resolution,
-        '_resolve_workspace_config',
+        'resolve_workspace_config',
         lambda entry, **_kw: SimpleNamespace(workspace_id=entry.workspace_id),
     )
     # Only registered workspaces have files; the root config resolves to none,
@@ -261,7 +261,7 @@ def test_a_workspace_without_a_build_pinned_source_set_is_drift(
             return None
         return SimpleNamespace(workspace_id=entry.workspace_id)
 
-    monkeypatch.setattr(workspace_resolution, '_resolve_workspace_config', _resolve)
+    monkeypatch.setattr(workspace_resolution, 'resolve_workspace_config', _resolve)
 
     assert freshness._reembed_content_drift(shared_index) == (
         'workspace ws-b has no build-pinned source set for its current policy'
@@ -284,7 +284,7 @@ def test_a_workspace_that_fails_to_resolve_is_drift_rather_than_an_error(
             raise ValueError('stanza missing')
         return SimpleNamespace(workspace_id=entry.workspace_id)
 
-    monkeypatch.setattr(workspace_resolution, '_resolve_workspace_config', _resolve)
+    monkeypatch.setattr(workspace_resolution, 'resolve_workspace_config', _resolve)
 
     assert freshness._reembed_content_drift(shared_index) == (
         'workspace ws-b could not be resolved (stanza missing)'
@@ -323,7 +323,7 @@ def test_the_first_deciding_workspace_ends_the_check(
             raise AssertionError('ws-b was resolved after the verdict')
         return SimpleNamespace(workspace_id=entry.workspace_id)
 
-    monkeypatch.setattr(workspace_resolution, '_resolve_workspace_config', _resolve)
+    monkeypatch.setattr(workspace_resolution, 'resolve_workspace_config', _resolve)
 
     assert freshness._reembed_content_drift(shared_index) == (
         '2 source file(s) changed since the last build'

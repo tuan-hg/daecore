@@ -115,7 +115,7 @@ def _meta(db_path: Path, key: str) -> str | None:
 def _set_watermark(db_path: Path, epoch: float) -> None:
     """Force the index freshness watermark to a fixed value.
 
-    The freshness watermark (`_indexed_at_threshold`) is `indexed_at_micro`
+    The freshness watermark (`indexed_at_threshold`) is `indexed_at_micro`
     first, then `indexed_at`. Both are set so
     a test can place the watermark decades in the past, well below file
     mtimes it also fixes — making mid-batch-failure re-discovery
@@ -191,7 +191,7 @@ def _seed_via_global_core(cfg: Config) -> dict:
         # here, so an empty stanza carries the contract).
         from tests._authority_fixtures import sync_authority_with_registry
         sync_authority_with_registry()
-    with patch.object(workspace_resolution, "_resolve_workspace_config", return_value=cfg):
+    with patch.object(workspace_resolution, "resolve_workspace_config", return_value=cfg):
         return global_build.build_global_index(cfg, load_registry())
 
 

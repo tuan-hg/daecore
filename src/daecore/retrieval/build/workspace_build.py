@@ -83,7 +83,7 @@ def build_workspace_index(
         {workspace_id: expected_source_preimages}
         if expected_source_preimages is not None else None
     )
-    if _workspace_refresh_requires_global(config, registry, workspace_id):
+    if workspace_refresh_requires_global(config, registry, workspace_id):
         if workspace_config_overrides is None and source_preimages is None:
             return global_build.build_global_index(
                 config, registry,
@@ -130,7 +130,7 @@ def build_workspace_index(
                     'unavailable_workspaces': unavailable,
                     'publication_incomplete': 'workspace-unavailable'}
 
-    pcfg = workspace_config_override or workspace_resolution._resolve_workspace_config(
+    pcfg = workspace_config_override or workspace_resolution.resolve_workspace_config(
         entry, embedder_model=effective_embedder, embed_for_admission=True,
     )
     if pcfg is None:
@@ -232,7 +232,7 @@ def build_workspace_index(
         return result
 
 
-def _workspace_refresh_requires_global(config: Config, registry, workspace_id: str) -> bool:
+def workspace_refresh_requires_global(config: Config, registry, workspace_id: str) -> bool:
     """Read-only projection of the scoped builder's full-rebuild fallbacks."""
     entry = next(
         (item for item in registry.workspaces if item.workspace_id == workspace_id),
@@ -368,7 +368,7 @@ def _build_workspace_rows_into(
         cache = freshness._read_existing_embeddings(
             conn, embedder_model=effective_embedder, embed_dim=effective_dim,
         )
-        facet_cache = freshness._read_existing_facets(conn)
+        facet_cache = freshness.read_existing_facets(conn)
         ws_classifier = facets._load_ingest_classifier(pcfg)
         plan = facets._plan_facets(
             pcfg, raw, classifier=ws_classifier,
@@ -416,7 +416,7 @@ def _build_workspace_rows_into(
                     detail = []
                     if needs:
                         embedder = embedders.make_embedder(
-                            providers=embedders._embedder_providers(), model_id=effective_embedder,
+                            providers=embedders.embedder_providers(), model_id=effective_embedder,
                         )
                         detail.append(effective_embedder)
                     if clf_total and ws_classifier is not None:

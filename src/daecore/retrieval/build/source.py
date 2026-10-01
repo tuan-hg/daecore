@@ -220,7 +220,7 @@ def _part_order_key(section_path: str | None) -> int:
     return int(m.group(1)) if m else 0
 
 
-def _source_path_to_abs(config: Config, source_path: str) -> Path:
+def source_path_to_abs(config: Config, source_path: str) -> Path:
     stored = Path(source_path)
     if stored.is_absolute():
         return stored

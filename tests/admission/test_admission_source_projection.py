@@ -48,7 +48,7 @@ def test_source_projection_uses_platform_glob_case_for_excludes():
 
 
 def test_declared_file_has_no_conflicting_discovery_reject(tmp_path, monkeypatch):
-    from daecore.retrieval.workspace_resolution import _resolve_workspace_config
+    from daecore.retrieval.workspace_resolution import resolve_workspace_config
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
     from tests._authority_fixtures import write_authority
 
@@ -77,7 +77,7 @@ def test_declared_file_has_no_conflicting_discovery_reject(tmp_path, monkeypatch
         },
     )
 
-    config = _resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+    config = resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert config is not None
     assert not any(row.rel_path == "dump.txt" for row in config.admission_report.rejected)

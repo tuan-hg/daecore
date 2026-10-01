@@ -140,7 +140,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     ).hexdigest()
     assert report.admission_snapshot_sha256 == expected_snapshot
 
-    watcher_config = workspace_resolution._autodetect_workspace_config(
+    watcher_config = workspace_resolution.autodetect_workspace_config(
         repo,
         embedder_model=config.embedder_model,
         embed_for_admission=False,

@@ -308,7 +308,7 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
     """
 
     from daecore.retrieval.build.source import normalize_source_path
-    from daecore.retrieval.delta import _matching_source
+    from daecore.retrieval.delta import matching_source
 
     try:
         rel_path = normalize_source_path(abs_path, Path(config.repo_root))
@@ -316,7 +316,7 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
         return None
 
     if abs_path.is_file():
-        match = _matching_source(config, abs_path)
+        match = matching_source(config, abs_path)
         if match is not None:
             source, _source_path = match
             return "discovered" if source.origin == "discovered" else "declared"
@@ -324,7 +324,7 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
     import daecore.admission.ignore_policy as admission
 
     ignore_rules = _config_ignore_rules(config)
-    if ignore_rules and admission._is_ignored(rel_path, list(ignore_rules)):
+    if ignore_rules and admission.is_ignored(rel_path, list(ignore_rules)):
         return None
     if _report_discovery_owns_path(config, rel_path):
         return "discovered"
@@ -352,7 +352,7 @@ def _corpus_event_is_ignored(config: Config, abs_path: Path) -> bool:
     except (OSError, ValueError):
         return False
     ignore_rules = _config_ignore_rules(config)
-    return bool(ignore_rules and admission._is_ignored(rel_path, list(ignore_rules)))
+    return bool(ignore_rules and admission.is_ignored(rel_path, list(ignore_rules)))
 
 
 def _latch_corpus_pause_guarded(
@@ -582,10 +582,10 @@ def _refused_queue_outcome():
 def _workspace_inventory_paths(config: Config) -> list[Path]:
     """Current and formerly-indexed source paths for one registered workspace."""
     from daecore import storage
-    from daecore.retrieval.build.source import _source_path_to_abs
-    from daecore.retrieval.freshness import _current_source_file_map
+    from daecore.retrieval.build.source import source_path_to_abs
+    from daecore.retrieval.freshness import current_source_file_map
 
-    current = _current_source_file_map(config)
+    current = current_source_file_map(config)
     # The index read is authoritative for deletions: files that vanished from
     # disk are found only here. A read failure must therefore fail the whole
     # recovery pass (the queue converts the raise into a bounded RETRY) —
@@ -612,7 +612,7 @@ def _workspace_inventory_paths(config: Config) -> list[Path]:
         conn.close()
     paths = dict(current)
     for source_path in indexed - set(current):
-        paths[source_path] = _source_path_to_abs(config, source_path)
+        paths[source_path] = source_path_to_abs(config, source_path)
     return [paths[key] for key in sorted(paths)]
 
 
@@ -689,7 +689,7 @@ class WatcherService:
         In global multi-workspace mode each registered workspace's indexing Config
         is resolved ONCE from its authority stanza and pinned to the
         SHARED global index path + tagged with its ``workspace_id`` — the same shape
-        ``_resolve_workspace_config`` produces for the global build core. A live file
+        ``resolve_workspace_config`` produces for the global build core. A live file
         event maps to its workspace by containment and runs the per-chunk delta
         against that workspace's config so only the right workspace's rows move.
 
@@ -705,7 +705,7 @@ class WatcherService:
 
         from dataclasses import replace as _replace
 
-        from daecore.retrieval.workspace_resolution import _resolve_workspace_config
+        from daecore.retrieval.workspace_resolution import resolve_workspace_config
         from daecore.workspace.registry import load_registry
 
         reg = load_registry()
@@ -743,7 +743,7 @@ class WatcherService:
                 if (self._workspace_lifecycle is not None
                         and not self._workspace_lifecycle.verified_for_watching(entry)):
                     continue
-                cfg = _resolve_workspace_config(
+                cfg = resolve_workspace_config(
                     entry, embedder_model=routing_cfg.embedder_model,
                     manifest_index_path=routing_cfg.index_path,
                 )

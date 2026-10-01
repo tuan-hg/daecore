@@ -24,7 +24,7 @@ from daecore.parsers.auto import parse_auto_outcome
 from daecore.paths import home
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import ingest as build_ingest
-from daecore.retrieval.workspace_resolution import _sources_to_manifest_data
+from daecore.retrieval.workspace_resolution import sources_to_manifest_data
 from daecore.setup import refresh_snapshot
 from daecore.work import WorkArea
 from daecore.workspace.registry import Registry, WorkspaceEntry
@@ -42,7 +42,7 @@ def test_source_less_resolution_uses_the_approved_authority_document(
 ):
     """A frozen install resolve must not fill global fields from live disk."""
     from daecore.config import parse_authority_document
-    from daecore.retrieval.workspace_resolution import _resolve_workspace_config
+    from daecore.retrieval.workspace_resolution import resolve_workspace_config
 
     workspace = tmp_path / 'workspace'
     workspace.mkdir()
@@ -67,9 +67,9 @@ def test_source_less_resolution_uses_the_approved_authority_document(
         seen['base'] = base_config
         return replace(base_config, repo_root=root, sources=())
 
-    monkeypatch.setattr(workspace_resolution, '_autodetect_workspace_config', autodetect)
+    monkeypatch.setattr(workspace_resolution, 'autodetect_workspace_config', autodetect)
 
-    resolved = _resolve_workspace_config(
+    resolved = resolve_workspace_config(
         entry,
         embedder_model=storage.DEFAULT_EMBED_MODEL,
         authority_doc=doc,
@@ -212,7 +212,7 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
             "workspace_id": "ws-a",
             "root_path": str(workspace),
             "policy_hash": policy_hash,
-            "sources": _sources_to_manifest_data((source,)),
+            "sources": sources_to_manifest_data((source,)),
             "discovery_inventory": refresh_snapshot._admission_payload(report)[
                 "discovery_inventory"
             ],

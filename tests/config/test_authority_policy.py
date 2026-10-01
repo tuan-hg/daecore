@@ -12,7 +12,7 @@ import re
 
 import pytest
 
-from daecore.admission.ignore_policy import _is_ignored
+from daecore.admission.ignore_policy import is_ignored
 from daecore.config import (
     AuthorityConfigError,
     packaged_default_ignore_patterns,
@@ -57,10 +57,10 @@ def test_policy_composes_layers_in_order() -> None:
         'notes/',
     )
     rules = list(policy.ignore_rules)
-    assert _is_ignored('debug.log', rules) is True
-    assert _is_ignored('keep.log', rules) is False       # later negation wins
-    assert _is_ignored('notes/todo.md', rules) is True
-    assert _is_ignored('docs/readme.md', rules) is False
+    assert is_ignored('debug.log', rules) is True
+    assert is_ignored('keep.log', rules) is False       # later negation wins
+    assert is_ignored('notes/todo.md', rules) is True
+    assert is_ignored('docs/readme.md', rules) is False
 
 
 def test_workspace_negation_beats_global_exclude_but_not_reverse() -> None:
@@ -80,7 +80,7 @@ patterns = ["*.log"]
     rules = list(resolve_workspace_policy(reversed_doc, 'ws-alpha').ignore_rules)
     # The workspace layer comes last, so its exclude wins over the earlier
     # global re-allow.
-    assert _is_ignored('keep.log', rules) is True
+    assert is_ignored('keep.log', rules) is True
 
 
 def test_policy_hash_is_full_sha256_hex() -> None:
@@ -194,7 +194,7 @@ def test_omitted_or_empty_global_ignore_keeps_the_packaged_noise_floor() -> None
         )
         policy = resolve_workspace_policy(doc, 'ws-alpha')
         assert policy.ignore_patterns == packaged_default_ignore_patterns()
-        assert _is_ignored('node_modules/package/index.js', list(policy.ignore_rules))
+        assert is_ignored('node_modules/package/index.js', list(policy.ignore_rules))
 
 
 def test_unknown_workspace_id_fails_loud() -> None:

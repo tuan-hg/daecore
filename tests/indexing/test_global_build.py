@@ -158,7 +158,7 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
         assert storage.get_meta(conn, "publication_evidence") is not None
     finally:
         conn.close()
-    assert freshness._index_is_stale(cfg) is False
+    assert freshness.index_is_stale(cfg) is False
 
 
 @pytest.mark.parametrize("declared,keep_guide", [(False, False), (False, True), (True, True)])
@@ -214,15 +214,15 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
 
     config = load_config(repo_root=repo)
     assert config.registry_signature != old_config.registry_signature
-    assert freshness._index_is_stale(config) is True
-    resolved = workspace_resolution._resolve_workspace_config(
+    assert freshness.index_is_stale(config) is True
+    resolved = workspace_resolution.resolve_workspace_config(
         entry, embedder_model=config.embedder_model,
         manifest_index_path=config.index_path, persistent_admission_cache=False,
     )
     assert resolved is not None
-    assert discovered.resolve() not in discovery_module._collect_source_files(resolved)
+    assert discovered.resolve() not in discovery_module.collect_source_files(resolved)
     if declared:
-        assert configured.resolve() in discovery_module._collect_source_files(resolved)
+        assert configured.resolve() in discovery_module.collect_source_files(resolved)
         assert _corpus_event_route(resolved, configured) == "declared"
 
     if not declared and not keep_guide:
@@ -239,7 +239,7 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
     assert after == {key: value for key, value in before.items() if key[0] in retained_paths}
     assert discovered.is_file() and configured.is_file()
     assert _corpus_event_route(resolved, discovered) is None
-    assert freshness._index_is_stale(config) is False
+    assert freshness.index_is_stale(config) is False
     if declared:
         configured.unlink()
         # After a deletion, the sealed parser receipt still routes the event
@@ -337,7 +337,7 @@ def test_global_build_refuses_incomplete_discovery_before_model_work(tmp_path):
     )
 
     with mock.patch.object(
-        workspace_resolution, "_resolve_workspace_config", return_value=incomplete,
+        workspace_resolution, "resolve_workspace_config", return_value=incomplete,
     ), mock.patch.object(facets_module, "_load_ingest_classifier") as classifier:
         with pytest.raises(
             discovery_module.DiscoveryInputsChangedError,

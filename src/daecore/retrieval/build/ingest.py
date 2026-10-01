@@ -12,7 +12,7 @@ from daecore.parsers import expand_paths
 from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
-from daecore.retrieval.workspace_resolution import _sources_to_manifest_data
+from daecore.retrieval.workspace_resolution import sources_to_manifest_data
 from daecore.storage.schema import canonical_json
 
 
@@ -36,7 +36,7 @@ def _collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
         raise discovery.DiscoveryInputsChangedError(
             'workspace discovery source plan is unavailable; resolve a new build plan'
         )
-    discovery._validated_build_source_plan(config)
+    discovery.validated_build_source_plan(config)
     source_overrides = (
         snapshot_store.source_mapping(config.repo_root)
         if snapshot_store is not None
@@ -60,7 +60,7 @@ def _collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
 def _ingestion_report_header(config: Config) -> dict[str, object]:
     """Build the content-free header for one workspace ingestion report."""
 
-    manifest = _sources_to_manifest_data(config.sources)
+    manifest = sources_to_manifest_data(config.sources)
     source_manifest_sha256 = hashlib.sha256(
         canonical_json(manifest).encode("utf-8")
     ).hexdigest()
@@ -455,7 +455,7 @@ def _doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tu
     fm: dict = {}
     head = ''
     try:
-        source = build_source._source_path_to_abs(config, source_path)
+        source = build_source.source_path_to_abs(config, source_path)
         snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
         if snapshot_store is not None:
             source = snapshot_store.snapshot_for(config.repo_root, source) or source

@@ -82,7 +82,7 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
 
     monkeypatch.setattr(
         embedders,
-        "_embedder_providers",
+        "embedder_providers",
         lambda: ["WebGpuExecutionProvider", "CPUExecutionProvider"],
     )
     monkeypatch.setattr(
@@ -145,7 +145,7 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
 def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkeypatch):
     from daecore.retrieval import embedders
 
-    monkeypatch.setattr(embedders, "_embedder_providers", lambda: [])
+    monkeypatch.setattr(embedders, "embedder_providers", lambda: [])
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None,
     )
@@ -186,7 +186,7 @@ def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
     from daecore.retrieval import embedders
 
     monkeypatch.setattr(
-        embedders, "_embedder_providers", lambda: ["CPUExecutionProvider"],
+        embedders, "embedder_providers", lambda: ["CPUExecutionProvider"],
     )
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None,

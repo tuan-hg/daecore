@@ -52,7 +52,7 @@ def test_startup_memory_bounds_the_initial_allocation_without_lowering_the_host_
 
 def test_a_busy_startup_can_recover_to_the_host_ceiling(isolated_cache):
     budget = plan_search_budget(32 * GIB, 0, ram_reserve_bytes=RESERVE)
-    resource_budget.activate_search_budget(budget)
+    dense.activate_search_budget(budget)
     assert isolated_cache.capacity == DENSE_CACHE_BYTES < isolated_cache.configured == budget.dense_bytes
     for tick in range(1000, 2000):
         dense.observe_memory_pressure(now=float(tick), available_bytes=24 * GIB, reserve_bytes=RESERVE)
@@ -193,7 +193,7 @@ def test_activation_sizes_the_dense_cache_and_health_reports_the_live_envelope(i
     floor = capacity.assess_capacity(0).as_dict()['search_cache_budget']
     assert (floor['limit_bytes'], floor['source'], floor['ram_total_bytes']) == (SEARCH_CACHE_LIMIT_BYTES, 'floor', None)
     monkeypatch.setenv('DAECORE_SEARCH_CACHE_MB', '4096')
-    budget = resource_budget.activate_search_budget()
+    budget = dense.activate_search_budget()
     assert dense.DENSE_CACHE.budget is budget and budget.source == 'override'
     assert isolated_cache.configured == isolated_cache.capacity == budget.dense_bytes
     assert dense.capacity_snapshot(None)['capacity_bytes'] == budget.dense_bytes

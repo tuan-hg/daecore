@@ -812,7 +812,7 @@ def _plan_facets(
             first = group[0]
             # Workspace-aware key: in the global index the stored chunk id is
             # workspace-scoped (storage.chunk_id prepends workspace_id), and
-            # _read_existing_facets keys the cache by that STORED id. A bare
+            # read_existing_facets keys the cache by that STORED id. A bare
             # 3-arg key would never hit the global cache (silent dead cache).
             # The single core passes workspace_id=None → falsy → unchanged
             # 3-arg key, byte-identical to the stored single-repo id.
@@ -994,7 +994,7 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
             c['declared_by'] = d.source if d.content_type is not None else None
 
 
-def _classify_and_stamp_facets(
+def classify_and_stamp_facets(
     config: Config,
     chunks: list[dict],
     *,

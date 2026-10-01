@@ -1443,6 +1443,20 @@ def query_variants(query_text: str, max_variants: int = _QUERY_VARIANT_MAX) -> l
     return variants[:max_variants]
 
 
+def query_variant_pairs(
+    model,
+    query_text: str,
+    *,
+    cache=None,
+) -> list[tuple[str, Any]]:
+    """Encode the original query and its subqueries in one role-aware batch."""
+    variants = query_variants(query_text)
+    if not variants:
+        return []
+    embedded = cache.embed(model, variants) if cache is not None else model.embed(variants, input_role='query')
+    return list(zip(variants, embedded, strict=True))
+
+
 def _normalize_query_variant_pairs(
     query_text,
     query_embedding,

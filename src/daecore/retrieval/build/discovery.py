@@ -29,11 +29,11 @@ class DiscoveryInputsDriftedError(DiscoveryInputsChangedError):
     """
 
 
-def _ws_discovery_inventory_key(workspace_id: str) -> str:
+def ws_discovery_inventory_key(workspace_id: str) -> str:
     return f'workspace_discovery_inventory:{workspace_id}'
 
 
-def _discovery_candidate_inventory(config: Config) -> dict:
+def discovery_candidate_inventory(config: Config) -> dict:
     """Return a fresh content-addressed candidate inventory."""
     from daecore.admission.discovery import capture_discovery_inventory
     from daecore.admission.ignore_policy import compiled_patterns_cached
@@ -313,7 +313,7 @@ def _freeze_build_source_plan(config: Config) -> Config:
     return config
 
 
-def _validated_build_source_plan(config: Config) -> None:
+def validated_build_source_plan(config: Config) -> None:
     """Refuse when current source membership or bytes differ from resolution."""
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     if snapshot_store is None:
@@ -323,7 +323,7 @@ def _validated_build_source_plan(config: Config) -> None:
 
     try:
         snapshot_store.validate_snapshots()
-        current_paths = tuple(sorted(set(_collect_source_files(config))))
+        current_paths = tuple(sorted(set(collect_source_files(config))))
         current = tuple(sorted(
             (
                 CandidateFingerprint(
@@ -354,7 +354,7 @@ def _release_discovery_content_snapshot(config: Config) -> Config:
     return config
 
 
-def _collect_source_files(config: Config) -> list[Path]:
+def collect_source_files(config: Config) -> list[Path]:
     """All resolved file paths backing the configured sources."""
     out: list[Path] = []
     for source in config.sources:

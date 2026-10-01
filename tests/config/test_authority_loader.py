@@ -279,7 +279,7 @@ def test_registry_signature_never_resolves_workspaces(
         raise AssertionError('the staleness fold must not resolve workspaces')
 
     monkeypatch.setattr(
-        'daecore.retrieval.workspace_resolution._resolve_workspace_config', _boom
+        'daecore.retrieval.workspace_resolution.resolve_workspace_config', _boom
     )
     registry = load_registry()
     assert registry_signature(registry, 'embed-x', 'rerank-x')

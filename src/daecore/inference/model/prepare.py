@@ -114,7 +114,7 @@ def prepare_embedder(model_id: str) -> None:
         register_embed_model,
     )
     from daecore.inference.providers import (
-        _embedder_providers,
+        embedder_providers,
         resident_intra_op_threads,
     )
 
@@ -133,7 +133,7 @@ def prepare_embedder(model_id: str) -> None:
     spec = get_embed_spec(model_id)
     if spec is None:  # defense in depth; register_embed_model already refuses
         raise ValueError(f'unregistered Daecore embedder: {model_id!r}')
-    corpus_providers = filter_embed_providers(model_id, _embedder_providers())
+    corpus_providers = filter_embed_providers(model_id, embedder_providers())
     construct_and_probe_embedder(
         corpus_providers,
         specific_path,

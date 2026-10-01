@@ -107,7 +107,7 @@ def workspace(tmp_path):
 
 
 def _build(cfg: Config, *, cold: bool = False) -> None:
-    with mock.patch.object(workspace_resolution, '_resolve_workspace_config', return_value=cfg):
+    with mock.patch.object(workspace_resolution, 'resolve_workspace_config', return_value=cfg):
         global_build.build_global_index(cfg, load_registry(), cold=cold)
 
 

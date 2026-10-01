@@ -161,7 +161,7 @@ def _existing_transition_store(config, *, recovery_ro: bool = False):
 def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
     """Corpus chunk AND overflow-parent rows in scope for `reclassify`,
     reconstructed into the ingest-time chunk-dict shape
-    `_classify_and_stamp_facets` expects (id + source + source_path +
+    `classify_and_stamp_facets` expects (id + source + source_path +
     section_path + content + metadata + workspace_id). Each dict also carries
     `row_table` ('chunks' or 'chunk_parents') and, for passages, `parent_id`:
     facets belong to canonical semantic units, so overflow passages inherit
@@ -288,7 +288,7 @@ def _resolve_corpus_reclassify_configs(config, corpus_rows: list[dict]) -> dict[
     if not workspace_ids:
         return {}
 
-    from daecore.retrieval.workspace_resolution import _resolve_workspace_config
+    from daecore.retrieval.workspace_resolution import resolve_workspace_config
     from daecore.workspace.registry import load_registry
 
     registry = load_registry()
@@ -302,7 +302,7 @@ def _resolve_corpus_reclassify_configs(config, corpus_rows: list[dict]) -> dict[
 
     resolved: dict[str, object] = {}
     for workspace_id in workspace_ids:
-        workspace_config = _resolve_workspace_config(
+        workspace_config = resolve_workspace_config(
             entries[workspace_id],
             embedder_model=config.embedder_model,
             manifest_index_path=config.index_path,
@@ -329,11 +329,11 @@ def _restamp_corpus_chunks(
     which yields both `chunks` and `chunk_parents` rows) and write the resolved
     facets back via `storage.update_chunk_classifier_stamp` --
     No re-embedding or keyword reindexing. Reuses the same
-    ingest-time planner (`_classify_and_stamp_facets`), so every section of a
+    ingest-time planner (`classify_and_stamp_facets`), so every section of a
     classifier-eligible source moves exactly as ingest would move it, whatever
     its source declares (the declaration recorded at ingest stays in the row's
     metadata), and an unchanged section under the SAME classifier is a
-    warm-cache hit (no GPU work) via `_read_existing_facets` -- the same
+    warm-cache hit (no GPU work) via `read_existing_facets` -- the same
     version-keyed invalidation ingest relies on, so a genuine classifier
     update still forces a re-classify. Grouped by `workspace_id` because the facet-cache key
     (`storage.chunk_id`) folds it in -- a global batch spanning several
@@ -348,12 +348,12 @@ def _restamp_corpus_chunks(
     import time
 
     from daecore import storage
-    from daecore.retrieval.build.facets import _classify_and_stamp_facets
-    from daecore.retrieval.freshness import _read_existing_facets
+    from daecore.retrieval.build.facets import classify_and_stamp_facets
+    from daecore.retrieval.freshness import read_existing_facets
     from daecore.storage.schema import FACET_STAMP_COLUMNS as stamp_fields
     conn = storage.open_db(config.index_path)
     try:
-        facet_cache = _read_existing_facets(conn)
+        facet_cache = read_existing_facets(conn)
         by_workspace: dict[str | None, list[dict]] = {}
         for row in corpus_rows:
             by_workspace.setdefault(row.get('workspace_id'), []).append(row)
@@ -419,7 +419,7 @@ def _restamp_corpus_chunks(
                     or r.get('parent_id') == r.get('id')
                 )
             ]
-            _classify_and_stamp_facets(
+            classify_and_stamp_facets(
                 classification_config, parents + direct, classifier=classifier,
                 facet_cache=facet_cache, workspace_id=ws_id,
             )

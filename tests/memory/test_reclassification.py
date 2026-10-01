@@ -450,7 +450,7 @@ def test_all_workspace_corpus_restamp_uses_each_workspace_config(tmp_path, monke
             )
 
     monkeypatch.setattr(
-        "daecore.retrieval.build.facets._classify_and_stamp_facets",
+        "daecore.retrieval.build.facets.classify_and_stamp_facets",
         _capture,
     )
     reclassification._restamp_corpus_chunks(

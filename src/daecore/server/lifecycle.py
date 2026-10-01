@@ -16,7 +16,7 @@ from daecore.config import Config
 from daecore.inference.providers import query_path_providers
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval.embedders import make_embedder
-from daecore.retrieval.freshness import _index_is_stale
+from daecore.retrieval.freshness import index_is_stale
 from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
 
 # ---------------------------------------------------------------------------
@@ -691,7 +691,7 @@ class ServingContext:
         that as a deferred delta, never a crash.
         """
         from daecore.inference.profile import ModelRole, circuit, placement
-        from daecore.inference.providers import _embedder_providers
+        from daecore.inference.providers import embedder_providers
 
         corpus = placement(ModelRole.CORPUS_EMBEDDING)
         key = (corpus.realization, tuple(corpus.provider_chain))
@@ -720,7 +720,7 @@ class ServingContext:
                     return self._delta_embedder
             try:
                 model = make_embedder(
-                    providers=_embedder_providers(),
+                    providers=embedder_providers(),
                     model_id=cfg.embedder_model,
                 )
             except Exception as exc:
@@ -789,10 +789,10 @@ class ServingContext:
             # Only the build kernel publishes a usable generation. In particular,
             # a schema-only file is not a valid empty retrieval index.
             return None
-        needs_build = allow_build and not self._stale_check_done and _index_is_stale(config)
+        needs_build = allow_build and not self._stale_check_done and index_is_stale(config)
         if needs_build:
             with self._rebuild_lock:
-                if not self._stale_check_done and _index_is_stale(config):
+                if not self._stale_check_done and index_is_stale(config):
                     if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE'):
                         print(
                             "daecore: index stale; scheduling background rebuild "
@@ -914,8 +914,8 @@ class ServingContext:
         return searcher
 
     def embed(self, text: str):
-        from daecore.retrieval import query_variant_pairs
         from daecore.retrieval.query_cache import QUERY_EMBEDDINGS
+        from daecore.retrieval.searcher import query_variant_pairs
 
         model = self._get_model()
         pairs = query_variant_pairs(model, text, cache=QUERY_EMBEDDINGS)
@@ -1037,7 +1037,7 @@ class ServingContext:
             is_stale = False
         else:
             t = time.perf_counter()
-            is_stale = _index_is_stale(config)
+            is_stale = index_is_stale(config)
             _profile('stale_check', (time.perf_counter() - t) * 1000)
 
         _profile_state(first_build=is_first_build, stale=is_stale, skip=skip)
@@ -1045,7 +1045,7 @@ class ServingContext:
         # One envelope per process, from the operator override or the host's
         # memory: it sizes the dense cache and what the preload may keep resident.
         t = time.perf_counter()
-        from daecore.retrieval.resource_budget import activate_search_budget
+        from daecore.retrieval.dense import activate_search_budget
 
         budget = activate_search_budget()
         _profile('search_budget', (time.perf_counter() - t) * 1000)

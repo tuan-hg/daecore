@@ -638,7 +638,7 @@ def stage1_classify(
     """
     rel = candidate.rel_path
 
-    if ignore_rules and _ignore_policy._is_ignored(rel, list(ignore_rules)):
+    if ignore_rules and _ignore_policy.is_ignored(rel, list(ignore_rules)):
         return FileVerdict(rel, 'reject', 'stage1', 'matched ignore policy')
 
     sample = (
@@ -1386,7 +1386,7 @@ _MAX_SOURCE_NAME_LEN = 32
 _NAME_HASH_BYTES = 3
 
 
-def _cap_source_name(name: str, *, salt: str = '') -> str:
+def cap_source_name(name: str, *, salt: str = '') -> str:
     """Cap `name` to `_MAX_SOURCE_NAME_LEN`, hash-suffixing on overflow.
 
     A short name is returned unchanged (the load-bearing clean facet names
@@ -1429,7 +1429,7 @@ def _source_name_for_dir(rel_dir: str) -> str:
     cleaned = cleaned.strip('_')
     if not cleaned or not cleaned[0].isalpha():
         cleaned = f'{_NAME_SANITIZE_FALLBACK}_{cleaned}'.strip('_')
-    return _cap_source_name(cleaned or _NAME_SANITIZE_FALLBACK)
+    return cap_source_name(cleaned or _NAME_SANITIZE_FALLBACK)
 
 
 def _source_name_for_group(rel_dir: str, extension: str) -> str:
@@ -1451,7 +1451,7 @@ def _source_name_for_group(rel_dir: str, extension: str) -> str:
         f"{rel_dir}\x00{extension}".encode(),
         digest_size=_NAME_HASH_BYTES,
     ).hexdigest()
-    return _cap_source_name(f"{base}_{suffix}_{digest}")
+    return cap_source_name(f"{base}_{suffix}_{digest}")
 
 
 def build_config_data(report: AdmissionReport) -> dict:

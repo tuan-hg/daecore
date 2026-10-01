@@ -43,7 +43,7 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
         # Deletions, renames, and unchanged-content events embed nothing:
         # they must not resolve a resident session or touch the breaker.
         return []
-    providers = embedders._embedder_providers()
+    providers = embedders.embedder_providers()
     owned = None
     model = document_embedder
     if model is None:
@@ -82,7 +82,7 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
     return out
 
 
-def _matching_source(
+def matching_source(
     config: Config, abs_path: Path
 ) -> tuple[object, str] | None:
     """Find the first `[[sources]]` block matching `abs_path` (post-exclude).
@@ -163,7 +163,7 @@ def delta_update_for_file(
     file_exists = abs_path.exists() and abs_path.is_file()
 
     # Workspace scoping (global multi-workspace index). `config.workspace_id` is
-    # set by `_resolve_workspace_config` for the workspace this file belongs to;
+    # set by `resolve_workspace_config` for the workspace this file belongs to;
     # it namespaces every `storage.chunk_id` and tags inserted chunks so two
     # absorbed repos with an identical file at the same relative path keep
     # distinct rows in the shared index. None (single-repo) reproduces the
@@ -201,7 +201,7 @@ def delta_update_for_file(
                 and evidence.verdict == "admit"
             )
         if admission_allows_projection:
-            match = _matching_source(config, abs_path)
+            match = matching_source(config, abs_path)
             if match is None:
                 return {
                     'action': 'no_match',
@@ -262,7 +262,7 @@ def delta_update_for_file(
                 "index passage geometry or document rules do not match this "
                 f"runtime ({mismatched_contracts}); run `daecore refresh --all`"
             )
-        compat_fault = freshness._embed_compat_mismatch(conn)
+        compat_fault = freshness.embed_compat_mismatch(conn)
         if compat_fault:
             raise storage.EmbeddingCompatibilityMismatchError(compat_fault)
         # Scope the existing-row lookup by workspace when this is a global-index
@@ -352,11 +352,11 @@ def delta_update_for_file(
             # invalidated by classifier identity); only new sections reach
             # the model, and the lazily loaded classifier never loads when
             # every section hits.
-            facets._classify_and_stamp_facets(
+            facets.classify_and_stamp_facets(
                 config,
                 canonical_chunks,
                 classifier=facets._load_ingest_classifier(config),
-                facet_cache=freshness._read_existing_facets(
+                facet_cache=freshness.read_existing_facets(
                     conn,
                     workspace_id=str(workspace_id or '') or None,
                     source_path=source_path_str,
@@ -520,7 +520,7 @@ def delta_update_for_file(
             # they were not re-inserted above — but a frontmatter transition may
             # have moved their deterministic facets / corpus_date. The stamped
             # values live on the matching parsed-chunk objects (mutated in place
-            # by _classify_and_stamp_facets); persist them so a frontmatter-only
+            # by classify_and_stamp_facets); persist them so a frontmatter-only
             # edit auto-repairs instead of leaving stale metadata until a full
             # rebuild. Done inside this transaction, before the freshness
             # watermarks bump, so the index is never marked fresh while stale.
@@ -552,7 +552,7 @@ def delta_update_for_file(
                     if old_facets.get(cid) != new_facets:
                         facets_restamped = True
 
-            # Bump freshness watermarks so `_index_is_stale` doesn't
+            # Bump freshness watermarks so `index_is_stale` doesn't
             # flag the index for rebuild on next process start. Preserve
             # `config_hash` — only changes when the config itself does.
             # Deferred (bump_watermark=False) for batch callers: bumping
@@ -577,7 +577,7 @@ def delta_update_for_file(
                 )
                 storage.set_meta(
                     conn,
-                    discovery._ws_discovery_inventory_key(report_workspace_id),
+                    discovery.ws_discovery_inventory_key(report_workspace_id),
                     json.dumps(
                         discovery._frozen_discovery_inventory(config),
                         sort_keys=True,
@@ -676,7 +676,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     if not abs_path.is_file():
         return None
     try:
-        match = _matching_source(config, abs_path)
+        match = matching_source(config, abs_path)
     except OSError:
         return None
     if match is None:
@@ -696,7 +696,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     except Exception:  # noqa: BLE001 - an unreadable index is the delta's to report
         return None
     try:
-        if freshness._embed_compat_mismatch(conn):
+        if freshness.embed_compat_mismatch(conn):
             return None
         rows = conn.execute(
             "SELECT input_content_sha256 FROM ingestion_report_entries "

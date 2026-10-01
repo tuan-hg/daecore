@@ -440,7 +440,7 @@ class Config:
         identity, adding a source, or changing a `parser_options` dict
         leaves the index "fresh" by mtime even though every chunk is
         now wrong. The indexer writes this signature to
-        `daecore_meta.config_hash`; `_index_is_stale` reads it back and
+        `daecore_meta.config_hash`; `index_is_stale` reads it back and
         marks the index stale on mismatch.
 
         `repo_root` is included so two workspace configs with identical

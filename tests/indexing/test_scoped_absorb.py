@@ -329,7 +329,7 @@ class TestManifestWritten:
         assert index_exists(index_path)
 
         # Now do a scoped re-absorb of ws-sourceless via build_workspace_index
-        # We patch _resolve_workspace_config to return a minimal autodetect config
+        # We patch resolve_workspace_config to return a minimal autodetect config
         # so we don't need the real admission cascade to run.
         import dataclasses
 
@@ -370,7 +370,7 @@ class TestManifestWritten:
                 return toml_less_cfg
             return None
 
-        with mock.patch("daecore.retrieval.workspace_resolution._resolve_workspace_config",
+        with mock.patch("daecore.retrieval.workspace_resolution.resolve_workspace_config",
                         side_effect=_fake_resolve), mock.patch(
             'daecore.retrieval.build.discovery._validated_discovery_inventory',
             wraps=discovery._validated_discovery_inventory,

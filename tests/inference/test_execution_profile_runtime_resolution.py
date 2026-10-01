@@ -54,14 +54,14 @@ def test_cuda_profile_placements_route_through_the_preload(monkeypatch):
     monkeypatch.setattr(providers, "placement", cuda.placement)
 
     for resolver in (providers.rerank_providers, providers.bulk_classifier_providers,
-                     providers.write_classifier_providers, providers._embedder_providers,
+                     providers.write_classifier_providers, providers.embedder_providers,
                      providers.query_path_providers):
         assert resolver() == ["CUDAExecutionProvider", "CPUExecutionProvider"]
     assert len(calls) == 1
 
 
 def test_selectors_serve_the_cpu_floor_without_a_profile_record():
-    assert providers._embedder_providers() == ["CPUExecutionProvider"]
+    assert providers.embedder_providers() == ["CPUExecutionProvider"]
     assert providers.query_path_providers() == ["CPUExecutionProvider"]
     assert providers.bulk_classifier_providers() == ["CPUExecutionProvider"]
     assert providers.rerank_providers() == []

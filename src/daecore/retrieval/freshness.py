@@ -35,7 +35,7 @@ def _publication_drift_notes(
     """
     notes: list[str] = []
     try:
-        discovery._validated_build_source_plan(config)
+        discovery.validated_build_source_plan(config)
     except discovery.DiscoveryInputsDriftedError as exc:
         notes.append(str(exc))
     if inventory:
@@ -60,7 +60,7 @@ def _report_publication_drift(notes: list[str]) -> None:
     )
 
 
-def _indexed_at_threshold(conn) -> float | None:
+def indexed_at_threshold(conn) -> float | None:
     """Return the most precise indexed-at timestamp available."""
 
     indexed_at_micro = storage.get_meta(conn, 'indexed_at_micro')
@@ -75,7 +75,7 @@ def _indexed_at_threshold(conn) -> float | None:
     return None
 
 
-def _index_is_stale(config: Config) -> bool:
+def index_is_stale(config: Config) -> bool:
     """True if the on-disk index is older than its sources or its config.
 
     Two notions of staleness:
@@ -107,15 +107,15 @@ def _index_is_stale(config: Config) -> bool:
     conn = None
     try:
         conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
-        index_epoch = _indexed_at_threshold(conn)
+        index_epoch = indexed_at_threshold(conn)
         stored_config_hash = storage.get_meta(conn, 'config_hash')
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - an unreadable index is stale; the rebuild reports why
         return True
     finally:
         if conn is not None:
             try:
                 conn.close()
-            except Exception:  # noqa: BLE001 untriaged
+            except Exception:  # noqa: BLE001 - the answer is known; a failed close of a read-only handle cannot change it
                 pass
     if index_epoch is None:
         return True
@@ -264,7 +264,7 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     degraded: list[str] = []
     try:
         try:
-            threshold = _indexed_at_threshold(conn)
+            threshold = indexed_at_threshold(conn)
         except Exception:  # noqa: BLE001 - a missing watermark is not a missing inventory
             threshold = None
             degraded.append('watermark')
@@ -333,7 +333,7 @@ def _current_source_identities(
     return current
 
 
-def _current_source_file_map(config: Config) -> dict[str, Path]:
+def current_source_file_map(config: Config) -> dict[str, Path]:
     """Return current indexed source files keyed by stored source_path form."""
     return {
         source_path: path
@@ -450,7 +450,7 @@ def _reembed_content_drift_reason(config: Config) -> str | None:
         version = storage.get_meta(conn, "schema_version")
         if version != str(INDEX_SCHEMA_VERSION):
             return f"the served index uses index schema {version}, not {INDEX_SCHEMA_VERSION}"
-        threshold = _indexed_at_threshold(conn)
+        threshold = indexed_at_threshold(conn)
         rows = conn.execute(
             "SELECT COALESCE(workspace_id, ''), source_path, MAX(written_at) "
             "FROM chunks WHERE memory_id IS NULL "
@@ -473,7 +473,7 @@ def _reembed_content_drift_reason(config: Config) -> str | None:
         return f"{len(dropped)} indexed workspace(s) are no longer enabled"
     for workspace_id, entry in enabled.items():
         try:
-            workspace_config = workspace_resolution._resolve_workspace_config(
+            workspace_config = workspace_resolution.resolve_workspace_config(
                 entry,
                 embedder_model=config.embedder_model,
                 manifest_index_path=config.index_path,
@@ -534,7 +534,7 @@ def _build_contract_meta_mismatches(conn, geometry) -> dict[str, tuple[str | Non
     }
 
 
-def _embed_compat_mismatch(conn) -> str | None:
+def embed_compat_mismatch(conn) -> str | None:
     """Why live chunk inserts may not embed into this index, or ``None``.
 
     The delta path embeds with the ACTIVE profile's corpus realization; those
@@ -695,14 +695,14 @@ def _read_existing_embeddings(
     return {row['id']: vector for row, vector in zip(rows, vectors, strict=True)}
 
 
-def _read_existing_facets(
+def read_existing_facets(
     conn,
     *,
     workspace_id: str | None = None,
     source_path: str | None = None,
 ) -> dict[str, object]:
     """Read ``{chunk_id: FacetStamps}`` of classifier-derived stamps from the
-    existing index, for warm-rebuild reuse (see `_classify_and_stamp_facets`).
+    existing index, for warm-rebuild reuse (see `classify_and_stamp_facets`).
 
     Only classifier-derived rows are cached (``classifier_version`` NOT NULL);
     deterministic frontmatter stamps are cheap to
@@ -733,7 +733,7 @@ def _read_existing_facets(
             f"FROM chunk_parents WHERE {where}",
             [*params, *params],
         ).fetchall()
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - unreadable serving facets mean the build classifies afresh
         return {}
     from daecore.storage.index_payloads import hydrate_text_rows
 

@@ -20,10 +20,24 @@ from threading import Lock
 import numpy as np
 
 from daecore import envconf
-from daecore.retrieval.resource_budget import DENSE_CACHE_BYTES
+from daecore.retrieval.resource_budget import (
+    ACTIVITY_CACHE_BYTES,
+    DENSE_CACHE_BYTES,
+    FIRST_STAGE_CACHE_BYTES,
+    INDEX_PAGE_CACHE_KIB,
+    RERANK_CACHE_BYTES,
+    SEARCH_CACHE_LIMIT_BYTES,
+    SearchBudget,
+    derive_search_budget,
+)
 from daecore.retrieval.selection import scope_matches
 from daecore.storage.lexical import SWEEP_THREADS_MAX, hamming_distances
-from daecore.storage.read_pool import ReadPoolUnavailable
+from daecore.storage.read_pool import (
+    PAYLOAD_PAGE_CACHE_KIB,
+    READ_PAGE_CACHE_KIB,
+    READ_POOL_CAPACITY,
+    ReadPoolUnavailable,
+)
 from daecore.storage.search_atoms import CODE_BLOCK_ROWS, DENSE_BLOCK_ROWS, code_bytes, sign_codes
 from daecore.storage.vector_encoding import decode_rows, encoded_vector_size, unpack_embeddings
 
@@ -283,6 +297,51 @@ def configure_capacity(dense_bytes: int, *, budget=None) -> None:
         initial = dense_bytes if budget is None else budget.initial_dense_bytes
         DENSE_CACHE.resize(int(initial))
         DENSE_CACHE.drop_kind('lexical-reader')
+
+
+def activate_search_budget(budget: SearchBudget | None = None) -> SearchBudget:
+    """Bind this process to one envelope: derive it unless given, size the dense cache, remember it for health.
+
+    The dense cache carries the active budget; a process that never activates
+    one runs at the floor, which is what its caches are sized to by construction.
+    """
+    budget = derive_search_budget() if budget is None else budget
+    configure_capacity(budget.dense_bytes, budget=budget)
+    return budget
+
+
+def search_cache_budget() -> dict:
+    """Configured ceilings, not a claim that every cache is resident or full.
+
+    Reports the active envelope, or the floor when none was activated, with
+    the dense cache's live ceiling as its component and the planned share
+    beside it: a pressure shrink lowers the live ceiling below the plan until
+    memory recovers. Each index reader may also attach the canonical database,
+    in addition to the canonical reader that verifies its snapshot. Account
+    for both caches. At least a quarter of the envelope remains outside
+    configured caches.
+    """
+    limit, planned, source, total, available = SEARCH_CACHE_LIMIT_BYTES, DENSE_CACHE_BYTES, 'floor', None, None
+    live, budget = DENSE_CACHE.capacity, DENSE_CACHE.budget
+    if budget is not None:
+        limit, planned = budget.limit_bytes, budget.dense_bytes
+        source, total, available = budget.source, budget.ram_total_bytes, budget.ram_available_bytes
+    # Every other cache keeps its configured ceiling whatever the envelope.
+    components = {
+        'dense': live,
+        'first_stage': FIRST_STAGE_CACHE_BYTES,
+        'rerank': RERANK_CACHE_BYTES,
+        'activity': ACTIVITY_CACHE_BYTES,
+        'index_readers': READ_POOL_CAPACITY * INDEX_PAGE_CACHE_KIB * 1024,
+        'index_metadata_reader': READ_PAGE_CACHE_KIB * 1024,
+        'shared_payload_readers': (READ_POOL_CAPACITY + 1) * PAYLOAD_PAGE_CACHE_KIB * 1024,
+        'canonical_readers': READ_POOL_CAPACITY * READ_PAGE_CACHE_KIB * 1024,
+        'canonical_attachments': READ_POOL_CAPACITY * READ_PAGE_CACHE_KIB * 1024,
+    }
+    configured = sum(components.values())
+    return {'limit_bytes': limit, 'configured_bytes': configured,
+            'headroom_bytes': limit - configured, 'components': components, 'dense_planned_bytes': planned,
+            'source': source, 'ram_total_bytes': total, 'ram_available_bytes': available}
 
 
 # Memory pressure: sampled at most once a second on the query path of a

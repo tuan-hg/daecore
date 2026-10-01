@@ -25,7 +25,7 @@ def model_free_release_stack(*, geometry=None, monkeypatch=None):
         bundle = Path(stack.enter_context(TemporaryDirectory(prefix='daecore-model-')))
         (bundle / 'model.onnx').write_bytes(b'controlled release-build model')
         replacements = (
-            (embedders, '_embedder_providers', ['CPUExecutionProvider']),
+            (embedders, 'embedder_providers', ['CPUExecutionProvider']),
             (embedders, 'make_embedder', FakeEmbedder()),
             (facets, '_load_ingest_classifier', None),
             (identity, 'passage_geometry_for_config', character_geometry() if geometry is None else geometry),

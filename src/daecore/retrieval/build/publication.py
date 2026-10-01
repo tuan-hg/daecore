@@ -98,7 +98,7 @@ def _apply_inventory_delta(
     delta_config = effective_config
     refresh_discovered_admission = False
     if abs_path.is_file():
-        match = delta._matching_source(effective_config, abs_path)
+        match = delta.matching_source(effective_config, abs_path)
         if match is not None and match[0].origin == "discovered":
             delta_config = build_ingest._reconcile_discovered_admission(
                 effective_config,
@@ -414,7 +414,7 @@ def complete_interrupted_publication(config: Config, registry):
         skipped: list[str] = []
         try:
             for entry in registry.enabled_workspaces():
-                pcfg = workspace_resolution._resolve_workspace_config(
+                pcfg = workspace_resolution.resolve_workspace_config(
                     entry,
                     embedder_model=config.embedder_model,
                     embed_for_admission=True,

@@ -28,7 +28,7 @@ def _ingest_perf_sig(embedder_model: str, classifier=None) -> str:
     # Filtered through the registry exclusions so the recorded stack matches
     # what embedding actually runs on — a sig that says 'cuda' while the int8
     # graph runs CPU would baseline the wrong stack.
-    provs = embedders._embed_providers_for_model(embedder_model) or []
+    provs = embedders.embed_providers_for_model(embedder_model) or []
     kind = 'vulkan' if 'WebGpuExecutionProvider' in provs else (
         'cuda' if 'CUDAExecutionProvider' in provs else 'cpu')
     clf_ver = str(getattr(classifier, 'version', None) or '-')
@@ -165,7 +165,7 @@ def _residency_gate(config: Config, build_class, *, embedder_providers=None):
 
     Called ahead of workspace resolution on purpose: the admission Stage-3
     embedder is the earliest session a build constructs, so the escalation check
-    has to fire before the first `_resolve_workspace_config`, or a live build
+    has to fire before the first `resolve_workspace_config`, or a live build
     could load a model it was about to be told it has no room for. The one
     resolution that precedes the gate is the re-embed content-drift check: it
     keeps `embed_for_admission` False, so no session exists, and its verdict
@@ -187,7 +187,7 @@ def _residency_gate(config: Config, build_class, *, embedder_providers=None):
         profile,
         getattr(config, 'embedder_model', None),
     )
-    providers = embedder_providers or embedders._embed_providers_for_model(
+    providers = embedder_providers or embedders.embed_providers_for_model(
         getattr(config, 'embedder_model', None) or storage.EMBED_MODEL,
     )
     decision = residency.decide(

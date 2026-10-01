@@ -61,7 +61,7 @@ def _role_chain(role: ModelRole) -> list[str]:
     return _ensure_cuda_ready(list(placement(role).provider_chain))
 
 
-def _embedder_providers() -> list[str]:
+def embedder_providers() -> list[str]:
     """Providers for bulk corpus/document embedding (indexer and deltas).
 
     The active profile's corpus placement: CUDA, Vulkan, or CPU. Graph exclusions also apply
@@ -274,7 +274,7 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
 
 
 __all__ = [
-    '_embedder_providers',
+    'embedder_providers',
     'admission_intra_op_threads',
     'bulk_classifier_providers',
     'provider_entries',

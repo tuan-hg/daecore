@@ -172,7 +172,7 @@ def _workspace_harness(tmp_path, monkeypatch):
     ])
 
     monkeypatch.setattr(
-        workspace_build, '_workspace_refresh_requires_global', lambda *_a, **_k: False,
+        workspace_build, 'workspace_refresh_requires_global', lambda *_a, **_k: False,
     )
     monkeypatch.setattr(storage, 'infer_embed_dim', lambda _m: 768)
     monkeypatch.setattr(build_ingest, '_collect_chunks', lambda _cfg, **_kwargs: [])

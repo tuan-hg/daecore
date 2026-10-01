@@ -47,7 +47,7 @@ def test_new_supported_file_uses_discovery_in_hybrid_workspace(
         admission_report=_report(),
     )
     monkeypatch.setattr(
-        "daecore.retrieval.delta._matching_source",
+        "daecore.retrieval.delta.matching_source",
         lambda _config, _path: None,
     )
 
@@ -66,7 +66,7 @@ def test_declared_match_precedes_ignore_policy_live_route(tmp_path, monkeypatch)
         ignore_patterns=("docs/**",),
     )
     monkeypatch.setattr(
-        "daecore.retrieval.delta._matching_source",
+        "daecore.retrieval.delta.matching_source",
         lambda _config, _path: (SimpleNamespace(origin="declared"), "docs/private.md"),
     )
 
@@ -84,7 +84,7 @@ def test_carried_ignore_policy_suppresses_discovery_live_route(tmp_path, monkeyp
         ignore_patterns=("docs/**",),
     )
     monkeypatch.setattr(
-        "daecore.retrieval.delta._matching_source",
+        "daecore.retrieval.delta.matching_source",
         lambda _config, _path: None,
     )
 
@@ -99,7 +99,7 @@ def test_repo_ignore_file_edit_is_inert(tmp_path, monkeypatch):
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
     monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
     monkeypatch.setattr(
-        "daecore.retrieval.delta._matching_source",
+        "daecore.retrieval.delta.matching_source",
         lambda _config, _path: None,
     )
 
@@ -125,7 +125,7 @@ def test_routing_never_reads_repository_ignore_files(tmp_path, monkeypatch):
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
     monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
     monkeypatch.setattr(
-        "daecore.retrieval.delta._matching_source",
+        "daecore.retrieval.delta.matching_source",
         lambda _config, _path: None,
     )
 

@@ -496,12 +496,12 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     declared_config = None
     from daecore.admission.cascade import classify_workspace
     from daecore.admission.prototypes import admission_bands
-    from daecore.cli.absorb_commands import _prospective_workspace_policy
+    from daecore.cli.absorb_commands import prospective_workspace_policy
     from daecore.config import load_authority
     from daecore.storage.model_policy import EMBED_MODEL
 
     try:
-        policy = _prospective_workspace_policy(
+        policy = prospective_workspace_policy(
             load_authority('install'),
             identity.workspace_id,
             (),
@@ -625,28 +625,28 @@ def _refresh_install_plan_currentness(
     try:
         from daecore import storage
         from daecore.retrieval.build.discovery import (
-            _discovery_candidate_inventory,
-            _ws_discovery_inventory_key,
+            discovery_candidate_inventory,
+            ws_discovery_inventory_key,
         )
         from daecore.retrieval.freshness import (
-            _current_source_file_map,
-            _index_is_stale,
-            _indexed_at_threshold,
+            current_source_file_map,
+            index_is_stale,
+            indexed_at_threshold,
         )
-        from daecore.retrieval.workspace_resolution import _resolve_workspace_config
+        from daecore.retrieval.workspace_resolution import resolve_workspace_config
         from daecore.storage.index_generations import resolve_index_path
         from daecore.workspace.registry import load_registry
 
         serving = resolve_index_path(Path(config.index_path))
         if not serving.exists():
             return False, 'no serving index exists', None
-        if _index_is_stale(config):
+        if index_is_stale(config):
             return False, 'serving index config or source timestamps are stale', None
         registry = load_registry()
         entry = registry.get(plan.workspace_id) if registry is not None else None
         if entry is None:
             return False, 'workspace is not registered', None
-        workspace_config = _resolve_workspace_config(
+        workspace_config = resolve_workspace_config(
             entry,
             embedder_model=config.embedder_model,
             embed_for_admission=False,
@@ -654,14 +654,14 @@ def _refresh_install_plan_currentness(
         )
         if workspace_config is None:
             return False, 'workspace source set could not be resolved', None
-        current_file_map = _current_source_file_map(workspace_config)
+        current_file_map = current_source_file_map(workspace_config)
         current_paths = set(current_file_map)
         # Install runs beside a serving daemon, whose WAL is live. Read the
         # committed snapshot; the forensic default would refuse it, and the
         # proof would fail for as long as the daemon is up.
         conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
         try:
-            indexed_at = _indexed_at_threshold(conn)
+            indexed_at = indexed_at_threshold(conn)
             rows = conn.execute(
                 "SELECT DISTINCT source_path FROM chunks "
                 "WHERE memory_id IS NULL "
@@ -672,7 +672,7 @@ def _refresh_install_plan_currentness(
             stored_discovery_inventory = (
                 storage.get_meta(
                     conn,
-                    _ws_discovery_inventory_key(plan.workspace_id),
+                    ws_discovery_inventory_key(plan.workspace_id),
                 )
                 if bool(getattr(
                     getattr(workspace_config, 'discovery', None),
@@ -705,7 +705,7 @@ def _refresh_install_plan_currentness(
         discovery_changed, discovery_detail = _new_discovery_inputs_since_indexed(
             workspace_config,
             stored_inventory=stored_discovery_inventory,
-            inventory_fn=_discovery_candidate_inventory,
+            inventory_fn=discovery_candidate_inventory,
         )
         if discovery_changed:
             return False, discovery_detail, None
@@ -992,7 +992,7 @@ def prepare_install(opts: InstallOptions, *, flow) -> InstallPlan:
             detail=refresh_detail,
         )
         if refresh_plan.action == 'refresh':
-            from daecore.retrieval.build.workspace_build import _workspace_refresh_requires_global
+            from daecore.retrieval.build.workspace_build import workspace_refresh_requires_global
             from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
             from daecore.workspace.registry import Registry, load_registry
 
@@ -1014,7 +1014,7 @@ def prepare_install(opts: InstallOptions, *, flow) -> InstallPlan:
             )
             if target_entry is not None:
                 projected_config = _runtime_config_for_registry(runtime_config, registry)
-                global_build = _workspace_refresh_requires_global(
+                global_build = workspace_refresh_requires_global(
                     projected_config,
                     registry,
                     refresh_plan.workspace_id,

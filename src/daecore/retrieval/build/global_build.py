@@ -269,7 +269,7 @@ def _build_global_index_leased(
         if cold or not _existing_index_is_populated(str(serving))
         else residency.BuildClass.FULL
     )
-    embedder_providers = embedders._embed_providers_for_model(
+    embedder_providers = embedders.embed_providers_for_model(
         getattr(config, 'embedder_model', None) or storage.EMBED_MODEL,
     )
     residency_decision = build_residency._residency_gate(
@@ -368,7 +368,7 @@ def _build_global_index_leased(
                 # rebuild, so it must not read the decision cache even though
                 # re-scoring identical content is expensive (Stage-3 runs
                 # deliberate batch-1 CPU forwards for determinism).
-                pcfg = workspace_resolution._resolve_workspace_config(
+                pcfg = workspace_resolution.resolve_workspace_config(
                     entry,
                     embedder_model=config.embedder_model,
                     embed_for_admission=True,

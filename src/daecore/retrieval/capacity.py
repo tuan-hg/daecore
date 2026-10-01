@@ -38,7 +38,7 @@ class CapacityAssessment:
     budget_misses: int | None = None
 
     def as_dict(self) -> dict:
-        from daecore.retrieval.resource_budget import search_cache_budget
+        from daecore.retrieval.dense import search_cache_budget
 
         return {
             'state': self.state, 'strategy': self.strategy, 'chunk_count': self.chunk_count,

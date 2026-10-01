@@ -167,7 +167,7 @@ def test_automatic_builds_respect_maintenance_admission(monkeypatch, tmp_path, m
     if index_exists:
         publish_index(index_path)
         monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
-        monkeypatch.setattr(lifecycle, '_index_is_stale', lambda _config: True)
+        monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _config: True)
     calls = []
     with lifecycle.ServingContext(config_for_index(index_path)) as serving:
         monkeypatch.setattr(serving, 'rebuild', lambda: calls.append(True))

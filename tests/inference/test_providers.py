@@ -22,8 +22,8 @@ if str(SRC) not in sys.path:
 
 from daecore.inference import profile as execution_profile  # noqa: E402
 from daecore.inference.providers import (  # noqa: E402
-    _embedder_providers,
     bulk_classifier_providers,
+    embedder_providers,
     query_path_providers,
     rerank_providers,
 )
@@ -57,7 +57,7 @@ class RecordedProfileSelectionTests(_IsolatedHome):
     def test_vulkan_record_drives_every_placement(self):
         self._activate("vulkan.r1")
         self.assertEqual(
-            _embedder_providers(),
+            embedder_providers(),
             ["WebGpuExecutionProvider", "CPUExecutionProvider"],
         )
         self.assertEqual(
@@ -72,7 +72,7 @@ class RecordedProfileSelectionTests(_IsolatedHome):
 
     def test_cuda_record_accelerates_embedding_and_reranking(self):
         self._activate("cuda-hybrid.r3")
-        self.assertEqual(_embedder_providers(), ["CUDAExecutionProvider", "CPUExecutionProvider"])
+        self.assertEqual(embedder_providers(), ["CUDAExecutionProvider", "CPUExecutionProvider"])
         self.assertEqual(
             rerank_providers(),
             ["CUDAExecutionProvider", "CPUExecutionProvider"],

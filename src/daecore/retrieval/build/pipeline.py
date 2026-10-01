@@ -283,7 +283,7 @@ def _project_memories(
                 ),
                 embedder=embedder,
                 embedder_factory=lambda: embedders.make_embedder(
-                    providers=embedders._embedder_providers(),
+                    providers=embedders.embedder_providers(),
                     model_id=contract.embedder_model,
                 ),
                 embed_batch_size=embedders.EMBED_BATCH_SIZE,
@@ -970,7 +970,7 @@ def run_candidate_pipeline(
                 residency_pressure = _boundary_pressure(refreshed)
             if missing and embedder is None:
                 embedder = embedders.make_embedder(
-                    providers=embedders._embedder_providers(),
+                    providers=embedders.embedder_providers(),
                     model_id=contract.embedder_model,
                 )
             # One bar spans two different kinds of work at two different rates.

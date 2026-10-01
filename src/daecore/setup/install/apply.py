@@ -426,13 +426,13 @@ def _apply_refresh_install_plan(
     if plan.frozen_inputs is not None:
         from daecore.retrieval.build.discovery import (
             DiscoveryInputsDriftedError,
-            _validated_build_source_plan,
+            validated_build_source_plan,
         )
         try:
             plan.frozen_inputs.validate()
             for _workspace_id, workspace_config in plan.workspace_configs:
                 if workspace_config is not None:
-                    _validated_build_source_plan(workspace_config)
+                    validated_build_source_plan(workspace_config)
         except DiscoveryInputsDriftedError as exc:
             # The same check the build runs at its own entry, only earlier and
             # under a message that names install. Rerunning install repeats the

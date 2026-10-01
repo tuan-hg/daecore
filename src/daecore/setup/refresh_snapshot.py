@@ -74,8 +74,8 @@ def _admission_from_payload(payload: dict[str, Any] | None, *, root: Path):
 def _resolve_request(request_path: Path, output_root: Path) -> None:
     """Child-process resolver: freeze model-gated membership and exact bytes."""
     from daecore.retrieval.workspace_resolution import (
-        _resolve_workspace_config,
-        _sources_to_manifest_data,
+        resolve_workspace_config,
+        sources_to_manifest_data,
     )
 
     request = json.loads(request_path.read_text(encoding='utf-8'))
@@ -111,7 +111,7 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
                 'excluded': 'root-unavailable',
             })
             continue
-        config = _resolve_workspace_config(
+        config = resolve_workspace_config(
             entry,
             embedder_model=embedder_model,
             embed_for_admission=True,
@@ -138,7 +138,7 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
             # authority; its canonical hash is the approved-config preimage
             # (repository-local daecore.toml files are inert).
             'policy_hash': getattr(config, 'policy_hash', None),
-            'sources': _sources_to_manifest_data(config.sources),
+            'sources': sources_to_manifest_data(config.sources),
             'discovery_inventory': _discovery_payload(config.discovery_inventory),
             'admission_report': _admission_payload(config.admission_report),
             'snapshot_dir': workspace_dir,

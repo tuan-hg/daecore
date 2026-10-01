@@ -13,7 +13,7 @@ The full-build entry point is drilled end to end in
 ``tests/e2e/test_crash_boundary_drills.py`` (a real child process killed at
 the boundary, then healed by a real rebuild). These pin the scoped-build
 route: ``daecore absorb`` enters through ``build_workspace_index`` and its
-``_workspace_refresh_requires_global`` projection, and both used to raise on
+``workspace_refresh_requires_global`` projection, and both used to raise on
 the same read — so the workspace route could not even reach the global
 rebuild that heals.
 
@@ -59,7 +59,7 @@ def test_workspace_refresh_projection_reports_global_instead_of_raising(tmp_path
         workspaces=entries, enabled_workspaces=lambda: entries,
     )
 
-    assert workspace_build._workspace_refresh_requires_global(
+    assert workspace_build.workspace_refresh_requires_global(
         config, registry, 'ws-a',
     ) is True
 

@@ -38,7 +38,7 @@ def test_serialize_rebuild_round_trips_every_source_field(tmp_path):
         ),
         SourceConfig(name="globonly", path_glob="docs/**/*.md", recursive=False),
     )
-    data = workspace_resolution._sources_to_manifest_data(sources)
+    data = workspace_resolution.sources_to_manifest_data(sources)
 
     rebuilt = config_from_source_payload(
         json.loads(json.dumps(data)),
@@ -131,7 +131,7 @@ def test_manifest_reuse_requires_the_current_policy_hash(tmp_path, monkeypatch):
         },
     )
 
-    config = workspace_resolution._resolve_workspace_config(
+    config = workspace_resolution.resolve_workspace_config(
         entry,
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         manifest_index_path=index_path,
@@ -149,7 +149,7 @@ def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path)
     try:
         storage.init_schema(conn)
         manifest_key = workspace_resolution._ws_source_manifest_key("ws")
-        inventory_key = discovery._ws_discovery_inventory_key("ws")
+        inventory_key = discovery.ws_discovery_inventory_key("ws")
         storage.set_meta(conn, manifest_key, "stale-manifest")
         storage.set_meta(conn, inventory_key, "stale-inventory")
 
@@ -292,7 +292,7 @@ def test_manifest_only_resolution_returns_the_build_pinned_source_set(
         tmp_path, monkeypatch, pinned_under_current_policy=True,
     )
 
-    config = workspace_resolution._resolve_workspace_config(
+    config = workspace_resolution.resolve_workspace_config(
         entry,
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         manifest_index_path=index_path,
@@ -315,11 +315,11 @@ def test_manifest_only_resolution_refuses_to_walk_on_a_manifest_miss(
     )
     walked = []
     monkeypatch.setattr(
-        workspace_resolution, "_autodetect_workspace_config",
+        workspace_resolution, "autodetect_workspace_config",
         lambda *args, **kwargs: walked.append(args) or None,
     )
 
-    assert workspace_resolution._resolve_workspace_config(
+    assert workspace_resolution.resolve_workspace_config(
         entry,
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         manifest_index_path=index_path,

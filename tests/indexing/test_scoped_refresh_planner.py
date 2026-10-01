@@ -70,7 +70,7 @@ def test_scoped_refresh_planner_never_stages_a_missing_bundle(
         _unexpected_stage,
     )
 
-    assert workspace_build._workspace_refresh_requires_global(
+    assert workspace_build.workspace_refresh_requires_global(
         _config(tmp_path, db),
         registry,
         "ws-a",
@@ -115,11 +115,11 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
     )
 
     config = _config(tmp_path, db)
-    assert workspace_build._workspace_refresh_requires_global(config, registry, "ws-a")
+    assert workspace_build.workspace_refresh_requires_global(config, registry, "ws-a")
     conn = storage.open_db(db)
     try:
         storage.set_meta(conn, "embedding_semantic_sha256", "e" * 64)
         conn.commit()
     finally:
         conn.close()
-    assert not workspace_build._workspace_refresh_requires_global(config, registry, "ws-a")
+    assert not workspace_build.workspace_refresh_requires_global(config, registry, "ws-a")

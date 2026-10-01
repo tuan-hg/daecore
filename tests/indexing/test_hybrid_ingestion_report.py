@@ -47,7 +47,7 @@ def _resolved_hybrid_config(tmp_path: Path):
         '[[workspace."ws-hybrid".sources]]\nname = "docs"\n'
         'path_glob = "docs/guide.md"',
     )
-    config = workspace_resolution._resolve_workspace_config(
+    config = workspace_resolution.resolve_workspace_config(
         entry,
         embedder_model=storage.EMBED_MODEL,
         persistent_admission_cache=False,
@@ -63,7 +63,7 @@ def test_declared_sources_cannot_hide_an_unqualified_discovery_model(tmp_path):
     repo.mkdir()
     entry = _stanza_workspace(repo, 'ws-invalid', '[[workspace."ws-invalid".sources]]\nname = "docs"\npath_glob = "docs/*.md"')
     with pytest.raises(UnqualifiedAdmissionEmbedder, match='qualified models:'):
-        workspace_resolution._resolve_workspace_config(entry, embedder_model='unqualified/model', persistent_admission_cache=False)
+        workspace_resolution.resolve_workspace_config(entry, embedder_model='unqualified/model', persistent_admission_cache=False)
 
 
 def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path):
@@ -78,14 +78,14 @@ def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path
         '[[workspace."ws-hybrid".sources]]\nname = "covered"\n'
         'path_glob = "docs/covered.md"',
     )
-    config = workspace_resolution._resolve_workspace_config(
+    config = workspace_resolution.resolve_workspace_config(
         entry,
         embedder_model=storage.EMBED_MODEL,
         persistent_admission_cache=False,
     )
     assert config is not None
 
-    files = discovery._collect_source_files(config)
+    files = discovery.collect_source_files(config)
     assert files.count(covered.resolve()) == 1
     assert files.count(remainder.resolve()) == 1
     assert {item.rel_path for item in config.admission_report.admitted} == {
@@ -160,7 +160,7 @@ def test_long_declared_overlap_uses_logical_path_identity(tmp_path):
         f'path_glob = "{relative.as_posix()}"',
     )
 
-    config = workspace_resolution._resolve_workspace_config(
+    config = workspace_resolution.resolve_workspace_config(
         entry,
         embedder_model=storage.EMBED_MODEL,
         persistent_admission_cache=False,

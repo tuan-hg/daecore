@@ -43,7 +43,7 @@ from daecore.admission.cascade import (
     build_config_data,
     classify_workspace,
 )
-from daecore.admission.ignore_policy import _compile_ignore, _is_ignored
+from daecore.admission.ignore_policy import _compile_ignore, is_ignored
 from daecore.admission.prototypes import RELEASE_BANDS
 from tests.admission._support import (
     _JUNK,
@@ -238,23 +238,23 @@ def test_ignore_compile_translates_patterns():
     )
     # Each non-negated, non-comment pattern produces at least one rule; the
     # negation is preserved as a (True, ...) entry. Verify by behavior:
-    assert _is_ignored("app.log", rules) is True            # *.log
-    assert _is_ignored("src/app.log", rules) is True        # *.log at depth
-    assert _is_ignored("scratch/notes.md", rules) is True   # scratch/ tree
-    assert _is_ignored("TODO.md", rules) is True            # anchored root
-    assert _is_ignored("docs/TODO.md", rules) is False      # anchored: root only
+    assert is_ignored("app.log", rules) is True            # *.log
+    assert is_ignored("src/app.log", rules) is True        # *.log at depth
+    assert is_ignored("scratch/notes.md", rules) is True   # scratch/ tree
+    assert is_ignored("TODO.md", rules) is True            # anchored root
+    assert is_ignored("docs/TODO.md", rules) is False      # anchored: root only
 
 
 def test_ignore_negation_re_allows_last_match_wins():
     rules = _compile_ignore("*.log\n!docs/keep.log\n")
-    assert _is_ignored("docs/keep.log", rules) is False  # negation wins (later)
-    assert _is_ignored("other.log", rules) is True       # still ignored
+    assert is_ignored("docs/keep.log", rules) is False  # negation wins (later)
+    assert is_ignored("other.log", rules) is True       # still ignored
 
 
 def test_ignore_anchored_does_not_match_nested():
     rules = _compile_ignore("/build.md\n")
-    assert _is_ignored("build.md", rules) is True
-    assert _is_ignored("docs/build.md", rules) is False
+    assert is_ignored("build.md", rules) is True
+    assert is_ignored("docs/build.md", rules) is False
 
 
 def test_ignore_matching_is_case_sensitive_across_os():
@@ -264,8 +264,8 @@ def test_ignore_matching_is_case_sensitive_across_os():
     so the exact same pattern set silently behaves differently depending on
     the operator's OS. `fnmatch.fnmatchcase` is case-sensitive everywhere."""
     rules = _compile_ignore("*.log\n")
-    assert _is_ignored("app.log", rules) is True, "sanity: the exact-case pattern still matches"
-    assert _is_ignored("app.LOG", rules) is False, (
+    assert is_ignored("app.log", rules) is True, "sanity: the exact-case pattern still matches"
+    assert is_ignored("app.LOG", rules) is False, (
         "a differently-cased extension must NOT match -- gitignore semantics "
         "are case-sensitive regardless of host OS"
     )
@@ -1153,7 +1153,7 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
         # Stage-3 embedding is opt-in: `embed_for_admission=True` is the index
         # BUILD path; the signature-fold / recall / watcher callers resolve
         # without it. This test pins the model memoization ON that opt-in path.
-        cfg = workspace_resolution._autodetect_workspace_config(
+        cfg = workspace_resolution.autodetect_workspace_config(
             repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", embed_for_admission=True,
         )
 
@@ -1201,7 +1201,7 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
 
     with mock.patch.object(embedders, "make_embedder", side_effect=_factory):
         # Default path (embed_for_admission omitted) -- the hot-path callers.
-        cfg = workspace_resolution._autodetect_workspace_config(repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+        cfg = workspace_resolution.autodetect_workspace_config(repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert cfg is not None, "autodetect must still build a config (fail-open admit)"
     assert calls["n"] == 0, (
@@ -1230,4 +1230,4 @@ def test_an_unqualified_embedder_stops_the_build_instead_of_skipping_the_workspa
     repo.mkdir()
     (repo / 'README.md').write_text('# Note\n\nRoot-level prose left UNSURE by Stage-1.\n', encoding='utf-8')
     with pytest.raises(UnqualifiedAdmissionEmbedder):
-        workspace_resolution._autodetect_workspace_config(repo, embedder_model='daecore/unqualified', embed_for_admission=True)
+        workspace_resolution.autodetect_workspace_config(repo, embedder_model='daecore/unqualified', embed_for_admission=True)

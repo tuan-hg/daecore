@@ -92,7 +92,7 @@ def test_retired_frontmatter_label_is_not_reinterpreted(tmp_path) -> None:
     path.write_text("---\ntype: rule\n---\n\n# Rule\n\nAlways validate input.\n", encoding="utf-8")
     chunk = _chunk("docs", "docs/rule.md", "Always validate input.")
 
-    facets._classify_and_stamp_facets(_config(tmp_path), [chunk])
+    facets.classify_and_stamp_facets(_config(tmp_path), [chunk])
 
     assert chunk["content_types"] == ["observation"]
     assert chunk["content_type"] == "observation"
@@ -108,7 +108,7 @@ def test_unclassified_content_gets_observation_residual(tmp_path) -> None:
     )
     chunk = _chunk("notes", "notes/freeform.md", "Lunch notes by the river.")
 
-    facets._classify_and_stamp_facets(_config(tmp_path, source=source), [chunk])
+    facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk])
 
     assert chunk["content_types"] == ["observation"]
     assert chunk["content_type"] == "observation"
@@ -131,7 +131,7 @@ def test_classifier_stamp_sets_primary_facet_and_its_confidence(tmp_path) -> Non
     ))
     chunk = _chunk("notes", "notes/choice.md", "The ledger must use Postgres.")
 
-    facets._classify_and_stamp_facets(
+    facets.classify_and_stamp_facets(
         _config(tmp_path, source=source), [chunk], classifier=classifier,
     )
 
@@ -159,7 +159,7 @@ def test_complete_observation_stamp_has_no_facet_confidence(tmp_path) -> None:
     ))
     chunk = _chunk("notes", "notes/status.md", "A neutral status note.")
 
-    facets._classify_and_stamp_facets(
+    facets.classify_and_stamp_facets(
         _config(tmp_path, source=source), [chunk], classifier=classifier,
     )
 
@@ -190,7 +190,7 @@ def test_warm_cache_reuse_requires_current_classifier_identity(
     cached = _stamps("mechanism", version=cached_version)
     classifier = _Classifier(_stamps("decision"))
 
-    facets._classify_and_stamp_facets(
+    facets.classify_and_stamp_facets(
         cfg,
         [chunk],
         classifier=classifier,
@@ -219,7 +219,7 @@ def test_corpus_date_is_resolved_once_per_multisection_document(tmp_path, monkey
         return None
 
     monkeypatch.setattr(corpus_date, "_git_commit_date", _counting_git_date)
-    facets._classify_and_stamp_facets(_config(tmp_path, source=source), chunks)
+    facets.classify_and_stamp_facets(_config(tmp_path, source=source), chunks)
 
     assert calls == 1
     assert all(chunk["corpus_date"] is None for chunk in chunks)
@@ -239,7 +239,7 @@ def test_a_declared_type_is_provenance_and_the_classifier_still_labels_the_secti
     classifier = _Classifier(_stamps("mechanism"))
     chunk = _chunk("docs", "docs/choice.md", "The cache is rebuilt nightly.")
 
-    facets._classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=classifier)
+    facets.classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=classifier)
 
     assert classifier.calls == 1
     assert chunk["content_types"] == ["mechanism"] and chunk["classifier_version"] == "classifier-current"
@@ -252,7 +252,7 @@ def test_a_source_named_for_a_facet_declares_it_without_labelling(tmp_path) -> N
     classifier = _Classifier(_stamps("constraint"))
     chunk = _chunk("decisions", "decisions/ledger.md", "The ledger stays on Postgres.")
 
-    facets._classify_and_stamp_facets(_config(tmp_path, source=source), [chunk], classifier=classifier)
+    facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk], classifier=classifier)
 
     assert classifier.calls == 1 and chunk["content_types"] == ["constraint"]
     assert (chunk["declared_types"], chunk["declared_by"]) == (["decision"], "source_name")
@@ -263,13 +263,13 @@ def test_a_dated_log_shape_is_classified_like_any_other_section(tmp_path) -> Non
     chunk = _chunk("history", "history/incidents.md", "2026-03-01: the deploy stalled on the lock.")
     chunk["metadata"] = {"parser_trace": {"base_shape": "dated_incidents"}}
 
-    facets._classify_and_stamp_facets(_config(tmp_path, source=source), [chunk])
+    facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk])
     # With no classifier the shape alone labels nothing.
     assert chunk["content_types"] == ["observation"] and chunk["classifier_version"] is None
     assert chunk["declared_types"] is None
 
     classifier = _Classifier(_stamps("trap"))
-    facets._classify_and_stamp_facets(_config(tmp_path, source=source), [chunk], classifier=classifier)
+    facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk], classifier=classifier)
     assert classifier.calls == 1 and chunk["content_types"] == ["trap"]
     assert chunk["metadata"] == {"parser_trace": {"base_shape": "dated_incidents"}}
 
@@ -278,7 +278,7 @@ def test_without_a_classifier_a_declared_section_stays_unclassified(tmp_path) ->
     _declared_file(tmp_path, "docs/choice.md", "decision")
     chunk = _chunk("docs", "docs/choice.md", "The cache is rebuilt nightly.")
 
-    facets._classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=None)
+    facets.classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=None)
 
     assert chunk["content_types"] == ["observation"] and chunk["content_type"] == "observation"
     assert (chunk["facet_posteriors"], chunk["classifier_version"], chunk["facet_confidence"]) == (None, None, None)
@@ -294,7 +294,7 @@ def test_a_failed_classifier_pass_stamps_nothing(tmp_path) -> None:
 
     chunk = _chunk("docs", "docs/choice.md", "The cache is rebuilt nightly.")
     with pytest.raises(RuntimeError, match="session failed"):
-        facets._classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=_Failing(_stamps()))
+        facets.classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=_Failing(_stamps()))
     assert not {"content_type", "content_types", "classifier_version", "declared_types"} & chunk.keys()
 
 
@@ -316,7 +316,7 @@ def test_a_damaged_cached_stamp_is_classified_again(tmp_path, damage) -> None:
         cached = FacetStamps((), cached.posteriors, cached.classifier_version, cached.tau_version)
     classifier = _Classifier(_stamps("decision"))
 
-    facets._classify_and_stamp_facets(_config(tmp_path, source=source), [chunk], classifier=classifier,
+    facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk], classifier=classifier,
                                        facet_cache={chunk_id: cached})
 
     assert classifier.calls == 1 and chunk["content_types"] == ["decision"]
@@ -328,7 +328,7 @@ def test_a_declared_section_reuses_its_current_warm_stamp(tmp_path) -> None:
     chunk_id = storage.chunk_id(chunk["content"], chunk["source_path"], chunk["section_path"])
     classifier = _Classifier(_stamps("decision"))
 
-    facets._classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=classifier,
+    facets.classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=classifier,
                                        facet_cache={chunk_id: _stamps("mechanism")})
 
     assert classifier.calls == 0 and chunk["content_types"] == ["mechanism"]
@@ -342,7 +342,7 @@ def test_one_section_in_parts_is_classified_once_and_every_part_shares_it(tmp_pa
         part["section_path"] = f"## Section (part {number}/2)"
     classifier = _Classifier(_stamps("procedure"))
 
-    facets._classify_and_stamp_facets(_config(tmp_path), list(reversed(parts)), classifier=classifier)
+    facets.classify_and_stamp_facets(_config(tmp_path), list(reversed(parts)), classifier=classifier)
 
     assert classifier.calls == 1
     assert classifier.texts == ["Part 1 of the long choice.\n\nPart 2 of the long choice."]
@@ -360,7 +360,7 @@ def test_a_stored_declaration_is_kept_beside_the_stamp_and_shown_by_inspection(t
     (chunk,) = project_chunks([make_chunk("The cache is rebuilt nightly.", source="docs",
                                           source_path="docs/choice.md", metadata={"parser_trace": {"shape": "x"}})],
                               source_name="docs")
-    facets._classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=_Classifier(_stamps("mechanism")))
+    facets.classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=_Classifier(_stamps("mechanism")))
     with closing(storage.open_db(tmp_path / "index.db")) as conn:
         storage.init_schema(conn, embed_dim=3)
         rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)

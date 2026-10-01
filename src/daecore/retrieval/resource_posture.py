@@ -27,7 +27,7 @@ from typing import Any
 
 from daecore import envconf
 from daecore.inference.accelerator import probe_memory_snapshot
-from daecore.inference.providers import _embedder_providers
+from daecore.inference.providers import embedder_providers
 from daecore.inference.residency import (
     BuildClass,
     ResidencyDecision,
@@ -136,7 +136,7 @@ def _decide_for_build_class(build_class: BuildClass, config: Any) -> ResidencyDe
 
     embed_providers = filter_embed_providers(
         getattr(config, "embedder_model", None) or storage.EMBED_MODEL,
-        _embedder_providers(),
+        embedder_providers(),
     )
     return decide(
         build_class,

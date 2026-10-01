@@ -125,7 +125,7 @@ def test_staleness_check_reads_the_config_hash_a_daemon_just_wrote(
         repo_root=served_index_with_live_wal.parent,
     )
 
-    assert freshness._index_is_stale(config) is False
+    assert freshness.index_is_stale(config) is False
 
 
 def test_health_reads_the_last_index_duration_from_the_served_generation(

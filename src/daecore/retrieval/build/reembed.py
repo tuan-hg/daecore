@@ -340,7 +340,7 @@ def _reembed_core(
         if cached < text_count:
             # Filtered so the printed list is what embedding actually runs on —
             # a demoted provider printed as active is a silent-downgrade report.
-            providers = embedders._embed_providers_for_model(effective_embedder)
+            providers = embedders.embed_providers_for_model(effective_embedder)
             if providers:
                 from daecore.term import emit_line
                 emit_line(f"  embedder providers: {providers}", stream=sys.stderr)

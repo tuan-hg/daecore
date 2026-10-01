@@ -156,7 +156,7 @@ def _indexed_rules(
     return exact, prefix, suffix, contained, tuple(complex_rules)
 
 
-def _is_ignored(
+def is_ignored(
     rel_path: str,
     rules: list[tuple[bool, str]],
     *,
@@ -289,7 +289,7 @@ def dir_is_pruned(
     evaluation stays authoritative; this gate is an enumeration optimization
     that must never hide a re-allowed path.
     """
-    if not _is_ignored(rel_dir, list(rules), is_dir=True):
+    if not is_ignored(rel_dir, list(rules), is_dir=True):
         return False
     if not neg_prefixes:
         return True

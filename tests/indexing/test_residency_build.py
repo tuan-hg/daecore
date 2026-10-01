@@ -48,7 +48,7 @@ def _authority(index_and_store_write_authority):
 @pytest.fixture(autouse=True)
 def _accelerated_embedder(monkeypatch, controlled_embedder_assets):
     monkeypatch.setattr(
-        embedders, "_embedder_providers",
+        embedders, "embedder_providers",
         lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
     )
 
@@ -449,7 +449,7 @@ def test_constrained_cpu_residency_forces_batch_one_on_the_dense_session(
     )
     monkeypatch.setattr(
         embedders,
-        "_embed_providers_for_model",
+        "embed_providers_for_model",
         lambda _model: ["CPUExecutionProvider"],
     )
     monkeypatch.setattr(

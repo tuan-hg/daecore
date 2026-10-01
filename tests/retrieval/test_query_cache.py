@@ -11,8 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from daecore.retrieval import query_variant_pairs
 from daecore.retrieval.query_cache import QueryEmbeddingCache
+from daecore.retrieval.searcher import query_variant_pairs
 
 
 class Model:

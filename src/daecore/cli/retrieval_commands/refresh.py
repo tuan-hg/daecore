@@ -113,11 +113,11 @@ def _render_refresh_preflight(
     )
     raw_providers: tuple[str, ...] = ()
     try:
-        raw_providers = tuple(embedders._embedder_providers())
+        raw_providers = tuple(embedders.embedder_providers())
         # Registry-filtered: preflight must name what embedding will actually
         # run on, and the demotion warning fires here, before the build.
         providers = tuple(
-            embedders._embed_providers_for_model(embedder_model, raw_providers)
+            embedders.embed_providers_for_model(embedder_model, raw_providers)
         )
     except Exception:  # noqa: BLE001 - the build owns authoritative provider setup
         providers = ()

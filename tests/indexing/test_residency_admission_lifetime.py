@@ -48,7 +48,7 @@ def _run_with_forced_admission_embed(cfg, monkeypatch, *, snapshot):
         "release_admission",
         _record_admission_release,
     )
-    monkeypatch.setattr(embedders, "_embedder_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setattr(embedders, "embedder_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
     monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_key: snapshot)
     monkeypatch.setattr(
         facets,
@@ -56,14 +56,14 @@ def _run_with_forced_admission_embed(cfg, monkeypatch, *, snapshot):
         lambda config, providers=None: None,
     )
 
-    original_resolve = workspace_resolution._resolve_workspace_config
+    original_resolve = workspace_resolution.resolve_workspace_config
 
     def _resolve_with_admission(entry, *, embed_lease=None, **kwargs):
         if embed_lease is not None:
             list(embed_lease.embed_admission(["probe knowledge text"]))
         return original_resolve(entry, embed_lease=embed_lease, **kwargs)
 
-    monkeypatch.setattr(workspace_resolution, "_resolve_workspace_config", _resolve_with_admission)
+    monkeypatch.setattr(workspace_resolution, "resolve_workspace_config", _resolve_with_admission)
     with mock.patch.dict(os.environ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         result = global_build.build_global_index(cfg, load_registry())

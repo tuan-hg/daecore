@@ -29,7 +29,7 @@ def _project(native_text_searcher, record, vector=(1.0, 0.0, 0.0)):
 
 
 def test_query_cache_budget_includes_both_canonical_read_handles(native_text_searcher, backend):
-    from daecore.retrieval.resource_budget import search_cache_budget
+    from daecore.retrieval.dense import search_cache_budget
 
     commit_test_records(backend, [make_record('initialize the canonical store')])
     with native_text_searcher.read_snapshot(), backend.query_snapshot() as reader:

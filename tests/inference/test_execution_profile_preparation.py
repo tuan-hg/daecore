@@ -98,7 +98,7 @@ def test_prepare_embedder_probes_both_contract_realizations(
         ),
     )
     monkeypatch.setattr(
-        providers, '_embedder_providers',
+        providers, 'embedder_providers',
         lambda: ['WebGpuExecutionProvider', 'CPUExecutionProvider'],
     )
     probed = []
