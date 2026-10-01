@@ -5,10 +5,11 @@ interface then lives in ``__init__`` and every other module in it is private.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
 the package and the attributes read through them, ``getattr``,
-``import_module`` and ``__import__`` (positional or keyword arguments, with
-relative names resolved as Python resolves them), import statements inside
-code strings, and dotted string targets such as patch paths. Names composed at
-run time are beyond a static check.
+``import_module`` and ``__import__`` (called by name or through an alias, with
+their arguments bound as Python binds them, literal ``*`` and ``**`` unpacking
+included, and relative names resolved as Python resolves them), import
+statements inside code strings, and dotted string targets such as patch paths.
+Names composed at run time are beyond a static check.
 
 Each package's ``assurance`` and ``assurance_provider`` modules are plug-ins
 the assurance package loads by name, so they stay public to that package and
@@ -66,14 +67,50 @@ def _refusal(rel: str, module: str) -> str | None:
 
 
 def _literal(node: ast.AST | None) -> str | None:
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+    """A string the source fixes: a literal, an f-string without fields, or a sum of those."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.JoinedStr):
+        parts = [_literal(value) for value in node.values]
+        return None if None in parts else ''.join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _literal(node.left), _literal(node.right)
+        return None if left is None or right is None else left + right
+    return None
 
 
-def _argument(call: ast.Call, position: int, keyword: str) -> ast.AST | None:
-    """A call's argument, given by position or by keyword."""
-    if len(call.args) > position:
-        return call.args[position]
-    return next((item.value for item in call.keywords if item.arg == keyword), None)
+_SIGNATURES = {
+    'getattr': ('object', 'name', 'default'),
+    'import_module': ('name', 'package'),
+    '__import__': ('name', 'globals', 'locals', 'fromlist', 'level'),
+}
+
+
+def _bound(call: ast.Call, parameters: tuple[str, ...]) -> dict[str, ast.AST]:
+    """A call's arguments by parameter, as far as the source fixes them.
+
+    A literal ``*`` sequence or ``**`` mapping expands in place. Past any other ``*`` no
+    position is known, and any other ``**`` leaves only the explicit keywords.
+    """
+    positional: list[ast.AST] = []
+    for arg in call.args:
+        if not isinstance(arg, ast.Starred):
+            positional.append(arg)
+        elif isinstance(arg.value, ast.List | ast.Tuple) and not any(
+            isinstance(item, ast.Starred) for item in arg.value.elts
+        ):
+            positional.extend(arg.value.elts)
+        else:
+            break
+    bound = dict(zip(parameters, positional, strict=False))
+    for item in call.keywords:
+        if item.arg is not None:
+            bound.setdefault(item.arg, item.value)
+        elif isinstance(item.value, ast.Dict):
+            for key, value in zip(item.value.keys, item.value.values, strict=True):
+                if _literal(key) is not None:
+                    bound.setdefault(_literal(key), value)
+    return bound
 
 
 def _module_name(rel: str) -> str:
@@ -88,8 +125,12 @@ def _package_name(rel: str) -> str:
 
 
 def _anchor(rel: str, node: ast.AST | None) -> str | None:
-    """The package a relative name resolves against: a literal, or the file's own ``__package__`` or ``__name__``."""
+    """The package a relative name resolves against: a literal, or the file's own ``__package__``,
+    ``__spec__.parent`` or ``__name__``."""
     if isinstance(node, ast.Name) and node.id == '__package__':
+        return _package_name(rel)
+    if isinstance(node, ast.Attribute) and node.attr == 'parent' and isinstance(node.value, ast.Name) \
+            and node.value.id == '__spec__':
         return _package_name(rel)
     if isinstance(node, ast.Name) and node.id == '__name__':
         return _module_name(rel)
@@ -140,38 +181,63 @@ def _reached_modules(rel: str, tree: ast.AST) -> list[str]:
                 if base:
                     modules.append(f'{base}.{alias.name}')
                     aliases[alias.asname or alias.name] = f'{base}.{alias.name}'
+    # Names bound to the import functions, so an alias reaches modules the same way.
+    callables: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in ('importlib', 'builtins'):
+            for alias in node.names:
+                if alias.name in _SIGNATURES:
+                    callables[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            value = node.value
+            source = value.attr if isinstance(value, ast.Attribute) else getattr(value, 'id', None)
+            if source in _SIGNATURES:
+                callables[node.targets[0].id] = source
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
             dotted = _dotted(node, aliases)
             if dotted:
                 modules.append(dotted)
-        elif isinstance(node, ast.Call):
-            func = node.func
+            continue
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Call):
+            # `getattr(importlib, 'import_module')(...)` calls the function it names.
+            inner = func.func.attr if isinstance(func.func, ast.Attribute) else getattr(func.func, 'id', None)
+            name = _literal(_bound(func, _SIGNATURES['getattr']).get('name')) \
+                if callables.get(inner, inner) == 'getattr' else None
+        else:
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', None)
-            args = [_literal(arg) for arg in node.args]
-            if name == 'getattr' and len(node.args) >= 2 and args[1]:
-                owner = _dotted(node.args[0], aliases) or (
-                    aliases.get(node.args[0].id) if isinstance(node.args[0], ast.Name) else None
-                )
-                if owner:
-                    modules.append(f'{owner}.{args[1]}')
-            elif name == 'import_module':
-                target = _literal(_argument(node, 0, 'name'))
-                target = target and _resolved(target, _anchor(rel, _argument(node, 1, 'package')))
-                if target:
-                    modules.append(target)
-            elif name == '__import__':
-                target = _literal(_argument(node, 0, 'name'))
-                level = _argument(node, 4, 'level')
-                if target and isinstance(level, ast.Constant) and isinstance(level.value, int) and level.value:
-                    # A positive level is relative to the importing module's package.
-                    target = _resolved('.' * level.value + target, _package_name(rel))
-                if not target:
-                    continue
+        name = callables.get(name, name)
+        if name not in _SIGNATURES:
+            continue
+        bound = _bound(node, _SIGNATURES[name])
+        target = _literal(bound.get('name'))
+        if target is None:
+            continue
+        if name == 'getattr':
+            owner_node = bound.get('object')
+            owner = _dotted(owner_node, aliases) or (
+                aliases.get(owner_node.id) if isinstance(owner_node, ast.Name) else None
+            )
+            if owner and target:
+                modules.append(f'{owner}.{target}')
+        elif name == 'import_module':
+            target = _resolved(target, _anchor(rel, bound.get('package')))
+            if target:
                 modules.append(target)
-                fromlist = _argument(node, 3, 'fromlist')
-                if isinstance(fromlist, ast.List | ast.Tuple):
-                    modules.extend(f'{target}.{item}' for item in map(_literal, fromlist.elts) if item)
+        else:
+            level = bound.get('level')
+            if isinstance(level, ast.Constant) and isinstance(level.value, int) and level.value > 0:
+                # A positive level is relative to the importing module's package; the name may be empty.
+                target = _resolved('.' * level.value + target, _package_name(rel))
+            if not target:
+                continue
+            modules.append(target)
+            fromlist = bound.get('fromlist')
+            if isinstance(fromlist, ast.List | ast.Tuple):
+                modules.extend(f'{target}.{item}' for item in map(_literal, fromlist.elts) if item)
     return modules
 
 
@@ -258,6 +324,17 @@ def test_outside_code_imports_only_published_modules():
         ('src/daecore/cli/example.py', "__import__('daecore.config', fromlist=['loader'])\n"),
         ('src/daecore/cli/example.py', "__import__('daecore.config', globals(), locals(), ['loader'])\n"),
         ('src/daecore/cli/example.py', "__import__('config.loader', globals(), locals(), [], 2)\n"),
+        ('src/daecore/cli/example.py', "__import__('', globals(), locals(), ['config.loader'], 2)\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module('.loader', *(), package='daecore.config')\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module(*('.loader', 'daecore.config'))\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module(**{'name': '.loader', 'package': 'daecore.config'})\n"),
+        ('src/daecore/cli/example.py', "from importlib import import_module as load\nload('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "load = __import__\nload('daecore.config', fromlist=['loader'])\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module(f'.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module('.' + 'loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module('..config.loader', __spec__.parent)\n"),
+        ('src/daecore/cli/example.py', "getattr(importlib, 'import_module')('.loader', 'daecore.config')\n"),
+        ('tests/cli/test_example.py', "mock.patch('daecore.config.' + 'loader.load_config')\n"),
         ('tests/architecture/test_baseline_renames.py', "importlib.import_module('daecore.config.loader')\n"),
         ('src/daecore/cli/example.py', "pkgutil.resolve_name('daecore.config:loader')\n"),
         ('tests/config/test_example.py', "mock.patch('daecore.config.loader.load_config')\n"),
@@ -279,6 +356,9 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('src/daecore/cli/example.py', "importlib.import_module('daecore.config')\n"),
         ('src/daecore/cli/example.py', "importlib.import_module('..config', __package__)\n"),
         ('src/daecore/config/example.py', "importlib.import_module('.loader', __package__)\n"),
+        # The second list is `locals`; the fromlist is empty.
+        ('src/daecore/cli/example.py', "__import__('daecore.config', *(), globals(), ['loader'], [], 0)\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module(*names)\n"),
         ('tests/cli/test_example.py', "mock.patch('daecore.config.load_config')\n"),
         ('src/daecore/config/example.py', 'from daecore.config.loader import load_config\n'),
         ('src/daecore/assurance/example.py', 'from daecore.config.assurance_provider import X\n'),
