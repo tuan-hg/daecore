@@ -1,18 +1,20 @@
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
-from daecore.config import load_config
-from daecore.config.application import (
+from daecore.config import (
+    AUTHORITY_GEOMETRY_HASH_META,
     hard_refresh_required,
     inspect_config_application,
+    load_authority_document,
+    load_config,
+    semantic_group_identities,
     startup_refresh_required,
     write_runtime_config_stamp,
     write_setup_config_stamp,
-)
-from daecore.config.authority import (
-    load_authority_document,
-    semantic_group_identities,
 )
 from daecore.paths import home
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
@@ -45,14 +47,26 @@ def _stamp_runtime_and_setup():
     )
 
 
+def _serve_generation(monkeypatch, config, config_hash, geometry_hash):
+    """Stand in for a served generation stamped with these identities."""
+    from daecore import storage
+
+    served = Path(config.index_path)
+    served.parent.mkdir(parents=True, exist_ok=True)
+    served.write_bytes(b'')
+    meta = {'config_hash': config_hash, AUTHORITY_GEOMETRY_HASH_META: geometry_hash}
+    monkeypatch.setattr(
+        storage, 'open_db_readonly',
+        lambda *_args, **_kwargs: SimpleNamespace(close=lambda: None),
+    )
+    monkeypatch.setattr(storage, 'get_meta', lambda _conn, key: meta.get(key))
+
+
 def test_hard_change_names_refresh_not_sync(monkeypatch, tmp_path):
     _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
     config = load_config()
-    monkeypatch.setattr(
-        'daecore.config.application._served_application_state',
-        lambda _config: ('old-config', 'old-geometry', True),
-    )
+    _serve_generation(monkeypatch, config, 'old-config', 'old-geometry')
 
     status = inspect_config_application(daemon_running=True)
 
@@ -111,13 +125,8 @@ def test_process_change_requires_restart_only_while_daemon_is_running(
         top_level='[mcp]\nrate_limit_per_min = 17',
     )
     current = load_config()
-    monkeypatch.setattr(
-        'daecore.config.application._served_application_state',
-        lambda _config: (
-            current.registry_signature,
-            current.authority_geometry_hash,
-            True,
-        ),
+    _serve_generation(
+        monkeypatch, current, current.registry_signature, current.authority_geometry_hash,
     )
 
     running = inspect_config_application(daemon_running=True)
@@ -140,13 +149,8 @@ def test_published_hard_change_still_requires_the_old_daemon_to_restart(
         top_level='[index]\npath = "alternate-index.db"',
     )
     current = load_config()
-    monkeypatch.setattr(
-        'daecore.config.application._served_application_state',
-        lambda _config: (
-            current.registry_signature,
-            current.authority_geometry_hash,
-            True,
-        ),
+    _serve_generation(
+        monkeypatch, current, current.registry_signature, current.authority_geometry_hash,
     )
 
     running = inspect_config_application(daemon_running=True)
@@ -168,13 +172,8 @@ def test_setup_change_uses_its_own_application_receipt(monkeypatch, tmp_path):
         top_level='[setup.daemon]\nport = 8123',
     )
     current = load_config()
-    monkeypatch.setattr(
-        'daecore.config.application._served_application_state',
-        lambda _config: (
-            current.registry_signature,
-            current.authority_geometry_hash,
-            True,
-        ),
+    _serve_generation(
+        monkeypatch, current, current.registry_signature, current.authority_geometry_hash,
     )
 
     status = inspect_config_application(daemon_running=True)

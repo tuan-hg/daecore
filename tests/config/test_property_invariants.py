@@ -14,22 +14,15 @@ from __future__ import annotations
 import os
 import shutil
 import string
-import sys
 import tempfile
-import unittest
 from pathlib import Path
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.config.schema import DEFAULT_EMBED_MODEL  # noqa: E402
-from tests._config_factory import load_test_config as load_config  # noqa: E402
+from daecore.config import DEFAULT_EMBED_MODEL
+from tests._config_factory import load_test_config as load_config
 
 _PROFILE = settings(max_examples=30, deadline=2000)
 _MODEL_NAME = st.text(alphabet=string.ascii_letters + string.digits + '-/._', min_size=1, max_size=24)
@@ -42,11 +35,11 @@ def _write(root: Path, toml_text: str) -> Path:
 
 
 @pytest.mark.property
-class EmbedderPrecedenceTests(unittest.TestCase):
-    def setUp(self) -> None:
+class EmbedderPrecedenceTests:
+    def setup_method(self) -> None:
         self._root = Path(tempfile.mkdtemp(prefix='daecore-config-prec-'))
 
-    def tearDown(self) -> None:
+    def teardown_method(self) -> None:
         shutil.rmtree(self._root, ignore_errors=True)
         os.environ.pop('DAECORE_EMBED_MODEL', None)
 
@@ -61,7 +54,7 @@ class EmbedderPrecedenceTests(unittest.TestCase):
         os.environ['DAECORE_EMBED_MODEL'] = env_model
         try:
             config = load_config(config_path=path, repo_root=self._root)
-            self.assertEqual(config.embedder_model, DEFAULT_EMBED_MODEL)
+            assert config.embedder_model == DEFAULT_EMBED_MODEL
         finally:
             os.environ.pop('DAECORE_EMBED_MODEL', None)
 
@@ -76,24 +69,24 @@ class EmbedderPrecedenceTests(unittest.TestCase):
         )
         if toml_model == DEFAULT_EMBED_MODEL:
             loaded = load_config(config_path=path, repo_root=self._root)
-            self.assertEqual(loaded.embedder_model, DEFAULT_EMBED_MODEL)
+            assert loaded.embedder_model == DEFAULT_EMBED_MODEL
         else:
-            with self.assertRaisesRegex(ValueError, 'release-fixed'):
+            with pytest.raises(ValueError, match='release-fixed'):
                 load_config(config_path=path, repo_root=self._root)
 
     def test_default_used_when_neither_set(self) -> None:
         os.environ.pop('DAECORE_EMBED_MODEL', None)
         path = _write(self._root, 'schema_version=1\n[[sources]]\nname="a"\npath="x"\n')
         config = load_config(config_path=path, repo_root=self._root)
-        self.assertEqual(config.embedder_model, DEFAULT_EMBED_MODEL)
+        assert config.embedder_model == DEFAULT_EMBED_MODEL
 
 
 @pytest.mark.property
-class IndexSignatureTests(unittest.TestCase):
-    def setUp(self) -> None:
+class IndexSignatureTests:
+    def setup_method(self) -> None:
         self._root = Path(tempfile.mkdtemp(prefix='daecore-config-sig-'))
 
-    def tearDown(self) -> None:
+    def teardown_method(self) -> None:
         shutil.rmtree(self._root, ignore_errors=True)
 
     def _load(self, toml_text: str):
@@ -106,18 +99,14 @@ class IndexSignatureTests(unittest.TestCase):
             'schema_version=1\n'
             f'[[sources]]\nname="a"\npath="{source_path}"\n'
         )
-        self.assertEqual(self._load(toml).index_signature(), self._load(toml).index_signature())
+        assert self._load(toml).index_signature() == self._load(toml).index_signature()
 
     def test_source_change_flips_signature(self) -> None:
         base = 'schema_version=1\n[[sources]]\nname="a"\npath="x"\n'
         other = 'schema_version=1\n[[sources]]\nname="a"\npath="y"\n'
-        self.assertNotEqual(self._load(base).index_signature(), self._load(other).index_signature())
+        assert self._load(base).index_signature() != self._load(other).index_signature()
 
     def test_request_timeout_does_not_affect_index_signature(self) -> None:
         base = 'schema_version=1\n[mcp]\ntool_timeout_sec=30\n[[sources]]\nname="a"\npath="x"\n'
         other = 'schema_version=1\n[mcp]\ntool_timeout_sec=60\n[[sources]]\nname="a"\npath="x"\n'
-        self.assertEqual(self._load(base).index_signature(), self._load(other).index_signature())
-
-
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()
+        assert self._load(base).index_signature() == self._load(other).index_signature()

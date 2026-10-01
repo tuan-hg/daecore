@@ -25,7 +25,7 @@ def test_probe_checks_server_before_dependencies(tmp_path, monkeypatch) -> None:
     assert all(command[1] == '-I' for command, _ in calls)
     assert calls[0][0][2] == '-c'
     assert 'validate_runtime_state_compatibility' in calls[0][0][3]
-    assert '_load_daemon_config()' in calls[0][0][3]
+    assert 'validate_runtime_state_compatibility(load_daemon_config())' in calls[0][0][3]
     assert 'import daecore.server' not in calls[0][0][3]
     assert 'import daecore.server' in calls[1][0][3]
     assert 'mcp.server.mcpserver' in calls[1][0][3]

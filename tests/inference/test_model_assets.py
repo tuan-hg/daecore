@@ -862,7 +862,10 @@ def test_stage_refuses_to_queue_behind_a_running_stage(model_home) -> None:
 # --- Production registrations ----------------------------------------------
 
 def test_production_specs_carry_complete_public_artifact_manifests() -> None:
-    from daecore.config.schema import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
+    from daecore.config import (
+        DEFAULT_EMBED_MODEL,
+        DEFAULT_RERANKER_MODEL,
+    )
     from daecore.inference.classifier import CLASSIFIER_BUNDLE
     from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.inference.model.registry import EMBED_MODEL_SPECS
@@ -894,7 +897,7 @@ def test_production_specs_carry_complete_public_artifact_manifests() -> None:
 
 
 def test_production_embedder_stages_the_published_bytes_unchanged() -> None:
-    from daecore.config.schema import DEFAULT_EMBED_MODEL
+    from daecore.config import DEFAULT_EMBED_MODEL
     from daecore.inference.model.registry import EMBED_MODEL_SPECS
 
     for item in EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL].artifacts:

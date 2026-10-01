@@ -30,7 +30,7 @@ def _expected_python() -> str:
 
 def _publish_pidfile(home: Path, **overrides) -> Path:
     """Write the schema-2 record a running daemon would publish for ``home``."""
-    from daecore.config.authority import authority_config_path
+    from daecore.config import authority_config_path
 
     fields = {
         "pid": 123,

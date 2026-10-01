@@ -10,28 +10,21 @@ _build_config path -- no walk. A manifest miss must always fall back to autodete
 from __future__ import annotations
 
 import shutil
-import sys
 import tempfile
-import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore import storage  # noqa: E402
-from daecore.config.schema import SourceConfig  # noqa: E402
-from daecore.retrieval import indexer  # noqa: E402
-from daecore.workspace.registry import Registry  # noqa: E402
-from tests.retrieval._workspace_manifest_support import (  # noqa: E402
+from daecore import storage
+from daecore.config import SourceConfig
+from daecore.retrieval import indexer
+from daecore.workspace.registry import Registry
+from tests.retrieval._workspace_manifest_support import (
     persist_workspace_manifest,
 )
 
 
-class ManifestTests(unittest.TestCase):
-    def setUp(self):
+class ManifestTests:
+    def setup_method(self):
         self._root = Path(tempfile.mkdtemp(prefix='daecore-manifest-'))
         # Isolate from this machine's real global registry so the reconstruction
         # is deterministic — an EMPTY registry, honoring the never-None contract
@@ -41,7 +34,7 @@ class ManifestTests(unittest.TestCase):
         )
         self._patcher.start()
 
-    def tearDown(self):
+    def teardown_method(self):
         self._patcher.stop()
         shutil.rmtree(self._root, ignore_errors=True)
 
@@ -53,11 +46,11 @@ class ManifestTests(unittest.TestCase):
             'ws-1', (SourceConfig(name='notes', path='ghost_dir', glob='*.md', recursive=False),),
         )
         cfg = indexer._workspace_config_from_manifest('ws-1', self._root, index_path)
-        self.assertIsNotNone(cfg)
-        self.assertEqual(cfg.sources[0].name, 'notes')
-        self.assertEqual(cfg.sources[0].path, 'ghost_dir')
-        self.assertEqual(cfg.admission_report.student_fingerprint, 'student')
-        self.assertIs(cfg.discovery_inventory, cfg.admission_report.discovery_inventory)
+        assert cfg is not None
+        assert cfg.sources[0].name == 'notes'
+        assert cfg.sources[0].path == 'ghost_dir'
+        assert cfg.admission_report.student_fingerprint == 'student'
+        assert cfg.discovery_inventory is cfg.admission_report.discovery_inventory
 
     def test_missing_manifest_returns_none(self):
         index_path = self._root / 'index.db'
@@ -67,16 +60,12 @@ class ManifestTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        self.assertIsNone(
-            indexer._workspace_config_from_manifest('absent', self._root, index_path),
-        )
+        assert indexer._workspace_config_from_manifest('absent', self._root, index_path) is None
 
     def test_absent_index_returns_none_without_creating_db(self):
         index_path = self._root / 'nope.db'
-        self.assertIsNone(
-            indexer._workspace_config_from_manifest('ws', self._root, index_path),
-        )
-        self.assertFalse(index_path.exists(), 'manifest read must not create an empty index DB')
+        assert indexer._workspace_config_from_manifest('ws', self._root, index_path) is None
+        assert not index_path.exists(), 'manifest read must not create an empty index DB'
 
     def test_corrupt_manifest_returns_none(self):
         index_path = self._root / 'index.db'
@@ -87,10 +76,4 @@ class ManifestTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        self.assertIsNone(
-            indexer._workspace_config_from_manifest('ws-x', self._root, index_path),
-        )
-
-
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()
+        assert indexer._workspace_config_from_manifest('ws-x', self._root, index_path) is None

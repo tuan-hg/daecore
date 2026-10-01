@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.config.authority import (
+from daecore.config import (
     GLOBAL_TABLE_NAMES,
     classify_change,
     parse_authority_document,

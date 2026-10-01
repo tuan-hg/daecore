@@ -117,7 +117,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     assert report.complete
     assert report.student_fingerprint is not None
 
-    from daecore.config.authority import (
+    from daecore.config import (
         load_authority_document,
         resolve_workspace_policy,
     )

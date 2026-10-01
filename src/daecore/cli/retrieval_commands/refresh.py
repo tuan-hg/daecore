@@ -13,7 +13,7 @@ from daecore.retrieval.rebuild import RebuildPreflightState
 
 def _hard_refresh_required(config) -> bool:
     """Package-patchable facade over the canonical served-geometry check."""
-    from daecore.config.application import hard_refresh_required
+    from daecore.config import hard_refresh_required
 
     return hard_refresh_required(config)
 
@@ -91,7 +91,7 @@ def _render_refresh_preflight(
     """Explain what is known, unknown, reusable, and potentially expensive."""
     from daecore import storage
     from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
-    from daecore.config.schema import _effective_embedder_max_seq
+    from daecore.config import effective_embedder_max_seq
     from daecore.inference.accelerator import accelerator_notice
     from daecore.retrieval import indexer
 
@@ -211,7 +211,7 @@ def _render_refresh_preflight(
                 and state.served_embedder_dim
                 == str(storage.infer_embed_dim(config.embedder_model))
                 and state.served_embedder_max_seq
-                == str(_effective_embedder_max_seq(config.embedder_model))
+                == str(effective_embedder_max_seq(config.embedder_model))
             )
         except Exception:  # noqa: BLE001 - build validates the complete contract
             shape_matches = False

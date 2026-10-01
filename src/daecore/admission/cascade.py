@@ -84,7 +84,7 @@ from daecore.admission.student import (
     StudentModel,
     load_student_model,
 )
-from daecore.config.schema import SOURCE_CONFIG_SCHEMA_VERSION
+from daecore.config import SOURCE_CONFIG_SCHEMA_VERSION
 from daecore.cpu_capacity import available_cpu_count
 from daecore.filesystem_walk import resolved_logical_path
 
@@ -1455,7 +1455,7 @@ def _source_name_for_group(rel_dir: str, extension: str) -> str:
 
 
 def build_config_data(report: AdmissionReport) -> dict:
-    """Turn an AdmissionReport into a `_build_config`-ready `data` dict.
+    """Turn an AdmissionReport into a source-payload `data` dict.
 
     One `[[sources]]` per admitted (directory, extension) pair: `path=<dir>`,
     `glob='*.<ext>'` (non-recursive; the auto parser shape-detects per file),

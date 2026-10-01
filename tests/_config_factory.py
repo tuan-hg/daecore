@@ -10,8 +10,21 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-from daecore.config.loader import _build_config
-from daecore.config.schema import ConfigError
+from daecore.config import (
+    SOURCE_CONFIG_SCHEMA_VERSION,
+    ConfigError,
+    config_from_source_payload,
+)
+
+
+def config_section(name: str, section: dict):
+    """One table of a source payload, as the config loader parses it."""
+    payload = {
+        'schema_version': SOURCE_CONFIG_SCHEMA_VERSION,
+        'sources': [{'name': 'docs', 'path': 'docs'}],
+        name: section,
+    }
+    return getattr(config_from_source_payload(payload, repo_root=Path('.')), name)
 
 
 def load_test_config(
@@ -27,5 +40,4 @@ def load_test_config(
         raise ConfigError(f'test config not found at {target}') from exc
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f'{target}: invalid TOML: {exc}') from exc
-    explicit_root = Path(repo_root) if repo_root is not None else None
-    return _build_config(data, target, explicit_root)
+    return config_from_source_payload(data, config_path=target, repo_root=repo_root)

@@ -37,92 +37,6 @@
    ]
   }
  },
- "daecore.config": {
-  "_load_daemon_boot_state": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.cli.common"
-   ]
-  },
-  "_load_daemon_config": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.cli.common",
-    "daecore.server.lifecycle"
-   ]
-  }
- },
- "daecore.config.loader": {
-  "_build_config": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.setup.refresh_snapshot"
-   ]
-  },
-  "_compute_registry_signature": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.setup.install.planning"
-   ]
-  },
-  "_config_from_authority": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.retrieval.indexer",
-    "daecore.retrieval.workspace_resolution",
-    "daecore.retrieval.workspace_withdrawal",
-    "daecore.server.config_observer",
-    "daecore.server.watcher",
-    "daecore.setup.install.planning",
-    "daecore.setup.refresh_snapshot"
-   ]
-  },
-  "_load_authority_for_install": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.setup.install.planning"
-   ]
-  },
-  "_load_authority_or_template": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.cli.absorb_commands",
-    "daecore.retrieval.indexer",
-    "daecore.retrieval.workspace_resolution",
-    "daecore.server.config_observer",
-    "daecore.setup.config"
-   ]
-  },
-  "_parse_sources": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.retrieval.workspace_resolution"
-   ]
-  },
-  "_pin_daemon_config": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.cli.daemon_commands.serve"
-   ]
-  },
-  "_resolve_daemon_authority": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.daemon.update_transaction"
-   ]
-  }
- },
- "daecore.config.schema": {
-  "_effective_embedder_max_seq": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.cli.retrieval_commands.refresh",
-    "daecore.retrieval.build.identity",
-    "daecore.retrieval.build.pipeline",
-    "daecore.retrieval.indexer"
-   ]
-  }
- },
  "daecore.daemon.drain": {
   "_is_downgrade": {
    "row": "row 5",
@@ -407,14 +321,6 @@
    "row": "row 5",
    "consumers": [
     "daecore.cli.daemon_commands.serve"
-   ]
-  }
- },
- "daecore.setup.config": {
-  "_build_setup_config": {
-   "row": "row 3",
-   "consumers": [
-    "daecore.config.authority"
    ]
   }
  },

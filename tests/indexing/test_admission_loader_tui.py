@@ -14,27 +14,19 @@ from __future__ import annotations
 
 import dataclasses
 import io
-import sys
 import tempfile
 import types
-import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-
-from daecore.admission import prototypes  # noqa: E402
-from daecore.retrieval import indexer  # noqa: E402
+from daecore.admission import prototypes
+from daecore.retrieval import indexer
 
 
 @dataclasses.dataclass
 class _FakeCfg:
-    """Minimal stand-in for the Config that loader._build_config returns."""
+    """Minimal stand-in for the Config that load_config returns."""
     is_global: bool = True
     repo_root: Path = Path('.')
     sources: tuple = ()
@@ -52,7 +44,7 @@ def _report():
     )
 
 
-class AdmissionLoaderTuiTests(unittest.TestCase):
+class AdmissionLoaderTuiTests:
     def _run(self, *, embed_for_admission: bool):
         """Resolve a toml-less workspace with the admission cascade mocked;
         return (returned_cfg, captured_stderr, classify_mock). The fake embedder `m` is
@@ -63,7 +55,7 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
                  mock.patch('daecore.admission.cascade.classify_workspace') as classify, \
                  mock.patch('daecore.admission.cascade.build_config_data', return_value={}), \
                  mock.patch(
-                     'daecore.config.loader._build_config',
+                     'daecore.config.load_config',
                      return_value=_FakeCfg(repo_root=root),
                  ):
                 classify.return_value = _report()
@@ -76,16 +68,16 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
 
     def test_build_path_shows_loader_and_threads_embed_fn(self):
         cfg, out, classify = self._run(embed_for_admission=True)
-        self.assertIsInstance(cfg, _FakeCfg)
-        self.assertIn('detecting relevant files', out)
+        assert isinstance(cfg, _FakeCfg)
+        assert 'detecting relevant files' in out
         # the build path actually arms the Stage-3 embedder (lazy inside the fn)
-        self.assertIsNotNone(classify.call_args.kwargs['embed_fn'])
+        assert classify.call_args.kwargs['embed_fn'] is not None
 
     def test_non_build_path_is_silent_and_loads_no_model(self):
         cfg, out, classify = self._run(embed_for_admission=False)
-        self.assertIsInstance(cfg, _FakeCfg)
-        self.assertNotIn('detecting relevant files', out)
-        self.assertIsNone(classify.call_args.kwargs['embed_fn'])
+        assert isinstance(cfg, _FakeCfg)
+        assert 'detecting relevant files' not in out
+        assert classify.call_args.kwargs['embed_fn'] is None
 
     def test_loader_names_the_workspace(self):
         # disambiguates which workspace is being scanned during a multi-workspace
@@ -96,7 +88,7 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
                  mock.patch('daecore.admission.cascade.classify_workspace', return_value=_report()), \
                  mock.patch('daecore.admission.cascade.build_config_data', return_value={}), \
                  mock.patch(
-                     'daecore.config.loader._build_config',
+                     'daecore.config.load_config',
                      return_value=_FakeCfg(repo_root=root),
                  ):
                 buf = io.StringIO()
@@ -104,8 +96,4 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
                     indexer._autodetect_workspace_config(
                         root, embedder_model='m', embed_for_admission=True,
                     )
-                self.assertIn(root.name, buf.getvalue())
-
-
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()
+                assert root.name in buf.getvalue()

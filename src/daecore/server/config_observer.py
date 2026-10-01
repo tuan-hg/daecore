@@ -2,11 +2,11 @@
 
 The daemon polls ``<home>/daecore.toml`` once per second. A save is acted on
 only after it holds still for two observations and reads back consistently
-(:class:`~daecore.config.authority_store.StableSaveDetector`), so ordinary
+(:class:`~daecore.config.StableSaveDetector`), so ordinary
 editor saves land within one to two seconds and torn writes never apply.
 
 Each stable save is classified against the previously applied document
-(:func:`~daecore.config.authority.classify_change`) and answered per the
+(:func:`~daecore.config.classify_change`) and answered per the
 save-response contract:
 
 - byte-identical rewrite → nothing;
@@ -35,20 +35,18 @@ import threading
 import time
 from pathlib import Path
 
-from daecore.config.authority import (
+from daecore.config import (
     AuthorityConfigError,
+    StableSaveDetector,
     authority_config_path,
     classify_change,
+    file_stamp,
     parse_authority_document,
-    recovery_copy_path,
-    validate_authority_document,
-)
-from daecore.config.authority_store import (
-    StableSaveDetector,
     read_recovery_copy,
+    recovery_copy_path,
     restore_validated_authority,
-    stamp,
     update_recovery_copy,
+    validate_authority_document,
 )
 
 REASON_INVALID = 'global_config_invalid'
@@ -154,7 +152,7 @@ class ConfigObserver:
         try:
             doc = parse_authority_document(payload, source=self._active_path)
         except AuthorityConfigError as exc:
-            applied_stamp = stamp(self._active_path)
+            applied_stamp = file_stamp(self._active_path)
             if applied_stamp.content_sha256 != payload_sha:
                 return False
             if self._pause(REASON_INVALID, exc, _REQUIRED_ACTION_INVALID):
@@ -172,7 +170,7 @@ class ConfigObserver:
             from daecore.workspace.registry import load_registry
 
             with configuration_writer_locks():
-                applied_stamp = stamp(self._active_path)
+                applied_stamp = file_stamp(self._active_path)
                 if (
                     not applied_stamp.exists
                     or not applied_stamp.readable
@@ -207,7 +205,7 @@ class ConfigObserver:
                     # same save again on the next lifecycle tick.
                     changes = classify_change(old_doc, doc, registry)
                 update_recovery_copy(payload, self._recovery_path)
-                final_stamp = stamp(self._active_path)
+                final_stamp = file_stamp(self._active_path)
         except (OSError, TimeoutError) as exc:
             # Do not consume the save: the next tick retries custody before
             # any build can make an unrecoverable revision observable.
@@ -325,9 +323,9 @@ class ConfigObserver:
             with configuration_writer_locks():
                 # Another writer may have restored or replaced the file while
                 # this poll waited for the lock. Let normal observation own it.
-                if stamp(self._active_path).exists:
+                if file_stamp(self._active_path).exists:
                     return
-                recovery_stamp = stamp(self._recovery_path)
+                recovery_stamp = file_stamp(self._recovery_path)
                 if recovery_stamp.exists and not recovery_stamp.readable:
                     raise OSError(
                         f'{self._recovery_path} is not consistently readable'
@@ -348,7 +346,7 @@ class ConfigObserver:
                         # A hand editor recreated it while recovery was being
                         # validated. Normal observation owns those new bytes.
                         return
-                    restored_stamp = stamp(self._active_path)
+                    restored_stamp = file_stamp(self._active_path)
         except (OSError, TimeoutError) as exc:
             self._pause(REASON_CUSTODY, exc, _REQUIRED_ACTION_CUSTODY)
             return
@@ -505,18 +503,16 @@ class ConfigObserver:
             return False
 
     def _hard_refresh_pending_for_document(self, doc, registry) -> bool:
-        from daecore.config.application import hard_refresh_required
-        from daecore.config.loader import _config_from_authority
+        from daecore.config import config_from_authority, hard_refresh_required
 
         return hard_refresh_required(
-            _config_from_authority(doc, registry=registry)
+            config_from_authority(doc, registry=registry)
         )
 
     def _corpus_revision_is_applied(self, doc, registry) -> bool:
-        from daecore.config.application import corpus_revision_is_applied
-        from daecore.config.loader import _config_from_authority
+        from daecore.config import config_from_authority, corpus_revision_is_applied
 
-        config = _config_from_authority(doc, registry=registry)
+        config = config_from_authority(doc, registry=registry)
         return corpus_revision_is_applied(config)
 
     def _update_hard_refresh_state(self, doc, registry) -> None:
@@ -540,7 +536,7 @@ class ConfigObserver:
         if not self._hard_refresh_pending:
             return
         try:
-            from daecore.config.authority import load_authority_document
+            from daecore.config import load_authority_document
             from daecore.workspace.registry import load_registry
 
             doc = load_authority_document()
@@ -735,10 +731,10 @@ def start_config_observer(*, serving, baseline_doc=None) -> ConfigObserver | Non
     baseline = baseline_doc
     registry = None
     if baseline is None:
-        from daecore.config.loader import _load_authority_or_template
+        from daecore.config import load_authority
 
         try:
-            baseline = _load_authority_or_template()
+            baseline = load_authority('ordinary')
             from daecore.workspace.registry import load_registry
 
             registry = load_registry()
@@ -752,13 +748,12 @@ def start_config_observer(*, serving, baseline_doc=None) -> ConfigObserver | Non
     hard_pending = False
     if baseline is not None:
         try:
-            from daecore.config.application import hard_refresh_required
-            from daecore.config.loader import _config_from_authority
+            from daecore.config import config_from_authority, hard_refresh_required
             from daecore.workspace.registry import load_registry
 
             registry = registry if registry is not None else load_registry()
             hard_pending = hard_refresh_required(
-                _config_from_authority(baseline, registry=registry)
+                config_from_authority(baseline, registry=registry)
             )
         except Exception:  # noqa: BLE001 - the first valid poll rechecks
             hard_pending = True

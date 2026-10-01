@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
-from daecore.config.authority import packaged_default_ignore_patterns
+from daecore.config import packaged_default_ignore_patterns
 from daecore.document_formats import (
     CONVENTION_DOCUMENT_SUFFIXES,
     EVALUATION_REPORT_SUFFIXES,

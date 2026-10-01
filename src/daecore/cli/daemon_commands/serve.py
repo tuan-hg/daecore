@@ -324,12 +324,12 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # fallback document: that would let the scheduler, serving layer,
             # and publication identity disagree about operator intent.
             try:
-                from daecore.config.loader import _pin_daemon_config
+                from daecore.config import pin_daemon_config
 
                 _daemon_cfg, _daemon_authority_doc = (
                     _pkg._load_daemon_boot_state()
                 )
-                _pin_daemon_config(_daemon_cfg)
+                pin_daemon_config(_daemon_cfg)
                 _daemon_config_pinned = True
                 # The daemon is a cross-workspace singleton; its lifetime
                 # policy comes from the installation authority alone.
@@ -425,7 +425,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # dispatch is refused before a backend can be selected.
             _PROJECT_KEY_CACHE.set_master(_master_key)
             if not _lock_state.snapshot().locked:
-                from daecore.config.application import startup_refresh_required
+                from daecore.config import startup_refresh_required
                 from daecore.workspace.registry import load_registry
 
                 if (
@@ -439,7 +439,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                         stream=sys.stderr,
                     )
                     return exit_codes.FAILED
-            from daecore.config.application import write_runtime_config_stamp
+            from daecore.config import write_runtime_config_stamp
 
             if not write_runtime_config_stamp(_daemon_authority_doc):
                 term.step(
@@ -742,9 +742,9 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
         return exit_codes.OK
     finally:
         if _daemon_config_pinned:
-            from daecore.config.loader import _pin_daemon_config
+            from daecore.config import pin_daemon_config
 
-            _pin_daemon_config(None)
+            pin_daemon_config(None)
 
 
 def _default_pidfile_path():
@@ -805,7 +805,7 @@ def _effective_config_identity():
     across valid edits and the first absorb while still distinguishing two
     installations that contend for the same port.
     """
-    from daecore.config.authority import authority_config_path
+    from daecore.config import authority_config_path
 
     return str(authority_config_path())
 

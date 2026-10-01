@@ -109,7 +109,7 @@ class ServeKeyMaterialTests:
                 daemon_commands, '_load_daemon_boot_state',
                 return_value=(config, None),
             ), mock.patch(
-                'daecore.config.application.write_runtime_config_stamp',
+                'daecore.config.write_runtime_config_stamp',
                 return_value=True,
             ), mock.patch.object(
                 daemon_commands, '_ensure_daemon_store_filesystems', return_value=None,

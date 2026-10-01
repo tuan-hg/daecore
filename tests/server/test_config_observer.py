@@ -14,11 +14,11 @@ import json
 
 import pytest
 
-from daecore.config.application import (
+from daecore.config import (
+    load_authority_document,
     runtime_config_stamp_payload,
     write_runtime_config_stamp,
 )
-from daecore.config.authority import load_authority_document
 from daecore.paths import home
 from daecore.server.config_observer import (
     REASON_CUSTODY,
@@ -223,12 +223,10 @@ def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
     """The current authority is the observer baseline at daemon start, so
     cold-start convergence must compare it with the served generation rather
     than wait for another editor save that may never come."""
-    from daecore.config import application
-
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
     recorder = _Recorder()
-    monkeypatch.setattr(application, 'hard_refresh_required', lambda _cfg: False)
+    monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _cfg: False)
     monkeypatch.setattr(
         ConfigObserver,
         '_corpus_revision_is_applied',
@@ -259,14 +257,13 @@ def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
 def test_daemon_config_rebuild_owns_registered_watcher_authority(
     _home, monkeypatch,
 ) -> None:
-    from daecore.config import application
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
-    monkeypatch.setattr(application, 'hard_refresh_required', lambda _cfg: False)
+    monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _cfg: False)
     monkeypatch.setattr(
         ConfigObserver,
         '_corpus_revision_is_applied',
@@ -358,13 +355,11 @@ def test_daemon_start_custodies_the_exact_valid_offline_edit(
 def test_daemon_start_does_not_auto_build_current_or_hard_staged_config(
     _home, monkeypatch, hard_pending, corpus_applied, expected_builds,
 ):
-    from daecore.config import application
-
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
     recorder = _Recorder()
     monkeypatch.setattr(
-        application, 'hard_refresh_required', lambda _cfg: hard_pending,
+        'daecore.config.hard_refresh_required', lambda _cfg: hard_pending,
     )
     monkeypatch.setattr(
         ConfigObserver,
@@ -1098,19 +1093,18 @@ def test_automatic_build_refuses_new_geometry_until_daemon_restart(
 ):
     from types import SimpleNamespace
 
-    from daecore.config import application, authority, loader
     from daecore.server import watcher
 
     pinned = SimpleNamespace(authority_geometry_hash='boot-geometry')
     requested = SimpleNamespace(authority_geometry_hash='served-geometry')
-    monkeypatch.setattr(authority, 'load_authority_document', lambda: object())
+    monkeypatch.setattr('daecore.config.load_authority_document', lambda: object())
     monkeypatch.setattr(
-        authority, 'validate_authority_document', lambda _doc, _registry: None,
+        'daecore.config.validate_authority_document', lambda _doc, _registry: None,
     )
     monkeypatch.setattr(
-        loader, '_config_from_authority', lambda _doc, registry: requested,
+        'daecore.config.config_from_authority', lambda _doc, registry: requested,
     )
-    monkeypatch.setattr(application, 'hard_refresh_required', lambda _cfg: False)
+    monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _cfg: False)
     events = []
     monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
 

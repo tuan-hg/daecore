@@ -294,7 +294,7 @@ class DiscoveryConfig:
     cascade_explicit: bool = False
 
 
-def _effective_embedder_max_seq(embedder_model: str) -> int:
+def effective_embedder_max_seq(embedder_model: str) -> int:
     """Resolved dense truncation window (``max_seq_len``) for ``embedder_model``.
 
     Reads the per-embedder ``EmbedModelSpec.max_seq_len`` -- the effective
@@ -463,7 +463,7 @@ class Config:
         in config identity.
 
         Included (embedding geometry): the resolved embedder's dense truncation
-        window (`_effective_embedder_max_seq`). Two indexes built at different
+        window (`effective_embedder_max_seq`). Two indexes built at different
         `max_seq_len` clamps are DIFFERENT dense geometries even when the
         embedder model id AND dim are identical, so neither the `embedder_model`
         field here nor `_read_existing_embeddings` (which keys on model-id/dim)
@@ -493,7 +493,7 @@ class Config:
             # Resolved dense truncation window: two indexes at different
             # `max_seq_len` clamps are different geometries even at the same
             # model id + dim (see docstring "embedding geometry").
-            'embedder_max_seq': _effective_embedder_max_seq(self.embedder_model),
+            'embedder_max_seq': effective_embedder_max_seq(self.embedder_model),
             # `[discovery] cascade` kill switch + the carried ignore policy
             # are BOTH folded here so flipping either reads the index stale
             # promptly (see docstring "kill-switch promptness"). NOTE:
@@ -529,3 +529,41 @@ class Config:
         canonical = _json.dumps(payload, sort_keys=True, separators=(',', ':'))
         digest = _hashlib.sha256(canonical.encode('utf-8')).hexdigest()
         return digest if full else digest[:16]
+
+
+# Codex renders one `approval_mode` value into every Daecore MCP tool block
+# (`setup/templates/codex/config.toml.patch`). Closed set: Codex itself only
+# recognizes these two approval modes for an MCP tool entry.
+VALID_CODEX_APPROVAL_MODES = frozenset({'approve', 'auto'})
+
+
+@dataclass(frozen=True)
+class SetupConfig:
+    """Parsed authority ``[setup.*]`` block, with defaults applied."""
+
+    daemon_port: int = 7424
+    daemon_bind_host: str = '127.0.0.1'
+    # `[setup.codex] approval_mode` — rendered into every Daecore tool block in
+    # the Codex config.toml template. Default 'approve' matches Codex's own
+    # interactive-approval default. This is the ONLY way to change it: the
+    # rendered block is Daecore-owned, and `daecore setup` / `daecore update`
+    # force-converge it back to whatever this config resolves to on every run,
+    # discarding any direct hand-edit inside the owned block.
+    codex_approval_mode: str = 'approve'
+
+
+def build_setup_config(setup_section: dict, *, approval_source: Path) -> SetupConfig:
+    """Validate an authority setup mapping and apply packaged defaults."""
+    daemon_section = setup_section.get('daemon', {})
+    codex_section = setup_section.get('codex', {})
+    codex_approval_mode = str(codex_section.get('approval_mode', 'approve'))
+    if codex_approval_mode not in VALID_CODEX_APPROVAL_MODES:
+        raise ValueError(
+            f'{approval_source}: [setup.codex].approval_mode must be one of '
+            f'{sorted(VALID_CODEX_APPROVAL_MODES)} (got {codex_approval_mode!r})',
+        )
+    return SetupConfig(
+        daemon_port=int(daemon_section.get('port', 7424)),
+        daemon_bind_host=str(daemon_section.get('bind_host', '127.0.0.1')),
+        codex_approval_mode=codex_approval_mode,
+    )

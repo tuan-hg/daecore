@@ -13,7 +13,7 @@ import re
 import pytest
 
 from daecore.admission.ignore_policy import _is_ignored
-from daecore.config.authority import (
+from daecore.config import (
     AuthorityConfigError,
     packaged_default_ignore_patterns,
     parse_authority_document,

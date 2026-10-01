@@ -6,7 +6,7 @@ authority stanza declares `[[sources]]`: those sources stay SOVEREIGN
 remainder through the SAME cascade a source-less stanza uses, gated by the
 stanza's `[discovery] cascade` (default True).
 
-  - `_parse_discovery` / `DiscoveryConfig` -- loader + schema plumbing.
+  - the `[discovery]` parse / `DiscoveryConfig` -- loader + schema plumbing.
   - Both lanes admit when `cascade` is on (default); declared-lane-only when
     `cascade = false`.
   - Ignore-policy precedence: ignore governs the DISCOVERY lane only; a
@@ -29,9 +29,13 @@ import numpy as np
 import pytest
 
 import daecore.admission.cascade as admission
-from daecore.config.loader import ConfigError, _parse_discovery
-from daecore.config.schema import Config, DiscoveryConfig
+from daecore.config import (
+    Config,
+    ConfigError,
+    DiscoveryConfig,
+)
 from tests._authority_fixtures import write_authority
+from tests._config_factory import config_section
 from tests.admission._support import _AbstainingStudent
 
 
@@ -141,27 +145,28 @@ _STRAY_PROSE = (
 
 
 # ---------------------------------------------------------------------------
-# Loader-level: DiscoveryConfig / _parse_discovery
+# Loader-level: DiscoveryConfig / the [discovery] parse
 # ---------------------------------------------------------------------------
+
 
 def test_discovery_config_default_cascade_true():
     # Full-equality assertion against the bare default also pins
     # cascade_explicit=False for the absent-`[discovery]`-table case.
-    assert _parse_discovery({}) == DiscoveryConfig(cascade=True)
+    assert config_section('discovery', {}) == DiscoveryConfig(cascade=True)
 
 
 def test_discovery_config_parses_false():
     # An explicit `cascade = false` resolves cascade=False AND records that
     # the operator made the choice (cascade_explicit=True) -- either value
     # of an explicitly-set key counts as "the operator decided".
-    assert _parse_discovery({"cascade": False}) == DiscoveryConfig(
+    assert config_section('discovery', {"cascade": False}) == DiscoveryConfig(
         cascade=False, cascade_explicit=True,
     )
 
 
 def test_discovery_config_rejects_non_bool_string():
     with pytest.raises(ConfigError, match="discovery.cascade must be a boolean"):
-        _parse_discovery({"cascade": "false"})
+        config_section('discovery', {"cascade": "false"})
 
 
 def test_discovery_config_cascade_explicit_true_for_explicit_true():
@@ -170,7 +175,7 @@ def test_discovery_config_cascade_explicit_true_for_explicit_true():
     # driven by KEY PRESENCE (`'cascade' in d`), not by "value differs from
     # default" -- an operator who explicitly opted back IN to cascade must
     # still be recognized as having chosen, so the doctor notice self-silences.
-    c = _parse_discovery({"cascade": True})
+    c = config_section('discovery', {"cascade": True})
     assert c.cascade is True
     assert c.cascade_explicit is True
 
@@ -180,7 +185,7 @@ def test_discovery_config_cascade_explicit_false_when_key_absent_but_table_prese
     # `cascade` key: `d` is non-empty (skips the `if not d` early return),
     # yet `cascade` is still standing on its class default, not an operator
     # choice -- cascade_explicit must read False.
-    c = _parse_discovery({"some_future_knob": 1})
+    c = config_section('discovery', {"some_future_knob": 1})
     assert c.cascade is True
     assert c.cascade_explicit is False
 
@@ -476,7 +481,7 @@ def test_skip_discovery_lane_flag_bypasses_merge_directly(tmp_path, monkeypatch)
 
 
 def test_registry_signature_fold_never_invokes_discovery_lane(tmp_path, monkeypatch):
-    """The `_compute_registry_signature` fold (runs on every `load_config`
+    """The `registry_signature` fold (runs on every `load_config`
     call / daemon startup) hashes stanza policy directly and must never
     trigger the discovery lane's full-repo walk — it never resolves a
     workspace at all."""
@@ -496,7 +501,7 @@ def test_registry_signature_fold_never_invokes_discovery_lane(tmp_path, monkeypa
         return real(*args, **kwargs)
 
     with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
-        cfg = load_config(repo_root=repo)  # triggers _compute_registry_signature's fold
+        cfg = load_config(repo_root=repo)  # triggers registry_signature's fold
 
     assert cfg.is_global is True
     assert calls["n"] == 0, (

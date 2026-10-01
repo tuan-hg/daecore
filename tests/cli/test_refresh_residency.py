@@ -678,7 +678,7 @@ def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, s
     registry = SimpleNamespace(workspaces=(entry,), enabled_workspaces=lambda: (entry,))
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
     monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
-    monkeypatch.setattr('daecore.config.application.hard_refresh_required', lambda _c: False)
+    monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _c: False)
     monkeypatch.setattr(indexer, '_resolve_rebuild_source', lambda _base: (config.index_path, False))
     monkeypatch.setattr(rp, '_serving_index_resolves', lambda _c: serving)
     classes = []
@@ -712,7 +712,7 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
     registry = SimpleNamespace(workspaces=entries)
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
     monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
-    monkeypatch.setattr('daecore.config.application.hard_refresh_required', lambda _c: False)
+    monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _c: False)
     plans = []
 
     def plan(supplied, supplied_registry, workspace_id):

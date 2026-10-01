@@ -108,7 +108,10 @@ def _prospective_workspace_policy(
     """
     import dataclasses
 
-    from daecore.config.authority import WorkspaceStanza, resolve_workspace_policy
+    from daecore.config import (
+        WorkspaceStanza,
+        resolve_workspace_policy,
+    )
 
     if workspace_id in doc.stanzas:
         return resolve_workspace_policy(doc, workspace_id)
@@ -221,7 +224,7 @@ def preview_workspace_intake(
     registry/authority writer locks.  There is therefore one stanza renderer,
     one overlap rule, and one policy-identity check for both verbs.
     """
-    from daecore.config.authority import (
+    from daecore.config import (
         authority_config_path,
         packaged_authority_template_bytes,
         parse_authority_document,
@@ -871,7 +874,7 @@ def _cmd_absorb(args, *, flow) -> int:
     # installation authority it resolves from instead.
     ignore_input: tuple[str, ...] = ()
     if is_update:
-        from daecore.config.authority import authority_config_path
+        from daecore.config import authority_config_path
 
         config_path = authority_config_path()
         try:
@@ -903,8 +906,7 @@ def _cmd_absorb(args, *, flow) -> int:
 
         try:
             with term.suspend_live_output(stream=sys.stderr):
-                from daecore.config import load_config
-                from daecore.config.loader import _load_authority_or_template
+                from daecore.config import load_authority, load_config
 
                 root_config = load_config()
                 if is_update:
@@ -916,7 +918,7 @@ def _cmd_absorb(args, *, flow) -> int:
                     )
                 else:
                     intake_policy = _prospective_workspace_policy(
-                        _load_authority_or_template(),
+                        load_authority('ordinary'),
                         ident.workspace_id,
                         (),
                         None,

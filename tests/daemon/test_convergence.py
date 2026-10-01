@@ -73,7 +73,7 @@ def test_uninstalled_configuration_inspection_does_not_create_a_home(home, monke
 
 
 def test_existing_state_without_configuration_is_not_reported_clean(home):
-    from daecore.config.authority import AuthorityMissingError
+    from daecore.config import AuthorityMissingError
 
     witness = home / 'index.db'
     witness.write_bytes(b'existing index witness')

@@ -13,16 +13,16 @@ from pathlib import Path
 
 import pytest
 
-from daecore.config.authority import (
+from daecore.config import (
     AUTHORITY_SCHEMA_VERSION,
     AuthorityConfigError,
     AuthorityMissingError,
+    ConfigError,
     load_authority_document,
     parse_authority_document,
     validate_against_registry,
     validate_authority_document,
 )
-from daecore.config.schema import ConfigError
 from daecore.workspace.registry import Registry, WorkspaceEntry
 
 VALID_DOC = b"""\

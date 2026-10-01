@@ -208,23 +208,6 @@
   "_update_receipt",
   "_venv_root"
  ],
- "daecore.config": [
-  "_load_daemon_config"
- ],
- "daecore.config.application": [
-  "_served_application_state"
- ],
- "daecore.config.loader": [
-  "_build_config",
-  "_compute_registry_signature",
-  "_config_from_authority",
-  "_load_authority_for_install",
-  "_parse_discovery",
-  "_parse_memory"
- ],
- "daecore.config.schema": [
-  "_effective_embedder_max_seq"
- ],
  "daecore.daemon.activation": [
   "_candidate_exe",
   "_profile_payload_matches",

@@ -13,7 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.config.authority import AuthorityConfigError, load_authority_document
+from daecore.config import (
+    AuthorityConfigError,
+    load_authority_document,
+)
 from daecore.paths import home
 from daecore.workspace import config_transaction as txn
 from daecore.workspace import registry as registry_module

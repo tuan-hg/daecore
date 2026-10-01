@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from daecore import envconf, storage
-from daecore.config.authority import parse_authority_document
+from daecore.config import parse_authority_document
 from daecore.inference import classifier, lora_reranker
 from daecore.retrieval import indexer
 from tests._config_factory import load_test_config

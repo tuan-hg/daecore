@@ -12,7 +12,7 @@ import fnmatch
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from daecore.config.schema import ArchiveConfig
+from daecore.config import ArchiveConfig
 from daecore.storage.schema import (
     CorpusRevisionIdentity,
     corpus_revision_identity,

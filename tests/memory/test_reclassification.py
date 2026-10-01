@@ -218,7 +218,7 @@ def _seed_corpus_chunk(
     import time
 
     from daecore import storage
-    from daecore.config.schema import SourceConfig
+    from daecore.config import SourceConfig
     from daecore.retrieval.projection import CorpusProjector
     from daecore.storage.schema import PROJECTION_IDENTITY_SCHEMA
 
@@ -260,7 +260,7 @@ def _seed_corpus_chunk(
 def _allow_current_test_workspace_configs(args, monkeypatch) -> None:
     from dataclasses import replace
 
-    from daecore.config.schema import SourceConfig
+    from daecore.config import SourceConfig
     from daecore.memory import reclassification
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
     from tests._authority_fixtures import sync_authority_with_registry
@@ -1025,7 +1025,7 @@ def test_process_death_recovers_the_original_obligation_across_population_and_an
 import sys
 from dataclasses import replace
 from types import SimpleNamespace
-from daecore.config.schema import SourceConfig
+from daecore.config import SourceConfig
 from daecore.inference import classifier
 from daecore.memory import reclassification
 from daecore.security import key_material

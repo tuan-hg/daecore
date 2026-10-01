@@ -102,8 +102,7 @@ class CmdServeLockWiringTests:
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.cli import exit_codes
-        from daecore.config.application import write_runtime_config_stamp
-        from daecore.config.authority import load_authority_document
+        from daecore.config import load_authority_document, write_runtime_config_stamp
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
         from tests._authority_fixtures import write_authority
 

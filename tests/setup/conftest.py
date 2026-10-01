@@ -168,7 +168,7 @@ def apply_install_plan(install_project):
 
 @pytest.fixture
 def corpus(install_project):
-    from daecore.config.authority import authority_config_path
+    from daecore.config import authority_config_path
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
     docs = install_project / "docs"

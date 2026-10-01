@@ -8,8 +8,7 @@ import sys
 
 import pytest
 
-from daecore.config.authority import AuthorityConfigError
-from daecore.config.loader import _compute_registry_signature
+from daecore.config import AuthorityConfigError, registry_signature
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests._authority_fixtures import write_authority
 
@@ -33,15 +32,15 @@ def test_registry_identity_binds_authority_ignore_policy(
         ),
     ))
     # No stanza yet: the fold still computes (NOSTANZA sentinel)...
-    before = _compute_registry_signature(registry, "embedder", "reranker")
+    before = registry_signature(registry, "embedder", "reranker")
     # ...and flips when the workspace's stanza appears.
     write_authority(home, workspace_ids=("ws-a",))
-    with_stanza = _compute_registry_signature(registry, "embedder", "reranker")
+    with_stanza = registry_signature(registry, "embedder", "reranker")
     assert with_stanza != before
 
     # A repo-local .daecoreignore no longer participates in identity.
     (root / ".daecoreignore").write_text("private/**\n", encoding="utf-8")
-    assert _compute_registry_signature(registry, "embedder", "reranker") == with_stanza
+    assert registry_signature(registry, "embedder", "reranker") == with_stanza
 
     # The workspace's authority ignore layer does.
     write_authority(
@@ -51,12 +50,12 @@ def test_registry_identity_binds_authority_ignore_policy(
             "ws-a": '[workspace."ws-a".ignore]\npatterns = ["private/**"]',
         },
     )
-    assert _compute_registry_signature(registry, "embedder", "reranker") != with_stanza
+    assert registry_signature(registry, "embedder", "reranker") != with_stanza
 
     # An unparseable authority file must propagate, never fold silently.
     (home / "daecore.toml").write_bytes(b"\xff")
     with pytest.raises(AuthorityConfigError):
-        _compute_registry_signature(registry, "embedder", "reranker")
+        registry_signature(registry, "embedder", "reranker")
 
 
 def test_established_probe_pointer_spelling_matches_generations_suffix():
@@ -71,8 +70,8 @@ def test_established_probe_pointer_spelling_matches_generations_suffix():
 def test_registry_identity_does_not_bind_query_only_rerankers():
     registry = Registry(())
 
-    first = _compute_registry_signature(registry, "embedder", "reranker-a")
-    second = _compute_registry_signature(registry, "embedder", "reranker-b")
+    first = registry_signature(registry, "embedder", "reranker-a")
+    second = registry_signature(registry, "embedder", "reranker-b")
 
     assert first == second
 
@@ -82,13 +81,13 @@ def test_toml_less_registry_fold_keeps_heavy_runtime_modules_unloaded(tmp_path):
 import json
 import sys
 from pathlib import Path
-from daecore.config.loader import _compute_registry_signature
+from daecore.config import registry_signature
 from daecore.workspace.registry import Registry, WorkspaceEntry
 
 root = Path(sys.argv[1])
 root.mkdir()
 registry = Registry((WorkspaceEntry('ws', 'workspace', str(root)),))
-_compute_registry_signature(registry, 'embedder', 'reranker')
+registry_signature(registry, 'embedder', 'reranker')
 blocked = {
     'daecore.admission.cascade',
     'daecore.admission.prototypes',

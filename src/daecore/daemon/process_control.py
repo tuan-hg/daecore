@@ -463,7 +463,7 @@ def _pidfile_claims_daemon(
     # The singleton belongs to one installation home. Serve stamps the stable
     # authority path, which does not change when the first workspace is
     # registered or when the authority bytes are edited.
-    from daecore.config.authority import authority_config_path
+    from daecore.config import authority_config_path
 
     expected_config = str(authority_config_path())
     if not claimed_config or not _paths_match(str(claimed_config), expected_config):

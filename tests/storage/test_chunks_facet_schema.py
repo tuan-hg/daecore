@@ -9,13 +9,12 @@ accepts only fully projected rows.
 """
 from __future__ import annotations
 
-import unittest
 from datetime import UTC, datetime
 
 import pytest
 
 from daecore import storage
-from daecore.config.schema import SourceConfig
+from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.schema import PROJECTION_VERSION
 
@@ -94,12 +93,12 @@ def _index_directory(request, tmp_path):
         request.instance.db_path = tmp_path / 'index.db'
 
 
-class ChunksFacetSchemaTests(unittest.TestCase):
-    def setUp(self):
+class ChunksFacetSchemaTests:
+    def setup_method(self):
         self.conn = storage.open_db(self.db_path, encryption_key=_TEST_KEY)
         storage.init_schema(self.conn, embed_dim=_DIM)
 
-    def tearDown(self):
+    def teardown_method(self):
         self.conn.close()
 
     def _columns(self):
@@ -114,18 +113,15 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         return chunk
 
     def test_init_schema_creates_facet_columns(self):
-        self.assertTrue(FACET_COLUMNS.issubset(self._columns()))
+        assert FACET_COLUMNS.issubset(self._columns())
 
     def test_init_schema_creates_corpus_date_column(self):
         # corpus_date is temporal metadata, not a facet — tracked separately
         # from FACET_COLUMNS but present on the same chunks table.
-        self.assertIn('corpus_date', self._columns())
+        assert 'corpus_date' in self._columns()
 
     def test_schema_version_is_current_and_verify_passes(self):
-        self.assertEqual(
-            storage.get_meta(self.conn, 'schema_version'),
-            str(storage.SCHEMA_VERSION),
-        )
+        assert storage.get_meta(self.conn, 'schema_version') == str(storage.SCHEMA_VERSION)
         # Reader-path verification must not raise on the current schema.
         storage.verify_schema(self.conn, embed_dim=_DIM)
 
@@ -133,9 +129,9 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         # The current schema exposes origin/attention/corpus_state coordinates;
         # none of the dissolved columns may reappear.
         cols = self._columns()
-        self.assertTrue(COORDINATE_COLUMNS.issubset(cols))
-        self.assertIn('workspace_id', cols)
-        self.assertFalse(DISSOLVED_COLUMNS & cols)
+        assert COORDINATE_COLUMNS.issubset(cols)
+        assert 'workspace_id' in cols
+        assert not DISSOLVED_COLUMNS & cols
 
     def test_insert_chunk_round_trips_facets(self):
         self._insert(
@@ -148,23 +144,21 @@ class ChunksFacetSchemaTests(unittest.TestCase):
             'SELECT content_type, content_types, facet_confidence, origin, '
             'corpus_state FROM chunks'
         ).fetchone()
-        self.assertEqual(row['content_type'], 'trap')
-        self.assertEqual(
-            storage.decode_content_types(row['content_types']), ['trap'],
-        )
-        self.assertAlmostEqual(row['facet_confidence'], 0.87)
-        self.assertEqual(row['origin'], 'declared')
-        self.assertEqual(row['corpus_state'], 'live')
+        assert row['content_type'] == 'trap'
+        assert storage.decode_content_types(row['content_types']) == ['trap']
+        assert row['facet_confidence'] == pytest.approx(0.87, abs=5e-8)
+        assert row['origin'] == 'declared'
+        assert row['corpus_state'] == 'live'
 
     def test_insert_chunk_round_trips_corpus_date(self):
         self._insert(content='dated', corpus_date='2026-05-31')
         row = self.conn.execute('SELECT corpus_date FROM chunks').fetchone()
-        self.assertEqual(row['corpus_date'], '2026-05-31')
+        assert row['corpus_date'] == '2026-05-31'
 
     def test_insert_chunk_without_corpus_date_reads_null(self):
         self._insert(content='undated')
         row = self.conn.execute('SELECT corpus_date FROM chunks').fetchone()
-        self.assertIsNone(row['corpus_date'])
+        assert row['corpus_date'] is None
 
     def test_insert_chunk_without_stamps_reads_null(self):
         self._insert(content='unstamped')
@@ -172,12 +166,9 @@ class ChunksFacetSchemaTests(unittest.TestCase):
             'SELECT facet_confidence, facet_posteriors, classifier_version, '
             'tau_version, memory_id FROM chunks'
         ).fetchone()
-        self.assertEqual(
-            (row['facet_confidence'], row['facet_posteriors'],
+        assert ((row['facet_confidence'], row['facet_posteriors'],
              row['classifier_version'], row['tau_version'],
-             row['memory_id']),
-            (None, None, None, None, None),
-        )
+             row['memory_id'])) == (None, None, None, None, None)
 
     def test_insert_chunk_round_trips_content_types_and_posteriors(self):
         self._insert(
@@ -194,16 +185,10 @@ class ChunksFacetSchemaTests(unittest.TestCase):
             'SELECT content_types, facet_posteriors, classifier_version, '
             'tau_version FROM chunks'
         ).fetchone()
-        self.assertEqual(
-            storage.decode_content_types(row['content_types']),
-            ['constraint', 'mechanism'],
-        )
-        self.assertEqual(
-            storage.decode_posteriors(row['facet_posteriors']),
-            {'trap': 0.1, 'decision': 0.2, 'constraint': 0.98, 'mechanism': 0.99},
-        )
-        self.assertEqual(row['classifier_version'], 'clf@abc12345')
-        self.assertEqual(row['tau_version'], 'tau-test')
+        assert storage.decode_content_types(row['content_types']) == ['constraint', 'mechanism']
+        assert storage.decode_posteriors(row['facet_posteriors']) == {'trap': 0.1, 'decision': 0.2, 'constraint': 0.98, 'mechanism': 0.99}
+        assert row['classifier_version'] == 'clf@abc12345'
+        assert row['tau_version'] == 'tau-test'
 
     def test_searcher_chunks_surfaces_facets(self):
         self._insert(content='c', content_type='decision',
@@ -221,8 +206,8 @@ class ChunksFacetSchemaTests(unittest.TestCase):
             chunks = s.chunks
         finally:
             s._query_readers.close()
-        self.assertEqual(chunks[0]['content_type'], 'decision')
-        self.assertAlmostEqual(chunks[0]['facet_confidence'], 0.5)
+        assert chunks[0]['content_type'] == 'decision'
+        assert chunks[0]['facet_confidence'] == pytest.approx(0.5, abs=5e-8)
 
     def test_to_result_surfaces_corpus_date_from_fetch_row(self):
         # Full _fetch_rows path: an inserted corpus_date surfaces in _to_result.
@@ -233,7 +218,7 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         rowid = self.conn.execute('SELECT rowid FROM chunks').fetchone()[0]
         rows = s._fetch_rows([rowid])
         result = s._to_result(rows[0], score=0.5)
-        self.assertEqual(result['corpus_date'], '2026-05-31')
+        assert result['corpus_date'] == '2026-05-31'
 
     def test_to_result_synthetic_row_missing_corpus_date_yields_none(self):
         # A minimal synthetic row lacking the column must not KeyError — _row_get
@@ -246,27 +231,23 @@ class ChunksFacetSchemaTests(unittest.TestCase):
             'date': None, 'type': None, 'title': None,
         }
         result = s._to_result(synthetic, score=0.5)
-        self.assertIsNone(result['corpus_date'])
+        assert result['corpus_date'] is None
 
     def test_init_schema_idempotent(self):
         # Re-running at the current version is a no-op (no drift, no rebuild).
         self._insert(content='kept')
         storage.init_schema(self.conn, embed_dim=_DIM)
-        self.assertTrue(FACET_COLUMNS.issubset(self._columns()))
+        assert FACET_COLUMNS.issubset(self._columns())
         n = self.conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
-        self.assertEqual(n, 1)  # idempotent: existing rows survive a same-version re-init
+        assert n == 1  # idempotent: existing rows survive a same-version re-init
 
     def test_version_mismatch_refuses_in_place_rewrite(self):
         # Ordinary initialization must refuse a non-current layout unchanged;
         # a fresh generation is the recovery path.
         self._insert(content='stale')
         storage.set_meta(self.conn, 'schema_version', '8')
-        with self.assertRaises(storage.SchemaMismatchError):
+        with pytest.raises(storage.SchemaMismatchError):
             storage.init_schema(self.conn, embed_dim=_DIM)
         # Nothing was dropped by the refusal.
         n = self.conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
-        self.assertEqual(n, 1)
-
-
-if __name__ == '__main__':
-    unittest.main()
+        assert n == 1

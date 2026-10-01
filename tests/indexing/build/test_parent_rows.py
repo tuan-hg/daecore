@@ -109,7 +109,7 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    from daecore.config.schema import ArchiveConfig
+    from daecore.config import ArchiveConfig
 
     source_file = tmp_path / "notes.txt"
     source_file.write_text("abcdefghijk", encoding="utf-8")

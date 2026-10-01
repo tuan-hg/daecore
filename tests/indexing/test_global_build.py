@@ -569,8 +569,8 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
     #      embedder on the very next PLAIN rebuild (no more silent reuse);
     #   2. a rebuild at the SAME clamp still warm-reuses -- the shipped
     #      warm-rebuild perf optimization must not regress.
-    from daecore.config import schema as _schema
-
+    # The patch below moves the clamp the build's readers take from the config
+    # interface; `index_signature()`'s own fold is pinned in that other file.
     a = tmp_path / "repo-a"
     _make_workspace(
         a, doc_name="a.md",
@@ -596,7 +596,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
             return indexer.build_global_index(cfg, load_registry())
 
     # Cold build at clamp=512 (no live index yet -- nothing to warm-reuse from).
-    monkeypatch.setattr(_schema, "_effective_embedder_max_seq", lambda _m: 512)
+    monkeypatch.setattr("daecore.config.effective_embedder_max_seq", lambda _m: 512)
     result_cold = _build()
     assert result_cold["cached"] == 0
     assert result_cold["embedded"] >= 1
@@ -618,7 +618,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
     # --- The fix under test: a clamp-ONLY change (embedder model id + dim
     # unchanged) must fully invalidate the warm cache on the next PLAIN
     # rebuild, not silently reuse the old-clamp vectors. ---
-    monkeypatch.setattr(_schema, "_effective_embedder_max_seq", lambda _m: 1024)
+    monkeypatch.setattr("daecore.config.effective_embedder_max_seq", lambda _m: 1024)
     seen.clear()
     result_clamped = _build()
     assert result_clamped["cached"] == 0, (

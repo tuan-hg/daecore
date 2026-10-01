@@ -32,8 +32,7 @@ def prepare(project):
 def discovered_index(corpus, monkeypatch):
     from daecore import storage
     from daecore.admission.prototypes import load_prototypes
-    from daecore.config import load_config
-    from daecore.config.authority import authority_config_path
+    from daecore.config import authority_config_path, load_config
     from daecore.retrieval.indexer import build_global_index
     from daecore.workspace.registry import load_registry
     from tests._helpers.model_stubs import model_free_release_stack

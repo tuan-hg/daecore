@@ -195,7 +195,7 @@ def test_missing_workspace_or_empty_global_registry_never_watches_the_installati
 
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_pending_corpus_revision_stays_unwatched_until_publication_on_a_later_tick(watched_corpus):
-    from daecore.config.authority import authority_config_path
+    from daecore.config import authority_config_path
     from daecore.server.lifecycle import close_serving, get_context
 
     harness = watched_corpus
@@ -225,7 +225,7 @@ def test_pending_corpus_revision_stays_unwatched_until_publication_on_a_later_ti
 def test_published_nested_workspace_extends_coverage_and_keeps_scope_and_replay_separate(watched_corpus, monkeypatch, unreadable_sweep):
     from watchdog.events import FileModifiedEvent
 
-    from daecore.config.authority import authority_config_path
+    from daecore.config import authority_config_path
     from daecore.retrieval import indexer, rebuild
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
     from tests._helpers.watching import wait_for

@@ -246,7 +246,7 @@ def passage_geometry_for_config(
     """Construct exact passage geometry for every registered consumer."""
 
     from daecore.chunking import HybridChunkGeometry
-    from daecore.config.schema import _effective_embedder_max_seq
+    from daecore.config import effective_embedder_max_seq
     from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.inference.sequence_budget import (
         RETRIEVAL_PASSAGE_TOTAL_TOKENS,
@@ -265,7 +265,7 @@ def passage_geometry_for_config(
     reranker_tokenizer: Path | None = None
     total_token_limits = [
         RETRIEVAL_PASSAGE_TOTAL_TOKENS,
-        _effective_embedder_max_seq(model_id),
+        effective_embedder_max_seq(model_id),
     ]
     reranker_model = str(config.reranker_model)
     reranker_spec = RERANK_BUNDLE_SPECS.get(reranker_model)
@@ -329,7 +329,7 @@ def embedding_semantic_sha256_for_config(
     embedder_bundle_path: str | Path | None = None,
 ) -> str:
     """Compute the cache key used by every generation producer."""
-    from daecore.config.schema import _effective_embedder_max_seq
+    from daecore.config import effective_embedder_max_seq
     from daecore.inference import EMBEDDING_CONTRACT_VERSION
     from daecore.inference.profile import ModelRole, active_profile
 
@@ -345,7 +345,7 @@ def embedding_semantic_sha256_for_config(
         contract_version=EMBEDDING_CONTRACT_VERSION,
         model=model_id,
         dimension=storage.infer_embed_dim(model_id),
-        max_sequence=_effective_embedder_max_seq(model_id),
+        max_sequence=effective_embedder_max_seq(model_id),
         artifacts=artifacts,
         tokenizer_artifacts=tokenizer_artifacts,
         precision="float32-le",
@@ -366,7 +366,7 @@ def semantic_contract_for_build(
 ) -> BuildSemanticContract:
     """Bind every semantic input that permits durable inference reuse."""
     from daecore.chunking import CHUNKING_CONTRACT_VERSION
-    from daecore.config.schema import _effective_embedder_max_seq
+    from daecore.config import effective_embedder_max_seq
     from daecore.documents import RESOLVER_CONTRACT_VERSION
     from daecore.inference import EMBEDDING_CONTRACT_VERSION
     from daecore.inference.profile import ModelRole, active_profile
@@ -413,7 +413,7 @@ def semantic_contract_for_build(
         passage_total_tokens=passage_total_tokens,
         embedder_model=model_id,
         embedder_dim=storage.infer_embed_dim(model_id),
-        embedder_max_seq=_effective_embedder_max_seq(model_id),
+        embedder_max_seq=effective_embedder_max_seq(model_id),
         embedder_artifacts=embedder_artifacts,
         tokenizer_artifacts=tokenizer_artifacts,
         classifier_version=classifier_version,

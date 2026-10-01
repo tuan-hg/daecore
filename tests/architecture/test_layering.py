@@ -139,6 +139,7 @@ ALLOWED: dict[str, set[str]] = {
     "setup": {
         "agent_use",
         "assurance",
+        "config",  # Setup parses its plane through the configuration interface.
         "memory",
         "work",  # Frozen approved sources hold reader leases until apply/cancel.
         "operations",

@@ -116,7 +116,7 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
         "daecore.storage.infer_embed_dim", lambda _model: 1024,
     )
     monkeypatch.setattr(
-        "daecore.config.schema._effective_embedder_max_seq", lambda _model: 512,
+        "daecore.config.effective_embedder_max_seq", lambda _model: 512,
     )
 
     _render_refresh_preflight(

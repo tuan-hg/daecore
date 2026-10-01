@@ -228,7 +228,7 @@ def test_health_observation_does_not_wait_for_config_construction(monkeypatch, t
         assert release.wait(5)
         return _config(tmp_path)
 
-    monkeypatch.setattr(config, '_load_daemon_config', load)
+    monkeypatch.setattr(config, 'load_daemon_config', load)
     with ServingContext() as serving:
         serving.run_background('blocked-config-test', serving.config)
         try:

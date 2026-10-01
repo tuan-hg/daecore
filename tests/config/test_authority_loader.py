@@ -16,13 +16,15 @@ from pathlib import Path
 
 import pytest
 
-from daecore.config.authority import AuthorityConfigError, AuthorityMissingError
-from daecore.config.loader import (
-    _compute_registry_signature,
-    _load_authority_for_install,
+from daecore.config import (
+    AuthorityConfigError,
+    AuthorityMissingError,
+    Config,
+    ConfigError,
+    load_authority,
     load_config,
+    registry_signature,
 )
-from daecore.config.schema import Config, ConfigError
 from daecore.workspace.identity import mint_workspace_source_ref
 from daecore.workspace.registry import REGISTRY_VERSION, load_registry
 from tests._authority_fixtures import write_authority
@@ -145,7 +147,37 @@ def test_install_loader_rejects_an_old_authority(_isolate_config_env) -> None:
     )
 
     with pytest.raises(AuthorityConfigError, match='does not read or migrate'):
-        _load_authority_for_install()
+        load_authority('install')
+
+
+def test_install_approves_the_template_until_a_workspace_is_registered(
+    _isolate_config_env,
+) -> None:
+    # Established state without a registered workspace: ordinary commands fail
+    # closed, while install may still approve the packaged template in memory.
+    home = _isolate_config_env
+    (home / 'daecore.toml.last-valid').write_text(
+        'schema_version = 2\n', encoding='utf-8',
+    )
+
+    with pytest.raises(AuthorityMissingError):
+        load_authority('ordinary')
+    assert load_authority('install').path is None
+
+
+def test_install_fails_closed_once_a_workspace_is_registered(
+    _isolate_config_env,
+) -> None:
+    home = _isolate_config_env
+    _registry_file(home, ('ws-alpha', 'C:/repos/alpha'))
+
+    with pytest.raises(AuthorityMissingError):
+        load_authority('install')
+
+
+def test_load_authority_refuses_an_unknown_purpose(_isolate_config_env) -> None:
+    with pytest.raises(ValueError, match='unknown authority purpose'):
+        load_authority('serving')
 
 
 def test_established_home_with_missing_authority_fails_closed(
@@ -212,7 +244,7 @@ def test_registry_signature_folds_policy_hashes(_isolate_config_env, tmp_path) -
     _registry_file(home, ('ws-alpha', str(root).replace('\\', '/')))
     write_authority(home, workspace_ids=('ws-alpha',))
     registry = load_registry()
-    base = _compute_registry_signature(registry, 'embed-x', 'rerank-x')
+    base = registry_signature(registry, 'embed-x', 'rerank-x')
 
     # A stanza policy edit flips the fold.
     write_authority(
@@ -222,7 +254,7 @@ def test_registry_signature_folds_policy_hashes(_isolate_config_env, tmp_path) -
             'ws-alpha': '[workspace."ws-alpha".ignore]\npatterns = ["docs/tmp/"]',
         },
     )
-    changed = _compute_registry_signature(registry, 'embed-x', 'rerank-x')
+    changed = registry_signature(registry, 'embed-x', 'rerank-x')
     assert changed != base
 
     # A comment-only edit does not.
@@ -231,7 +263,7 @@ def test_registry_signature_folds_policy_hashes(_isolate_config_env, tmp_path) -
         '# provenance note\n' + target.read_text(encoding='utf-8'),
         encoding='utf-8',
     )
-    assert _compute_registry_signature(registry, 'embed-x', 'rerank-x') == changed
+    assert registry_signature(registry, 'embed-x', 'rerank-x') == changed
 
 
 def test_registry_signature_never_resolves_workspaces(
@@ -250,7 +282,7 @@ def test_registry_signature_never_resolves_workspaces(
         'daecore.retrieval.workspace_resolution._resolve_workspace_config', _boom
     )
     registry = load_registry()
-    assert _compute_registry_signature(registry, 'embed-x', 'rerank-x')
+    assert registry_signature(registry, 'embed-x', 'rerank-x')
 
 
 def test_index_signature_hashes_carried_policy_not_disk(tmp_path: Path) -> None:

@@ -7,15 +7,7 @@ Verifies:
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 
 @pytest.fixture(autouse=True)
@@ -35,18 +27,18 @@ class TestNoRegistryGlobalOnly:
     """With no registry file, loader must still produce a global-only config."""
 
     def test_is_global_true(self, tmp_path):
-        from daecore.config.loader import load_config
+        from daecore.config import load_config
         cfg = load_config(repo_root=tmp_path)
         assert cfg.is_global is True
 
     def test_index_path_is_global_home(self, tmp_path):
-        from daecore.config.loader import load_config
+        from daecore.config import load_config
         from daecore.paths import home
         cfg = load_config(repo_root=tmp_path)
         assert cfg.index_path.resolve() == (home() / 'index.db').resolve()
 
     def test_registry_signature_not_none(self, tmp_path):
-        from daecore.config.loader import load_config
+        from daecore.config import load_config
         cfg = load_config(repo_root=tmp_path)
         assert cfg.registry_signature is not None
 
@@ -54,7 +46,7 @@ class TestNoRegistryGlobalOnly:
         # Corpus sources live in workspace stanzas of the configuration
         # authority; the packaged template declares none — only the noise
         # ignore layer rides along.
-        from daecore.config.loader import load_config
+        from daecore.config import load_config
         cfg = load_config(repo_root=tmp_path)
         assert cfg.sources == ()
         assert 'node_modules/' in cfg.ignore_patterns

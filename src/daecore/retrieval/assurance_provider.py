@@ -112,7 +112,7 @@ def inspect_retrieval_generation(
         authority_hash = getattr(config, "authority_geometry_hash", None)
         authority_hash_faults = 0
         if authority_hash:
-            from daecore.config.application import AUTHORITY_GEOMETRY_HASH_META
+            from daecore.config import AUTHORITY_GEOMETRY_HASH_META
 
             authority_hash_faults = int(
                 _read_meta(connection, AUTHORITY_GEOMETRY_HASH_META)
@@ -310,7 +310,7 @@ def inspect_retrieval_generation_deep(
         authority_hash = getattr(config, "authority_geometry_hash", None)
         authority_hash_faults = 0
         if authority_hash:
-            from daecore.config.application import AUTHORITY_GEOMETRY_HASH_META
+            from daecore.config import AUTHORITY_GEOMETRY_HASH_META
 
             authority_hash_faults = int(
                 _read_meta(connection, AUTHORITY_GEOMETRY_HASH_META) != authority_hash

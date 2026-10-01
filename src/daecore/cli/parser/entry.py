@@ -60,7 +60,7 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
 def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -> bool:
     """Render a known operational failure after dispatch loaded its owner."""
     try:
-        from daecore.config.authority import (
+        from daecore.config import (
             AuthorityConfigError,
             AuthorityMissingError,
         )

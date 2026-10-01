@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import re
 import shutil
 from pathlib import Path
 from unittest import mock
@@ -853,6 +854,10 @@ def test_build_config_empty_when_nothing_admitted():
 
 
 
+# The source-name pattern the config loader enforces.
+_SOURCE_NAME = r'[a-z][a-z0-9_]{0,31}'
+
+
 def test_deep_dir_source_name_survives_loader_parse(tmp_path):
     """A >=3-level knowledge dir must build a VALID source name through the
     real loader.
@@ -864,11 +869,11 @@ def test_deep_dir_source_name_survives_loader_parse(tmp_path):
     indexer's broad `except` turns that into a silent `return None` -> zero
     chunks for the entire toml-less workspace. The name must be capped.
 
-    This drives `build_config_data` -> `loader._build_config` (where name
+    This drives `build_config_data` -> `config_from_source_payload` (where name
     validation lives), NOT just the data builder -- a `build_config_data`-only
     assertion passes even when the name overflows.
     """
-    from daecore.config.loader import _SOURCE_NAME_RE, _build_config
+    from daecore.config import config_from_source_payload
 
     deep = "docs/decisions/payment-processing"
     report = AdmissionReport(
@@ -880,10 +885,10 @@ def test_deep_dir_source_name_survives_loader_parse(tmp_path):
     )
     data = build_config_data(report)
     # The load-bearing assertion: the loader parses it without raising.
-    cfg = _build_config(data, None, tmp_path)
+    cfg = config_from_source_payload(data, repo_root=tmp_path)
     assert len(cfg.sources) == 1
     name = cfg.sources[0].name
-    assert _SOURCE_NAME_RE.match(name), f"{name!r} ({len(name)}) overflows the loader regex"
+    assert re.fullmatch(_SOURCE_NAME, name), f"{name!r} ({len(name)}) overflows the loader regex"
 
 
 def test_deep_dir_two_extensions_survive_loader_parse(tmp_path):
@@ -895,7 +900,7 @@ def test_deep_dir_two_extensions_survive_loader_parse(tmp_path):
     silent zero-chunk failure on the SECOND source. Every final unique name
     (after the suffix) must satisfy the loader regex.
     """
-    from daecore.config.loader import _SOURCE_NAME_RE, _build_config
+    from daecore.config import config_from_source_payload
 
     deep = "docs/architecture/decision-records"
     report = AdmissionReport(
@@ -909,12 +914,12 @@ def test_deep_dir_two_extensions_survive_loader_parse(tmp_path):
         walker_excluded=(),
     )
     data = build_config_data(report)
-    cfg = _build_config(data, None, tmp_path)
+    cfg = config_from_source_payload(data, repo_root=tmp_path)
     names = [s.name for s in cfg.sources]
     assert len(names) == 2
     assert len(set(names)) == 2, f"names not unique: {names}"
     for name in names:
-        assert _SOURCE_NAME_RE.match(name), f"{name!r} ({len(name)}) overflows the loader regex"
+        assert re.fullmatch(_SOURCE_NAME, name), f"{name!r} ({len(name)}) overflows the loader regex"
 
 
 # ---------------------------------------------------------------------------

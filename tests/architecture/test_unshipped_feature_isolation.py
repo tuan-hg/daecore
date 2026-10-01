@@ -191,7 +191,7 @@ def test_retired_sink_modules_are_absent_from_the_package():
         ),
         (
             'config-load-path',
-            'import daecore.config, daecore.config.authority, daecore.envconf',
+            'import daecore.config, daecore.envconf',
             None,
         ),
     ],

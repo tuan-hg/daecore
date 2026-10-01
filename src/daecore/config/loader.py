@@ -198,7 +198,7 @@ def _parse_source(
     )
 
 
-def _parse_sources(
+def parse_sources(
     raw_sources,
     *,
     allow_internal_provenance: bool = False,
@@ -358,7 +358,7 @@ def load_config(*, repo_root: str | Path | None = None) -> Config:
     """
     explicit_root = Path(repo_root) if repo_root is not None else None
 
-    doc = _load_authority_or_template()
+    doc = load_authority('ordinary')
     return _build_config(doc.raw, doc.path, explicit_root, authority_doc=doc)
 
 
@@ -402,44 +402,39 @@ def _packaged_authority_template():
     return parse_authority_document(packaged_authority_template_bytes(), source=None)
 
 
-def _load_authority_or_template():
-    from daecore.config.authority import (
-        AuthorityMissingError,
-        load_authority_document,
-    )
+def load_authority(purpose: str):
+    """Resolve the configuration authority document for ``purpose``.
 
-    try:
-        return load_authority_document()
-    except AuthorityMissingError:
-        if _installation_is_established():
-            raise
-        return _packaged_authority_template()
+    ``'ordinary'`` serves every command but install: a missing authority
+    fails closed (``AuthorityMissingError``) once the installation is
+    established and falls back to the packaged template on a fresh home.
 
-
-def _load_authority_for_install():
-    """Resolve install's read-only authority candidate without provisioning.
-
-    Ordinary commands fail closed when any established state exists without
-    its authority. ``daecore install`` is the explicit exception: with an
-    empty registry it may approve the packaged template in memory, then write
-    it only after the top-level install approval. Registered workspaces still
-    make a missing authority fatal.
+    ``'install'`` resolves ``daecore install``'s read-only candidate without
+    provisioning: with an empty registry it may approve the packaged template
+    in memory, then write it only after the top-level install approval.
+    Registered workspaces still make a missing authority fatal.
     """
+    if purpose not in ('ordinary', 'install'):
+        raise ValueError(f'unknown authority purpose: {purpose!r}')
     from daecore.config.authority import (
         AuthorityMissingError,
         load_authority_document,
     )
-    from daecore.workspace.registry import load_registry
 
     try:
         return load_authority_document()
     except AuthorityMissingError:
-        if load_registry().workspaces:
+        if purpose == 'install':
+            from daecore.workspace.registry import load_registry
+
+            if load_registry().workspaces:
+                raise
+        elif _installation_is_established():
             raise
         return _packaged_authority_template()
 
 
-def _config_from_authority(
+def config_from_authority(
     doc,
     repo_root: str | Path | None = None,
     *,
@@ -465,7 +460,30 @@ def _config_from_authority(
     )
 
 
-def _compute_registry_signature(
+def config_from_source_payload(
+    data: dict,
+    *,
+    config_path: Path | None = None,
+    repo_root: str | Path | None = None,
+    trusted_provenance: bool = False,
+) -> Config:
+    """Build a Config from a workspace source payload (``schema_version = 1``).
+
+    Frozen build inputs and test fixtures carry this shape; the installation
+    itself is read through :func:`load_config`. ``trusted_provenance`` admits
+    the resolved provenance facts a frozen manifest carries, which the
+    user-config parser otherwise refuses.
+    """
+    explicit_root = Path(repo_root) if repo_root is not None else None
+    return _build_config(
+        data,
+        config_path,
+        explicit_root,
+        trusted_source_provenance=trusted_provenance,
+    )
+
+
+def registry_signature(
     registry,
     embedder_model: str,
     reranker_model: str,
@@ -613,7 +631,7 @@ def _build_config(
         authority_ignore_patterns = effective_global_ignore_patterns(
             authority_doc,
         )
-    registry_signature = _compute_registry_signature(
+    signature = registry_signature(
         _reg,
         embedder_model,
         reranker_model,
@@ -625,7 +643,7 @@ def _build_config(
     raw_sources = data.get("sources") or []
     if not raw_sources and authority_doc is None:
         raise ConfigError("daecore.toml: at least one [[sources]] entry is required")
-    sources = _parse_sources(
+    sources = parse_sources(
         raw_sources,
         allow_internal_provenance=trusted_source_provenance,
     )
@@ -747,7 +765,7 @@ def _build_config(
         maintenance=maintenance_cfg,
         memory_root=memory_root,
         is_global=is_global,
-        registry_signature=registry_signature,
+        registry_signature=signature,
         authority_geometry_hash=authority_geometry_hash,
         ignore_patterns=authority_ignore_patterns,
     )
@@ -756,29 +774,25 @@ def _build_config(
 _PINNED_DAEMON_CONFIG: Config | None = None
 
 
-def _resolve_daemon_authority() -> tuple[Config, object]:
-    """Resolve one exact authority revision without applying staged state."""
-    doc = _load_authority_or_template()
-    cfg = _config_from_authority(doc, repo_root=home())
+def resolve_daemon_authority() -> tuple[Config, object]:
+    """Resolve one exact authority revision without applying staged state.
+
+    Daemon boot and the update transaction both start here. Boot validates
+    geometry only after key bootstrap in ``cmd_serve``: an encrypted
+    generation cannot be inspected honestly before then.
+    """
+    doc = load_authority('ordinary')
+    cfg = config_from_authority(doc, repo_root=home())
     return cfg, doc
 
 
-def _load_daemon_boot_state() -> tuple[Config, object]:
-    """Resolve one exact authority revision for daemon boot.
-
-    Geometry validation happens after key bootstrap in ``cmd_serve``: an
-    encrypted generation cannot be inspected honestly before then.
-    """
-    return _resolve_daemon_authority()
-
-
-def _pin_daemon_config(config: Config | None) -> None:
+def pin_daemon_config(config: Config | None) -> None:
     """Pin the process-stable config shared by every daemon component."""
     global _PINNED_DAEMON_CONFIG
     _PINNED_DAEMON_CONFIG = config
 
 
-def _load_daemon_config() -> Config:
+def load_daemon_config() -> Config:
     """Config for the SERVER PROCESS — daecore's own config, not the workspace
     that happened to launch it.
 
@@ -796,4 +810,4 @@ def _load_daemon_config() -> Config:
     # environment scrubbing is needed here.
     if _PINNED_DAEMON_CONFIG is not None:
         return _PINNED_DAEMON_CONFIG
-    return _resolve_daemon_authority()[0]
+    return resolve_daemon_authority()[0]

@@ -25,8 +25,7 @@ def catch_up_all(args: argparse.Namespace) -> list[LaneResult]:
 
 def _catch_up_workspaces(args: argparse.Namespace) -> list[LaneResult]:
     from daecore.cli.retrieval_commands.refresh import cmd_refresh
-    from daecore.config import load_config
-    from daecore.config.application import hard_refresh_required
+    from daecore.config import hard_refresh_required, load_config
     from daecore.workspace.registry import load_registry
 
     try:

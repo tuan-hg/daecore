@@ -11,7 +11,7 @@ import pytest
 
 import daecore.admission.cascade as admission
 from daecore.admission.prototypes import RELEASE_BANDS
-from daecore.config.authority import AuthorityConfigError
+from daecore.config import AuthorityConfigError
 from daecore.retrieval import indexer, workspace_resolution
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._authority_fixtures import write_authority

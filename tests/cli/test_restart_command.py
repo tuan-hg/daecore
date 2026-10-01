@@ -2,23 +2,18 @@
 from __future__ import annotations
 
 import io
-import sys
 import tempfile
-import unittest
 from argparse import Namespace
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from daecore.cli import restart_commands as rc
 
-# The shape harness lives under tests/term/; make the `tests` package importable
-# from this (package-less) tests/cli module so glyph assertions ride the shared
-# status-token canon instead of raw styling bytes.
-_ROOT = Path(__file__).resolve().parents[2]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
-from tests.term.shape import shape  # noqa: E402
+# Glyph assertions ride the shared status-token canon instead of raw styling bytes.
+from tests.term.shape import shape
 
 _CONTROL = 'daecore.daemon.process_control'
 _RELAY = 'daecore.relay'
@@ -43,7 +38,7 @@ def _health(fingerprint, version='0.2.0'):
     }
 
 
-class RestartFlowTests(unittest.TestCase):
+class RestartFlowTests:
     def _patches(self, tmp, *, alive=True, old_fp='aaaa1111', new_fp='bbbb2222',
                  pid=4242, terminate_ok=True, tcp_down_ok=True, spawn_ok=True,
                  daecore_health=True, process_exit_ok=True, drain='accepted',
@@ -142,7 +137,7 @@ class RestartFlowTests(unittest.TestCase):
 
     def test_running_daemon_is_drained_terminated_and_respawned(self):
         code, mocks = self._run()
-        self.assertEqual(code, 0)
+        assert code == 0
         # The replacement carries the candidate runtime's version so the
         # daemon can refuse a downgrade before any drain begins.
         mocks['_request_daemon_replace'].assert_called_once_with(
@@ -151,61 +146,66 @@ class RestartFlowTests(unittest.TestCase):
         mocks['_terminate_pid'].assert_called_once_with(4242)
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
-    def test_enable_composes_the_real_restart_and_preserves_its_refusals(self):
-        from types import SimpleNamespace
-
-        from daecore.cli.daemon_commands.lifecycle import cmd_enable
-
-        for alive, drain, spawn_ok in (
+    @pytest.mark.parametrize(
+        ('alive', 'drain', 'spawn_ok'),
+        [
             (True, 'accepted', True),
             (False, 'accepted', True),
             (True, 'unproven', True),
             (True, 'refused', True),
             (True, 'accepted', False),
+        ],
+    )
+    def test_enable_composes_the_real_restart_and_preserves_its_refusals(
+        self, alive, drain, spawn_ok,
+    ):
+        from types import SimpleNamespace
+
+        from daecore.cli.daemon_commands.lifecycle import cmd_enable
+
+        with mock.patch(
+            'daecore.sentinel.lifecycle.enable',
+            return_value=[SimpleNamespace(scope='user', status='noop')],
         ):
-            with self.subTest(alive=alive, drain=drain, spawn_ok=spawn_ok), mock.patch(
-                'daecore.sentinel.lifecycle.enable',
-                return_value=[SimpleNamespace(scope='user', status='noop')],
-            ):
-                code, calls = self._run(
-                    handler=cmd_enable, alive=alive, drain=drain, spawn_ok=spawn_ok,
-                )
-                self.assertEqual(code, 0 if drain == 'accepted' and spawn_ok else 1)
-                if alive and drain == 'accepted':
-                    calls['_terminate_pid'].assert_called_once_with(4242)
-                else:
-                    calls['_terminate_pid'].assert_not_called()
-                if drain == 'accepted':
-                    calls['_spawn_and_wait_with_backoff'].assert_called_once()
-                else:
-                    calls['_spawn_and_wait_with_backoff'].assert_not_called()
+            code, calls = self._run(
+                handler=cmd_enable, alive=alive, drain=drain, spawn_ok=spawn_ok,
+            )
+        assert code == (0 if drain == 'accepted' and spawn_ok else 1)
+        if alive and drain == 'accepted':
+            calls['_terminate_pid'].assert_called_once_with(4242)
+        else:
+            calls['_terminate_pid'].assert_not_called()
+        if drain == 'accepted':
+            calls['_spawn_and_wait_with_backoff'].assert_called_once()
+        else:
+            calls['_spawn_and_wait_with_backoff'].assert_not_called()
 
     def test_a_refused_replacement_leaves_the_newer_daemon_running(self):
         # The live daemon proved it is ahead of the runtime this restart would
         # spawn. Terminating it would downgrade the serving code, so the
         # command stops at the refusal and names the verb that converges them.
         code, _out, err = self._run_streams(drain='refused')
-        self.assertEqual(code, 1)
-        self.assertIn('newer than the active runtime', err)
-        self.assertIn('daecore update', err)
+        assert code == 1
+        assert 'newer than the active runtime' in err
+        assert 'daecore update' in err
 
     def test_a_refused_replacement_never_terminates_or_respawns(self):
         code, mocks = self._run(drain='refused')
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_terminate_pid'].assert_not_called()
         mocks['_wait_for_tcp_down'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
 
     def test_unverified_candidate_version_never_terminates_or_respawns(self):
         code, mocks = self._run(candidate_version=None)
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_request_daemon_replace'].assert_not_called()
         mocks['_terminate_pid'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
 
     def test_unproven_identity_never_terminates_or_respawns(self):
         code, mocks = self._run(drain='unproven')
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_terminate_pid'].assert_not_called()
         mocks['_wait_for_tcp_down'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
@@ -213,7 +213,7 @@ class RestartFlowTests(unittest.TestCase):
     def test_success_has_one_connected_lifecycle_verdict(self):
         code, out = self._run_captured()
 
-        self.assertEqual(code, 0)
+        assert code == 0
         closing = [
             line.strip()
             for line in out.splitlines()
@@ -221,25 +221,22 @@ class RestartFlowTests(unittest.TestCase):
                 '  Ready', '  Success!', '  Needs attention', '  Failed',
             ))
         ]
-        self.assertEqual(len(closing), 1)
-        self.assertTrue(
-            closing[0].startswith('Ready -- daemon restarted and verified in '),
-            closing,
-        )
-        self.assertIn('connected relays reattach', closing[0])
-        self.assertNotIn('restart complete', out)
+        assert len(closing) == 1
+        assert closing[0].startswith('Ready -- daemon restarted and verified in '), closing
+        assert 'connected relays reattach' in closing[0]
+        assert 'restart complete' not in out
 
     def test_success_output_hides_internal_runtime_fingerprints(self):
         code, out = self._run_captured()
 
-        self.assertEqual(code, 0)
-        self.assertNotIn('aaaa1111', out)
-        self.assertNotIn('bbbb2222', out)
-        self.assertIn('daemon restarted and verified', out)
+        assert code == 0
+        assert 'aaaa1111' not in out
+        assert 'bbbb2222' not in out
+        assert ('daemon restarted and verified') in out
 
     def test_stopped_daemon_is_simply_started(self):
         code, mocks = self._run(alive=False)
-        self.assertEqual(code, 0)
+        assert code == 0
         mocks['_request_daemon_replace'].assert_not_called()
         mocks['_terminate_pid'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
@@ -255,7 +252,7 @@ class RestartFlowTests(unittest.TestCase):
         ):
             code, mocks = self._run(alive=False)
 
-        self.assertEqual(code, 0)
+        assert code == 0
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
     def test_lifecycle_maintenance_refuses_restart_without_deferred_claim(self):
@@ -272,12 +269,12 @@ class RestartFlowTests(unittest.TestCase):
         ) as render, redirect_stdout(output):
             code = rc.cmd_restart(Namespace())
 
-        self.assertEqual(code, 1)
+        assert code == 1
         render.assert_called_once_with(refusal)
         rendered = output.getvalue()
-        self.assertIn('restart refused while lifecycle maintenance is active', rendered)
-        self.assertNotIn('deferred', rendered)
-        self.assertNotIn('apply:', rendered)
+        assert ('restart refused while lifecycle maintenance is active') in rendered
+        assert 'deferred' not in rendered
+        assert 'apply:' not in rendered
 
     def test_unconfirmed_termination_still_restarts_once_the_port_frees(self):
         # Rebinding needs the port free, not a witnessed process exit. A
@@ -285,7 +282,7 @@ class RestartFlowTests(unittest.TestCase):
         # finishes tearing down, so an unconfirmed terminate whose port DID
         # reach the stopped state must not abandon the restart.
         code, mocks = self._run(terminate_ok=False)
-        self.assertEqual(code, 0)
+        assert code == 0
         mocks['_terminate_pid'].assert_called_once_with(4242)
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
@@ -306,11 +303,11 @@ class RestartFlowTests(unittest.TestCase):
         # left on a transient step would never reach the operator. It has to
         # survive on the closing verdict.
         code, out = self._run_captured(terminate_ok=False)
-        self.assertEqual(code, 0)
+        assert code == 0
         closing = [line for line in out.splitlines() if line.startswith('  Ready')]
-        self.assertEqual(len(closing), 1)
-        self.assertIn('old pid 4242 was slow to exit', closing[0])
-        self.assertIn('exit confirmed', closing[0])
+        assert len(closing) == 1
+        assert 'old pid 4242 was slow to exit' in closing[0]
+        assert 'exit confirmed' in closing[0]
 
     def test_unconfirmed_termination_requires_a_confirmed_process_exit(self):
         # The port going down proves the LISTENER died, not the process. The
@@ -332,17 +329,17 @@ class RestartFlowTests(unittest.TestCase):
         code, _out, err = self._run_streams(
             terminate_ok=False, process_exit_ok=False,
         )
-        self.assertEqual(code, 1)
-        self.assertIn('pid 4242', err)
-        self.assertIn('did not exit', err)
-        self.assertIn('pidfile was kept', err)
+        assert code == 1
+        assert 'pid 4242' in err
+        assert ('did not exit') in err
+        assert 'pidfile was kept' in err
 
     def test_still_alive_process_keeps_the_pidfile_and_never_spawns(self):
         # The pidfile is the only remaining handle on the survivor; clearing
         # it would make the live process undiscoverable to every later
         # ownership check.
         code, mocks = self._run(terminate_ok=False, process_exit_ok=False)
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
         mocks['_pidfile_path'].assert_not_called()
 
@@ -350,33 +347,33 @@ class RestartFlowTests(unittest.TestCase):
         # Kills a mutant that appends the caveat unconditionally and teaches
         # every clean restart to look suspicious.
         code, out = self._run_captured()
-        self.assertEqual(code, 0)
-        self.assertNotIn('slow to exit', out)
+        assert code == 0
+        assert 'slow to exit' not in out
 
     def test_port_still_bound_after_kill_aborts(self):
         code, mocks = self._run(tcp_down_ok=False)
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
 
     def test_unconfirmed_terminate_and_bound_port_is_the_genuine_failure(self):
         # The only remaining failure: neither fact went the right way. The
         # message must name BOTH so an operator is not sent chasing one.
         code, _out, err = self._run_streams(terminate_ok=False, tcp_down_ok=False)
-        self.assertEqual(code, 1)
-        self.assertIn('is still bound after termination', err)
-        self.assertIn('did not terminate', err)
+        assert code == 1
+        assert 'is still bound after termination' in err
+        assert ('did not terminate') in err
 
     def test_unconfirmed_terminate_and_bound_port_never_spawns(self):
         code, mocks = self._run(terminate_ok=False, tcp_down_ok=False)
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
 
     def test_spawn_failure_exits_nonzero(self):
         code, _mocks = self._run(spawn_ok=False)
-        self.assertEqual(code, 1)
+        assert code == 1
 
     def test_spawn_failure_names_a_pending_refresh(self):
-        from daecore.config.application import ConfigApplicationStatus
+        from daecore.config import ConfigApplicationStatus
 
         status = ConfigApplicationStatus(
             valid=True,
@@ -389,15 +386,15 @@ class RestartFlowTests(unittest.TestCase):
             actions=('daecore refresh',),
         )
         with mock.patch(
-            'daecore.config.application.inspect_config_application',
+            'daecore.config.inspect_config_application',
             return_value=status,
         ):
             code, _out, err = self._run_streams(spawn_ok=False)
 
-        self.assertEqual(code, 1)
-        self.assertIn('requested index/model configuration is not published', err)
-        self.assertIn('daecore refresh', err)
-        self.assertNotIn('re-run `daecore restart`', err)
+        assert code == 1
+        assert ('requested index/model configuration is not published') in err
+        assert 'daecore refresh' in err
+        assert 're-run `daecore restart`' not in err
 
     def test_unconfirmed_terminate_with_bound_port_renders_fail_not_false_ok(self):
         # Regression: a bare `return 1` inside `with term.task(...) as step:`
@@ -407,39 +404,39 @@ class RestartFlowTests(unittest.TestCase):
         # stop leg became port-authoritative -- an unconfirmed terminate alone
         # is no longer a failure -- so the guard rides the case that still is.
         code, out = self._run_captured(terminate_ok=False, tcp_down_ok=False)
-        self.assertEqual(code, 1)
+        assert code == 1
         statuses = _statuses_for(shape(out), 'Draining and stopping daemon')
-        self.assertIn('FAIL', statuses)
-        self.assertNotIn('OK', statuses)
+        assert 'FAIL' in statuses
+        assert 'OK' not in statuses
 
     def test_unconfirmed_terminate_with_free_port_renders_no_failure_glyph(self):
         # The mirror image of the guard above: this path now succeeds, so no
         # ✗ may be stamped on it — that would send an operator chasing a
         # restart that actually completed.
         code, out = self._run_captured(terminate_ok=False)
-        self.assertEqual(code, 0)
-        self.assertNotIn('FAIL', _statuses_for(shape(out), 'Draining and stopping daemon'))
-        self.assertNotIn('FAIL', _statuses_for(shape(out), 'Spawning daemon'))
+        assert code == 0
+        assert 'FAIL' not in (_statuses_for(shape(out), 'Draining and stopping daemon'))
+        assert 'FAIL' not in _statuses_for(shape(out), 'Spawning daemon')
 
     def test_port_still_bound_renders_fail_not_false_ok(self):
         code, out = self._run_captured(tcp_down_ok=False)
-        self.assertEqual(code, 1)
+        assert code == 1
         statuses = _statuses_for(shape(out), 'Draining and stopping daemon')
-        self.assertIn('FAIL', statuses)
-        self.assertNotIn('OK', statuses)
+        assert 'FAIL' in statuses
+        assert 'OK' not in statuses
 
     def test_spawn_failure_renders_fail_not_false_ok(self):
         # Drain succeeds here, so 'Draining and stopping daemon' is legitimately ✓;
         # the spawn step is the one that must render ✗.
         code, out = self._run_captured(spawn_ok=False)
-        self.assertEqual(code, 1)
+        assert code == 1
         statuses = _statuses_for(shape(out), 'Spawning daemon')
-        self.assertIn('FAIL', statuses)
-        self.assertNotIn('OK', statuses)
+        assert 'FAIL' in statuses
+        assert 'OK' not in statuses
 
     def test_identity_lost_before_pid_capture_aborts_without_drain_or_spawn(self):
         code, mocks = self._run(pid=None)
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_request_daemon_replace'].assert_not_called()
         mocks['_terminate_pid'].assert_not_called()
         mocks['_wait_for_tcp_down'].assert_not_called()
@@ -447,7 +444,7 @@ class RestartFlowTests(unittest.TestCase):
 
     def test_identity_lost_never_uses_port_down_as_process_exit_proof(self):
         code, mocks = self._run(pid=None, tcp_down_ok=False)
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_terminate_pid'].assert_not_called()
         mocks['_wait_for_tcp_down'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
@@ -457,14 +454,14 @@ class RestartFlowTests(unittest.TestCase):
         # launcher's identity check: a stale pidfile plus a recycled PID
         # must not get an unrelated process killed.
         code, mocks = self._run(daecore_health=False)
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_request_daemon_replace'].assert_not_called()
         mocks['_terminate_pid'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
 
     def test_pidfile_identity_alone_never_licenses_a_signal(self):
         code, mocks = self._run(daecore_health=False)
-        self.assertEqual(code, 1)
+        assert code == 1
         mocks['_pidfile_daemon_pid'].assert_not_called()
         mocks['_request_daemon_replace'].assert_not_called()
         mocks['_terminate_pid'].assert_not_called()
@@ -472,10 +469,7 @@ class RestartFlowTests(unittest.TestCase):
     def test_pidfile_ownership_is_bound_to_the_observed_health_pid(self):
         code, mocks = self._run()
 
-        self.assertEqual(code, 0)
+        assert code == 0
         mocks['_pidfile_daemon_pid'].assert_called_once_with(
             '127.0.0.1', 7424, health=_health('aaaa1111'),
         )
-
-if __name__ == '__main__':
-    unittest.main()

@@ -11,11 +11,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from daecore.config.authority_store import (
+from daecore.config import (
     StableSaveDetector,
+    file_stamp,
     read_recovery_copy,
     restore_validated_authority,
-    stamp,
     update_recovery_copy,
 )
 
@@ -48,7 +48,7 @@ def test_stable_change_repeats_until_marked_applied(tmp_path: Path) -> None:
     state, payload = detector.observe(target)
     assert (state, payload) == ('stable-change', b'a = 1\n')
 
-    detector.mark_applied(stamp(target))
+    detector.mark_applied(file_stamp(target))
     assert detector.observe(target) == ('unchanged', None)
 
 
@@ -70,7 +70,7 @@ def test_same_size_and_mtime_content_change_is_detected(tmp_path: Path) -> None:
     _write(target, b'a = 1\n', mtime_ns=1_000)
     detector.observe(target)
     detector.observe(target)
-    detector.mark_applied(stamp(target))
+    detector.mark_applied(file_stamp(target))
 
     _write(target, b'a = 2\n', mtime_ns=1_000)
     assert detector.observe(target)[0] == 'settling'
@@ -112,7 +112,7 @@ def test_absence_needs_two_polls(tmp_path: Path) -> None:
     _write(target, b'a = 1\n', mtime_ns=1_000)
     detector.observe(target)
     detector.observe(target)
-    detector.mark_applied(stamp(target))
+    detector.mark_applied(file_stamp(target))
 
     target.unlink()
     assert detector.observe(target) == ('settling', None)
@@ -146,7 +146,7 @@ def test_transient_middle_read_is_not_returned_as_the_confirmed_payload(tmp_path
 def test_never_present_file_is_unchanged_after_baseline(tmp_path: Path) -> None:
     target = tmp_path / 'daecore.toml'
     detector = StableSaveDetector()
-    detector.mark_applied(stamp(target))       # baseline: absent
+    detector.mark_applied(file_stamp(target))  # baseline: absent
     assert detector.observe(target) == ('unchanged', None)
 
 

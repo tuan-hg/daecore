@@ -304,6 +304,8 @@ operator      doctor ─→ assurance, backup
                                         removing canonical state and keys)
               setup ─→ storage          (the install preflight uses storage's
                                         filesystem virtualization probe)
+              setup ─→ config           (setup parses its plane through the
+                                        configuration interface)
 
 evaluation    eval ─→ memory, retrieval
 
@@ -365,6 +367,12 @@ glob = "*.md"
 stanza. A first intake refuses a repository `daecore.toml` or
 `.daecoreignore`; the installation authority is the only live configuration.
 A stanza without declared sources uses convention discovery.
+
+In code, `daecore.config` is one deep module. Its interface lives in
+`daecore/config/__init__.py`, and code outside the package, tests included,
+imports only from there. The package's `assurance` and `assurance_provider`
+modules are plug-ins that only the assurance package loads by name.
+`tests/architecture/test_public_modules.py` enforces both rules.
 
 ## Universal parser
 

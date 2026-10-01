@@ -40,7 +40,7 @@ def test_source_less_resolution_uses_the_approved_authority_document(
     tmp_path, monkeypatch,
 ):
     """A frozen install resolve must not fill global fields from live disk."""
-    from daecore.config.authority import parse_authority_document
+    from daecore.config import parse_authority_document
     from daecore.retrieval.workspace_resolution import _resolve_workspace_config
 
     workspace = tmp_path / 'workspace'
@@ -194,7 +194,7 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
         root_path=str(workspace),
     ),))
     # Schema 3 pins the authority policy hash instead of a repo-toml preimage.
-    from daecore.config.authority import (
+    from daecore.config import (
         load_authority_document,
         workspace_policy_hash,
     )

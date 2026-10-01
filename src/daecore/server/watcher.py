@@ -401,16 +401,16 @@ def _automatic_corpus_config(config: Config, registry) -> Config | None:
     if getattr(config, 'authority_geometry_hash', None) is None:
         return config
 
-    from daecore.config.application import hard_refresh_required
-    from daecore.config.authority import (
+    from daecore.config import (
+        config_from_authority,
+        hard_refresh_required,
         load_authority_document,
         validate_authority_document,
     )
-    from daecore.config.loader import _config_from_authority
 
     doc = load_authority_document()
     validate_authority_document(doc, registry)
-    requested = _config_from_authority(doc, registry=registry)
+    requested = config_from_authority(doc, registry=registry)
     served_hard_pending = hard_refresh_required(requested)
     daemon_reload_pending = (
         requested.authority_geometry_hash != config.authority_geometry_hash
@@ -425,7 +425,7 @@ def _automatic_corpus_config(config: Config, registry) -> Config | None:
         })
         return None
 
-    from daecore.config.application import project_corpus_plane
+    from daecore.config import project_corpus_plane
 
     return project_corpus_plane(config, requested)
 
@@ -719,7 +719,7 @@ class WatcherService:
         # reconcile clears this memo and starts the watcher against the published
         # revision; native-memory synchronization is a separate service.
         if getattr(daemon_cfg, 'is_global', False):
-            from daecore.config.application import corpus_revision_is_applied
+            from daecore.config import corpus_revision_is_applied
             from daecore.storage.index_generations import index_exists
 
             try:
@@ -1741,7 +1741,7 @@ class WatcherService:
         wildcard_pause = next((item for item in pauses if item.scope == '*'), None)
         queues = self._change_queue_snapshot()
         try:
-            from daecore.config.application import inspect_config_application
+            from daecore.config import inspect_config_application
 
             configuration = inspect_config_application(
                 daemon_running=True,

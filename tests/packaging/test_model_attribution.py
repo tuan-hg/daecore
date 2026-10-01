@@ -15,7 +15,10 @@ def _notice() -> str:
 
 
 def test_every_runtime_model_repository_is_attributed_with_a_license():
-    from daecore.config.schema import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
+    from daecore.config import (
+        DEFAULT_EMBED_MODEL,
+        DEFAULT_RERANKER_MODEL,
+    )
     from daecore.inference.classifier import CLASSIFIER_BUNDLE
     from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.inference.model.registry import EMBED_MODEL_SPECS

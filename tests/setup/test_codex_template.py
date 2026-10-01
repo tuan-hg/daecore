@@ -246,7 +246,8 @@ def test_load_setup_config_global_only_survives_unrelated_cwd(
 def test_workspace_setup_leaves_are_inert(monkeypatch, tmp_path):
     """[setup.*] lives in the configuration authority only; a launch
     directory's daecore.toml never contributes setup leaves."""
-    from daecore.setup.config import SetupConfig, load_setup_config
+    from daecore.config import SetupConfig
+    from daecore.setup.config import load_setup_config
 
     system_home = tmp_path / 'system-home'
     workspace = tmp_path / 'workspace'
@@ -304,7 +305,8 @@ def test_invalid_global_approval_names_source_file(monkeypatch, tmp_path):
 
 
 def test_invalid_workspace_setup_value_never_raises(monkeypatch, tmp_path):
-    from daecore.setup.config import SetupConfig, load_setup_config
+    from daecore.config import SetupConfig
+    from daecore.setup.config import load_setup_config
 
     system_home = tmp_path / 'system-home'
     workspace = tmp_path / 'workspace'
@@ -335,7 +337,8 @@ def test_parse_error_names_the_global_setup_config_file(monkeypatch, tmp_path):
 
 
 def test_broken_workspace_toml_never_blocks_setup_config(monkeypatch, tmp_path):
-    from daecore.setup.config import SetupConfig, load_setup_config
+    from daecore.config import SetupConfig
+    from daecore.setup.config import load_setup_config
 
     system_home = tmp_path / 'system-home'
     workspace = tmp_path / 'workspace'
@@ -351,7 +354,8 @@ def test_load_setup_config_missing_global_and_workspace_uses_defaults(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.setup.config import SetupConfig, load_setup_config
+    from daecore.config import SetupConfig
+    from daecore.setup.config import load_setup_config
 
     system_home = tmp_path / 'system-home'
     workspace = tmp_path / 'workspace'

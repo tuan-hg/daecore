@@ -258,13 +258,13 @@ def run_removal_transaction(entry, *, expected_registry, compose_authority, befo
 def _run_membership_transaction(
     entry, *, expected_registry, compose_authority, remove=False, before_publish=None,
 ):
-    from daecore.config.authority import (
+    from daecore.config import (
         authority_config_path,
         parse_authority_document,
         recovery_copy_path,
+        update_recovery_copy,
         validate_authority_document,
     )
-    from daecore.config.authority_store import update_recovery_copy
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
@@ -364,13 +364,13 @@ def provision_authority(payload: bytes) -> None:
     validated against the registry while both writer locks are held. Existing
     authored bytes are never replaced by provisioning.
     """
-    from daecore.config.authority import (
+    from daecore.config import (
         authority_config_path,
         parse_authority_document,
         recovery_copy_path,
+        update_recovery_copy,
         validate_authority_document,
     )
-    from daecore.config.authority_store import update_recovery_copy
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
@@ -450,14 +450,14 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
     if record is None:
         return RecoveryOutcome('none')
 
-    from daecore.config.authority import (
+    from daecore.config import (
         AuthorityConfigError,
         authority_config_path,
         parse_authority_document,
         recovery_copy_path,
+        update_recovery_copy,
         validate_authority_document,
     )
-    from daecore.config.authority_store import update_recovery_copy
     from daecore.workspace.registry import (
         _save_registry_unlocked,
         load_registry,

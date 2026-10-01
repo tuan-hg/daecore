@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from daecore.config.authority import (
+from daecore.config import (
     AuthorityConfigError,
+    MaintenanceConfig,
     parse_authority_document,
 )
-from daecore.config.schema import MaintenanceConfig
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
 _SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'

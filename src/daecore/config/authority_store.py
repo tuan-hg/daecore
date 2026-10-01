@@ -35,7 +35,7 @@ class FileStamp:
     error_class: str = ''
 
 
-def stamp(path: Path) -> FileStamp:
+def file_stamp(path: Path) -> FileStamp:
     try:
         before = path.stat()
     except FileNotFoundError:
@@ -113,7 +113,7 @@ class StableSaveDetector:
         self._pending = None
 
     def observe(self, path: Path) -> tuple[str, bytes | None]:
-        current = stamp(path)
+        current = file_stamp(path)
 
         if self._applied is not None and current == self._applied:
             self._pending = None
@@ -134,7 +134,7 @@ class StableSaveDetector:
         except OSError:
             self._pending = None
             return ('settling', None)
-        confirm = stamp(path)
+        confirm = file_stamp(path)
         if confirm != current or hashlib.sha256(payload).hexdigest() != current.content_sha256:
             # A writer landed between the read and the confirming stat —
             # the payload cannot be trusted as a complete save.

@@ -73,7 +73,7 @@ def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
             'daecore.config.load_config',
             return_value=SimpleNamespace(index_path=str(tmp_path / 'index.db')),
         ),
-        patch('daecore.config.application.hard_refresh_required', return_value=False),
+        patch('daecore.config.hard_refresh_required', return_value=False),
         patch(
             'daecore.memory.native_import.discover_native_memory_sources',
             return_value=list(native),
@@ -245,7 +245,7 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
 def test_hard_refresh_is_one_failed_corpus_lane(tmp_path, monkeypatch, capsys):
     with (
         _catchup_home(tmp_path, monkeypatch),
-        patch('daecore.config.application.hard_refresh_required', return_value=True),
+        patch('daecore.config.hard_refresh_required', return_value=True),
         patch('daecore.cli.retrieval_commands.refresh.cmd_refresh') as refresh,
     ):
         rc = cmd_sync(_args())
@@ -729,7 +729,7 @@ def test_json_manual_sync_routes_workspace_refresh_progress_to_stderr(
     with (
         patch('daecore.workspace.registry.load_registry', return_value=registry),
         patch('daecore.config.load_config', return_value=object()),
-        patch('daecore.config.application.hard_refresh_required', return_value=False),
+        patch('daecore.config.hard_refresh_required', return_value=False),
         patch(
             'daecore.cli.retrieval_commands.refresh.cmd_refresh',
             side_effect=noisy_refresh,

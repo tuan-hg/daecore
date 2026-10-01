@@ -4,7 +4,7 @@ from contextlib import closing
 import pytest
 
 from daecore import storage
-from daecore.config.authority import load_authority_document
+from daecore.config import load_authority_document
 from daecore.memory.index_projection import project_record
 from daecore.retrieval.workspace_withdrawal import finish_removal
 from daecore.storage import index_key

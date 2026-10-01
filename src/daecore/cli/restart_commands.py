@@ -221,7 +221,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     with term.task('Spawning daemon', stream=sys.stdout) as step:
         if not control.spawn_and_wait(host, port, explicit_url):
             try:
-                from daecore.config.application import inspect_config_application
+                from daecore.config import inspect_config_application
 
                 application = inspect_config_application(daemon_running=False)
             except Exception:  # noqa: BLE001 - preserve the original spawn failure

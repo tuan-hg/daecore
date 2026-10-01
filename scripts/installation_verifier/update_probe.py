@@ -65,7 +65,7 @@ def snapshot(*, probe_models=False, verify_vectors=True):
 
 def _snapshot(*, probe_models, verify_vectors):
     from daecore import storage
-    from daecore.config.loader import load_config
+    from daecore.config import load_config
     from daecore.daemon.maintenance.status import read_maintenance_status
     from daecore.daemon.update import read_pending_update_state, read_update_state
     from daecore.inference import classifier, profile

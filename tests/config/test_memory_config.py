@@ -7,18 +7,20 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.config.loader import _parse_memory
-from daecore.config.schema import MemoryConfig
+from daecore.config import (
+    MemoryConfig,
+)
+from tests._config_factory import config_section
 
 
 def test_defaults_match_dataclass():
-    assert _parse_memory({}) == MemoryConfig()
+    assert config_section('memory', {}) == MemoryConfig()
     d = MemoryConfig()
     assert (d.similar_memory_hints, d.similar_memory_threshold) == (True, 0.94)
 
 
 def test_toml_values_parsed():
-    c = _parse_memory({'similar_memory_hints': True, 'similar_memory_threshold': 0.88})
+    c = config_section('memory', {'similar_memory_hints': True, 'similar_memory_threshold': 0.88})
     assert c.similar_memory_hints is True
     assert c.similar_memory_threshold == 0.88
 
@@ -27,11 +29,11 @@ def test_non_boolean_hints_rejected():
     # A quoted-string TOML value would coerce truthy under bool(...) and silently
     # enable inference -- reject it loudly instead.
     with pytest.raises(Exception, match='similar_memory_hints'):
-        _parse_memory({'similar_memory_hints': 'true'})
+        config_section('memory', {'similar_memory_hints': 'true'})
 
 
 def test_threshold_out_of_range_rejected():
     with pytest.raises(Exception, match='similar_memory_threshold'):
-        _parse_memory({'similar_memory_threshold': 1.5})
+        config_section('memory', {'similar_memory_threshold': 1.5})
     with pytest.raises(Exception, match='similar_memory_threshold'):
-        _parse_memory({'similar_memory_threshold': -0.1})
+        config_section('memory', {'similar_memory_threshold': -0.1})

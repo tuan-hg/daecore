@@ -5,8 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from daecore import storage
-from daecore.config import loader
-from daecore.config.schema import SourceConfig
+from daecore.config import SourceConfig, config_from_source_payload
 from daecore.retrieval import indexer
 from daecore.retrieval.workspace_resolution import configured_source_entries
 from daecore.workspace.registry import Registry, WorkspaceEntry
@@ -40,11 +39,10 @@ def test_serialize_rebuild_round_trips_every_source_field(tmp_path):
     )
     data = indexer._sources_to_manifest_data(sources)
 
-    rebuilt = loader._build_config(
+    rebuilt = config_from_source_payload(
         json.loads(json.dumps(data)),
-        None,
-        tmp_path,
-        trusted_source_provenance=True,
+        repo_root=tmp_path,
+        trusted_provenance=True,
     )
 
     assert rebuilt.sources == sources
@@ -255,7 +253,7 @@ def test_existing_generation_never_falls_through_to_live_authority_sources(
 
 def _pinned_workspace(tmp_path, monkeypatch, *, pinned_under_current_policy):
     """A registered source-less workspace with a persisted manifest."""
-    from daecore.config.authority import resolve_workspace_policy
+    from daecore.config import resolve_workspace_policy
     from daecore.retrieval.workspace_resolution import _cached_authority_document
     from daecore.workspace.registry import register_workspace
     from tests._authority_fixtures import write_authority

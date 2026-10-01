@@ -45,7 +45,7 @@ def project_chunks(
 ) -> list[dict[str, Any]]:
     """Stamp the full projection identity the way the indexer does."""
 
-    from daecore.config.schema import SourceConfig
+    from daecore.config import SourceConfig
     from daecore.retrieval.projection import CorpusProjector
     from daecore.storage.schema import PROJECTION_VERSION
 

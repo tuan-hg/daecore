@@ -53,14 +53,17 @@ def _cached_authority_document():
     A missing file follows the same fresh-home/established-fail-closed split
     as `load_config`.
     """
-    from daecore.config import authority as _authority
-    from daecore.config import loader as _loader
+    from daecore.config import (
+        authority_config_path,
+        load_authority,
+        parse_authority_document,
+    )
 
-    path = _authority.authority_config_path()
+    path = authority_config_path()
     try:
         payload = path.read_bytes()
     except FileNotFoundError:
-        return _loader._load_authority_or_template()
+        return load_authority('ordinary')
     identity = (str(path.resolve()), hashlib.sha256(payload).hexdigest())
     if identity is not None:
         with _AUTHORITY_MEMO_LOCK:
@@ -69,7 +72,7 @@ def _cached_authority_document():
                 and _AUTHORITY_MEMO["doc"] is not None
             ):
                 return _AUTHORITY_MEMO["doc"]
-    doc = _authority.parse_authority_document(payload, source=path)
+    doc = parse_authority_document(payload, source=path)
     with _AUTHORITY_MEMO_LOCK:
         _AUTHORITY_MEMO["identity"] = identity
         _AUTHORITY_MEMO["doc"] = doc
@@ -103,7 +106,7 @@ def _sources_from_admission_report(
     """Rebuild discovery-owned source rows from an admission receipt."""
 
     import daecore.admission.cascade as _admission
-    from daecore.config import loader as _loader
+    from daecore.config import parse_sources
 
     data = _stamp_discovered_sources(
         _admission.build_config_data(report),
@@ -111,7 +114,7 @@ def _sources_from_admission_report(
     )
     if not data.get("sources"):
         return ()
-    sources = _loader._parse_sources(
+    sources = parse_sources(
         data['sources'], allow_internal_provenance=True,
     )
     used_names = set(reserved_names)
@@ -238,7 +241,7 @@ def _autodetect_workspace_config(
     legitimately admits zero docs returns a Config with an empty source list.
     """
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
-    from daecore.config import loader as _loader
+    from daecore.config import load_config
     from daecore.retrieval import indexer as _ix
 
     try:
@@ -265,7 +268,7 @@ def _autodetect_workspace_config(
         installation = (
             base_config
             if base_config is not None
-            else _loader.load_config(repo_root=root)
+            else load_config(repo_root=root)
         )
         base = dataclasses.replace(
             installation,
@@ -306,13 +309,13 @@ def _ws_source_manifest_key(workspace_id: str) -> str:
 
 
 def _sources_to_manifest_data(sources) -> dict:
-    """Serialize a resolved source tuple to a `_build_config`-ready `data` dict.
+    """Serialize a resolved source tuple to a source-payload `data` dict.
 
     Emits exactly the fields `loader._parse_source` reads, so a round-trip through
-    `_build_config` reproduces the same SourceConfig set. `parser` is omitted (it
+    `config_from_source_payload` reproduces the same SourceConfig set. `parser` is omitted (it
     is internal/always `auto`; emitting it would trip the parser-pin warning).
     """
-    from daecore.config.schema import SOURCE_CONFIG_SCHEMA_VERSION
+    from daecore.config import SOURCE_CONFIG_SCHEMA_VERSION
     out: list[dict] = []
     for s in sources:
         d: dict = {
@@ -417,7 +420,7 @@ def _workspace_manifest_envelope(workspace_id: str, index_path):
 def _workspace_sources_from_manifest(workspace_id: str, index_path):
     """Return the published source tuple without consulting live authority."""
     try:
-        from daecore.config import loader as _loader
+        from daecore.config import parse_sources
 
         envelope = _workspace_manifest_envelope(workspace_id, index_path)
         if envelope is None:
@@ -425,7 +428,7 @@ def _workspace_sources_from_manifest(workspace_id: str, index_path):
         data = envelope.get("config")
         if not isinstance(data, dict) or not isinstance(data.get("sources"), list):
             return None
-        return _loader._parse_sources(
+        return parse_sources(
             data["sources"], allow_internal_provenance=True,
         )
     except Exception:  # noqa: BLE001 - a manifest miss has an authority fallback
@@ -442,7 +445,7 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
     load-bearing contract: a manifest miss must never break recall registration.
     """
     try:
-        from daecore.config import loader as _loader
+        from daecore.config import load_config
         envelope = _workspace_manifest_envelope(workspace_id, index_path)
         if envelope is None:
             return None
@@ -450,7 +453,7 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
         if sources is None:
             return None
         config = dataclasses.replace(
-            _loader.load_config(repo_root=Path(root)),
+            load_config(repo_root=Path(root)),
             sources=sources,
         )
         from daecore.admission.report_codec import report_from_payload
@@ -521,7 +524,7 @@ def configured_source_entries(
     level input and contributes its own sources. Production root configs have
     an empty ``sources`` tuple and take the registry path above.
     """
-    from daecore.config.authority import resolve_workspace_policy
+    from daecore.config import resolve_workspace_policy
     from daecore.workspace.registry import load_registry
 
     # Lower-level callers and tests may supply an in-memory workspace Config.
@@ -860,8 +863,7 @@ def _resolve_workspace_config(
     """
     import dataclasses
 
-    from daecore.config import loader as _loader
-    from daecore.config.authority import resolve_workspace_policy
+    from daecore.config import config_from_authority, resolve_workspace_policy
     from daecore.retrieval import indexer as _ix
     root = Path(entry.root_path)
     if not root.is_dir():
@@ -877,7 +879,7 @@ def _resolve_workspace_config(
     # come from the authority document, not from any per-workspace file.
     # Registry-stanza bijection is the top-level load's gate; this resolve
     # needs only the one stanza `resolve_workspace_policy` just enforced.
-    installation = _loader._config_from_authority(
+    installation = config_from_authority(
         doc, root, validate_registry=False,
     )
 
@@ -905,7 +907,7 @@ def _resolve_workspace_config(
         )
 
     if policy.sources:
-        from daecore.config.schema import DiscoveryConfig
+        from daecore.config import DiscoveryConfig
 
         cfg = dataclasses.replace(
             installation,

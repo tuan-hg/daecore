@@ -37,7 +37,7 @@ def load_assurance_runtime_context(
     config = config_override
     if config is None:
         try:
-            from daecore.config.loader import load_config
+            from daecore.config import load_config
 
             config = load_config()
         except (OSError, RuntimeError, TypeError, ValueError):

@@ -43,7 +43,7 @@ def _recovery_config(config_override: Any | None = None):
             return special
     if config_override is not None:
         return config_override
-    from daecore.config.loader import load_config
+    from daecore.config import load_config
 
     return load_config()
 

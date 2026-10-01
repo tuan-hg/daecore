@@ -145,7 +145,7 @@ def test_repeat_absorb_uses_authority_and_never_reimports_repository_files(
     (root / '.daecoreignore').write_bytes(b'\xff')
 
     assert _absorb(root) == exit_codes.OK
-    from daecore.config.authority import load_authority_document
+    from daecore.config import load_authority_document
 
     (entry,) = load_registry().workspaces
     stanza = load_authority_document().stanzas[entry.workspace_id]

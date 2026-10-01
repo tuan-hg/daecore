@@ -3,7 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.config.schema import ArchiveConfig, SourceConfig
+from daecore.config import (
+    ArchiveConfig,
+    SourceConfig,
+)
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.retrieval.build.source import iter_workspace_chunk_windows
 from daecore.retrieval.projection import CorpusProjector, detect_corpus_state

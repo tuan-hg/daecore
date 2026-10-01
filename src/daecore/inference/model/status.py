@@ -352,7 +352,7 @@ def serving_summary(config=None) -> ServingSummary:
     defaults.
     """
     if config is None:
-        from daecore.config.schema import (
+        from daecore.config import (
             DEFAULT_EMBED_MODEL,
             DEFAULT_RERANKER_MODEL,
         )

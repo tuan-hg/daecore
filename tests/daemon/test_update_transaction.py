@@ -639,7 +639,7 @@ def test_preparation_failure_cannot_reopen_changed_canonical_state(installation,
 def test_failure_before_maintenance_allows_a_fresh_update(installation, monkeypatch, failure):
     item = installation
     target = (
-        'daecore.config.loader._resolve_daemon_authority' if failure == 'config'
+        'daecore.config.resolve_daemon_authority' if failure == 'config'
         else 'daecore.inference.accelerator.ensure_runtime_provider'
     )
     def fail(*a, **kw):
@@ -853,7 +853,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
 ):
 
     from daecore import storage
-    from daecore.config.loader import load_config
+    from daecore.config import load_config
     from daecore.inference import classifier
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
     from daecore.retrieval import indexer

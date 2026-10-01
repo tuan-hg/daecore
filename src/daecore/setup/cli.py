@@ -232,7 +232,7 @@ def resolve_setup_plan(
     """
     if setup_config is None:
         setup_config = load_setup_config()
-    from daecore.config.authority import setup_identity
+    from daecore.config import setup_identity
 
     setup_hash = setup_identity(setup_config)
     # Host detection is a handful of user-home probes — instant, no spinner.
@@ -757,7 +757,7 @@ def _apply_setup_plan_locked(
             )
             rc = 1
     if rc == 0 and plan.setup_hash is not None:
-        from daecore.config.application import write_setup_config_stamp
+        from daecore.config import write_setup_config_stamp
 
         if not write_setup_config_stamp(plan.setup_hash):
             term.step(

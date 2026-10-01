@@ -1,34 +1,146 @@
-"""Public configuration models and the installation-authority loader."""
+"""Configuration: the installation authority, its loader, and the Config models.
+
+This package is one deep module. Code outside it imports only from here; its
+submodules are private, except the two assurance plug-ins the assurance
+package loads by name.
+"""
+from daecore.config.application import (
+    AUTHORITY_GEOMETRY_HASH_META,
+    ConfigApplicationStatus,
+    corpus_revision_is_applied,
+    hard_refresh_required,
+    inspect_config_application,
+    project_corpus_plane,
+    runtime_config_stamp_payload,
+    startup_refresh_required,
+    write_runtime_config_stamp,
+    write_setup_config_stamp,
+)
+from daecore.config.authority import (
+    AUTHORITY_SCHEMA_VERSION,
+    GLOBAL_TABLE_NAMES,
+    AuthorityConfigError,
+    AuthorityMissingError,
+    WorkspaceStanza,
+    authority_config_path,
+    classify_change,
+    load_authority_document,
+    packaged_authority_template_bytes,
+    packaged_default_ignore_patterns,
+    parse_authority_document,
+    recovery_copy_path,
+    resolve_workspace_policy,
+    semantic_group_identities,
+    setup_identity,
+    validate_against_registry,
+    validate_authority_document,
+    workspace_policy_hash,
+)
+from daecore.config.authority_store import (
+    StableSaveDetector,
+    file_stamp,
+    read_recovery_copy,
+    restore_validated_authority,
+    update_recovery_copy,
+)
 from daecore.config.loader import (
-    _load_daemon_boot_state,
-    _load_daemon_config,
+    config_from_authority,
+    config_from_source_payload,
+    load_authority,
     load_config,
+    load_daemon_config,
+    parse_sources,
+    pin_daemon_config,
+    registry_signature,
+    resolve_daemon_authority,
 )
 from daecore.config.schema import (
     DEFAULT_EMBED_MODEL,
     DEFAULT_RERANKER_MODEL,
+    SOURCE_CONFIG_SCHEMA_VERSION,
+    ArchiveConfig,
     Config,
     ConfigError,
     DaemonConfig,
+    DiscoveryConfig,
     LiveReindexConfig,
+    MaintenanceConfig,
     McpConfig,
+    MemoryConfig,
     PostureConfig,
+    SetupConfig,
     SourceConfig,
+    build_setup_config,
+    effective_embedder_max_seq,
 )
 
+# The installed release's update probes import this spelling from this
+# package; it stays until no installation can still run those probes.
+_load_daemon_config = load_daemon_config
+
 __all__ = [
-    # schema
+    # models and constants
     "DEFAULT_EMBED_MODEL",
     "DEFAULT_RERANKER_MODEL",
+    "SOURCE_CONFIG_SCHEMA_VERSION",
+    "ArchiveConfig",
     "Config",
     "ConfigError",
     "DaemonConfig",
+    "DiscoveryConfig",
     "LiveReindexConfig",
+    "MaintenanceConfig",
     "McpConfig",
+    "MemoryConfig",
     "PostureConfig",
+    "SetupConfig",
     "SourceConfig",
-    # loader
+    "build_setup_config",
+    "effective_embedder_max_seq",
+    # loading
+    "config_from_authority",
+    "config_from_source_payload",
+    "load_authority",
     "load_config",
-    "_load_daemon_boot_state",
-    "_load_daemon_config",
+    "load_daemon_config",
+    "parse_sources",
+    "pin_daemon_config",
+    "registry_signature",
+    "resolve_daemon_authority",
+    # the authority document
+    "AUTHORITY_SCHEMA_VERSION",
+    "GLOBAL_TABLE_NAMES",
+    "AuthorityConfigError",
+    "AuthorityMissingError",
+    "WorkspaceStanza",
+    "authority_config_path",
+    "classify_change",
+    "load_authority_document",
+    "packaged_authority_template_bytes",
+    "packaged_default_ignore_patterns",
+    "parse_authority_document",
+    "recovery_copy_path",
+    "resolve_workspace_policy",
+    "semantic_group_identities",
+    "setup_identity",
+    "validate_against_registry",
+    "validate_authority_document",
+    "workspace_policy_hash",
+    # applying a saved authority
+    "AUTHORITY_GEOMETRY_HASH_META",
+    "ConfigApplicationStatus",
+    "corpus_revision_is_applied",
+    "hard_refresh_required",
+    "inspect_config_application",
+    "project_corpus_plane",
+    "runtime_config_stamp_payload",
+    "startup_refresh_required",
+    "write_runtime_config_stamp",
+    "write_setup_config_stamp",
+    # the authority file on disk
+    "StableSaveDetector",
+    "file_stamp",
+    "read_recovery_copy",
+    "restore_validated_authority",
+    "update_recovery_copy",
 ]

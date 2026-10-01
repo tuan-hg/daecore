@@ -83,7 +83,7 @@ def test_classify_bare_hard_refresh_as_cold(monkeypatch):
     # is pending. Dispatch must price that implicit build before it opens the
     # live operation scope, or a constrained host can refuse every rerun.
     monkeypatch.setattr(
-        "daecore.config.application.hard_refresh_required",
+        "daecore.config.hard_refresh_required",
         lambda _config: True,
     )
 

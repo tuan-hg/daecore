@@ -159,7 +159,7 @@ def test_unexpected_exception_renders_crash_frame_not_traceback(
 def test_authority_errors_are_designed_failures_without_a_crash_log(
     crash_home, monkeypatch, capsys, error_type, heading,
 ):
-    from daecore.config.authority import (
+    from daecore.config import (
         AuthorityConfigError,
         AuthorityMissingError,
     )

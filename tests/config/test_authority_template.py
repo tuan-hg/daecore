@@ -7,7 +7,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daecore.config.authority import parse_authority_document, validate_authority_document
+from daecore.config import (
+    parse_authority_document,
+    validate_authority_document,
+)
 from daecore.workspace.registry import Registry, WorkspaceEntry
 
 TEMPLATE = (

@@ -301,16 +301,16 @@ def _pin_build_authority_revision(config: Config, registry) -> Config:
     if getattr(config, 'authority_geometry_hash', None) is None:
         return config
 
-    from daecore.config.application import project_corpus_plane
-    from daecore.config.authority import validate_authority_document
-    from daecore.config.loader import (
-        _config_from_authority,
-        _load_authority_or_template,
+    from daecore.config import (
+        config_from_authority,
+        load_authority,
+        project_corpus_plane,
+        validate_authority_document,
     )
 
-    doc = _load_authority_or_template()
+    doc = load_authority('ordinary')
     validate_authority_document(doc, registry)
-    requested = _config_from_authority(doc, registry=registry)
+    requested = config_from_authority(doc, registry=registry)
     return project_corpus_plane(config, requested)
 
 
@@ -333,14 +333,12 @@ def _config_revision_gate(
     signature, but resolved workspace policy hashes and the supplied registry
     snapshot still participate.
     """
-    from daecore.config.authority import (
+    from daecore.config import (
         AuthorityConfigError,
+        config_from_authority,
+        load_authority,
         validate_authority_document,
         workspace_policy_hash,
-    )
-    from daecore.config.loader import (
-        _config_from_authority,
-        _load_authority_or_template,
     )
     from daecore.observability.event_log import append_reindex_event
 
@@ -354,12 +352,12 @@ def _config_revision_gate(
     if not participating and pinned_geometry is None:
         return None
     try:
-        doc = _load_authority_or_template()
+        doc = load_authority('ordinary')
         from daecore.workspace.registry import load_registry
 
         current_registry = load_registry()
         validate_authority_document(doc, current_registry)
-        current_config = _config_from_authority(doc, registry=current_registry)
+        current_config = config_from_authority(doc, registry=current_registry)
         current_geometry = current_config.authority_geometry_hash
     except (AuthorityConfigError, OSError, ValueError):
         append_reindex_event(
@@ -685,10 +683,10 @@ def _index_is_stale(config: Config) -> bool:
 def _embedder_seq_len(model_id: str | None) -> int:
     """The sequence window `model_id`'s embedder actually runs at — the driver of
     memory planning and progress estimates. Delegates to the
-    single source of truth (`config.schema._effective_embedder_max_seq`), which
+    single source of truth (`config.effective_embedder_max_seq`), which
     reads the model spec's `max_seq_len` or falls back to DENSE_SEQUENCE_BUDGET."""
-    from daecore.config.schema import _effective_embedder_max_seq
-    return _effective_embedder_max_seq(model_id or storage.EMBED_MODEL)
+    from daecore.config import effective_embedder_max_seq
+    return effective_embedder_max_seq(model_id or storage.EMBED_MODEL)
 
 
 # Progress is cost-weighted, not item-count-weighted. The embed pass runs
@@ -3292,10 +3290,10 @@ def _read_existing_embeddings(
     `Config.embedder_model`. Defaults to env-time constants when no
     Config is threaded through (rare).
     """
-    from daecore.config.schema import _effective_embedder_max_seq
+    from daecore.config import effective_embedder_max_seq
     eff_model = embedder_model or storage.EMBED_MODEL
     eff_dim = embed_dim if embed_dim is not None else storage.EMBED_DIM
-    eff_max_seq = _effective_embedder_max_seq(eff_model)
+    eff_max_seq = effective_embedder_max_seq(eff_model)
     try:
         old_model = storage.get_meta(conn, 'embedder_model')
         old_dim = storage.get_meta(conn, 'embedder_dim')
@@ -3825,7 +3823,7 @@ def _reembed_core(
 
         conn.execute('BEGIN')
         try:
-            from daecore.config.schema import _effective_embedder_max_seq
+            from daecore.config import effective_embedder_max_seq
             from daecore.inference.model.registry import embed_model_fingerprint
             storage.set_meta(conn, 'embedder_model', effective_embedder)
             storage.set_meta(
@@ -3836,7 +3834,7 @@ def _reembed_core(
             storage.set_meta(conn, 'embedder_dim', str(effective_dim))
             storage.set_meta(
                 conn, 'embedder_max_seq',
-                str(_effective_embedder_max_seq(effective_embedder)),
+                str(effective_embedder_max_seq(effective_embedder)),
             )
             storage.set_meta(
                 conn,
@@ -5651,7 +5649,7 @@ def _build_workspace_rows_into(
             )
             from uuid import uuid4 as _uuid4
 
-            from daecore.config.schema import _effective_embedder_max_seq
+            from daecore.config import effective_embedder_max_seq
             cur = conn.cursor()
             cur.execute('BEGIN')
             try:
@@ -5747,7 +5745,7 @@ def _build_workspace_rows_into(
                 storage.set_meta(conn, 'embedder_dim', str(effective_dim))
                 storage.set_meta(
                     conn, 'embedder_max_seq',
-                    str(_effective_embedder_max_seq(effective_embedder)),
+                    str(effective_embedder_max_seq(effective_embedder)),
                 )
                 storage.set_meta(conn, 'indexed_at', str(now_epoch))
                 storage.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
@@ -5757,9 +5755,7 @@ def _build_workspace_rows_into(
                     config, 'authority_geometry_hash', None,
                 )
                 if authority_geometry_hash:
-                    from daecore.config.application import (
-                        AUTHORITY_GEOMETRY_HASH_META,
-                    )
+                    from daecore.config import AUTHORITY_GEOMETRY_HASH_META
 
                     storage.set_meta(
                         conn,

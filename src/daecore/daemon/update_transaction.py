@@ -610,10 +610,10 @@ def _verify_candidate(config, request, state, *, check_data: bool = True) -> Non
     ):
         raise RuntimeError("selected runtime provenance is not the candidate receipt")
     if check_data:
-        from daecore.config.loader import _resolve_daemon_authority
+        from daecore.config import resolve_daemon_authority
         from daecore.daemon.maintenance.manifest import read_maintenance_manifest
 
-        _, authority = _resolve_daemon_authority()
+        _, authority = resolve_daemon_authority()
         current_sha256 = authority.content_sha256 if authority.path is not None else None
         manifest = read_maintenance_manifest()
         if (manifest is None or manifest.operation_journal_id != request['id']
@@ -1079,8 +1079,7 @@ UPDATE_RECOVERY_ADAPTER = _UpdateRecoveryAdapter()
 
 
 def _execute(request, directory, *, restart_service: bool = True):
-    from daecore.config.loader import _resolve_daemon_authority
-    from daecore.config.schema import ConfigError
+    from daecore.config import ConfigError, resolve_daemon_authority
     from daecore.daemon.maintenance.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.recovery import recover_offline_maintenance
     from daecore.daemon.maintenance.status import read_maintenance_status
@@ -1091,7 +1090,7 @@ def _execute(request, directory, *, restart_service: bool = True):
     state = _state(directory)
     status = read_maintenance_status()
     try:
-        config, authority = _resolve_daemon_authority()
+        config, authority = resolve_daemon_authority()
         configuration_sha256 = authority.content_sha256 if authority.path is not None else None
         if not status.active and not state.get("decided"):
             _progress_stage("Preparing acceleration support")

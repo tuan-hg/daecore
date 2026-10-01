@@ -105,7 +105,7 @@ def classify_refresh_build(
         if bool(getattr(args, "cold", False)):
             return BuildClass.COLD
         return BuildClass.FULL if _serving_index_resolves(config) else BuildClass.COLD
-    from daecore.config.application import hard_refresh_required
+    from daecore.config import hard_refresh_required
 
     if hard_refresh_required(config):
         return BuildClass.COLD

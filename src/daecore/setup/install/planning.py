@@ -96,15 +96,14 @@ def _resolve_setup_plan(opts: InstallOptions) -> tuple[Any | None, str | None]:
     if 'setup' in opts.skip:
         return None, None
     try:
-        from daecore.config.loader import _load_authority_for_install
+        from daecore.config import build_setup_config, load_authority
         from daecore.setup.cli import (
             CliOptions,
             resolve_setup_plan,
         )
-        from daecore.setup.config import _build_setup_config
 
-        authority = _load_authority_for_install()
-        setup_config = _build_setup_config(
+        authority = load_authority('install')
+        setup_config = build_setup_config(
             authority.raw.get('setup') or {},
             approval_source=authority.path or Path('daecore.toml'),
         )
@@ -337,15 +336,15 @@ def _resolve_runtime_config_plan(
     redirects this resolution.
     """
     try:
-        from daecore.config.loader import (
-            _config_from_authority,
-            _load_authority_for_install,
+        from daecore.config import (
+            config_from_authority,
+            load_authority,
         )
         from daecore.workspace.registry import load_registry
 
         with term.suspend_live_output(stream=sys.stderr):
-            document = _load_authority_for_install()
-            config = _config_from_authority(
+            document = load_authority('install')
+            config = config_from_authority(
                 document,
                 opts.project_root,
                 registry=load_registry(),
@@ -362,7 +361,7 @@ def _resolve_runtime_config_plan(
             if not source_exists:
                 raise OSError(f'resolved config disappeared: {source_path}')
         else:
-            from daecore.config.authority import (
+            from daecore.config import (
                 authority_config_path,
                 packaged_authority_template_bytes,
             )
@@ -409,7 +408,7 @@ def _validate_runtime_config_plan(plan: RuntimeConfigPlan) -> str | None:
     if plan.source_path is None:
         return 'approved runtime configuration has no authority path'
     try:
-        from daecore.config.authority import authority_config_path
+        from daecore.config import authority_config_path
 
         if authority_config_path().resolve() != plan.source_path:
             return 'the Daecore home changed after approval'
@@ -498,12 +497,12 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     from daecore.admission.cascade import classify_workspace
     from daecore.admission.prototypes import admission_bands
     from daecore.cli.absorb_commands import _prospective_workspace_policy
-    from daecore.config.loader import _load_authority_for_install
+    from daecore.config import load_authority
     from daecore.storage.model_policy import EMBED_MODEL
 
     try:
         policy = _prospective_workspace_policy(
-            _load_authority_for_install(),
+            load_authority('install'),
             identity.workspace_id,
             (),
             None,
@@ -595,7 +594,7 @@ def _validate_workspace_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
         if exists != expected_exists or content_hash != expected_hash:
             return f'{path}: {label} changed after approval'
 
-    from daecore.config.authority import authority_config_path
+    from daecore.config import authority_config_path
 
     authority = authority_config_path()
     try:
@@ -1156,10 +1155,10 @@ def _runtime_config_for_registry(runtime_config: RuntimeConfigPlan, registry):
     config = runtime_config.config
     if config is None or not getattr(config, 'is_global', False):
         return config
-    from daecore.config.loader import _compute_registry_signature
+    from daecore.config import registry_signature
     from daecore.storage import DEFAULT_RERANKER_MODEL
 
-    signature = _compute_registry_signature(
+    signature = registry_signature(
         registry,
         config.embedder_model,
         getattr(config, 'reranker_model', DEFAULT_RERANKER_MODEL),

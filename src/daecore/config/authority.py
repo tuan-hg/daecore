@@ -259,10 +259,10 @@ def _parse_stanza(
             raise _fail(source, f'{where}.sources must be an array of tables')
         # Deferred import: the loader imports this module for document
         # resolution, and source parsing shares the loader's field rules.
-        from daecore.config.loader import _parse_sources
+        from daecore.config.loader import parse_sources
 
         try:
-            sources = _parse_sources(raw_sources)
+            sources = parse_sources(raw_sources)
         except AuthorityConfigError:
             raise
         except ConfigError as exc:
@@ -617,16 +617,16 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
     defaults compare equal, and every supported value is parsed by the same
     code used at runtime before an observer may call a save valid.
     """
-    from daecore.config.loader import _config_from_authority
-    from daecore.setup.config import _build_setup_config
+    from daecore.config.loader import config_from_authority
+    from daecore.config.schema import build_setup_config
 
     try:
-        cfg = _config_from_authority(
+        cfg = config_from_authority(
             doc,
             validate_registry=False,
             registry=registry,
         )
-        setup = _build_setup_config(
+        setup = build_setup_config(
             doc.raw.get('setup') or {},
             approval_source=doc.path or Path(GLOBAL_CONFIG_FILENAME),
         )

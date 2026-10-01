@@ -212,17 +212,14 @@ def inspect_config_application(
             semantic_group_identities,
             validate_authority_document,
         )
-        from daecore.config.loader import (
-            _config_from_authority,
-            _load_authority_or_template,
-        )
+        from daecore.config.loader import config_from_authority, load_authority
         from daecore.workspace.registry import load_registry
 
         registry = load_registry()
-        doc = _load_authority_or_template()
+        doc = load_authority('ordinary')
         validate_authority_document(doc, registry)
         groups = semantic_group_identities(doc, registry)
-        config = _config_from_authority(doc, registry=registry)
+        config = config_from_authority(doc, registry=registry)
     except AuthorityConfigError as exc:
         return ConfigApplicationStatus(
             valid=False,

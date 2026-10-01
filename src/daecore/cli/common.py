@@ -6,10 +6,8 @@ from pathlib import Path
 
 # Configuration owns daemon resolution so serving can load it without
 # importing CLI dispatch. CLI callers share those same loaders here.
-from daecore.config import (
-    _load_daemon_boot_state,
-    _load_daemon_config,
-)
+from daecore.config import load_daemon_config as _load_daemon_config
+from daecore.config import resolve_daemon_authority as _load_daemon_boot_state
 
 __all__ = [
     'HostMemoryFloorRefusal',

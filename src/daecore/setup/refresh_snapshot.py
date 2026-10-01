@@ -82,7 +82,10 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
     registry = _registry_from_payload(request['registry'])
     requested = set(str(value) for value in request['workspace_ids'])
     embedder_model = str(request['embedder_model'])
-    from daecore.config.authority import parse_authority_document, workspace_policy_hash
+    from daecore.config import (
+        parse_authority_document,
+        workspace_policy_hash,
+    )
     from daecore.workspace.identity import root_key
     from daecore.workspace.probes import probe_workspaces
 
@@ -211,7 +214,7 @@ class FrozenRefreshInputs:
             workspaces = manifest.get('workspaces')
             if not isinstance(workspaces, list):
                 raise ValueError('approved refresh workspace manifest is invalid')
-            from daecore.config.authority import (
+            from daecore.config import (
                 load_authority_document,
                 workspace_policy_hash,
             )
@@ -299,11 +302,11 @@ def _load_frozen_refresh_inputs(
     embedder_model = str(manifest['embedder_model'])
     root = manifest_path.parent
     configs: dict[str, Any] = {}
-    from daecore.config.authority import (
+    from daecore.config import (
+        config_from_authority,
         parse_authority_document,
         resolve_workspace_policy,
     )
-    from daecore.config.loader import _config_from_authority
 
     authority_text = manifest.get('authority')
     if not isinstance(authority_text, str):
@@ -331,11 +334,10 @@ def _load_frozen_refresh_inputs(
             raise ValueError('approved source snapshots are outside their workspace work directory')
         # The manifest's registry is the approval-time context; the top-level
         # bijection gate belongs to bare installation loads, not here.
-        base = _config_from_authority(
+        base = config_from_authority(
             authority_doc, repo_root, validate_registry=False,
         )
-        from daecore.config.loader import _build_config
-        from daecore.config.schema import SOURCE_CONFIG_SCHEMA_VERSION
+        from daecore.config import SOURCE_CONFIG_SCHEMA_VERSION, config_from_source_payload
 
         # The frozen manifest is the internal trusted path: it carries the
         # RESOLVED provenance facts (origin/origin_subtype) the serializer
@@ -353,7 +355,9 @@ def _load_frozen_refresh_inputs(
         # only this exact producer shape before parsing populated plans.
         frozen_sources = (
             () if not source_data['sources']
-            else _build_config(source_data, None, repo_root, trusted_source_provenance=True).sources
+            else config_from_source_payload(
+                source_data, repo_root=repo_root, trusted_provenance=True,
+            ).sources
         )
         from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
@@ -406,7 +410,7 @@ def resolve_frozen_refresh_inputs(
     code rather than a half-populated parent.
     """
     if authority_payload is None:
-        from daecore.config.authority import authority_config_path
+        from daecore.config import authority_config_path
 
         authority_payload = authority_config_path().read_bytes()
     try:

@@ -92,12 +92,12 @@ def finish_removal(entry, *, confirm_absence=None, approve=None) -> dict:
 
     import tomlkit
 
-    from daecore.config.authority import (
+    from daecore.config import (
         authority_config_path,
+        config_from_authority,
         parse_authority_document,
         validate_authority_document,
     )
-    from daecore.config.loader import _config_from_authority
     from daecore.workspace.availability import RemovalDeferred, request_removal
     from daecore.workspace.config_transaction import run_removal_transaction
     from daecore.workspace.registry import load_registry
@@ -112,7 +112,7 @@ def finish_removal(entry, *, confirm_absence=None, approve=None) -> dict:
     preimage = path.read_bytes()
     original = parse_authority_document(preimage, source=path)
     validate_authority_document(original, registry)
-    expected_config_hash = _config_from_authority(original, registry=registry).registry_signature
+    expected_config_hash = config_from_authority(original, registry=registry).registry_signature
     document = tomlkit.parse(preimage.decode('utf-8'))
     del document['workspace'][entry.workspace_id]
     postimage = tomlkit.dumps(document).encode('utf-8')
@@ -121,7 +121,7 @@ def finish_removal(entry, *, confirm_absence=None, approve=None) -> dict:
     ))
     proposed = parse_authority_document(postimage, source=path)
     validate_authority_document(proposed, remaining)
-    config = _config_from_authority(proposed, registry=remaining)
+    config = config_from_authority(proposed, registry=remaining)
 
     def compose(updated):
         if updated != remaining or path.read_bytes() != preimage:

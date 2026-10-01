@@ -421,8 +421,8 @@ class ServingContext:
                 # the authority migration; actual boot and every config consumer still
                 # fail closed. Single-repo mode (no registry) is identical to
                 # `load_config()`.
-                from daecore.config import _load_daemon_config
-                self._config = _load_daemon_config()
+                from daecore.config import load_daemon_config
+                self._config = load_daemon_config()
             return self._config
 
 

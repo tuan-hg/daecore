@@ -1032,7 +1032,7 @@ def run_candidate_pipeline(
         metrics.memory_vectors_embedded += memory_metrics.embedded
         memory_rows = memory_metrics.projected
 
-        from daecore.config.schema import _effective_embedder_max_seq
+        from daecore.config import effective_embedder_max_seq
         from daecore.inference.model.registry import embed_model_fingerprint
 
         with metrics.measure("write"):
@@ -1046,7 +1046,7 @@ def run_candidate_pipeline(
             storage.set_meta(
                 conn,
                 "embedder_max_seq",
-                str(_effective_embedder_max_seq(contract.embedder_model)),
+                str(effective_embedder_max_seq(contract.embedder_model)),
             )
             storage.set_meta(conn, "indexed_at", str(started_epoch))
             storage.set_meta(conn, "indexed_at_micro", repr(started_micro))
@@ -1063,9 +1063,7 @@ def run_candidate_pipeline(
                 root_config, 'authority_geometry_hash', None,
             )
             if authority_geometry_hash:
-                from daecore.config.application import (
-                    AUTHORITY_GEOMETRY_HASH_META,
-                )
+                from daecore.config import AUTHORITY_GEOMETRY_HASH_META
 
                 storage.set_meta(
                     conn,
