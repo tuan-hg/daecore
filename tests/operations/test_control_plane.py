@@ -23,23 +23,6 @@ from daecore.operations.runtime import domain_authority_scope, operation_scope
 from tests._helpers.evidence_ids import mem_ref
 
 
-@pytest.fixture
-def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
-    monkeypatch.setenv(
-        "DAECORE_MEMORY_HOME",
-        str(tmp_path / "memory-home" / "projects"),
-    )
-    if os.name == "nt":
-        base = tmp_path / "local-app-data"
-        monkeypatch.setenv("LOCALAPPDATA", str(base))
-        return base / "DaecoreControl" / "control"
-    base = tmp_path / "xdg-state"
-    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-    monkeypatch.setenv("XDG_STATE_HOME", str(base))
-    return base / "daecore-control" / "control"
-
-
 def test_registry_descriptor_hash_is_stable_and_material(
     isolated_control: Path,
 ) -> None:
@@ -701,6 +684,22 @@ def test_child_handoff_refuses_invalid_parent_contexts(isolated_control, state):
         with pytest.raises(OperationAuthorityError, match=message):
             with yield_operation_admission():
                 pytest.fail('invalid parent reached the child window')
+
+
+def test_child_handoff_exempts_only_a_lease_free_maintenance_safe_parent(isolated_control):
+    from daecore.operations.runtime import yield_operation_admission
+
+    with operation_scope('daecore.cli.serve', initiator=Initiator.CLI) as parent:
+        lease = acquire_operation_admission_lease(exclusive=False, timeout_sec=0.1)
+        assert lease is not None
+        parent.bind_admission_lease(lease)
+
+        # A lease bound to a maintenance-safe parent is still handed to the
+        # child, and that parent cannot take it back.
+        with pytest.raises(ValueError, match='only an admitted live operation can resume'):
+            with yield_operation_admission():
+                assert parent.active is False
+        assert parent.active is False
 
 
 def test_failed_child_and_failed_readmission_preserve_both_failures(

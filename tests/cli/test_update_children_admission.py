@@ -89,7 +89,7 @@ def _run_disabled_update_child() -> subprocess.CompletedProcess[str]:
 
 
 def test_update_lifecycle_lease_never_bars_its_own_children(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     """While the parent holds the update lease, real child processes admit."""
     attempt = acquire_lifecycle_lease(
@@ -107,7 +107,7 @@ def test_update_lifecycle_lease_never_bars_its_own_children(
 
 
 def test_durable_maintenance_intent_refuses_real_children(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     """The durable artifact — not the lease — is the admission barrier."""
     from daecore.daemon.maintenance.intent import begin_maintenance_intent
@@ -222,7 +222,7 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
 
 
 def test_live_update_lock_admits_its_marked_child_through_the_disabled_gate(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     home = Path(os.environ['DAECORE_HOME'])
     home.mkdir(parents=True, exist_ok=True)

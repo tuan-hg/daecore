@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -163,7 +164,7 @@ def _decision(
 
 
 def test_recovery_adopts_exact_journal_and_holds_outer_controls(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, original = _crashed_fence()
@@ -194,7 +195,7 @@ def test_recovery_adopts_exact_journal_and_holds_outer_controls(
 
 
 def test_recovery_resumes_only_adopted_phase(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, original = _crashed_fence()
@@ -234,7 +235,7 @@ def test_recovery_resumes_only_adopted_phase(
 
 
 def test_recovered_reopening_reverifies_then_restores_original_service(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, original = _crashed_fence(phase=MaintenancePhase.VERIFYING)
@@ -274,7 +275,7 @@ def test_recovered_reopening_reverifies_then_restores_original_service(
 
 
 def test_recovery_decision_fields_cannot_be_changed_after_adjudication(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, _original = _crashed_fence()
@@ -292,7 +293,7 @@ def test_recovery_decision_fields_cannot_be_changed_after_adjudication(
 
 
 def test_recovery_blocked_event_reports_the_actual_failure(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, original = _crashed_fence()
@@ -329,7 +330,7 @@ def test_recovery_blocked_event_reports_the_actual_failure(
 
 
 def test_intent_only_recovery_clears_exact_pre_manifest_barrier(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease = _lease()
     intent = begin_maintenance_intent(lease=lease)
@@ -351,7 +352,7 @@ def test_intent_only_recovery_clears_exact_pre_manifest_barrier(
 
 
 def test_operator_recovery_selects_exact_frozen_identity_and_reopens(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, _manifest = _crashed_fence()
@@ -384,7 +385,7 @@ def test_operator_recovery_selects_exact_frozen_identity_and_reopens(
 
 
 def test_operator_recovery_aborts_exact_pre_frozen_entry(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     lease = _lease()
@@ -414,7 +415,7 @@ def test_operator_recovery_aborts_exact_pre_frozen_entry(
 
 
 def test_recovery_refuses_identity_not_sealed_by_the_manifest(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, _manifest = _crashed_fence()
@@ -432,7 +433,7 @@ def test_recovery_refuses_identity_not_sealed_by_the_manifest(
 
 
 def test_recovery_delegates_indeterminate_cutover_to_the_bound_journal(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER)
@@ -483,7 +484,7 @@ def test_recovery_delegates_indeterminate_cutover_to_the_bound_journal(
 
 
 def test_operator_recovery_applies_domain_journal_before_reopening(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER)
@@ -570,7 +571,7 @@ def test_operator_recovery_applies_domain_journal_before_reopening(
 
 
 def test_post_commit_recovery_reobserves_after_the_domain_apply(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER)
@@ -653,7 +654,7 @@ def test_post_commit_recovery_reobserves_after_the_domain_apply(
 
 
 def test_recovery_decision_cannot_be_forged_by_shape(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     with pytest.raises(
         MaintenanceRecoveryAdjudicationError,

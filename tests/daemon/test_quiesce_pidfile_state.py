@@ -11,6 +11,8 @@ self-contained.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from daecore.daemon.drain import DrainController
@@ -60,7 +62,7 @@ def published(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def test_quiesce_advertises_the_drain_in_the_pidfile(
-    isolated_control: None, published: list[str],
+    isolated_control: Path, published: list[str],
 ) -> None:
     lease, intent = _intent()
     controller = DrainController()
@@ -86,7 +88,7 @@ def test_quiesce_advertises_the_drain_in_the_pidfile(
 
 
 def test_failed_quiesce_restores_the_running_pidfile_state(
-    isolated_control: None, published: list[str],
+    isolated_control: Path, published: list[str],
 ) -> None:
     lease, intent = _intent()
     controller = DrainController()

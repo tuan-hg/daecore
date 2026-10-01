@@ -272,7 +272,7 @@ def test_completion_capacity_refusal_happens_before_mutation_and_clears_entry(
 
 
 def test_entry_stops_daemon_holds_lock_then_captures_frozen_identity(
-    isolated_control: None,
+    isolated_control: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -321,7 +321,7 @@ def test_entry_stops_daemon_holds_lock_then_captures_frozen_identity(
 
 
 def test_entry_never_extends_the_caller_timeout_for_admission(
-    isolated_control: None,
+    isolated_control: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -370,7 +370,7 @@ def test_entry_never_extends_the_caller_timeout_for_admission(
 
 
 def test_safe_entry_failure_removes_provisional_barriers(
-    isolated_control: None,
+    isolated_control: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -420,7 +420,7 @@ def test_unproven_daemon_identity_is_a_safe_entry_abort(
 
 
 def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
-    isolated_control: None,
+    isolated_control: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -445,7 +445,7 @@ def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
 
 
 def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(
-    isolated_control: None,
+    isolated_control: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -489,7 +489,7 @@ def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(
 
 
 def test_daemon_identity_change_during_quiescence_refuses_termination(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from daecore import relay
@@ -530,7 +530,7 @@ def test_daemon_identity_change_during_quiescence_refuses_termination(
 
 
 def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(
-    isolated_control: None,
+    isolated_control: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -584,7 +584,7 @@ def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(
 
 
 def test_recovery_artifacts_finalize_only_after_selected_identity_is_sealed(
-    isolated_control: None,
+    isolated_control: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -633,7 +633,7 @@ def test_recovery_artifacts_finalize_only_after_selected_identity_is_sealed(
 
 
 def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
-    isolated_control: None,
+    isolated_control: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

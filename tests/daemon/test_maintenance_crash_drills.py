@@ -155,7 +155,7 @@ def _kill_owner(phase: str, ready: Path) -> None:
     ],
 )
 def test_owner_death_preserves_barrier_and_requires_recovery(
-    isolated_control: None,
+    isolated_control: Path,
     tmp_path: Path,
     crash_phase: str,
     persisted_phase: str | None,

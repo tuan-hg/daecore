@@ -148,15 +148,18 @@ def cmd_serve(args):
 
     # This process owns startup (or handoff to the recovered runtime) below.
     # Recovery must not spawn a competing daemon while this boot is waiting.
-    recovery = attempt_automatic_maintenance_recovery(restart_daemon=False)
+    maintenance_recovery = attempt_automatic_maintenance_recovery(restart_daemon=False)
     durable_maintenance = maintenance_artifact_spawn_refusal()
     if durable_maintenance is not None:
-        if recovery.state is AutomaticRecoveryState.BLOCKED and recovery.reason:
+        if (
+            maintenance_recovery.state is AutomaticRecoveryState.BLOCKED
+            and maintenance_recovery.reason
+        ):
             durable_maintenance = replace(
                 durable_maintenance,
                 reason=(
                     f"{durable_maintenance.reason}; "
-                    f"automatic recovery failed: {recovery.reason}"
+                    f"automatic recovery failed: {maintenance_recovery.reason}"
                 ),
             )
         render_daemon_spawn_refusal(durable_maintenance)

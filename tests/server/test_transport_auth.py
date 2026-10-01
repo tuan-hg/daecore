@@ -252,13 +252,11 @@ class TestRouteEnumeration:
         }
         # The installed profiles sweep every route without a credential from a
         # table the verifier owns; a route registered here but absent there
-        # would ship unswept, so the two sets are pinned equal.
-        import sys
+        # would ship unswept, so the two sets are pinned equal. The verifier is
+        # a package under `scripts/`, which is importable for this test only.
         from pathlib import Path
 
-        scripts = str(Path(__file__).resolve().parents[2] / 'scripts')
-        if scripts not in sys.path:
-            sys.path.insert(0, scripts)
+        monkeypatch.syspath_prepend(Path(__file__).resolve().parents[2] / 'scripts')
         from installation_verifier import runner as verifier_runner
 
         swept = {

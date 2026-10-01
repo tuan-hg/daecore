@@ -409,6 +409,7 @@ def _start_assurance_monitor_loop(
         failure_base=_MANAGED_CHECKPOINT_FAILURE_BASE_SECONDS,
         failure_cap=_MANAGED_CHECKPOINT_FAILURE_CAP_SECONDS,
     )
+
     def _loop() -> None:
         from daecore.daemon.maintenance.quiescence import background_mutation_unit
 

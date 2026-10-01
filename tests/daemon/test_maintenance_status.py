@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from daecore.daemon.maintenance import status as status_module
@@ -27,7 +29,7 @@ def _lease(operation: str = _RESTORE_OPERATION):
     return attempt.lease
 
 
-def test_open_installation_has_inactive_status(isolated_control: None) -> None:
+def test_open_installation_has_inactive_status(isolated_control: Path) -> None:
     status = read_maintenance_status()
 
     assert status.active is False
@@ -36,7 +38,7 @@ def test_open_installation_has_inactive_status(isolated_control: None) -> None:
 
 
 def test_intent_and_manifest_report_operation_phase_and_age(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease = _lease()
     try:
@@ -64,7 +66,7 @@ def test_intent_and_manifest_report_operation_phase_and_age(
 
 
 def test_dead_manifest_owner_requires_recovery_without_rewriting_phase(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease = _lease()
     intent = begin_maintenance_intent(lease=lease)
@@ -86,7 +88,7 @@ def test_dead_manifest_owner_requires_recovery_without_rewriting_phase(
 
 
 def test_dead_intent_only_owner_requires_recovery(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease = _lease()
     begin_maintenance_intent(lease=lease)
@@ -100,7 +102,7 @@ def test_dead_intent_only_owner_requires_recovery(
 
 
 def test_same_process_with_wrong_correlation_is_not_the_live_owner(
-    isolated_control: None,
+    isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     lease = _lease()
@@ -139,7 +141,7 @@ def test_same_process_with_wrong_correlation_is_not_the_live_owner(
 
 
 def test_corrupt_intent_is_visible_and_never_rewritten(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     path = maintenance_intent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,7 +155,7 @@ def test_corrupt_intent_is_visible_and_never_rewritten(
     assert path.read_bytes() == b"{not-json"
 
 
-def test_orphan_manifest_is_integrity_failure(isolated_control: None) -> None:
+def test_orphan_manifest_is_integrity_failure(isolated_control: Path) -> None:
     lease = _lease()
     try:
         intent = begin_maintenance_intent(lease=lease)

@@ -24,7 +24,7 @@ def offline_store_operation(operation_type: str):
         yield outer
         return
 
-    restore_outer_lease = outer is not None and outer._lease is not None
+    restore_outer_lease = outer is not None and outer.has_admission_lease
     if restore_outer_lease:
         outer.release_admission_lease()
     try:

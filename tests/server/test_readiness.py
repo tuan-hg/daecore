@@ -877,6 +877,8 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
         return 'done'
 
     def _capture_release(future, _tool, _client, started_at, **_kwargs):
+        # The clock moves while the body still runs, so a start read when the
+        # body ends would not match the one the body observed.
         clock[0] += 2.0
         release.set()
         try:

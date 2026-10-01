@@ -409,6 +409,13 @@ class ServingContext:
 
 
     def config(self) -> Config:
+        # Configuration is published once, by the constructor or the first load
+        # below, and is never replaced or cleared, not even by close. So a
+        # published value is returned without the construction lock, which
+        # warm-up holds through long builds while the event loop reads
+        # configuration for every request. A read that passes the open check
+        # can return after close finishes; request admission, not this read,
+        # keeps resources alive.
         self._ensure_open()
         config = self._config
         if config is not None:

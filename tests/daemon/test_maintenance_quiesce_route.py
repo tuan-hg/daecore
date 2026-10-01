@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from pathlib import Path
 
 from daecore.daemon.drain import DrainController, DrainState
 from daecore.daemon.maintenance.intent import (
@@ -42,7 +43,7 @@ def _intent():
 
 
 def test_exact_intent_drains_content_and_quiesces_background(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease, intent = _intent()
     controller = DrainController()
@@ -67,7 +68,7 @@ def test_exact_intent_drains_content_and_quiesces_background(
 
 
 def test_a_failed_quiesce_reopens_content_and_background_admission(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     controller = DrainController()
     quiescence = MaintenanceQuiescenceController()
@@ -96,7 +97,7 @@ def test_a_failed_quiesce_reopens_content_and_background_admission(
 
 
 def test_durable_intent_refuses_content_before_explicit_drain(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease, intent = _intent()
     try:
@@ -111,7 +112,7 @@ def test_durable_intent_refuses_content_before_explicit_drain(
 
 
 def test_corrupt_intent_refuses_content_without_rewrite(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     path = maintenance_intent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -127,7 +128,7 @@ def test_corrupt_intent_refuses_content_without_rewrite(
 
 
 def test_mismatched_intent_cannot_close_daemon_admission(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease, intent = _intent()
     controller = DrainController()
@@ -152,7 +153,7 @@ def test_mismatched_intent_cannot_close_daemon_admission(
 
 
 def test_corrupt_intent_fails_closed_without_rewrite(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     path = maintenance_intent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -171,7 +172,7 @@ def test_corrupt_intent_fails_closed_without_rewrite(
 
 
 def test_drain_timeout_reopens_content_admission(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease, intent = _intent()
     controller = DrainController()
@@ -197,7 +198,7 @@ def test_drain_timeout_reopens_content_admission(
 
 
 def test_background_quiescence_timeout_reopens_content_admission(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     controller = DrainController()
     quiescence = MaintenanceQuiescenceController()
@@ -225,7 +226,7 @@ def test_background_quiescence_timeout_reopens_content_admission(
 
 
 def test_quiesce_uses_one_total_timeout_budget(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease, intent = _intent()
     controller = DrainController()
@@ -268,7 +269,7 @@ def test_quiesce_uses_one_total_timeout_budget(
 
 
 def test_cancel_reopens_a_completed_provisional_quiescence(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     lease, intent = _intent()
     controller = DrainController()
@@ -304,7 +305,7 @@ def test_cancel_reopens_a_completed_provisional_quiescence(
 
 
 def test_cancel_refuses_after_operation_reaches_fenced_phase(
-    isolated_control: None,
+    isolated_control: Path,
 ) -> None:
     from daecore.daemon.maintenance.manifest import (
         InstallationIdentity,

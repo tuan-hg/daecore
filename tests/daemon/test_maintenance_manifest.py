@@ -41,23 +41,6 @@ from daecore.storage.schema import SCHEMA_VERSION
 _OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
 
 
-@pytest.fixture
-def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
-    monkeypatch.setenv(
-        "DAECORE_MEMORY_HOME",
-        str(tmp_path / "memory-home" / "projects"),
-    )
-    if os.name == "nt":
-        base = tmp_path / "local-app-data"
-        monkeypatch.setenv("LOCALAPPDATA", str(base))
-        return base / "DaecoreControl" / "control"
-    base = tmp_path / "xdg-state"
-    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-    monkeypatch.setenv("XDG_STATE_HOME", str(base))
-    return base / "daecore-control" / "control"
-
-
 def _lease(operation: str = _OPERATION_TYPE):
     attempt = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,

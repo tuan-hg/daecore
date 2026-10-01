@@ -2461,6 +2461,10 @@ def _authoring_hook(payload: object, host: str) -> dict:
 
 
 def stamp_authoring_meta(frame: dict) -> None:
+    """Move a hook's authoring evidence from an authoring tool call's arguments into its ``_meta``.
+
+    Evidence that no longer matches the call's arguments is recorded as invalid.
+    """
     if frame.get("method") != "tools/call":
         return
     params = frame.get("params")
