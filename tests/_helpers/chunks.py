@@ -47,7 +47,7 @@ def project_chunks(
 
     from daecore.config import SourceConfig
     from daecore.retrieval.projection import CorpusProjector
-    from daecore.storage.schema import PROJECTION_VERSION
+    from daecore.storage.index.schema import PROJECTION_VERSION
 
     stamp = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     CorpusProjector(
@@ -69,7 +69,7 @@ def write_source_document(conn, *, workspace_id: str, source_path: str, text: st
     import hashlib
 
     from daecore.documents import outline_document
-    from daecore.storage import documents
+    from daecore.storage.index import document_state as documents
 
     documents.write_document(conn, documents.IndexedDocument(
         workspace_id=workspace_id,

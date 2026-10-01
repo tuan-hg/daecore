@@ -23,7 +23,7 @@ def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(
     from contextlib import closing
 
     from daecore.memory.records.schema import MemoryEvent, MemoryEventType
-    from daecore.storage import encrypted
+    from daecore.storage.database import encrypted
     from daecore.transfer import snapshot
     from daecore.transfer.members import MEMBER_EVENT, encode_member
     from tests._helpers.evidence_ids import mem_ref

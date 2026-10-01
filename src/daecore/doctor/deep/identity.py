@@ -87,7 +87,7 @@ class DeepSubjectIdentity:
     def capture(self) -> str:
         from daecore import __file__ as package_file
         from daecore import __version__
-        from daecore.storage.index_generations import (
+        from daecore.storage.index.generations import (
             capture_generation_snapshot,
             pointer_path,
         )

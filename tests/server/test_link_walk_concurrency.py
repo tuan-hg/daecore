@@ -18,8 +18,8 @@ from daecore.server.search.link_walks import (
     WalkRestart,
     walk_page,
 )
-from daecore.storage import index_generations as gens
-from daecore.storage.documents import (
+from daecore.storage.index import generations as gens
+from daecore.storage.index.document_state import (
     IndexedDocument,
     document_id,
     replace_workspace_documents,

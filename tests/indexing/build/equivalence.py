@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 
 from daecore import storage
-from daecore.storage.schema import CHUNK_COLUMNS, digest_column
-from daecore.storage.search_atoms import chunk_vector_relation
+from daecore.storage.index.schema import CHUNK_COLUMNS, digest_column
+from daecore.storage.index.search_atoms import chunk_vector_relation
 
 # Columns that legitimately differ between two independent builds of the same
 # content: occurrence identities fold the revision's first-seen time into

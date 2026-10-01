@@ -44,7 +44,7 @@ from daecore.retrieval.build.state import (
 )
 from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.retrieval.recall_policy import FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE
-from daecore.storage.schema import FACET_PROVENANCE_KEYS, FACET_STAMP_COLUMNS, digest_bytes
+from daecore.storage.index.schema import FACET_PROVENANCE_KEYS, FACET_STAMP_COLUMNS, digest_bytes
 from daecore.term import Progress
 from daecore.term import task as _term_task
 
@@ -88,7 +88,7 @@ def facet_cache_for_window(
 
     The serving generation supplies warm-cache hits, gated on the exact facet
     contract. The candidate needs no lane of its own: deferred staging
-    preserves an existing row's stamp on upsert (`storage.chunk_projection`),
+    preserves an existing row's stamp on upsert (`storage.index.chunk_projection`),
     so a resumed build's own durable inference work never re-enters the work
     set. Exact chunk-id lookup is primary; parent/passage content-hash lookups
     keep a geometry migration warm, re-keyed by full content/path/section
@@ -169,7 +169,7 @@ def facet_cache_for_window(
                 classifier_version=row[3],
                 tau_version=row[4],
             )
-        from daecore.storage.index_payloads import read_texts
+        from daecore.storage.index.payloads import read_texts
 
         content_rows = (*fitting_rows, *parent_rows)
         texts = read_texts(source, (row[5] for row in content_rows))
@@ -227,7 +227,7 @@ def _row_dict(table: str, row) -> dict:
 
 def _fetch_facet_rows(conn, headers) -> list[dict]:
     """Hydrate only this window; even a large section uses bounded SQL lists."""
-    from daecore.storage.index_payloads import hydrate_text_rows
+    from daecore.storage.index.payloads import hydrate_text_rows
 
     rows: list[dict] = []
     for table in ("chunks", "chunk_parents"):

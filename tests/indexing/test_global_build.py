@@ -23,7 +23,7 @@ from daecore.retrieval import embedders, freshness, ingest_governor, workspace_r
 from daecore.retrieval.build import discovery as discovery_module
 from daecore.retrieval.build import facets as facets_module
 from daecore.retrieval.build import global_build, workspace_build
-from daecore.storage.index_generations import (
+from daecore.storage.index.generations import (
     GenerationCandidateExistsError,
     generation_path,
     read_pointer,
@@ -637,7 +637,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
 # Build-core contracts re-homed from the deleted single-repo `_build_index_core`.
 # These pinned snapshot/restore + empty-guard on the old in-place core; the
 # SOLE core (`build_global_index` / `build_index`) now uses the generational
-# build-then-pointer-flip install (`daecore.storage.index_generations`),
+# build-then-pointer-flip install (`daecore.storage.index.generations`),
 # strictly safer than a temp-build + rename-swap, so the same contracts —
 # "a failed or empty rebuild never destroys a working index" — are re-pinned
 # here on the global path.
@@ -648,7 +648,7 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     # Atomicity: a mid-build failure (embedder raises) must NOT touch the
     # serving generation. The global core builds into a fresh GENERATION file
     # (index.db.gen-NNNN) and only installs it via an atomic pointer flip on
-    # success (daecore.storage.index_generations); a failure discards the
+    # success (daecore.storage.index.generations); a failure discards the
     # generation and never writes the serving file at all, so the serving
     # generation is byte-identical and the pointer still names it.
     a = tmp_path / "repo-a"

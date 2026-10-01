@@ -10,7 +10,7 @@ from daecore.retrieval.build.rows import (
     stage_chunk_batch,
 )
 from daecore.retrieval.build.state import initialize_build_state, read_stage
-from daecore.storage.index_payloads import read_texts
+from daecore.storage.index.payloads import read_texts
 from tests._helpers.build_contract import make_build_semantic_contract
 
 

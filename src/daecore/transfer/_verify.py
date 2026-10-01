@@ -22,8 +22,8 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
     from daecore.memory.store import MemoryStore
     from daecore.security.key_material import derive_index_key, resolve_master
-    from daecore.storage.connections import open_db_readonly
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.connections import open_db_readonly
+    from daecore.storage.index.generations import resolve_index_path
     from daecore.transfer.receipt import (
         identity_sha256,
         update_json_digest,

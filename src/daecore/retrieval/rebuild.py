@@ -37,7 +37,7 @@ class RebuildPreflightState:
 def inspect_rebuild(config) -> RebuildPreflightState:
     """Inspect served/candidate generations without opening a writer."""
     from daecore import storage
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     values: dict[str, object] = {}
     errors: list[str] = []
@@ -127,7 +127,7 @@ def memory_only_index_exists(config) -> bool:
     closed on every unreadable or ambiguous state.
     """
     from daecore import storage
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     try:
         if not gens.index_exists(config.index_path):
@@ -153,7 +153,7 @@ def memory_only_index_exists(config) -> bool:
 
 def wait_for_manual_build(run_build, *, on_wait=None):
     """Wait once for an automatic build to yield to held manual priority."""
-    from daecore.storage.index_generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations import GenerationLeaseHeldError
 
     budget = float(envconf.get('DAECORE_REFRESH_PRIORITY_WAIT_SEC'))
     deadline = time.monotonic() + max(0.0, budget)
@@ -260,7 +260,7 @@ def rebuild_in_maintenance(
     FENCED-to-VERIFYING transition remains valid for that non-destructive flip.
     Pair activation, when needed, still supplies its own publication action.
     """
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
     from daecore.workspace.registry import load_registry
 
     if reembed_only:

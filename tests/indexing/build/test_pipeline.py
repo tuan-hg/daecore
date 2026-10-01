@@ -39,7 +39,7 @@ def test_serving_cache_reader_includes_committed_live_wal_rows(tmp_path: Path) -
 
 
 def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch):
-    from daecore.storage.index_payloads import payloads
+    from daecore.storage.index.payloads import payloads
 
     path = tmp_path / 'serving.db'
     writer = storage.open_db(path)
@@ -103,7 +103,7 @@ def test_rebuild_can_read_metadata_from_an_unsupported_vector_store(tmp_path):
         assert storage.get_meta(reader, 'classifier_version') == 'stored-classifier'
         assert not pipeline._serving_vectors_compatible(reader, _contract())
         assert reader.execute('PRAGMA query_only').fetchone()[0] == 1
-        from daecore.storage.encrypted import _sqlcipher
+        from daecore.storage.database.encrypted import _sqlcipher
 
         with pytest.raises(_sqlcipher.OperationalError, match='readonly'):
             storage.set_meta(reader, 'classifier_version', 'changed')

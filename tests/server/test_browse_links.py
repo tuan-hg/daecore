@@ -25,7 +25,12 @@ from daecore.memory.records.citations import (
 )
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.storage.documents import IndexedDocument, delete_document, document_id, write_document
+from daecore.storage.index.document_state import (
+    IndexedDocument,
+    delete_document,
+    document_id,
+    write_document,
+)
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.document_targets import document_target
@@ -67,7 +72,7 @@ def _resolve(reference):
 def served(monkeypatch):
     """browse and fetch_stats over a provisioned store and a serving index of two workspaces."""
     from daecore.memory.store import MemoryStore
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.chunks import make_chunk, project_chunks
@@ -468,7 +473,7 @@ def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(serve
 def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
     from contextlib import contextmanager
 
-    from daecore.storage.read_pool import ReadPoolUnavailable
+    from daecore.storage.database.read_pool import ReadPoolUnavailable
 
     exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
 

@@ -86,7 +86,7 @@ def inspect_page_integrity(
         return PageIntegrityReport(len(stores), 0, 0, 0, True, False)
 
     from daecore.security.key_material import derive_project_key
-    from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
+    from daecore.storage.database.encrypted import open_encrypted_db, verify_page_integrity
 
     verified = 0
     breaches = 0
@@ -137,7 +137,7 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
     if index_path is None:
         return "clean", None
     try:
-        from daecore.storage.index_generations import resolve_index_path
+        from daecore.storage.index.generations import resolve_index_path
 
         resolved = resolve_index_path(Path(index_path))
     except Exception:  # noqa: BLE001 untriaged - pointer failure is reported as an unverifiable subject
@@ -148,7 +148,7 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
     if bearing == "unknown":
         return "unknown", f"serving index unreadable: {resolved}"
 
-    from daecore.storage.index_key import is_plaintext_sqlite
+    from daecore.storage.index.key import is_plaintext_sqlite
 
     if is_plaintext_sqlite(resolved):
         return "exposed", str(resolved)
@@ -195,8 +195,8 @@ def plaintext_auxiliary_residue_paths(home: Path | str) -> tuple[Path, ...]:
 
 
 def plaintext_index_residue_paths(config: Any) -> tuple[Path, ...]:
-    from daecore.storage.index_generations import resolve_index_path
-    from daecore.storage.index_key import (
+    from daecore.storage.index.generations import resolve_index_path
+    from daecore.storage.index.key import (
         orphaned_plaintext_index_sidecars,
         superseded_plaintext_index_artifacts,
     )

@@ -187,7 +187,7 @@ def test_authority_errors_are_designed_failures_without_a_crash_log(
 def test_unserved_candidate_is_a_clean_refusal_and_preserves_the_candidate(
     crash_home, monkeypatch, capsys,
 ):
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         generation_path,
         refuse_next_generation_candidate,
     )
@@ -225,7 +225,7 @@ def test_unknown_index_control_schemas_fail_cleanly_without_mutation_advice(
     error_name,
     heading,
 ):
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         BuildPriorityFenceError,
         GenerationSchemaError,
     )
@@ -252,7 +252,7 @@ def test_unknown_index_control_schemas_fail_cleanly_without_mutation_advice(
 
 def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
         crash_home, monkeypatch, capsys):
-    from daecore.storage.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database.fs_safety import StoreFsUnsafeError
 
     def _refuse(_args):
         raise StoreFsUnsafeError(
@@ -280,7 +280,7 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
         crash_home, monkeypatch, capsys):
     """A real store verb must reach the centralized precondition boundary."""
     import daecore.memory.store as memory_store
-    from daecore.storage.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database.fs_safety import StoreFsUnsafeError
 
     def _refuse(_config, **_kwargs):
         raise StoreFsUnsafeError(

@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 
 from daecore.retrieval.channel_fusion import RERANK_MAX
-from daecore.storage import encrypted, lexical
-from daecore.storage.connections import open_db, open_db_readonly
-from daecore.storage.profiles import SchemaMismatchError
+from daecore.storage.database import encrypted
+from daecore.storage.index import lexical
+from daecore.storage.index.connections import open_db, open_db_readonly
+from daecore.storage.index.profiles import SchemaMismatchError
 
 
 @pytest.fixture
@@ -394,7 +395,7 @@ def test_native_write_failure_rolls_back_source_files_and_statistics(catalog, mo
 
 
 def _commit_forced_hashes(conn, text, monkeypatch):
-    from daecore.storage import index_payloads
+    from daecore.storage.index import payloads as index_payloads
 
     # These deliberately forced full hashes exercise native tie ordering,
     # not SHA-256. Supply the fixture's passage at the text-loading boundary;
@@ -489,11 +490,11 @@ def test_keyword_components_remain_inside_ciphertext(catalog):
 def test_generation_copy_shares_pages_with_independent_rollback_protection(catalog, monkeypatch):
     from contextlib import closing
 
-    from daecore.storage import index_key
-    from daecore.storage.connections import snapshot_index_copy
+    from daecore.storage.index import key as index_key
+    from daecore.storage.index.connections import snapshot_index_copy
 
     conn, path, key = catalog
-    from daecore.storage.schema import chunks_ddl
+    from daecore.storage.index.schema import chunks_ddl
     from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
     conn.execute(chunks_ddl('chunk_parents'))

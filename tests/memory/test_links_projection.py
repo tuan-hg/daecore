@@ -19,7 +19,7 @@ from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
-from daecore.storage.documents import (
+from daecore.storage.index.document_state import (
     IndexedDocument,
     IndexLinkView,
     document_id,

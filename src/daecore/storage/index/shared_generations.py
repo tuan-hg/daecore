@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from daecore.storage.shared_objects import SharedObjects, catalog_witness
+from daecore.storage.index.shared_objects import SharedObjects, catalog_witness
 
 
 def database_bytes(path: Path) -> int:
@@ -22,7 +22,7 @@ def database_bytes(path: Path) -> int:
 
 def catalog_paths(base: Path):
     """Discover only the catalog family allocated beside this logical index."""
-    from daecore.storage.index_generations import logical_index_base
+    from daecore.storage.index.generations import logical_index_base
 
     base = logical_index_base(Path(base))
     pattern = re.compile(re.escape(base.name) + r'\.objects-[0-9a-f]{32}\.enc')
@@ -42,8 +42,8 @@ def remove_empty_catalog(path: Path, key: bytes) -> bool:
     from contextlib import closing
 
     from daecore._exclusive_lock import LockHeldError, acquire_lease
-    from daecore.storage.encrypted import open_encrypted_db
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     directory = path.with_name(path.name + '.roots')
     control = directory / 'catalog.lock'
@@ -85,9 +85,13 @@ def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
     """Keep a renamed descriptor's root before the old pathname disappears."""
     from contextlib import ExitStack
 
-    from daecore.storage.connections import open_db_readonly
-    from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable, open_encrypted_db
-    from daecore.storage.index_key import (
+    from daecore.storage.database.encrypted import (
+        DB_ERRORS,
+        EncryptedDbUnavailable,
+        open_encrypted_db,
+    )
+    from daecore.storage.index.connections import open_db_readonly
+    from daecore.storage.index.key import (
         IndexKeyUnavailable,
         PlaintextIndexAfterEncryptionError,
         key_for_open,
@@ -117,7 +121,7 @@ def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
                 # A damaged unserved descriptor still needs quarantine. Its
                 # registered owners can protect the new filename without
                 # trusting the damaged header or its payload-binding table.
-                from daecore.storage.shared_objects import path_locator
+                from daecore.storage.index.shared_objects import path_locator
 
                 for catalog_path in catalog_paths(source):
                     if not catalog_path.is_file():
@@ -132,12 +136,12 @@ def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
             if binding is not None:
                 catalog = lifetime.enter_context(SharedObjects(source.parent / binding[0], key))
                 if catalog.identity != binding[1]:
-                    from daecore.storage.profiles import SchemaMismatchError
+                    from daecore.storage.index.profiles import SchemaMismatchError
 
                     raise SchemaMismatchError('Moved index refers to a different shared retrieval catalog.')
                 root = lifetime.enter_context(catalog.root(binding[2]))
                 root.protect_file(target)
-                from daecore.storage.shared_objects import path_locator
+                from daecore.storage.index.shared_objects import path_locator
 
                 new_locator = path_locator(catalog.path, target.parent)
                 if new_locator != binding[0]:
@@ -174,9 +178,9 @@ def sweep_retained_root(root, descriptors: list[Path], key: bytes) -> tuple[int,
     from contextlib import ExitStack, closing
 
     from daecore._exclusive_lock import LockHeldError
-    from daecore.storage.encrypted import open_encrypted_db
-    from daecore.storage.index_payloads import BATCH_ROWS, unreferenced_payloads
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.index.payloads import BATCH_ROWS, unreferenced_payloads
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     with ExitStack() as lifetime:
         connections = []
@@ -225,7 +229,7 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
     """
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
-    from daecore.storage.index_key import key_for_open
+    from daecore.storage.index.key import key_for_open
     from daecore.work import WorkResult
 
     require_operation_authority(Authority.INDEX_GENERATION, Effect.DESTROY)

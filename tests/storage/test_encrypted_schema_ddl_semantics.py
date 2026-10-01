@@ -7,13 +7,13 @@ from typing import Any
 
 import pytest
 
-from daecore.storage.encrypted import open_encrypted_db
-from daecore.storage.encrypted_schema import (
+from daecore.memory.canonical.store_schema import (
     EncryptedSchemaMismatchError,
     init_encrypted_schema,
     records_ddl,
     validate_encrypted_schema,
 )
+from daecore.storage.database.encrypted import open_encrypted_db
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -54,7 +54,7 @@ def test_create_copy_rename_keeps_the_checked_records_contract(
             'CREATE INDEX idx_records_superseded_by '
             'ON records(superseded_by, id)'
         )
-        from daecore.storage.query_projection import QUERY_TRIGGERS
+        from daecore.memory.canonical.query_projection import QUERY_TRIGGERS
 
         for statement in QUERY_TRIGGERS:
             connection.execute(statement)
@@ -95,7 +95,7 @@ def test_constraint_changes_remain_a_schema_mismatch() -> None:
             'CREATE INDEX idx_records_superseded_by '
             'ON records(superseded_by, id)'
         )
-        from daecore.storage.query_projection import QUERY_TRIGGERS
+        from daecore.memory.canonical.query_projection import QUERY_TRIGGERS
 
         for statement in QUERY_TRIGGERS:
             connection.execute(statement)

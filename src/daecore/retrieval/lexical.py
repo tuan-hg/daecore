@@ -9,7 +9,7 @@ import numpy as np
 from daecore.retrieval import dense
 from daecore.retrieval.channel_fusion import RERANK_MAX
 from daecore.retrieval.dense import _eligibility_mask
-from daecore.storage import lexical as storage
+from daecore.storage.index import lexical as storage
 
 MAX_TERMS = 32
 # A pooled keyword reader keeps decrypted pages up to this share of the live

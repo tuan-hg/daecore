@@ -299,8 +299,8 @@ def test_manifest_limits_are_enforced_before_any_chunk_is_read(monkeypatch) -> N
 def test_a_manifest_must_name_this_runtime_payload_and_store_schemas() -> None:
     import dataclasses
 
+    from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
     from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-    from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
     from daecore.transfer.contracts import sha256_hex
     from daecore.transfer.publish import payload_schema_refusal
 
@@ -519,7 +519,7 @@ def test_private_request_state_never_stores_the_key_in_the_clear(tmp_path) -> No
             assert b'PRIVATE KEY' not in path.read_bytes(), path
             assert private_chunk not in path.read_bytes(), path
 
-    from daecore.storage.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database.encrypted import EncryptedDbUnavailable
 
     with pytest.raises(EncryptedDbUnavailable):
         ReceiveRequestState.open(home, b'w' * 32, request.request_id)

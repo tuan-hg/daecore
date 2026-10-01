@@ -32,9 +32,9 @@ from daecore.memory.canonical.reference_cleanup import (
     durable_event_references,
     durable_record_references,
 )
+from daecore.memory.canonical.retry_outcome_schema import MUTATION_TOOLS, RETRY_WINDOW_MS
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
-from daecore.storage.invocation_schema import MUTATION_TOOLS, RETRY_WINDOW_MS
 
 _ACTIVE: ContextVar[MutationInvocation | None] = ContextVar('memory_mutation_invocation', default=None)
 _LEASE_STRIPES = 64
@@ -155,7 +155,7 @@ class MutationInvocation:
         self._resources = ExitStack()
 
     def __enter__(self):
-        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.database.encrypted import open_encrypted_db
 
         try:
             require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)

@@ -4,12 +4,12 @@ import sqlite3
 
 import pytest
 
-from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-from daecore.storage.encrypted_schema import (
+from daecore.memory.canonical.store_schema import (
     EncryptedSchemaMismatchError,
     init_encrypted_schema,
     validate_encrypted_schema,
 )
+from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from tests._helpers.evidence_ids import evt_ref, mem_ref
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -78,7 +78,7 @@ def test_same_columns_with_an_obsolete_constraint_are_refused() -> None:
     conn.execute(
         'CREATE INDEX idx_records_superseded_by ON records(superseded_by, id)'
     )
-    from daecore.storage.query_projection import QUERY_TRIGGERS
+    from daecore.memory.canonical.query_projection import QUERY_TRIGGERS
 
     for statement in QUERY_TRIGGERS:
         conn.execute(statement)

@@ -157,7 +157,7 @@ def test_shutdown_wakes_warmup_but_keeps_the_running_build_owned(monkeypatch, tm
 @pytest.mark.parametrize('index_exists', [False, True])
 def test_automatic_builds_respect_maintenance_admission(monkeypatch, tmp_path, maintenance, index_exists):
     from daecore.daemon.maintenance.quiescence import get_quiescence_controller
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     if maintenance == 'quiescence':
         get_quiescence_controller().request_quiescence('offline maintenance')

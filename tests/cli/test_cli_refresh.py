@@ -490,7 +490,7 @@ def test_hard_refresh_detection_uses_served_authority_geometry(
         else None,
     )
     monkeypatch.setattr(
-        'daecore.storage.index_generations.resolve_index_path',
+        'daecore.storage.index.generations.resolve_index_path',
         lambda _path: index_path,
     )
 

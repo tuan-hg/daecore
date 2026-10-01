@@ -4,7 +4,7 @@ from threading import Event
 
 import pytest
 
-from daecore.storage.read_pool import ReadPool, ReadPoolUnavailable
+from daecore.storage.database.read_pool import ReadPool, ReadPoolUnavailable
 
 
 class Reader:

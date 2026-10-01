@@ -73,7 +73,7 @@ from daecore.cli.relocation_state import (  # noqa: F401
     relocation_staging_path,
     remove_relocation_residual,
 )
-from daecore.storage.fs_safety import probe_path_safety  # noqa: F401
+from daecore.storage.database.fs_safety import probe_path_safety  # noqa: F401
 
 __all__ = [
     "HOME_RELOCATION_RECOVERY_ADAPTER",

@@ -8,7 +8,7 @@ from daecore import storage
 from daecore.retrieval import searcher as searcher_module
 from daecore.retrieval.candidate_cache import FIRST_STAGE, RerankScoreCache
 from daecore.retrieval.selection import ChunkSelection
-from daecore.storage.search_atoms import replace_chunk_vector
+from daecore.storage.index.search_atoms import replace_chunk_vector
 from tests.retrieval.test_unique_text_ranking import _put
 
 

@@ -30,7 +30,7 @@ class BackgroundRebuildEmptySwapGuardTests:
         server, _ = configured_server(_BASIC_TOML)
         from daecore.retrieval.build import global_build
         from daecore.retrieval.build.discovery import EmptyRebuildError
-        from daecore.storage import index_generations
+        from daecore.storage.index import generations as index_generations
         with (
             # Model provisioning is outside this fake build's publication test.
             patch('daecore.inference.model.registry.register_embed_model'),
@@ -79,7 +79,7 @@ class BackgroundRebuildKeyUnavailableTests:
         import io
 
         from daecore.retrieval.build import global_build
-        from daecore.storage.index_key import IndexKeyUnavailable
+        from daecore.storage.index.key import IndexKeyUnavailable
 
         server, _ = configured_server(_BASIC_TOML)
 

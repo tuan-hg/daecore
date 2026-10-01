@@ -6,8 +6,8 @@ from dataclasses import replace
 import pytest
 
 from daecore import storage
-from daecore.storage import ingestion_reports
-from daecore.storage.ingestion_reports import (
+from daecore.storage.index import ingestion_reports
+from daecore.storage.index.ingestion_reports import (
     INGESTION_REPORT_SCHEMA,
     IngestionReportEntry,
     IngestionReportIntegrityError,

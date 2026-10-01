@@ -631,9 +631,9 @@ def test_citations_into_the_source_workspaces_travel_unchanged_and_stay_unresolv
 
     from daecore.memory.records.citations import CitationInput
     from daecore.security.key_material import derive_index_key, resolve_master
-    from daecore.storage.citation_reading import NOT_AVAILABLE, IndexCitationView
-    from daecore.storage.connections import open_db_readonly
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView
+    from daecore.storage.index.connections import open_db_readonly
+    from daecore.storage.index.generations import resolve_index_path
     from tests._helpers.document_targets import document_target
     from tests._helpers.evidence_ids import corp_ref
     from tests.transfer._harness import DESTINATION_USER as SECOND_USER
@@ -1499,7 +1499,7 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
     from daecore.memory.store import MemoryStore
     from daecore.server.search.link_walks import ContinuationCache, WalkRequest
     from daecore.server.search.links import explore_page, link_access, recall_support
-    from daecore.storage.citation_reading import IndexCitationView
+    from daecore.storage.index.citation_reading import IndexCitationView
     from tests._helpers.serving_index import create_index
     from tests.transfer._harness import canonical_mutation
 

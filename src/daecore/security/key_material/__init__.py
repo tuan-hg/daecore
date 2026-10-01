@@ -236,7 +236,7 @@ def encrypted_artifacts_present_for_config(
     index_path = getattr(config, 'index_path', None)
     if index_path is None:
         return False
-    from daecore.storage.index_generations import pointer_path
+    from daecore.storage.index.generations import pointer_path
 
     base = Path(index_path)
     try:
@@ -325,7 +325,7 @@ def _ciphertext_witnesses(
             continue
         add(generation, _INDEX_DOMAIN)
 
-    from daecore.storage.shared_generations import catalog_paths
+    from daecore.storage.index.shared_generations import catalog_paths
 
     # Payload catalogs remain ciphertext witnesses even when recovery has
     # removed a rejected descriptor before rebuilding its generation pointer.
@@ -383,11 +383,11 @@ def _content_artifacts_present(home: Path, config=None) -> bool:
     index_path = getattr(config, 'index_path', None)
     if index_path is None:
         return False
-    from daecore.storage.index_generations import pointer_path
+    from daecore.storage.index.generations import pointer_path
 
     base = Path(index_path)
     try:
-        from daecore.storage.shared_generations import catalog_paths
+        from daecore.storage.index.shared_generations import catalog_paths
 
         return (
             base.exists()
@@ -453,7 +453,7 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None) -> bool:
         if fingerprint in _proved:
             return True
     from daecore._exclusive_lock import LockHeldError
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
     from daecore.work import WorkArea, WorkError
 
     unavailable = None
@@ -773,7 +773,7 @@ def validate_master(master_key: bytes, config=None, *, home: Path | None = None)
     pointer maps to the same locked posture as an unavailable key. A fresh home
     has nothing to prove and returns without creating files.
     """
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
     root = _home_root(home)
     try:
         for path, domain in _ciphertext_witnesses(root, config):

@@ -5,10 +5,10 @@ from contextlib import closing
 import pytest
 
 from daecore import storage
-from daecore.storage import index_key
-from daecore.storage.encrypted import open_encrypted_db
-from daecore.storage.index_payloads import IndexPayloads, reference_batches, unreferenced_payloads
-from daecore.storage.shared_objects import SharedObjects
+from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.index import key as index_key
+from daecore.storage.index.payloads import IndexPayloads, reference_batches, unreferenced_payloads
+from daecore.storage.index.shared_objects import SharedObjects
 
 KEY = b'r' * 32
 

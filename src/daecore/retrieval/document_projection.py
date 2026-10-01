@@ -13,8 +13,8 @@ from pathlib import PurePosixPath
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents import normalize_document_text, outline_document
-from daecore.storage.documents import IndexedDocument
-from daecore.storage.schema import normalize_path
+from daecore.storage.index.document_state import IndexedDocument
+from daecore.storage.index.schema import normalize_path
 
 
 def document_for_file(

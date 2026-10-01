@@ -16,12 +16,12 @@ from daecore.retrieval.build.contract import (
     SourceSnapshotItem,
     _is_sha256,
 )
-from daecore.storage.documents import (
+from daecore.storage.index.document_state import (
     document_integrity_faults,
     document_membership,
     document_payload_membership,
 )
-from daecore.storage.schema import CHUNK_COLUMNS
+from daecore.storage.index.schema import CHUNK_COLUMNS
 
 
 class BuildStateIntegrityError(ValueError):
@@ -902,7 +902,7 @@ def _vector_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
 
 
 def _verify_search_integrity(conn: sqlite3.Connection) -> None:
-    from daecore.storage.search_atoms import search_integrity_faults
+    from daecore.storage.index.search_atoms import search_integrity_faults
 
     faults = search_integrity_faults(conn)
     if faults:
@@ -914,8 +914,8 @@ def _verify_search_integrity(conn: sqlite3.Connection) -> None:
         raise BuildStateIntegrityError(
             f'candidate source documents are inconsistent: {", ".join(document_faults)}'
         )
-    from daecore.storage.lexical import verify_integrity
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.lexical import verify_integrity
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     try:
         verify_integrity(conn)
@@ -923,7 +923,7 @@ def _verify_search_integrity(conn: sqlite3.Connection) -> None:
         raise BuildStateIntegrityError(
             "candidate keyword payload does not match candidate rows"
         ) from exc
-    from daecore.storage.index_payloads import verify_payloads
+    from daecore.storage.index.payloads import verify_payloads
 
     try:
         verify_payloads(conn)
@@ -1080,7 +1080,7 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     vectors_count, vectors_sha256 = _ordered_unique_membership(
         _vector_payload_membership(conn)
     )
-    from daecore.storage.lexical import prepare_commit
+    from daecore.storage.index.lexical import prepare_commit
 
     prepare_commit(conn)
     _verify_search_integrity(conn)

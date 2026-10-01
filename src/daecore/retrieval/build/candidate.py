@@ -47,7 +47,7 @@ def _verify_completed_stages(conn) -> None:
                 ordered_unique=True,
             )
             try:
-                from daecore.storage.lexical import verify_integrity
+                from daecore.storage.index.lexical import verify_integrity
 
                 verify_integrity(conn)
             except storage.SchemaMismatchError as exc:

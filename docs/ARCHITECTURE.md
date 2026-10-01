@@ -24,7 +24,7 @@ markdown corpus (per authority workspace stanza)
        ▼
    SQLCipher generation metadata + shared encrypted text, vectors and keyword pages
        │  logical base: ~/.daecore/index.db; immutable generations selected by pointer
-       │  schema owner: storage.schema.SCHEMA_VERSION
+       │  schema owner: storage.index.schema.SCHEMA_VERSION
        │  (distinct from config.authority.AUTHORITY_SCHEMA_VERSION)
        ▼
    retrieval.searcher.hybrid_search()  → BM25 + dense → RRF fusion → optional rerank → selected prefix
@@ -293,7 +293,7 @@ retrieval     retrieval ─→ memory, inference, storage, config, parsers,
               memory   ─→ chunking     (native passages share the pure
                                         header-boundary validator)
               chunking ─→ storage      (geometry identity anchors to
-                                        storage.schema hash primitives)
+                                        storage.index.schema hash primitives)
               admission ─→ config      (discovery and admission share one
                                         package and the configured ignore rules)
 

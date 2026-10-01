@@ -138,7 +138,7 @@ def record_against_current_corpus(
             response_id=response_id, occurrence=occurrence, links=links, now=now
         )
     from daecore import storage
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     with gens.generation_lease(index_path):
         if not gens.index_exists(index_path):

@@ -121,7 +121,7 @@ def _read_json(path: Path) -> dict[str, object] | None:
 def _served_application_state(config) -> tuple[str | None, str | None, bool]:
     """Return (config hash, geometry hash, exists) from the served generation."""
     from daecore import storage
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.generations import resolve_index_path
 
     served = resolve_index_path(Path(config.index_path))
     if not served.exists():
@@ -174,7 +174,7 @@ def startup_refresh_required(config) -> bool:
     The ordinary refresh/status comparison continues to report that missing
     publication as pending work.
     """
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
 
     try:
         if index_exists(config.index_path):

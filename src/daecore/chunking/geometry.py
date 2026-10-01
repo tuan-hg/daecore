@@ -17,7 +17,7 @@ from daecore.chunking.structural import (
     split_body_parts,
     validate_header_length,
 )
-from daecore.storage.schema import passage_content_hash, stable_qrel_target_id
+from daecore.storage.index.schema import passage_content_hash, stable_qrel_target_id
 
 _FRAMED_RECORD_SUFFIXES = frozenset({".csv", ".json", ".jsonl", ".ndjson"})
 

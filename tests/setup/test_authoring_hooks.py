@@ -34,7 +34,7 @@ def test_claude_hook_setup_refresh_and_removal_preserve_user_hooks():
     matcher = template['patches'][0]['value']['matcher']
     import re
 
-    from daecore.storage.invocation_schema import MUTATION_TOOLS
+    from daecore.memory.canonical.retry_outcomes import MUTATION_TOOLS
     assert all(re.fullmatch(matcher, 'mcp__daecore__' + name) for name in MUTATION_TOOLS)
     assert not re.fullmatch(matcher, 'mcp__daecore__recall')
     assert not re.fullmatch(matcher, 'mcp__other__remember')
@@ -64,8 +64,8 @@ def test_codex_inline_hook_owns_one_array_group_and_preserves_user_groups(format
     import re
     import tomllib
 
+    from daecore.memory.canonical.retry_outcomes import MUTATION_TOOLS
     from daecore.setup.merge.toml_block import TomlBlockEngine
-    from daecore.storage.invocation_schema import MUTATION_TOOLS
 
     params = rendering.build_render_params(daecore_version='0.2.0')
     template = rendering.render(

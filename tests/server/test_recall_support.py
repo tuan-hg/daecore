@@ -15,7 +15,7 @@ from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.search.links import LINKS_HINT, SUPPORT_HINT
-from daecore.storage.documents import IndexedDocument, document_id, write_document
+from daecore.storage.index.document_state import IndexedDocument, document_id, write_document
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -45,7 +45,7 @@ def _write(base, text):
 def served(monkeypatch):
     """The registered recall over a real store and a real serving index holding the guide."""
     from daecore.memory.store import MemoryStore
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.execution_profile import stamp_embedding_execution
 
@@ -281,7 +281,7 @@ def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
 
 def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served):
     from daecore.memory.records.citations import citations_revision_for
-    from daecore.storage.documents import delete_document
+    from daecore.storage.index.document_state import delete_document
 
     tools, base, store = served
     recall = tools['recall']
@@ -314,7 +314,7 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
 
 
 def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(served):
-    from daecore.storage.documents import delete_document
+    from daecore.storage.index.document_state import delete_document
 
     tools, base, store = served
     recall = tools['recall']

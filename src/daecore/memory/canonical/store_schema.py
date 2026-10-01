@@ -15,13 +15,8 @@ from daecore.evidence_identity import (
     EvidenceKind,
     sql_reference_check,
 )
-from daecore.operations.context import require_operation_authority
-from daecore.operations.contract import Authority, Effect
-from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-from daecore.sqlite_identity import sql_contract_tokens
-from daecore.storage.citation_index import CITATION_INDEX_DDL
-from daecore.storage.invocation_schema import INVOCATION_INDEX_DDL, INVOCATION_TABLES
-from daecore.storage.query_projection import (
+from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL
+from daecore.memory.canonical.query_projection import (
     EVENT_ACTIVITY_DDL,
     QUERY_DDL,
     QUERY_INDEX_DDL,
@@ -31,6 +26,11 @@ from daecore.storage.query_projection import (
     RECORDS_FTS_DDL,
     padded_time_sql,
 )
+from daecore.memory.canonical.retry_outcome_schema import INVOCATION_INDEX_DDL, INVOCATION_TABLES
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+from daecore.schema_versions import MEMORY_SCHEMA_VERSION
+from daecore.sqlite_identity import sql_contract_tokens
 
 # Store 16 requires payload 13 and its exact-text owned identity/revision rules.
 # Unused predecessor tables are absent. Intermediate development layouts are
@@ -488,7 +488,7 @@ class EncryptedSchemaMismatchError(RuntimeError):
 @contextmanager
 def open_store_snapshot(path: Path, key: bytes):
     """Inspect one validated, read-only store snapshot through checkpoint reads."""
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     conn = open_encrypted_db(path, key, mode='recovery-ro')
     try:

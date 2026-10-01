@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from daecore import term
-from daecore.storage.schema import SCHEMA_VERSION
+from daecore.storage.index.schema import SCHEMA_VERSION
 from tests.term.shape import terminal_screen
 
 

@@ -1136,17 +1136,17 @@ def prove_bundle_adoptable(
         ErasureAuthority,
         erasure_ledger_path,
     )
+    from daecore.memory.canonical.store_schema import validate_encrypted_schema
     from daecore.paths import memory_store_dirs
     from daecore.security.key_material import (
         derive_project_key,
         home_identity,
         resolve_master,
     )
-    from daecore.storage.encrypted import (
+    from daecore.storage.database.encrypted import (
         open_encrypted_db,
         verify_page_integrity,
     )
-    from daecore.storage.encrypted_schema import validate_encrypted_schema
 
     target = Path(daecore_home if daecore_home is not None else home())
     store_dirs = tuple(sorted(memory_store_dirs(target)))

@@ -8,7 +8,7 @@ import shutil
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
-from daecore.storage.connections import open_db_readonly, snapshot_index_copy
+from daecore.storage.index.connections import open_db_readonly, snapshot_index_copy
 
 
 @contextmanager
@@ -18,7 +18,7 @@ def protect_snapshot_move(source: Path, target: Path):
     Sibling folders preserve the descriptors' relative catalog locations.
     Catalog ownership must name the final files before the rename can land.
     """
-    from daecore.storage.shared_generations import protect_index_move
+    from daecore.storage.index.shared_generations import protect_index_move
 
     if source.parent.resolve() != target.parent.resolve():
         raise ValueError('snapshot sealing requires sibling directories')
@@ -33,9 +33,9 @@ def protect_snapshot_move(source: Path, target: Path):
 
 
 def snapshot_family(source: Path, directory: Path) -> list[dict]:
-    from daecore.storage.encrypted import EncryptedDbUnavailable
-    from daecore.storage.index_key import IndexKeyUnavailable, PlaintextIndexAfterEncryptionError
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.index.key import IndexKeyUnavailable, PlaintextIndexAfterEncryptionError
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     source = Path(source)
     present = source.is_file()
@@ -70,8 +70,8 @@ def snapshot_family(source: Path, directory: Path) -> list[dict]:
 
 def restore_families(items: list[dict], directory: Path) -> None:
     from daecore.paths import home
-    from daecore.storage.index_generations import _replace_with_retry
-    from daecore.storage.shared_generations import protect_index_move
+    from daecore.storage.index.generations import _replace_with_retry
+    from daecore.storage.index.shared_generations import protect_index_move
     from daecore.work import WorkArea
 
     for item in items:

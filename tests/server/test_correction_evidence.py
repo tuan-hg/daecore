@@ -9,7 +9,7 @@ import pytest
 from daecore import storage
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import correction
-from daecore.storage import index_generations as gens
+from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.serving_index import create_index
@@ -99,7 +99,12 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     from daecore.documents import locator_from_binding
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
-    from daecore.storage.documents import IndexedDocument, document_id, heading_id, write_document
+    from daecore.storage.index.document_state import (
+        IndexedDocument,
+        document_id,
+        heading_id,
+        write_document,
+    )
 
     serving, store, target = correction_store
     base = serving.config().index_path
@@ -154,7 +159,7 @@ def test_a_citation_batch_loads_one_document_for_all_its_heading_targets(correct
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.server.tools._evidence import corpus_citation_resolver
-    from daecore.storage import documents
+    from daecore.storage.index import document_state as documents
 
     serving, _store, _target = correction_store
     path = gens.begin_generation(serving.config().index_path)

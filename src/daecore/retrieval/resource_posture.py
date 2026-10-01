@@ -78,7 +78,7 @@ def _serving_index_resolves(config: Any) -> bool:
     serving index. A broken pointer raises from the resolver, which is
     'nothing servable' for the residency decision, so it reads as COLD.
     """
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
 
     try:
         return bool(index_exists(config.index_path))

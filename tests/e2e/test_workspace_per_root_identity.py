@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from daecore import storage
-from daecore.storage.index_generations import resolve_index_path
+from daecore.storage.index.generations import resolve_index_path
 from daecore.workspace.identity import normalize_root, qualified_name
 from daecore.workspace.registry import load_registry
 from daecore.workspace.scope import resolve_request_scope

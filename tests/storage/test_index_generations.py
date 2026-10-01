@@ -1,6 +1,6 @@
 """Generation-pointer index scheme — prune safety, reopen token, install atomicity.
 
-Pins the invariants of `daecore.storage.index_generations`, the corruption-fix
+Pins the invariants of `daecore.storage.index.generations`, the corruption-fix
 core (side-by-side generation files installed by one atomic pointer flip).
 These are the most destructive helpers in the index layer — they delete
 generation files and decide which one the daemon serves — and were previously
@@ -47,8 +47,8 @@ import pytest
 
 from daecore import _durable_file as durable_file
 from daecore import storage
-from daecore.storage import index_generations as ig
-from daecore.storage.index_generations import (
+from daecore.storage.index import generations as ig
+from daecore.storage.index.generations import (
     commit_generation,
     generation_path,
     generation_token,
@@ -858,7 +858,7 @@ def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatc
     """An environmental publication failure preserves resumable work."""
     from daecore.config import load_config
     from daecore.retrieval.build import global_build
-    from daecore.storage.index_key import IndexKeyUnavailable
+    from daecore.storage.index.key import IndexKeyUnavailable
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     _pin_roomy_residency_probe(monkeypatch)
@@ -886,7 +886,7 @@ def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatc
 
 def test_manual_build_priority_fence_lifecycle(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     assert gens.manual_build_priority_requested_by_other() is False
     with gens.manual_build_priority('manual refresh'):
@@ -905,7 +905,7 @@ def test_manual_build_priority_foreign_and_stale_owners(monkeypatch, tmp_path):
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore import held_lock
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     gens.build_priority_path().parent.mkdir(parents=True, exist_ok=True)
     gens.build_priority_path().write_text(
@@ -942,7 +942,7 @@ def test_manual_build_priority_refuses_an_unreadable_fence(
     payload,
 ):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     gens.build_priority_path().parent.mkdir(parents=True, exist_ok=True)
     gens.build_priority_path().write_text(

@@ -10,7 +10,7 @@ from daecore.retrieval.build import source as build_source
 from daecore.retrieval.build.contract import SourceRevision
 from daecore.retrieval.build.rows import stage_ingestion_entry_batch
 from daecore.retrieval.build.state import initialize_build_state
-from daecore.storage.ingestion_reports import IngestionReportEntry
+from daecore.storage.index.ingestion_reports import IngestionReportEntry
 from tests._helpers.build_contract import make_build_semantic_contract
 
 

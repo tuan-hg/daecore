@@ -150,7 +150,7 @@ def test_health_reports_last_index_duration(indexed):
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_health_and_index_resource_pin_the_resolved_generation(configured, monkeypatch):
     from daecore.retrieval import capacity
-    from daecore.storage.index_generations import begin_generation, commit_generation
+    from daecore.storage.index.generations import begin_generation, commit_generation
 
     generation = begin_generation(configured.index_path)
     with closing(storage.open_db(generation)) as conn:
@@ -189,7 +189,7 @@ def test_health_counts_citations_stale_for_thirty_days_with_the_citations_checke
         observed.append(since)
         return 2, 7
 
-    monkeypatch.setattr('daecore.storage.citation_reading.lasting_stale_citations', count)
+    monkeypatch.setattr('daecore.storage.index.citation_reading.lasting_stale_citations', count)
     packet, _ = surfaces()
     assert packet['citations'] == {'stale_for_30_days': 2, 'checked': 7}
     (since,) = observed
@@ -201,7 +201,7 @@ def test_an_unreadable_citation_count_leaves_the_rest_of_health(indexed, monkeyp
     def unreadable(*_args, **_kwargs):
         raise RuntimeError('no status cache')
 
-    monkeypatch.setattr('daecore.storage.citation_reading.lasting_stale_citations', unreadable)
+    monkeypatch.setattr('daecore.storage.index.citation_reading.lasting_stale_citations', unreadable)
     packet, _ = surfaces()
     assert 'citations' not in packet and packet['readiness']['index'] == 'ready'
 
@@ -220,7 +220,7 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
         runtime_identity,
     )
     from daecore.memory.records.citations import CitationInput
-    from daecore.storage.documents import (
+    from daecore.storage.index.document_state import (
         IndexedDocument,
         delete_document,
         document_id,
@@ -271,7 +271,7 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
     from daecore.memory import index_projection
     from daecore.memory.consent import consent_state, record_import_complete
     from daecore.memory.records.citations import CitationInput
-    from daecore.storage.documents import (
+    from daecore.storage.index.document_state import (
         IndexedDocument,
         delete_document,
         document_id,
@@ -341,7 +341,7 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
     from daecore.documents import outline_document
     from daecore.memory import index_projection
     from daecore.memory.records.citations import CitationInput
-    from daecore.storage.documents import (
+    from daecore.storage.index.document_state import (
         IndexedDocument,
         delete_document,
         document_id,
@@ -386,7 +386,7 @@ def test_health_counts_archived_source_per_workspace(indexed):
     import hashlib
     from dataclasses import replace
 
-    from daecore.storage.documents import IndexedDocument, write_document
+    from daecore.storage.index.document_state import IndexedDocument, write_document
     from daecore.workspace.registry import load_registry, load_registry_cached, save_registry
     from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -418,7 +418,7 @@ def test_health_counts_archived_source_per_workspace(indexed):
 def test_health_archive_counts_do_not_include_shadowed_parent_copies(indexed):
     import hashlib
 
-    from daecore.storage.documents import IndexedDocument, write_document
+    from daecore.storage.index.document_state import IndexedDocument, write_document
     from daecore.workspace.identity import mint_workspace_source_ref
     from daecore.workspace.registry import load_registry, save_registry
     from tests._helpers.chunks import make_chunk, project_chunks

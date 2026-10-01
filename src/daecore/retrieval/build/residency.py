@@ -10,7 +10,7 @@ from daecore.config import Config
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
 from daecore.retrieval import embedders
-from daecore.storage import connections, model_policy, profiles
+from daecore.storage.index import connections, model_policy, profiles
 
 # Per-chunk ingest throughput telemetry (`daecore_meta.ingest_perf`), read by
 # the doctor's `ingest-perf` check to catch silent throughput regressions

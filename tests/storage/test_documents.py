@@ -9,9 +9,9 @@ import pytest
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
-from daecore.storage import documents
-from daecore.storage.encrypted import DB_ERRORS
-from daecore.storage.index_payloads import reference_batches, unreferenced_payloads, verify_payloads
+from daecore.storage.database.encrypted import DB_ERRORS
+from daecore.storage.index import document_state as documents
+from daecore.storage.index.payloads import reference_batches, unreferenced_payloads, verify_payloads
 
 MARKDOWN = (
     '# Guide\n\nIntro é.\n\n<a id="top-anchor"></a>\n\n'

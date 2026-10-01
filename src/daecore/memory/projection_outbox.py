@@ -166,7 +166,7 @@ class IndexQueryWithdrawalJournal:
 
     def pending(self, *, limit: int = 100) -> list[QueryResultWithdrawal]:
         from daecore import storage
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
 
         with gens.generation_lease(self.index_path):
             if not gens.index_exists(self.index_path):
@@ -207,7 +207,7 @@ class IndexQueryWithdrawalJournal:
         commits only after it returns.
         """
         from daecore import storage
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
 
         with gens.generation_lease(self.index_path):
             if not gens.index_exists(self.index_path):
@@ -263,8 +263,8 @@ def _database_retry_delay(error: BaseException, *, poll_seconds: float) -> float
     """Separate shared index failures from a record's finite retry budget."""
     import sqlite3
 
-    from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.database.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     if isinstance(error, SchemaMismatchError):
         return _DATABASE_RETRY_SECONDS
@@ -485,8 +485,8 @@ class OutboxDrainer:
                 from daecore.memory.canonical.access_lock import StoreAccessBusyError
                 from daecore.memory.canonical.errors import MemoryStoreLockTimeout
                 from daecore.security.key_material import KeyMaterialUnavailableError
-                from daecore.storage.index_generations import GenerationLeaseHeldError
-                from daecore.storage.index_key import IndexKeyUnavailable
+                from daecore.storage.index.generations import GenerationLeaseHeldError
+                from daecore.storage.index.key import IndexKeyUnavailable
 
                 # Expected resource ownership waits already have their own
                 # status surfaces. Leave the obligation unchanged.

@@ -14,6 +14,7 @@ import pytest
 
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.records.schema import (
@@ -23,7 +24,6 @@ from daecore.memory.records.schema import (
     TierMode,
     memory_id,
 )
-from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 from tests._helpers.evidence_ids import corp_ref
 
 
@@ -725,7 +725,7 @@ def test_query_withdrawal_replay_preserves_a_reappeared_result(tmp_path) -> None
         IndexQueryWithdrawalJournal,
         enqueue_query_result_withdrawals,
     )
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     from tests._helpers.chunks import projected_chunk
 
     base = tmp_path / 'index.db'

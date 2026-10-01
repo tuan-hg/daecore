@@ -5,10 +5,10 @@ import hashlib
 
 import pytest
 
-from daecore.storage import index_payloads
-from daecore.storage.encrypted import open_encrypted_db
-from daecore.storage.index_payloads import IndexPayloads
-from daecore.storage.profiles import SchemaMismatchError
+from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.index import payloads as index_payloads
+from daecore.storage.index.payloads import IndexPayloads
+from daecore.storage.index.profiles import SchemaMismatchError
 
 KEY = bytes(range(32))
 
@@ -98,8 +98,8 @@ def test_explicit_readonly_owner_refuses_staging_and_flush(generation):
 
 
 def test_reuse_across_encryption_keys_copies_into_the_new_catalog(generation, tmp_path):
-    from daecore.storage.encrypted import EncryptedDbUnavailable
-    from daecore.storage.shared_objects import SharedObjects
+    from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.index.shared_objects import SharedObjects
 
     _, source = generation
     value = b'exact bytes survive a key change'

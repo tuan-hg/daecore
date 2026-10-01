@@ -190,7 +190,7 @@ def test_failed_entry_can_reopen_background_admission() -> None:
 
 def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
     from daecore.daemon.maintenance import quiescence
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     monkeypatch.setattr(quiescence, '_durable_gate_closed', lambda: False)
     monkeypatch.setattr(
@@ -216,7 +216,7 @@ def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(
     monkeypatch,
 ):
     from daecore.daemon.maintenance import quiescence
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     monkeypatch.setattr(quiescence, '_durable_gate_closed', lambda: False)
 

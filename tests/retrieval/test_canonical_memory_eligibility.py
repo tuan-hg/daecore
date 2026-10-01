@@ -375,7 +375,7 @@ def test_canonical_reader_failure_preserves_native_corpus_recall(
     from daecore.server.scoping import CorpusWorkspaceSelection
     from daecore.server.search import recall as server_search
     from daecore.server.search.recall import MEMORY_STORE_UNAVAILABLE
-    from daecore.storage.encrypted import _sqlcipher
+    from daecore.storage.database.encrypted import _sqlcipher
     from tests._helpers.serving_index import config_for_index
 
     record = make_record('anchor memory reader fails')

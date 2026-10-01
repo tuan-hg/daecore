@@ -43,7 +43,7 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
             'SELECT content_ref FROM chunk_parents WHERE workspace_id = ? AND source_path = ?',
             (_WSID, 'docs/notes.md'),
         ).fetchall()
-        from daecore.storage.index_payloads import hydrate_text_rows
+        from daecore.storage.index.payloads import hydrate_text_rows
 
         passages = hydrate_text_rows(conn, passages)
         parents = hydrate_text_rows(conn, parents)
@@ -81,7 +81,7 @@ def test_reembed_falls_back_when_geometry_metadata_is_absent(
     config = _make_config(repo)
     _seeded_index(config, source, f"## Small\n\n{BODY_A}\n")
 
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.generations import resolve_index_path
 
     conn = storage.open_db(resolve_index_path(config.index_path))
     try:

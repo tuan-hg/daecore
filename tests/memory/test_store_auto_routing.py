@@ -67,9 +67,9 @@ class StoreConstructionTests(_IsolatedHome):
     """Construction invariants for the mandatory encrypted canonical store."""
 
     def _create_encrypted_store(self, master_key: bytes) -> None:
+        from daecore.memory.canonical.store_schema import init_encrypted_schema
         from daecore.security.key_material import derive_project_key
-        from daecore.storage.encrypted import open_encrypted_db
-        from daecore.storage.encrypted_schema import init_encrypted_schema
+        from daecore.storage.database.encrypted import open_encrypted_db
 
         project_dir = self._home / 'projects' / 'default'
         project_dir.mkdir(parents=True, exist_ok=True)
@@ -227,9 +227,9 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
     """
 
     def _seed_encrypted_store(self, master_key: bytes) -> None:
+        from daecore.memory.canonical.store_schema import init_encrypted_schema
         from daecore.security.key_material import derive_project_key
-        from daecore.storage.encrypted import open_encrypted_db
-        from daecore.storage.encrypted_schema import init_encrypted_schema
+        from daecore.storage.database.encrypted import open_encrypted_db
 
         project_dir = self._home / 'projects' / 'default'
         project_dir.mkdir(parents=True, exist_ok=True)
@@ -246,8 +246,8 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
         the resulting connection is refused."""
         from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.memory.store import MemoryStore
-        from daecore.storage import encrypted as _encrypted
-        from daecore.storage import fs_safety
+        from daecore.storage.database import encrypted as _encrypted
+        from daecore.storage.database import fs_safety
 
         master_key = b'\x50' * 32
         self._seed_encrypted_store(master_key)

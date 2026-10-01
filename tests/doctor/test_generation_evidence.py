@@ -12,7 +12,7 @@ from daecore.assurance.monitoring import AssuranceMonitor
 from daecore.assurance.providers import ProviderRegistry
 from daecore.doctor.standard.runner import StandardDoctorRunner
 from daecore.retrieval.assurance_provider import RetrievalInspection, RetrievalProvider
-from daecore.storage.index_generations import generation_path, pointer_path, read_pointer
+from daecore.storage.index.generations import generation_path, pointer_path, read_pointer
 from daecore.storage.meta_store import open_meta_store
 
 
@@ -180,7 +180,7 @@ def test_replacement_cannot_hide_tampered_recorded_evidence(evidence, previous_f
 
     from daecore.assurance.ledger import LedgerIntegrityError
     from daecore.security.key_material import derive_meta_key
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     evidence.failed[0] = previous_failed
     evidence.monitor.run_health("index.retrieval.health")

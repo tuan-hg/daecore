@@ -71,7 +71,7 @@ def inspect_retrieval_generation(
     """Validate one stable served generation without query-side telemetry."""
     from daecore import storage
     from daecore.security.key_material import derive_index_key
-    from daecore.storage.index_generations import capture_generation_snapshot
+    from daecore.storage.index.generations import capture_generation_snapshot
 
     snapshot = capture_generation_snapshot(config.index_path)
     if not snapshot.path.is_file():
@@ -94,7 +94,7 @@ def inspect_retrieval_generation(
             embed_dim=storage.infer_embed_dim(config.embedder_model),
             embedder_model=config.embedder_model,
         )
-        from daecore.storage.lexical import require_coverage
+        from daecore.storage.index.lexical import require_coverage
 
         keyword_faults = None
         try:
@@ -184,8 +184,8 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     ).fetchall()
     if not rows:
         return 0, 0
-    from daecore.storage.index_payloads import payloads, read_texts
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.payloads import payloads, read_texts
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     try:
         texts = read_texts(connection, (row[1] for row in rows))
@@ -211,7 +211,7 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
 
     rowid = int(selected[0])
     from daecore.retrieval.lexical import matching
-    from daecore.storage.lexical import BLOCK_ROWS
+    from daecore.storage.index.lexical import BLOCK_ROWS
 
     try:
         masks = dict(matching(lambda: connection, [' '.join(tokens)]))
@@ -222,7 +222,7 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
 
     from daecore.retrieval.dense import retrieve
     from daecore.retrieval.selection import ChunkSelection
-    from daecore.storage.vector_encoding import unpack_embedding
+    from daecore.storage.index.vector_encoding import unpack_embedding
 
     try:
         query = unpack_embedding(bytes(selected[2]))
@@ -253,8 +253,8 @@ def inspect_retrieval_generation_deep(
     )
     from daecore.security.key_material import derive_index_key
     from daecore.sqlite_identity import require_database_integrity
-    from daecore.storage.index_generations import capture_generation_snapshot
-    from daecore.storage.ingestion_reports import read_ingestion_report_summaries
+    from daecore.storage.index.generations import capture_generation_snapshot
+    from daecore.storage.index.ingestion_reports import read_ingestion_report_summaries
 
     snapshot = capture_generation_snapshot(config.index_path)
     if not snapshot.path.is_file():
@@ -282,14 +282,14 @@ def inspect_retrieval_generation_deep(
         source_count = int(
             connection.execute("SELECT COUNT(DISTINCT source) FROM chunks").fetchone()[0]
         )
-        from daecore.storage.lexical import verify_integrity
+        from daecore.storage.index.lexical import verify_integrity
 
         keyword_faults = 0
         try:
             verify_integrity(connection)
         except storage.SchemaMismatchError:
             keyword_faults = 1
-        from daecore.storage.index_payloads import verify_payloads
+        from daecore.storage.index.payloads import verify_payloads
 
         payload_faults = 0
         try:
@@ -304,7 +304,7 @@ def inspect_retrieval_generation_deep(
         config_hash_faults = int(
             _read_meta(connection, "config_hash") != expected_hash
         )
-        from daecore.storage.search_atoms import search_integrity_faults
+        from daecore.storage.index.search_atoms import search_integrity_faults
 
         fts_faults = keyword_faults + len(search_integrity_faults(connection))
         authority_hash = getattr(config, "authority_geometry_hash", None)
@@ -404,7 +404,7 @@ class RetrievalProvider:
             # A pointer change cannot establish recovery from a provider error
             # whose result was never attributed to an index generation.
             return None
-        from daecore.storage.index_generations import capture_generation_snapshot
+        from daecore.storage.index.generations import capture_generation_snapshot
 
         snapshot = capture_generation_snapshot(self._config.index_path)
         if snapshot.generation == generation:
@@ -472,7 +472,7 @@ class RetrievalProvider:
 
     def deep_estimate(self, health: HealthContract) -> DeepEstimate:
         self._require_health(health)
-        from daecore.storage.index_generations import capture_generation_snapshot
+        from daecore.storage.index.generations import capture_generation_snapshot
 
         snapshot = capture_generation_snapshot(self._config.index_path)
         subject = sqlite_subject_identity(snapshot.path)
@@ -481,7 +481,7 @@ class RetrievalProvider:
 
             from daecore import storage
             from daecore.security.key_material import derive_index_key
-            from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable
+            from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable
 
             try:
                 with closing(storage.open_db_readonly(

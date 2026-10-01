@@ -13,9 +13,9 @@ from daecore.daemon.maintenance.identity import (
     StoreIdentitySnapshot,
     capture_installation_identity,
 )
+from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.memory.store import MemoryStore
-from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
-from daecore.storage.index_generations import commit_generation
+from daecore.storage.index.generations import commit_generation
 from tests._helpers.crypto import TEST_KEY
 
 
@@ -142,7 +142,7 @@ def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from daecore.storage import index_key
+    from daecore.storage.index import key as index_key
 
     monkeypatch.setattr(
         index_key,

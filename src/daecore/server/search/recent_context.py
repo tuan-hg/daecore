@@ -7,6 +7,7 @@ import sys
 from contextlib import ExitStack
 
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
+from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
@@ -18,7 +19,6 @@ from daecore.server.search.pagination import (
     digest,
     encode_cursor,
 )
-from daecore.storage.query_projection import padded_time_sql
 
 ACTIVITY_LIMIT = 10
 EXCERPT_CHARS = 800
@@ -60,7 +60,7 @@ def _corpus_activity(conn, workspace_ids, after):
             (*allowed.parameters, *resume_params, ACTIVITY_LIMIT + 1),
         ).fetchall())
     rows.sort(key=lambda row: (row['activity_at'], row['id']), reverse=True)
-    from daecore.storage.index_payloads import hydrate_text_rows
+    from daecore.storage.index.payloads import hydrate_text_rows
 
     rows = hydrate_text_rows(conn, rows[:ACTIVITY_LIMIT + 1])
     return [{'reference': row['id'], 'source_uid': row['source_uid'],

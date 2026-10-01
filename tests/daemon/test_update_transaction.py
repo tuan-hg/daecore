@@ -858,7 +858,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
     from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     from daecore.workspace.registry import load_registry, register_workspace
     from tests.indexing.test_global_build import (
         _entry,
@@ -906,7 +906,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
         if missing_stamp:
             storage.delete_meta(conn, 'corpus_embed_realization')
         conn.commit()
-        from daecore.storage.index_payloads import hydrate_text_rows
+        from daecore.storage.index.payloads import hydrate_text_rows
 
         def corpus_texts(connection):
             rows = connection.execute('SELECT source_uid, content_ref FROM chunks WHERE memory_id IS NULL')
@@ -1032,7 +1032,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
                     write_store_meta(store, 'classifier_version', Model.version)
                 storage.set_meta(conn, 'classifier_version', Model.version)
             conn.commit()
-            from daecore.storage.index_payloads import payloads
+            from daecore.storage.index.payloads import payloads
 
             reference = conn.execute(
                 "SELECT embedding_ref FROM chunk_vectors JOIN chunks ON chunks.rowid = chunk_vectors.rowid WHERE memory_id=?",
@@ -1046,7 +1046,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     # This restamp/vector-reuse scenario starts on an already governed index.
     # The distinct base-index test below exercises its required full rebuild.
 
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
         generation = gens.begin_generation(config.index_path)

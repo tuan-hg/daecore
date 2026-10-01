@@ -188,8 +188,8 @@ def payload_schema_refusal(manifest: TransferManifest) -> TransferRefusal | None
     member is decoded, naming both sides so the operator updates the older
     installation instead of guessing.
     """
+    from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
     from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-    from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 
     if (
         manifest.memory_schema_version != MEMORY_SCHEMA_VERSION
@@ -778,7 +778,7 @@ def _publish_store(
 
 def _rebuild_index(config: Any) -> int:
     from daecore.retrieval.rebuild import rebuild_index
-    from daecore.storage.index_generations import manual_build_priority
+    from daecore.storage.index.generations import manual_build_priority
     from daecore.workspace.registry import load_registry
 
     registry = load_registry()

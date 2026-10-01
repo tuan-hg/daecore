@@ -199,7 +199,7 @@ class CmdServeLockWiringTests:
 
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
-        from daecore.storage import fs_safety
+        from daecore.storage.database import fs_safety
 
         config = types.SimpleNamespace(memory_root=tmp_path / 'memory', daemon=types.SimpleNamespace(keep_running=False))
         monkeypatch.setattr(

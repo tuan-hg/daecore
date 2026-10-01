@@ -10,7 +10,7 @@ from daecore_core import sqlcipher
 
 
 def _install_key(monkeypatch, home) -> None:
-    from daecore.storage import index_key
+    from daecore.storage.index import key as index_key
 
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
@@ -112,7 +112,7 @@ def test_open_db_readonly_can_include_committed_wal_for_live_telemetry(
 
 def test_open_db_readonly_never_creates_a_missing_parent(tmp_path, monkeypatch):
     from daecore import storage
-    from daecore.storage.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database.encrypted import EncryptedDbUnavailable
 
     _install_key(monkeypatch, tmp_path / 'home')
     missing = tmp_path / 'missing' / 'index.db'

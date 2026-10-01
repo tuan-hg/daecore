@@ -651,7 +651,7 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
     fused_recall, monkeypatch, fault,
 ):
     from daecore.storage import SchemaMismatchError
-    from daecore.storage.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database.encrypted import EncryptedDbUnavailable
 
     srv, reranker = fused_recall()
     from daecore.server.tools.recall import _make_recent_context_tool

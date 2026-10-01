@@ -67,7 +67,7 @@ def test_absent_ledger_is_empty_only_at_generation_zero(tmp_path):
 
 
 def test_open_checks_one_snapshot_while_another_connection_undoes(tmp_path, monkeypatch):
-    from daecore.storage import encrypted
+    from daecore.storage.database import encrypted
 
     with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as writer:
         request = ErasureRequest('fg_' + '1' * 32, 'all', None, 1, 0, 0, 'pending', _NOW, _NOW + timedelta(hours=24))

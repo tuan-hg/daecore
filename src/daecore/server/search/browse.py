@@ -14,6 +14,11 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from daecore.memory.canonical.query_projection import (
+    RECORDS_QUERY_WORDS,
+    padded_time_sql,
+    records_phrase_query,
+)
 from daecore.server.search.pagination import (
     PageError,
     access_binding,
@@ -21,11 +26,6 @@ from daecore.server.search.pagination import (
     decode_cursor,
     digest,
     encode_cursor,
-)
-from daecore.storage.query_projection import (
-    RECORDS_QUERY_WORDS,
-    padded_time_sql,
-    records_phrase_query,
 )
 from daecore.time_utils import sortable_time
 
@@ -665,7 +665,7 @@ def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]
 
 
 def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tuple[str, str] | None, limit: int | None):
-    from daecore.storage.index_payloads import hydrate_text_rows
+    from daecore.storage.index.payloads import hydrate_text_rows
 
     conn = searcher.conn
     direction = 'DESC' if order == 'recorded_desc' else 'ASC'
@@ -809,7 +809,7 @@ def browse_page(filters: Filters, *, searcher, memory_backend, selection, policy
     """One exact page of the eligible population in recorded-time order."""
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.read_pool import ReadPoolUnavailable
+    from daecore.storage.database.read_pool import ReadPoolUnavailable
 
     if order not in ORDERS:
         raise BrowseError('invalid_request', 'order must be recorded_desc or recorded_asc')
@@ -1062,8 +1062,8 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.server.search.browse_links import LinkCountDeadline
-    from daecore.storage.encrypted import DB_ERRORS
-    from daecore.storage.read_pool import ReadPoolUnavailable
+    from daecore.storage.database.encrypted import DB_ERRORS
+    from daecore.storage.database.read_pool import ReadPoolUnavailable
 
     if searcher is None:
         return None, 'links_unavailable'
@@ -1245,7 +1245,7 @@ class _StatsBudgetExceeded(Exception):
 def _sql_budget(leased, deadline: float):
     """Bound SQL work on the ``leased`` connections (None skipped) until
     ``deadline``; never retain a handler."""
-    from daecore.storage.encrypted import DB_OPERATIONAL_ERRORS
+    from daecore.storage.database.encrypted import DB_OPERATIONAL_ERRORS
 
     expired = False
     connections = []
@@ -1275,7 +1275,7 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
     """Exact counts over the eligible population, plus optional breakdowns."""
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.read_pool import ReadPoolUnavailable
+    from daecore.storage.database.read_pool import ReadPoolUnavailable
 
     started = time.monotonic()
     try:

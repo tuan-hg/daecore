@@ -544,7 +544,7 @@ def _delete_owned_actions(
 ) -> tuple[WorkResult, ...]:
     """Select once per owner lease; manual approvals retain exact byte checks."""
     from daecore._exclusive_lock import LockHeldError
-    from daecore.storage.index_generations import GenerationLeaseHeldError, generation_lease
+    from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
 
     groups = {}
     results = {}
@@ -659,7 +659,7 @@ def _execute_actions(actions, backup_lease, owner_collections):
 def collect_released_work(home: Path, *, index_paths: Sequence[Path] = ()) -> dict:
     """A short scheduler pass; canonical stores are never opened here."""
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-    from daecore.storage.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_generations import collect_shared_storage
 
     def collect():
         results = list(released_work(home))

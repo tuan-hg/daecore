@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from daecore.storage.schema import INGESTION_REPORT_SCHEMA, canonical_json
+from daecore.storage.index.schema import INGESTION_REPORT_SCHEMA, canonical_json
 
 EntryKind = Literal["admission", "walker", "parser"]
 

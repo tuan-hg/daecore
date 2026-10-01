@@ -52,7 +52,7 @@ def _manual_priority_blocks(name: str) -> bool:
     if name not in _INDEX_MUTATION_UNITS:
         return False
     try:
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
     except Exception:  # noqa: BLE001 - unavailable optional probe is no fence
         return False
     try:

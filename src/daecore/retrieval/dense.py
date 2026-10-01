@@ -31,15 +31,24 @@ from daecore.retrieval.resource_budget import (
     derive_search_budget,
 )
 from daecore.retrieval.selection import scope_matches
-from daecore.storage.lexical import SWEEP_THREADS_MAX, hamming_distances
-from daecore.storage.read_pool import (
+from daecore.storage.database.read_pool import (
     PAYLOAD_PAGE_CACHE_KIB,
     READ_PAGE_CACHE_KIB,
     READ_POOL_CAPACITY,
     ReadPoolUnavailable,
 )
-from daecore.storage.search_atoms import CODE_BLOCK_ROWS, DENSE_BLOCK_ROWS, code_bytes, sign_codes
-from daecore.storage.vector_encoding import decode_rows, encoded_vector_size, unpack_embeddings
+from daecore.storage.index.lexical import SWEEP_THREADS_MAX, hamming_distances
+from daecore.storage.index.search_atoms import (
+    CODE_BLOCK_ROWS,
+    DENSE_BLOCK_ROWS,
+    code_bytes,
+    sign_codes,
+)
+from daecore.storage.index.vector_encoding import (
+    decode_rows,
+    encoded_vector_size,
+    unpack_embeddings,
+)
 
 # The minimum-host envelope is 1.5 GiB and grows with available host memory.
 # Codes for ten million 768-dimensional occurrences need about 0.97 GiB
@@ -485,7 +494,7 @@ def _load_code_block(conn, scope, block, width):
                           np.empty((0, width // 8), dtype='<u8'), np.empty(0, dtype=np.uint16))
     widths = {len(row[1]) for row in rows if isinstance(row[1], bytes)}
     if len(widths) != 1 or any(not isinstance(row[1], bytes) for row in rows):
-        from daecore.storage.profiles import SchemaMismatchError
+        from daecore.storage.index.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index contains malformed sign codes. Run `daecore refresh --all` to rebuild.')
     if widths != {width}:
@@ -493,7 +502,7 @@ def _load_code_block(conn, scope, block, width):
         # mismatch between query and index, not damage to the index.
         raise ValueError('query and index vector dimensions differ')
     if any(not isinstance(row[2], bytes) or len(row[2]) != 2 for row in rows):
-        from daecore.storage.profiles import SchemaMismatchError
+        from daecore.storage.index.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index contains sign codes without valid text identities. Run `daecore refresh --all` to rebuild.')
     prefixes = np.array([int.from_bytes(row[2], 'big') for row in rows], dtype=np.uint16)
@@ -576,18 +585,18 @@ def _vector_rows(conn, rows, dimension):
     index; a missing payload, mixed widths or a digest that is not 32 bytes
     is index damage.
     """
-    from daecore.storage.index_payloads import payloads
+    from daecore.storage.index.payloads import payloads
 
     values = payloads(conn).read(row[1] for row in rows)
     widths = {len(payload) for payload in values if isinstance(payload, bytes)}
     if len(values) != len(rows) or len(widths) > 1 or any(not isinstance(payload, bytes) for payload in values):
-        from daecore.storage.profiles import SchemaMismatchError
+        from daecore.storage.index.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index contains malformed vector bytes. Run `daecore refresh --all` to rebuild.')
     if widths and widths != {encoded_vector_size(dimension)}:
         raise ValueError('query and index vector dimensions differ')
     if any(not isinstance(row[2], bytes) or len(row[2]) != 32 for row in rows):
-        from daecore.storage.profiles import SchemaMismatchError
+        from daecore.storage.index.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index contains vectors without valid text identities. Run `daecore refresh --all` to rebuild.')
     return values
@@ -672,7 +681,7 @@ def _nearest(conn, distances, ids, limit, *, prefixes, hashes):
             (json.dumps(missing),),
         ).fetchall())
     if any(int(atom) not in hashes for atom in ids[peers]):
-        from daecore.storage.profiles import SchemaMismatchError
+        from daecore.storage.index.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index contains orphan sign codes. Run `daecore refresh --all` to rebuild.')
     # Digest bytes order exactly as their lowercase hex does.
@@ -696,7 +705,7 @@ def _directory(conn):
                 raise ValueError('invalid scope or block')
             blocks.setdefault(name, {})[int(block)] = int(revision)
         except (TypeError, ValueError) as exc:
-            from daecore.storage.profiles import SchemaMismatchError
+            from daecore.storage.index.profiles import SchemaMismatchError
 
             raise SchemaMismatchError('Index sign-code directory is malformed. Run `daecore refresh --all` to rebuild.') from exc
     return epochs, blocks
@@ -745,7 +754,7 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
     dimension = int(queries.shape[1])
     # Exact dimensions cannot be inferred from padded sign-code width. Read
     # the table contract, which also works for an empty or damaged generation.
-    from daecore.storage.chunk_projection import vector_schema_matches
+    from daecore.storage.index.chunk_projection import vector_schema_matches
 
     if not vector_schema_matches(conn, dimension):
         raise ValueError('query and index vector dimensions differ')
@@ -937,7 +946,7 @@ def _head_rows(conn, owner, wanted, dimension, vector_epoch, *, resident):
                 first, last = np.searchsorted(atoms, (value.start, value.start + DENSE_BLOCK_ROWS))
                 slots = value.slots[atoms[first:last] - value.start]
                 if (slots < 0).any():
-                    from daecore.storage.profiles import SchemaMismatchError
+                    from daecore.storage.index.profiles import SchemaMismatchError
 
                     raise SchemaMismatchError('Index contains sign codes without matching vectors. Run `daecore refresh --all` to rebuild.')
                 matrix[first:last] = decode_rows(value.values[slots], value.peaks[slots])
@@ -957,7 +966,7 @@ def _head_rows(conn, owner, wanted, dimension, vector_epoch, *, resident):
 
 def _require_complete(rows, wanted):
     if len(rows) != len(wanted):
-        from daecore.storage.profiles import SchemaMismatchError
+        from daecore.storage.index.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index contains sign codes without matching vectors. Run `daecore refresh --all` to rebuild.')
 

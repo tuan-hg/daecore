@@ -378,7 +378,7 @@ def test_the_index_projects_imported_memory_as_well_as_owned() -> None:
     pins both the minter and the persisted grammar it writes into.
     """
     from daecore.storage import memory_chunk_id
-    from daecore.storage.schema import chunks_ddl
+    from daecore.storage.index.schema import chunks_ddl
 
     owned = memory_id("an owned observation")
     imported = derive(EvidenceKind.IMPORTED, "native:some-source-uid")

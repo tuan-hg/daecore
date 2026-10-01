@@ -15,9 +15,9 @@ from contextlib import ExitStack, contextmanager
 from itertools import islice
 from pathlib import Path
 
-from daecore.storage.profiles import SchemaMismatchError
-from daecore.storage.schema import drop_digest_storage
-from daecore.storage.shared_objects import SharedObjects, path_locator
+from daecore.storage.index.profiles import SchemaMismatchError
+from daecore.storage.index.schema import drop_digest_storage
+from daecore.storage.index.shared_objects import SharedObjects, path_locator
 
 STAGING_BYTES = 32 << 20
 BATCH_ROWS = 512
@@ -138,7 +138,7 @@ def unreferenced_payloads(conn, keys: list[bytes]) -> set[bytes]:
 
 
 def shared_catalog_path(index: Path) -> Path:
-    from daecore.storage.index_generations import logical_index_base
+    from daecore.storage.index.generations import logical_index_base
 
     base = logical_index_base(index)
     return base.with_name(base.name + f'.objects-{uuid.uuid4().hex}.enc')
@@ -413,8 +413,8 @@ def verify_payloads(conn) -> None:
     """
     import numpy as np
 
-    from daecore.storage.search_atoms import _vector_dimension, sign_codes
-    from daecore.storage.vector_encoding import pack_embedding, unpack_embeddings
+    from daecore.storage.index.search_atoms import _vector_dimension, sign_codes
+    from daecore.storage.index.vector_encoding import pack_embedding, unpack_embeddings
 
     owner = payloads(conn)
     own_snapshot = not conn.in_transaction

@@ -28,7 +28,7 @@ from daecore.retrieval.build.workspace_build import build_workspace_index
 # the bare logical index.db filename is never written, so existence checks
 # must go through the pointer. Reads in this module already self-resolve via
 # storage.open_db.
-from daecore.storage.index_generations import index_exists
+from daecore.storage.index.generations import index_exists
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests._helpers.model_stubs import model_free_release_stack
 
@@ -154,7 +154,7 @@ class TestFallbacksToFullRebuild:
     def test_default_full_rebuild_recovers_missing_shared_payloads(self, tmp_path, monkeypatch):
         from contextlib import closing
 
-        from daecore.storage.index_payloads import verify_payloads
+        from daecore.storage.index.payloads import verify_payloads
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         root_a = _make_ws_root(tmp_path, 'ws-a', '# A\n\nSource alpha remains available.\n')

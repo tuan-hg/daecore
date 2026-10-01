@@ -49,7 +49,7 @@ def _provenance(state):
 
 
 def snapshot(*, probe_models=False, verify_vectors=True):
-    from daecore.storage.index_generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations import GenerationLeaseHeldError
 
     # Update starts the daemon before returning. Its initial maintenance can
     # briefly own the generation lease; retry that contention, not other faults.
@@ -75,9 +75,9 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore.memory.reclassification import existing_transition_store
     from daecore.paths import home
     from daecore.reconcile import plan_current, stored_fingerprints_for
-    from daecore.storage.citation_reading import read_citation_status_keys
-    from daecore.storage.documents import read_memory_link_revisions
-    from daecore.storage.index_generations import index_exists, read_pointer
+    from daecore.storage.index.citation_reading import read_citation_status_keys
+    from daecore.storage.index.document_state import read_memory_link_revisions
+    from daecore.storage.index.generations import index_exists, read_pointer
     from daecore.workspace.registry import load_registry_cached
 
     # The predecessor supplies content and identity evidence. Only the candidate
@@ -85,7 +85,7 @@ def _snapshot(*, probe_models, verify_vectors):
     if verify_vectors:
         import numpy as np
 
-        from daecore.storage.vector_encoding import encoded_vector_size, unpack_embedding
+        from daecore.storage.index.vector_encoding import encoded_vector_size, unpack_embedding
 
     config = load_config()
     dimensions = storage.infer_embed_dim(config.embedder_model)
@@ -133,7 +133,7 @@ def _snapshot(*, probe_models, verify_vectors):
                     "chunking_contract_version",
                 ):
                     embedding[name] = storage.get_meta(conn, name)
-                from daecore.storage.search_atoms import chunk_vector_relation
+                from daecore.storage.index.search_atoms import chunk_vector_relation
 
                 relation = chunk_vector_relation(conn)
                 # The verifier reads an explicit installed predecessor before
@@ -141,7 +141,7 @@ def _snapshot(*, probe_models, verify_vectors):
                 # candidate must expose the current shared-payload reader.
                 shared = conn.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone() is not None
                 if verify_vectors or shared:
-                    from daecore.storage.index_payloads import hydrate_text_rows, payloads
+                    from daecore.storage.index.payloads import hydrate_text_rows, payloads
 
                     def hydrate(rows):
                         return hydrate_text_rows(conn, rows)

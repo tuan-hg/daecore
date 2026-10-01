@@ -10,8 +10,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.storage.model_policy import EMBED_DIM
-from daecore.storage.schema import CHUNK_COLUMNS, CHUNK_DIGEST_COLUMNS, SCHEMA_VERSION
+from daecore.storage.index.model_policy import EMBED_DIM
+from daecore.storage.index.schema import CHUNK_COLUMNS, CHUNK_DIGEST_COLUMNS, SCHEMA_VERSION
 
 CURRENT_CHUNK_COLUMNS = frozenset((*CHUNK_COLUMNS, *CHUNK_DIGEST_COLUMNS))
 PARENT_GEOMETRY_COLUMNS = frozenset({
@@ -199,9 +199,9 @@ def verify_schema(
             'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.'
         )
 
-    from daecore.storage.documents import document_schema_faults
-    from daecore.storage.index_payloads import retention_schema_faults
-    from daecore.storage.search_atoms import search_schema_faults
+    from daecore.storage.index.document_state import document_schema_faults
+    from daecore.storage.index.payloads import retention_schema_faults
+    from daecore.storage.index.search_atoms import search_schema_faults
 
     search_faults = (
         search_schema_faults(conn)
@@ -246,7 +246,7 @@ def verify_schema(
                 f'release model.'
             )
 
-    from daecore.storage.chunk_projection import vector_schema_matches
+    from daecore.storage.index.chunk_projection import vector_schema_matches
 
     if not vector_schema_matches(conn, embed_dim):
         raise SchemaMismatchError('Index vector storage or width constraint is invalid. '
@@ -411,9 +411,9 @@ def check_version_drift(
             f"unexpected={unexpected_parent_columns}); refusing the incomplete "
             "layout. Run `daecore refresh --all` to rebuild.",
         )
-    from daecore.storage.documents import document_schema_faults
-    from daecore.storage.index_payloads import retention_schema_faults
-    from daecore.storage.search_atoms import search_schema_faults
+    from daecore.storage.index.document_state import document_schema_faults
+    from daecore.storage.index.payloads import retention_schema_faults
+    from daecore.storage.index.search_atoms import search_schema_faults
 
     search_faults = (
         search_schema_faults(conn)
@@ -440,7 +440,7 @@ def check_version_drift(
             "to rebuild.",
         )
     has_vec = _table_present(cur, "vec_chunks")
-    from daecore.storage.lexical import require_coverage
+    from daecore.storage.index.lexical import require_coverage
 
     try:
         require_coverage(conn)
@@ -452,7 +452,7 @@ def check_version_drift(
     # results, while vectors of sealed copies need no partition row.
     codes_ok = True
     if has_vec:
-        from daecore.storage.search_atoms import scope_codes_missing
+        from daecore.storage.index.search_atoms import scope_codes_missing
 
         codes_ok = _table_present(cur, "search_scope_codes") and not scope_codes_missing(conn)
 
@@ -480,7 +480,7 @@ def check_version_drift(
                 )
 
     if has_vec and dim_ok:
-        from daecore.storage.chunk_projection import vector_schema_matches
+        from daecore.storage.index.chunk_projection import vector_schema_matches
 
         if not vector_schema_matches(conn, embed_dim):
             dim_ok = False
@@ -679,7 +679,7 @@ def read_index_profile(
     propagate so each operator surface can apply its own error policy without
     silently presenting a partial profile as healthy.
     """
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         capture_generation_snapshot,
     )
 

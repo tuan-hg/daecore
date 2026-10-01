@@ -297,6 +297,18 @@
  "src/daecore/storage/assurance_provider.py": {
   "StorageIntegrityProvider.observe_deep: except Exception": 1
  },
+ "src/daecore/storage/database/read_pool.py": {
+  "ReadPool.close: except Exception as exc": 1
+ },
+ "src/daecore/storage/index/lexical.py": {
+  "connection_factory.IndexConnection.commit: except Exception": 1
+ },
+ "src/daecore/storage/index/shared_generations.py": {
+  "collect_shared_storage: except Exception as exc": 1
+ },
+ "src/daecore/storage/index/shared_objects.py": {
+  "SharedObjects._transaction: except Exception as cleanup": 1
+ },
  "src/daecore/storage/integrity.py": {
   "inspect_page_integrity: except Exception": 2,
   "inspect_page_integrity: except Exception as exc": 1,
@@ -309,18 +321,6 @@
   "_audited: except Exception as exc": 1,
   "_collect_disposable: except Exception as exc": 2,
   "_collect_owners: except Exception as exc": 1
- },
- "src/daecore/storage/lexical.py": {
-  "connection_factory.IndexConnection.commit: except Exception": 1
- },
- "src/daecore/storage/read_pool.py": {
-  "ReadPool.close: except Exception as exc": 1
- },
- "src/daecore/storage/shared_generations.py": {
-  "collect_shared_storage: except Exception as exc": 1
- },
- "src/daecore/storage/shared_objects.py": {
-  "SharedObjects._transaction: except Exception as cleanup": 1
  },
  "src/daecore/subprocesses.py": {
   "failure_output: except Exception as exc": 1

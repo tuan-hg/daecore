@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping, Sequence
 
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
-from daecore.storage.citation_index import CITATION_INDEX_DDL, CITATION_INDEXES
+from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL, CITATION_INDEXES
 
 RECORD_QUERY_COLUMNS = (
     'timeline_at', 'content_sha256', 'source_consent_key', 'source_id', 'source_path',

@@ -47,12 +47,18 @@ from pathlib import Path
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind
+from daecore.memory.canonical.citation_index import write_event_citations, write_record_citations
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import (
     MAX_PROJECTION_ATTEMPTS,
     MemoryStoreIntegrityError,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
+)
+from daecore.memory.canonical.query_projection import (
+    padded_time_sql,
+    write_event_activity,
+    write_record_query,
 )
 from daecore.memory.canonical.reference_cleanup import (
     event_reference_rows,
@@ -61,9 +67,16 @@ from daecore.memory.canonical.reference_cleanup import (
     scrub_record_fields,
     scrub_record_references,
 )
+from daecore.memory.canonical.retry_outcome_schema import redact_invocation_results
 from daecore.memory.canonical.retry_outcomes import (
     current_invocation,
     mutation_transaction,
+)
+from daecore.memory.canonical.store_schema import (
+    RECORD_COLUMNS,
+    EncryptedSchemaMismatchError,
+    init_encrypted_schema,
+    validate_encrypted_schema,
 )
 from daecore.memory.records.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 from daecore.memory.records.schema import (
@@ -79,22 +92,9 @@ from daecore.memory.records.schema import (
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-from daecore.storage.citation_index import write_event_citations, write_record_citations
-from daecore.storage.encrypted import (
+from daecore.storage.database.encrypted import (
     EncryptedDbUnavailable,
     open_encrypted_db,
-)
-from daecore.storage.encrypted_schema import (
-    RECORD_COLUMNS,
-    EncryptedSchemaMismatchError,
-    init_encrypted_schema,
-    validate_encrypted_schema,
-)
-from daecore.storage.invocation_schema import redact_invocation_results
-from daecore.storage.query_projection import (
-    padded_time_sql,
-    write_event_activity,
-    write_record_query,
 )
 
 _RECORD_INSERT_SQL = (
@@ -188,8 +188,8 @@ class SqlcipherBackend:
         self._mode = mode
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
-        from daecore.storage.canonical_admission import CanonicalAdmission
-        from daecore.storage.read_pool import ReadPool
+        from daecore.memory.canonical.admission import CanonicalAdmission
+        from daecore.storage.database.read_pool import ReadPool
 
         self._admission = CanonicalAdmission()
         self._pooled_admission = None
@@ -240,8 +240,8 @@ class SqlcipherBackend:
 
     def _open_validated(self, store_existed: bool) -> Any:
         """Open the database and prove (or provision) the exact schema."""
+        from daecore.memory.canonical.admission import file_identity
         from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.canonical_admission import file_identity
 
         provision = False
         identity = None
@@ -589,8 +589,8 @@ class SqlcipherBackend:
         return None
 
     def close(self) -> None:
-        from daecore.storage.canonical_admission import CanonicalAdmission
-        from daecore.storage.read_pool import ReadPool
+        from daecore.memory.canonical.admission import CanonicalAdmission
+        from daecore.storage.database.read_pool import ReadPool
 
         with self._conn_lock:
             retired = self._query_readers
@@ -613,7 +613,7 @@ class SqlcipherBackend:
                             self._conn = None
 
     def _open_query_reader(self):
-        from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
+        from daecore.storage.database.read_pool import READ_PAGE_CACHE_KIB
 
         reader = type(self)(self.memory_dir, self._key, mode='recovery-ro')
         reader._pooled_admission = self._admission
@@ -625,8 +625,8 @@ class SqlcipherBackend:
         return reader
 
     def _check_reader_file(self) -> None:
+        from daecore.memory.canonical.admission import file_identity
         from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.canonical_admission import file_identity
 
         try:
             current = file_identity(self.store_path)
@@ -642,8 +642,8 @@ class SqlcipherBackend:
 
     def read_identity_snapshot(self) -> dict[str, object]:
         """Read stable store identity and projection watermarks."""
+        from daecore.memory.canonical.store_schema import read_encrypted_store_identity
         from daecore.sqlite_identity import require_database_integrity
-        from daecore.storage.encrypted_schema import read_encrypted_store_identity
 
         conn = self._connection()
         conn.execute("BEGIN")
@@ -675,7 +675,7 @@ class SqlcipherBackend:
         reader owns a pooled connection, independent of the writer's transaction.
         """
         from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
-        from daecore.storage.encrypted import DB_ERRORS
+        from daecore.storage.database.encrypted import DB_ERRORS
 
         changed = None
         with self._query_readers.acquire() as reader:
@@ -718,8 +718,8 @@ class SqlcipherBackend:
         attribution and facet predicates cannot see newer data than hydration.
         """
         from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.encrypted import format_key_pragma
-        from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
+        from daecore.storage.database.encrypted import format_key_pragma
+        from daecore.storage.database.read_pool import READ_PAGE_CACHE_KIB
 
         if (
             self._mode != 'recovery-ro'
@@ -754,7 +754,7 @@ class SqlcipherBackend:
         """Create a consistent same-key encrypted snapshot."""
 
         from daecore.backup.core import backup_encrypted_store
-        from daecore.storage.encrypted import store_home_for_db
+        from daecore.storage.database.encrypted import store_home_for_db
 
         return backup_encrypted_store(
             self.store_path,
@@ -1415,7 +1415,7 @@ class SqlcipherBackend:
         The typed query projection retains scope for a quarantined payload;
         no decoding of that damaged payload is needed to hide or release it.
         """
-        from daecore.storage.documents import links_key
+        from daecore.storage.index.document_state import links_key
 
         scopes = conn.execute(
             "SELECT DISTINCT CASE WHEN origin = 'imported' THEN source_id END "
@@ -1436,7 +1436,7 @@ class SqlcipherBackend:
 
     @staticmethod
     def _links_revision_core(conn: Any, scopes, *, database: str = 'main') -> int:
-        from daecore.storage.documents import LINKS_MEMORY, links_scope
+        from daecore.storage.index.document_state import LINKS_MEMORY, links_scope
 
         keys = [LINKS_MEMORY, *(links_scope(scope) for scope in set(scopes))]
         values = [str(row[0]) for row in conn.execute(
@@ -2691,8 +2691,8 @@ class SqlcipherBackend:
         return self.subject_events_for_records([record_id])[record_id]
 
     def incoming_citation_candidates(self, target_id: str, *, document, moved, after, limit, consent, history):
+        from daecore.memory.canonical.citation_index import incoming_candidates
         from daecore.memory.policy import canonical_selection_sql
-        from daecore.storage.citation_index import incoming_candidates
 
         return incoming_candidates(
             self._connection(), target_id, document=document, moved=moved, after=after, limit=limit,
@@ -2700,8 +2700,8 @@ class SqlcipherBackend:
         )
 
     def reason_citation_candidates(self, holder_id: str, *, after, limit, consent, history):
+        from daecore.memory.canonical.citation_index import reason_candidates
         from daecore.memory.policy import canonical_selection_sql
-        from daecore.storage.citation_index import reason_candidates
 
         return reason_candidates(self._connection(), holder_id, after=after, limit=limit,
                                  selection=canonical_selection_sql(consent, current=not history))

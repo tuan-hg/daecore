@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from daecore import storage
-from daecore.storage.encrypted import _sqlcipher as dbapi
+from daecore.storage.database.encrypted import _sqlcipher as dbapi
 
 
 def _chunk() -> dict:
@@ -46,7 +46,7 @@ def test_pack_embedding_preserves_already_packed_bytes() -> None:
 
 
 def test_tiny_components_keep_the_discovery_bits_after_copying():
-    from daecore.storage.search_atoms import sign_codes
+    from daecore.storage.index.search_atoms import sign_codes
 
     vector = np.array([1., 0., 1.e-8, -1.e-8, -1.], dtype='<f4')
     packed = storage.pack_embedding(vector)

@@ -738,7 +738,7 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
     with mock.patch.object(
         admission, "classify_workspace", side_effect=_spy
     ), mock.patch(
-        "daecore.storage.index_key.resolve_index_key",
+        "daecore.storage.index.key.resolve_index_key",
         return_value=_INDEX_KEY,
     ):
         pinned = workspace_resolution.resolve_workspace_config(

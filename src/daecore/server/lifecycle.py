@@ -542,7 +542,7 @@ class ServingContext:
         record itself is already durable and the next full reindex reconciles.
         """
         from daecore.memory import index_projection
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
 
         cfg = self.config()
         db_path = str(cfg.index_path)
@@ -572,7 +572,7 @@ class ServingContext:
                 raise ProjectionDeferred('serving index disappeared before projection')
             conn = storage.open_db(db_path)
             try:
-                from daecore.storage.search_atoms import chunk_vector_relation
+                from daecore.storage.index.search_atoms import chunk_vector_relation
 
                 chunk_vector_relation(conn)
                 index_projection.project_record(conn, record, vec)
@@ -590,7 +590,7 @@ class ServingContext:
         short write connection under the publication lease, like an upsert's."""
         from daecore.memory import index_projection
         from daecore.memory.projection_outbox import ProjectionDeferred
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
 
         cfg = self.config()
         with gens.generation_lease(cfg.index_path):
@@ -610,7 +610,7 @@ class ServingContext:
         content-free). Raising is fine — the store is the source of truth and the next
         full reindex reconciles."""
         from daecore.memory import index_projection
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
 
         cfg = self.config()
         db_path = str(cfg.index_path)
@@ -621,7 +621,7 @@ class ServingContext:
                 raise ProjectionDeferred('no serving index exists yet')
             conn = storage.open_db(db_path)
             try:
-                from daecore.storage.search_atoms import chunk_vector_relation
+                from daecore.storage.index.search_atoms import chunk_vector_relation
 
                 chunk_vector_relation(conn)
                 index_projection.remove_record(conn, memory_id)
@@ -765,7 +765,7 @@ class ServingContext:
         another thread already finished the build.
         """
         from daecore.security.lock_state import assert_unlocked
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
 
         assert_unlocked()
 
@@ -1033,7 +1033,7 @@ class ServingContext:
         _profile('config_load', (time.perf_counter() - t) * 1000)
         skip = bool(envconf.get('DAECORE_WARMUP_SKIP_REBUILD'))
         t = time.perf_counter()
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
         # Resolve the pointer: the generational layout retires the bare index.db, so
         # a raw exists-check would report is_first_build=True on every daemon start
         # and dispatch a needless full-corpus rebuild each boot.
@@ -1221,7 +1221,7 @@ class ServingContext:
     def _preload_search(self, searcher) -> None:
         """Warm sign codes, the keyword reader and resident rows before the first recall."""
         from daecore.retrieval.searcher import RetrievalStateChanged
-        from daecore.storage.read_pool import ReadPoolUnavailable
+        from daecore.storage.database.read_pool import ReadPoolUnavailable
 
         t = time.perf_counter()
         try:
@@ -1257,7 +1257,7 @@ class ServingContext:
             return 'daecore-first-build' in self._workers
 
     def _background_first_build(self) -> None:
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
 
         # An operator may have published while this worker was starting.
         if gens.index_exists(self.config().index_path):
@@ -1276,7 +1276,7 @@ class ServingContext:
     def _wait_for_first_index(self):
         """Wait only in owned warm-up work, never in a request or health read."""
         from daecore.server.readiness import IndexUnavailable
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
 
         with self._workers_condition:
             while 'daecore-first-build' in self._workers and not self._stopping.is_set():
@@ -1319,7 +1319,7 @@ class ServingContext:
             decide_daemon_build_residency,
             record_daemon_residency_skip,
         )
-        from daecore.storage import index_generations as gens
+        from daecore.storage.index import generations as gens
 
         config = config_override if config_override is not None else self.config()
         decision = decide_daemon_build_residency(config)
@@ -1411,7 +1411,7 @@ class ServingContext:
                 from daecore.inference.residency import ResidencyEscalationRequired
                 from daecore.retrieval.build.identity import BuildIdentityError
                 from daecore.retrieval.build.state import BuildStateIntegrityError
-                from daecore.storage.index_key import IndexKeyUnavailable
+                from daecore.storage.index.key import IndexKeyUnavailable
 
                 if isinstance(exc, ResidencyEscalationRequired):
                     # Not a build failure: the caller records a residency skip and a

@@ -13,7 +13,7 @@ from daecore import storage
 from daecore.documents import outline_document
 from daecore.server.attribution import CWD_META_KEY
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.storage.documents import IndexedDocument, document_id, write_document
+from daecore.storage.index.document_state import IndexedDocument, document_id, write_document
 from tests._helpers.mcp_context import request_context
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -26,7 +26,7 @@ GUIDE_ID = document_id(WS, 'docs/guide.md')
 def remember(monkeypatch):
     """The registered remember tool, called from inside the test workspace,
     over a real serving index holding the guide."""
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.execution_profile import stamp_embedding_execution
 

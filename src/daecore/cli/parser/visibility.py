@@ -221,7 +221,7 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         DiscoveryKind.FINDING,
         'Every filesystem-safety refusal that establishes the need prints the '
         'exact command, including install, backup, restore, import, and MCP.',
-        owner='storage/fs_safety.py',
+        owner='storage/database/fs_safety.py',
         evidence='daecore store relocate',
     ),
     'reports telemetry': RecoveryDisclosure(

@@ -98,7 +98,7 @@ class SystemStatusSnapshot:
 
 
 def _served_generation() -> tuple[int | None, float | None, str | None]:
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         observed_index_base,
         served_generation_state,
     )

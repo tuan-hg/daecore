@@ -20,7 +20,7 @@ from daecore.memory.native_import import (
 )
 from daecore.memory.records.citations import CitationError, CitationInput
 from daecore.memory.store import MemoryStore
-from daecore.storage.documents import document_id
+from daecore.storage.index.document_state import document_id
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -161,9 +161,7 @@ def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(t
             store, stale.id, reason='corrected against the note',
             reason_citations=(CitationInput(mirror.id, source_quote='corrected'),),
         )
-        from daecore.storage.citation_index import CITATION_COLUMNS
-
-        citations_sql = 'SELECT ' + ', '.join(CITATION_COLUMNS) + ' FROM canonical_citations ORDER BY edge_id'
+        citations_sql = 'SELECT * FROM canonical_citations ORDER BY edge_id'
         citation_rows = [tuple(row) for row in store.backend._connection().execute(citations_sql)]
         assert len(citation_rows) == 3
     written = _reference_rows(cfg)

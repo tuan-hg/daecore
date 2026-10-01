@@ -8,7 +8,7 @@ import time
 from daecore import envconf, term
 from daecore.inference.providers import embedder_providers
 from daecore.observability import profile_io as _profile_io
-from daecore.storage import model_policy
+from daecore.storage.index import model_policy
 
 
 def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:

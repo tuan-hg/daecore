@@ -81,7 +81,7 @@ def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path
     config = SimpleNamespace(index_path=tmp_path / 'index.db')
     with (
         patch(
-            'daecore.storage.index_generations.generation_lease'
+            'daecore.storage.index.generations.generation_lease'
         ) as generation_lease,
         patch.object(
             global_build, '_build_global_index_leased', return_value={'ok': True},
@@ -109,7 +109,7 @@ def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
     )
     config = SimpleNamespace(index_path=tmp_path / 'index.db')
     with (
-        patch('daecore.storage.index_generations.generation_lease') as lease,
+        patch('daecore.storage.index.generations.generation_lease') as lease,
         patch.object(
             global_build,
             '_build_global_index_leased',

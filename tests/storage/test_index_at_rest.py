@@ -12,7 +12,7 @@ pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 def _install_key(monkeypatch, home: Path, master: bytes) -> bytes:
     from daecore.security.key_material import derive_index_key
-    from daecore.storage import index_key
+    from daecore.storage.index import key as index_key
 
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
@@ -92,7 +92,7 @@ def test_encryption_probe_accepts_committed_live_wal(tmp_path, monkeypatch) -> N
         wal = db.with_name(db.name + '-wal')
         assert wal.exists() and wal.stat().st_size > 0
         monkeypatch.setattr(
-            'daecore.storage.index_generations.resolve_index_path',
+            'daecore.storage.index.generations.resolve_index_path',
             lambda _base: db,
         )
 
@@ -107,7 +107,7 @@ def test_plaintext_index_is_refused_even_readonly(tmp_path, monkeypatch) -> None
     # Encryption is mandatory: a plaintext index is refused on every open
     # path, including read-only, whenever the home key is resolvable.
     from daecore import storage
-    from daecore.storage.index_key import PlaintextIndexAfterEncryptionError
+    from daecore.storage.index.key import PlaintextIndexAfterEncryptionError
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'm' * 32)
@@ -129,8 +129,8 @@ def test_generation_open_encrypts_outside_home_directory(
     # encrypts under the resolved home key — encryption follows the key,
     # not the directory layout.
     from daecore import storage
-    from daecore.storage import index_generations as gens
-    from daecore.storage import index_key
+    from daecore.storage.index import generations as gens
+    from daecore.storage.index import key as index_key
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
@@ -177,7 +177,7 @@ def test_generation_open_encrypts_outside_home_directory(
 def test_generation_activation_marker_forbids_legacy_fallback(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     base = tmp_path / 'index.db'
     base.write_bytes(b'legacy')
@@ -197,7 +197,7 @@ def test_encrypted_generation_commit_publishes_activation_marker(
     tmp_path, monkeypatch,
 ) -> None:
     from daecore import storage
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'p' * 32)
@@ -230,7 +230,7 @@ def test_generation_commit_verifies_with_explicit_target_key(
 ) -> None:
     """An explicit build key must reach the pre-publication integrity probe."""
     from daecore import storage
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     home = tmp_path / 'home'
     ambient_key = _install_key(monkeypatch, home, b'a' * 32)
@@ -264,7 +264,7 @@ def test_activation_marker_crash_forbids_pointer_publication(
     # The activation marker publishes BEFORE the pointer; a crash inside the
     # marker write must leave the pointer unpublished (fail closed).
     from daecore import storage
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'r' * 32)
@@ -291,7 +291,7 @@ def test_plain_generation_commit_is_refused(tmp_path, monkeypatch) -> None:
     # Encrypted generations are mandatory: a plaintext build artifact must
     # never publish, and neither the activation marker nor the pointer may
     # appear after the refusal.
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'q' * 32)
@@ -311,7 +311,7 @@ def test_plain_generation_commit_is_refused(tmp_path, monkeypatch) -> None:
 
 def test_snapshot_index_copy_refuses_plaintext_source(tmp_path, monkeypatch) -> None:
     from daecore import storage
-    from daecore.storage.index_key import PlaintextIndexAfterEncryptionError
+    from daecore.storage.index.key import PlaintextIndexAfterEncryptionError
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'u' * 32)
@@ -361,7 +361,7 @@ def test_snapshot_index_copy_preserves_committed_wal_and_ciphertext(
 
 def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeypatch):
     from daecore import storage
-    from daecore.storage.search_atoms import search_integrity_faults, search_schema_faults
+    from daecore.storage.index.search_atoms import search_integrity_faults, search_schema_faults
     from tests.storage.test_search_atoms import _put
 
     home = tmp_path / 'home'
@@ -400,7 +400,7 @@ def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeyp
 def test_orphaned_plaintext_index_sidecars_survive_a_deleted_generation(
     tmp_path,
 ) -> None:
-    from daecore.storage.index_key import orphaned_plaintext_index_sidecars
+    from daecore.storage.index.key import orphaned_plaintext_index_sidecars
 
     base = tmp_path / 'index.db'
     # The database itself is already gone -- a crash between the database and
@@ -420,7 +420,7 @@ def test_orphaned_plaintext_index_sidecars_survive_a_deleted_generation(
 def test_orphaned_plaintext_index_sidecars_excludes_the_active_generation(
     tmp_path,
 ) -> None:
-    from daecore.storage.index_key import orphaned_plaintext_index_sidecars
+    from daecore.storage.index.key import orphaned_plaintext_index_sidecars
 
     base = tmp_path / 'index.db'
     active = tmp_path / 'index.db.gen-0002'
@@ -434,7 +434,7 @@ def test_orphaned_plaintext_index_sidecars_excludes_the_active_generation(
 
 
 def test_orphaned_plaintext_index_sidecars_covers_bak_and_rebuild(tmp_path) -> None:
-    from daecore.storage.index_key import orphaned_plaintext_index_sidecars
+    from daecore.storage.index.key import orphaned_plaintext_index_sidecars
 
     base = tmp_path / 'index.db'
     bak_wal = tmp_path / 'index.db.bak-wal'
@@ -452,7 +452,7 @@ def test_sidecars_with_a_verified_encrypted_parent_are_not_plaintext_residue(
     tmp_path, monkeypatch,
 ) -> None:
     from daecore import storage
-    from daecore.storage.index_key import orphaned_plaintext_index_sidecars
+    from daecore.storage.index.key import orphaned_plaintext_index_sidecars
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'e' * 32)

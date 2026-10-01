@@ -4,7 +4,7 @@ from contextlib import closing
 import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
-from daecore.storage.encrypted import open_encrypted_db
+from daecore.storage.database.encrypted import open_encrypted_db
 from tests.memory.test_projection_outbox import _event, _record
 
 pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]

@@ -121,7 +121,7 @@ def test_a_passage_before_any_heading_is_cited_as_that_section(tmp_path) -> None
 def test_the_same_words_under_two_headings_stay_two_citations(tmp_path) -> None:
     """Each section's copy of the words is its own support; citing one never
     drops or replaces the other."""
-    from daecore.storage.documents import heading_id
+    from daecore.storage.index.document_state import heading_id
 
     text = '# A\n\nShared words.\n\n# B\n\nShared words.\n'
     in_a = heading_id('ws-docs', 'docs/notes.md', ('A',), 0)

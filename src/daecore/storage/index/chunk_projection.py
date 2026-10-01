@@ -11,10 +11,10 @@ import sqlite3
 
 from daecore import chunk_identity
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
-from daecore.storage.documents import document_schema_faults, init_document_schema
-from daecore.storage.model_policy import EMBED_DIM
-from daecore.storage.profiles import SchemaMismatchError, chunk_column_diff
-from daecore.storage.schema import (
+from daecore.storage.index.document_state import document_schema_faults, init_document_schema
+from daecore.storage.index.model_policy import EMBED_DIM
+from daecore.storage.index.profiles import SchemaMismatchError, chunk_column_diff
+from daecore.storage.index.schema import (
     CHUNK_COLUMNS,
     CHUNK_DIGEST_COLUMNS,
     FACET_PROVENANCE_KEYS,
@@ -28,7 +28,7 @@ from daecore.storage.schema import (
     digest_bytes,
     digest_column,
 )
-from daecore.storage.search_atoms import (
+from daecore.storage.index.search_atoms import (
     bind_chunk_text,
     code_schema_matches,
     code_table_ddl,
@@ -38,7 +38,7 @@ from daecore.storage.search_atoms import (
     replace_chunk_vector,
     search_schema_faults,
 )
-from daecore.storage.vector_encoding import pack_embedding
+from daecore.storage.index.vector_encoding import pack_embedding
 
 
 def chunk_id(
@@ -258,7 +258,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
 
     init_search_schema(conn)
     init_document_schema(conn)
-    from daecore.storage.index_payloads import initialize_retention
+    from daecore.storage.index.payloads import initialize_retention
 
     initialize_retention(conn)
 
@@ -297,11 +297,11 @@ def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) ->
     for statement in code_table_ddl(embed_dim):
         cur.execute(statement)
     init_vector_view(conn)
-    from daecore.storage.index_payloads import initialize_retention
+    from daecore.storage.index.payloads import initialize_retention
 
     initialize_retention(conn)
     from daecore import storage as _pkg
-    from daecore.storage.search_atoms import advance_search_revision
+    from daecore.storage.index.search_atoms import advance_search_revision
 
     _pkg.set_meta(conn, 'embedder_dim', str(embed_dim))
     advance_search_revision(conn)
@@ -350,7 +350,7 @@ def _chunk_row_values(
     row = dict(chunk)
     if not isinstance(row.get('content'), str):
         raise ValueError('chunk content must be a string')
-    from daecore.storage.search_atoms import exact_text_sha256
+    from daecore.storage.index.search_atoms import exact_text_sha256
 
     row['content_ref'] = exact_text_sha256(row['content'])
     row['content_length'] = len(row['content'])
@@ -427,7 +427,7 @@ def _upsert_chunk_row(
     if table not in {"chunks", "chunk_parents"}:
         raise ValueError(f"unsupported chunk row table: {table!r}")
 
-    from daecore.storage.index_payloads import payloads
+    from daecore.storage.index.payloads import payloads
 
     values = _chunk_row_values(chunk, chunk_id_value=chunk_id_value,
                                now_epoch=now_epoch, deferred_facets=deferred_facets)

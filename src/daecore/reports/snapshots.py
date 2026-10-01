@@ -48,7 +48,7 @@ def _report_source_path(value: str) -> str:
 def _generation_connection(index_path: str | Path) -> Iterator[tuple[object, Any]]:
     """Open the currently published generation without creating or mutating it."""
     from daecore import storage
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         capture_generation_snapshot,
         index_exists,
     )
@@ -388,7 +388,7 @@ def _index_memory_facts(
     projectable_ids: set[str],
 ) -> dict[str, Any]:
     """Read corpus and memory-projection arithmetic from one generation open."""
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
 
     projection = {
         'projectable_records': len(projectable_ids),

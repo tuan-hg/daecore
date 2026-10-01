@@ -6,10 +6,10 @@ from typing import get_type_hints
 import pytest
 from pydantic import TypeAdapter
 
+from daecore.memory.canonical.retry_outcomes import MUTATION_TOOLS, RETRY_WINDOW_MS
 from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
-from daecore.storage.invocation_schema import MUTATION_TOOLS, RETRY_WINDOW_MS
 from tests._helpers.evidence_ids import shown, stored
 from tests._server_test_helpers import _BASIC_TOML, close_server, configured_server
 from tests.memory.test_mutation_invocations import BODY, NOW_MS

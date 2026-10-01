@@ -62,7 +62,7 @@ def test_established_probe_pointer_spelling_matches_generations_suffix():
     # loader._installation_is_established spells the generation-pointer name
     # inline so the cold config path never imports the storage package (and
     # its native extensions). This pin breaks if the suffix ever moves.
-    from daecore.storage.index_generations import POINTER_SUFFIX
+    from daecore.storage.index.generations import POINTER_SUFFIX
 
     assert POINTER_SUFFIX == '.pointer.json'
 

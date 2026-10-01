@@ -261,7 +261,7 @@ def _stored_corpus_route(config: Config, rel_path: str) -> str | None:
     if not workspace_id:
         return None
     from daecore import storage
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
 
     if not index_exists(Path(config.index_path)):
         return None
@@ -719,7 +719,7 @@ class WatcherService:
         # revision; native-memory synchronization is a separate service.
         if getattr(daemon_cfg, 'is_global', False):
             from daecore.config import corpus_revision_is_applied
-            from daecore.storage.index_generations import index_exists
+            from daecore.storage.index.generations import index_exists
 
             try:
                 routing_cfg = _automatic_corpus_config(daemon_cfg, reg)
@@ -909,7 +909,7 @@ class WatcherService:
             return True
 
         try:
-            from daecore.storage.index_generations import GenerationLeaseHeldError, generation_lease
+            from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
 
             with self._serving.index_updates(), generation_lease(config.index_path):
                 current = self._cached_registry().get(entry.workspace_id)
@@ -1265,7 +1265,7 @@ class WatcherService:
         read as "a new generation was published" and spuriously re-arm blocked
         scopes. Only a committed publish increments the pointer generation.
         """
-        from daecore.storage.index_generations import read_pointer
+        from daecore.storage.index.generations import read_pointer
 
         try:
             pointer = read_pointer(self._serving.config().index_path)

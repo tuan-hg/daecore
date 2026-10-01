@@ -35,8 +35,8 @@ from daecore.retrieval.channel_fusion import (
 from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage import decode_content_types, decode_posteriors
-from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
-from daecore.storage.schema import drop_digest_storage
+from daecore.storage.database.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
+from daecore.storage.index.schema import drop_digest_storage
 
 
 class SearchResults(list):
@@ -254,7 +254,7 @@ class SemanticSearcher:
     def conn(self, connection):
         self._base_connection = connection
         self._dense_cache_owner = _DenseCacheOwner()
-        from daecore.storage.read_pool import ReadPool
+        from daecore.storage.database.read_pool import ReadPool
 
         if connection is not None and self.__dict__.get('_query_readers') is None:
             self._query_readers = ReadPool(self._open_query_reader)
@@ -267,7 +267,7 @@ class SemanticSearcher:
             # Eligibility masks have their own cache. Keep page caches bounded
             # across every concurrent reader and its canonical attachment.
             connection.execute(f'PRAGMA cache_size=-{INDEX_PAGE_CACHE_KIB}')
-            from daecore.storage.index_payloads import payloads
+            from daecore.storage.index.payloads import payloads
 
             payloads(connection).pause()
             return connection
@@ -288,8 +288,8 @@ class SemanticSearcher:
             return
         from daecore._exclusive_lock import LockHeldError
         from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.read_pool import ReadPoolUnavailable
-        from daecore.storage.search_atoms import search_revision, withdrawal_revision
+        from daecore.storage.database.read_pool import ReadPoolUnavailable
+        from daecore.storage.index.search_atoms import search_revision, withdrawal_revision
 
         readers = self.__dict__.get('_query_readers')
         if self.__dict__.get('_closed', False):
@@ -298,7 +298,7 @@ class SemanticSearcher:
             raise FileNotFoundError('the search index has not been built')
         changed = None
         try:
-            from daecore.storage.index_payloads import payloads
+            from daecore.storage.index.payloads import payloads
 
             with readers.acquire() as connection, payloads(connection).lease():
                 try:
@@ -477,7 +477,7 @@ class SemanticSearcher:
         # Resolve a logical index path to its installed generation before the
         # existence gate: the bare path may not exist under a pointer layout,
         # and bailing here would leave conn=None silently for a valid index.
-        from daecore.storage.index_generations import resolve_index_path
+        from daecore.storage.index.generations import resolve_index_path
         p = resolve_index_path(Path(self.db_path))
         self.resolved_db_path = str(p)
         if not p.exists():
@@ -488,7 +488,7 @@ class SemanticSearcher:
         # flip between those two operations must not relabel one searcher's
         # connection as a different generation.
         self.conn = storage.open_db_readonly(p, allow_wal=True)
-        from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
+        from daecore.storage.database.read_pool import READ_PAGE_CACHE_KIB
 
         self.conn.execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
         # Read-only drift classification (never mutates — an earlier version
@@ -575,7 +575,7 @@ class SemanticSearcher:
                 self,
                 'SELECT rowid, * FROM chunks ORDER BY rowid',
             )
-            from daecore.storage.index_payloads import hydrate_text_rows
+            from daecore.storage.index.payloads import hydrate_text_rows
 
             rows = hydrate_text_rows(self.conn, rows)
         return [
@@ -886,7 +886,7 @@ class SemanticSearcher:
             f'WHERE atom_id IN ({placeholders})',
             tuple(atom_ids),
         ).fetchall()
-        from daecore.storage.index_payloads import read_text_payloads
+        from daecore.storage.index.payloads import read_text_payloads
 
         texts = read_text_payloads(self.conn, (row[1] for row in rows))
         by_id = {int(row[0]): (row[1].hex(), text) for row, text in zip(rows, texts, strict=True)}
@@ -931,7 +931,7 @@ class SemanticSearcher:
         if not atom_ids or self.conn is None:
             return []
         selected = selection if selection is not None else ChunkSelection()
-        from daecore.storage.index_payloads import read_text_payloads
+        from daecore.storage.index.payloads import read_text_payloads
 
         placeholders = ','.join('?' for _ in atom_ids)
         atoms = self.conn.execute(
@@ -1085,8 +1085,8 @@ class SemanticSearcher:
         )
         from daecore.memory.consent import consent_state
         from daecore.memory.policy import memory_context_filter_reason
-        from daecore.storage.encrypted import EncryptedDbUnavailable
-        from daecore.storage.read_pool import ReadPoolUnavailable
+        from daecore.storage.database.encrypted import EncryptedDbUnavailable
+        from daecore.storage.database.read_pool import ReadPoolUnavailable
 
         # An enclosing query owns its retry, including disclosure and hydration.
         attempts = 1 if getattr(self._query_connections, 'connection', None) is not None else 2
@@ -1237,7 +1237,7 @@ class SemanticSearcher:
                 first_stage_key,
                 first_stage_size,
             )
-            from daecore.storage.lexical import read_state
+            from daecore.storage.index.lexical import read_state
 
             computed = []
 

@@ -7,8 +7,8 @@ pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 def test_profile_reads_during_a_payload_catalog_write(tmp_path):
     from daecore import storage
-    from daecore.storage.encrypted import open_encrypted_db
-    from daecore.storage.index_key import key_for_open
+    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.index.key import key_for_open
 
     path = tmp_path / 'index.db'
     writer = storage.open_db(path)
@@ -51,7 +51,7 @@ def test_profile_can_diagnose_an_old_layout_without_claiming_corpus_counts(tmp_p
 
 def test_index_profile_reads_identity_and_metadata_from_one_generation(tmp_path):
     from daecore import storage
-    from daecore.storage import index_generations as generations
+    from daecore.storage.index import generations
 
     base = tmp_path / 'index.db'
     generation = generations.begin_generation(base)
@@ -97,7 +97,7 @@ def test_index_profile_carries_the_pointer_flip_timestamp(tmp_path):
     import json
 
     from daecore import storage
-    from daecore.storage import index_generations as generations
+    from daecore.storage.index import generations
 
     base = tmp_path / 'index.db'
     generation = generations.begin_generation(base)
@@ -121,7 +121,7 @@ def test_index_profile_carries_the_pointer_flip_timestamp(tmp_path):
 def test_index_profile_uses_the_timestamp_bound_to_its_generation_snapshot(tmp_path):
     """A later pointer flip cannot relabel an already-pinned profile."""
     from daecore import storage
-    from daecore.storage import index_generations as generations
+    from daecore.storage.index import generations
 
     base = tmp_path / 'index.db'
     first = generations.begin_generation(base)
@@ -176,7 +176,7 @@ def test_index_profile_has_no_flip_timestamp_without_a_pointer(tmp_path):
 
 def test_index_profile_reads_committed_wal_state_from_active_generation(tmp_path):
     from daecore import storage
-    from daecore.storage import index_generations as generations
+    from daecore.storage.index import generations
 
     base = tmp_path / 'index.db'
     generation = generations.begin_generation(base)

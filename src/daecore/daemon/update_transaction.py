@@ -409,7 +409,7 @@ def _capture_preimage(config, request, directory, state, fence) -> None:
     core._snapshot_restore_targets(config, staging, journal_id=request["id"], family=_FAMILY)
     if (directory / "preimage").exists():
         shutil.rmtree(directory / "preimage")
-    from daecore.storage.index_snapshots import protect_snapshot_move
+    from daecore.storage.index.snapshots import protect_snapshot_move
 
     with protect_snapshot_move(staging, directory / "preimage"):
         staging.rename(directory / "preimage")
@@ -428,7 +428,7 @@ def _converge_data(config, fence) -> dict:
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.retrieval.embedders import make_embedder
     from daecore.retrieval.rebuild import rebuild_in_maintenance
-    from daecore.storage.index_generations import index_exists, read_pointer
+    from daecore.storage.index.generations import index_exists, read_pointer
 
     # A readable pre-generation index can carry current model stamps but still
     # needs governed publication. Malformed activated pointers raise; they are

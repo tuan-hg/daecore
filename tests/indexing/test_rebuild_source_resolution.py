@@ -7,7 +7,7 @@ def test_rebuild_source_marks_activated_pointerless_state_for_global_repair(
     tmp_path, monkeypatch,
 ):
     from daecore.retrieval.build import global_build
-    from daecore.storage import index_generations as generations
+    from daecore.storage.index import generations
 
     base = tmp_path / "index.db"
     monkeypatch.setattr(
@@ -28,7 +28,7 @@ def test_rebuild_source_returns_the_served_generation_when_pointer_resolves(
     tmp_path, monkeypatch,
 ):
     from daecore.retrieval.build import global_build
-    from daecore.storage import index_generations as generations
+    from daecore.storage.index import generations
 
     base = tmp_path / "index.db"
     served = tmp_path / "index.db.gen-0007"

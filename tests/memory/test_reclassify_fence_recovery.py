@@ -86,7 +86,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
         ),
     )
     monkeypatch.setattr(
-        'daecore.storage.index_generations.index_exists', lambda _path: False,
+        'daecore.storage.index.generations.index_exists', lambda _path: False,
     )
     monkeypatch.setattr(
         'daecore.memory.facet_restamp.needs_facet_restamp', lambda _record: False,
@@ -151,7 +151,7 @@ def test_recovery_refuses_an_obligation_that_reappears_before_return(
         lambda _path: nullcontext(),
     )
     monkeypatch.setattr(
-        "daecore.storage.index_generations.generation_lease",
+        "daecore.storage.index.generations.generation_lease",
         lambda _path: nullcontext(),
     )
 

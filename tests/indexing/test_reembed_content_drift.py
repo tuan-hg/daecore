@@ -29,7 +29,7 @@ def shared_index(tmp_path, monkeypatch):
     Every row is stamped at the build time ``INDEXED_AT``, as a full build
     stamps them.
     """
-    from daecore.storage import index_key
+    from daecore.storage.index import key as index_key
     from tests._helpers.chunks import make_chunk, project_chunks
 
     home = tmp_path / 'home'

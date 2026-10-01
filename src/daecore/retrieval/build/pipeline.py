@@ -58,10 +58,10 @@ from daecore.retrieval.projection import (
     CorpusProjector,
     read_previous_source_revisions,
 )
-from daecore.storage.index_generations import (
+from daecore.storage.index.generations import (
     manual_build_priority_requested_by_other,
 )
-from daecore.storage.schema import PROJECTION_VERSION
+from daecore.storage.index.schema import PROJECTION_VERSION
 from daecore.term import Progress, task
 
 # Cooperative cancellation is observed roughly per source file / per batch;
@@ -156,13 +156,13 @@ def _boundary_pressure(snapshot) -> dict:
 def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> bool:
     if serving is None:
         return False
-    from daecore.storage.search_atoms import chunk_vector_relation
+    from daecore.storage.index.search_atoms import chunk_vector_relation
 
     try:
         chunk_vector_relation(serving)
     except storage.SchemaMismatchError:
         return False
-    from daecore.storage.chunk_projection import vector_schema_matches
+    from daecore.storage.index.chunk_projection import vector_schema_matches
 
     if not vector_schema_matches(serving, contract.embedder_dim):
         return False
@@ -424,9 +424,9 @@ def run_candidate_pipeline(
             and storage.get_meta(serving, 'schema_version') == str(INDEX_SCHEMA_VERSION)
         )
         if seeded:
-            from daecore.storage.documents import document_schema_faults
-            from daecore.storage.index_payloads import retention_schema_faults
-            from daecore.storage.lexical import require_coverage
+            from daecore.storage.index.document_state import document_schema_faults
+            from daecore.storage.index.lexical import require_coverage
+            from daecore.storage.index.payloads import retention_schema_faults
 
             required = {'vec_chunks', 'lexical_pages', 'search_atoms', 'chunk_parents'}
             tables = {row[0] for row in serving.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -441,7 +441,7 @@ def run_candidate_pipeline(
                     seeded = False
         if seeded:
             if target_encryption_key is not None:
-                from daecore.storage.index_key import key_for_open
+                from daecore.storage.index.key import key_for_open
 
                 seeded = target_encryption_key == key_for_open(logical_base=serving_path, resolved_path=serving_path)
         if seeded:
@@ -462,7 +462,7 @@ def run_candidate_pipeline(
                 # inference. Never retain stamps under a changed model contract.
                 if not _serving_vectors_compatible(serving, contract):
                     storage.recreate_vec_chunks(conn, embed_dim=contract.embedder_dim)
-                from daecore.storage.schema import FACET_STAMP_COLUMNS
+                from daecore.storage.index.schema import FACET_STAMP_COLUMNS
 
                 # A full source walk must reconsider frontmatter and other
                 # deterministic stamps too. The existing facet stage reuses
@@ -475,8 +475,8 @@ def run_candidate_pipeline(
                 if storage.get_meta(conn, 'resolver_contract_version') != str(
                     contract.resolver_contract_version
                 ):
-                    from daecore.storage.citation_reading import clear_citation_statuses
-                    from daecore.storage.documents import delete_document_by_id
+                    from daecore.storage.index.citation_reading import clear_citation_statuses
+                    from daecore.storage.index.document_state import delete_document_by_id
 
                     # Memory projection judges every citation again after the
                     # walk; judging each against a half-emptied index is waste.

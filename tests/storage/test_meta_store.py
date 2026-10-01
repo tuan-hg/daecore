@@ -44,7 +44,7 @@ class MetaStoreTests(unittest.TestCase):
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.database.encrypted import open_encrypted_db
         from daecore.storage.encrypted_meta_schema import init_encrypted_meta_schema
         from daecore.storage.meta_store import open_meta_store
 
@@ -115,7 +115,7 @@ class MetaStoreTests(unittest.TestCase):
 
     def test_interrupted_first_provisioning_retries_only_an_empty_store(self) -> None:
         from daecore.security.key_material import derive_meta_key
-        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.database.encrypted import open_encrypted_db
         from daecore.storage.meta_store import open_meta_store
 
         interrupted = open_encrypted_db(
@@ -132,7 +132,7 @@ class MetaStoreTests(unittest.TestCase):
 
     def test_existing_schema_version_is_validated_without_self_heal(self) -> None:
         from daecore.security.key_material import derive_meta_key
-        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.database.encrypted import open_encrypted_db
         from daecore.storage.encrypted_meta_schema import (
             EncryptedMetaSchemaMismatchError,
         )
@@ -180,7 +180,7 @@ class MetaStoreTests(unittest.TestCase):
 
     def test_fs_refusal_stays_typed_and_does_not_create_meta_home(self) -> None:
         from daecore.storage import meta_store
-        from daecore.storage.fs_safety import StoreFsUnsafeError
+        from daecore.storage.database.fs_safety import StoreFsUnsafeError
 
         unsafe_home = self._tmp / 'unsafe-meta-home'
         with patch.object(
@@ -279,7 +279,7 @@ class MetaStoreTests(unittest.TestCase):
         # Open + populate with the legitimate meta key.
         from daecore.assurance.events import AssuranceEventType
         from daecore.cli.daemon_commands import derive_project_key
-        from daecore.storage.encrypted import (
+        from daecore.storage.database.encrypted import (
             EncryptedDbUnavailable,
             open_encrypted_db,
         )

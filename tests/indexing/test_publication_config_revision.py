@@ -23,7 +23,7 @@ from daecore.paths import home
 from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery, global_build, workspace_build
 from daecore.retrieval.build import pipeline as pipeline_mod
-from daecore.storage.index_generations import read_pointer
+from daecore.storage.index.generations import read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -125,7 +125,7 @@ def test_intake_without_policy_hash_still_checks_root_availability(tmp_path):
 def test_availability_race_after_flip_does_not_relabel_publication(tmp_path, monkeypatch):
     from dataclasses import replace
 
-    from daecore.storage import index_generations
+    from daecore.storage.index import generations as index_generations
     from daecore.workspace.registry import replace_workspace_if_current
 
     _seed_workspace(tmp_path)

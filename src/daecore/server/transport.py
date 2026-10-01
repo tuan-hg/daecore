@@ -1788,7 +1788,7 @@ def _read_generation_state() -> tuple[int | None, float | None]:
     flip. Caching it would make the one field whose purpose is observing flips
     report a stale generation.
     """
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         observed_index_base,
         served_generation_state,
     )
@@ -1990,7 +1990,7 @@ def _load_last_index_duration_ms(index_path: Path) -> tuple[bool, float | None]:
     """Return ``(stable_read, value)`` from one read-only index open."""
     try:
         from daecore import storage
-        from daecore.storage.index_generations import index_exists
+        from daecore.storage.index.generations import index_exists
 
         if not index_exists(index_path):
             return True, None

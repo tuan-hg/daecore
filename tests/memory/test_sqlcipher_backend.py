@@ -139,7 +139,7 @@ class SqlcipherBackendTests:
     def test_health_reads_committed_counts_even_when_every_recall_reader_is_busy(self):
         from contextlib import ExitStack
 
-        from daecore.storage.read_pool import READ_POOL_CAPACITY, ReadPoolUnavailable
+        from daecore.storage.database.read_pool import READ_POOL_CAPACITY, ReadPoolUnavailable
 
         backend = self._backend()
         try:
@@ -302,7 +302,7 @@ class SqlcipherBackendTests:
 
     def test_mode_recovery_ro_reads_existing_store_and_rejects_writes(self) -> None:
         from daecore.memory.canonical.backend import SqlcipherBackend
-        from daecore.storage import encrypted as _encrypted
+        from daecore.storage.database import encrypted as _encrypted
 
         memory_dir = self._tmp / 'memory'
         primer = SqlcipherBackend(memory_dir, b'k' * 32)
@@ -323,7 +323,7 @@ class SqlcipherBackendTests:
 
     def test_mode_recovery_ro_never_creates_a_missing_store(self) -> None:
         from daecore.memory.canonical.backend import SqlcipherBackend
-        from daecore.storage.encrypted import EncryptedDbUnavailable
+        from daecore.storage.database.encrypted import EncryptedDbUnavailable
 
         memory_dir = self._tmp / 'never-created'
         backend = SqlcipherBackend(memory_dir, b'k' * 32, mode='recovery-ro')
@@ -441,7 +441,7 @@ class SqlcipherBackendTests:
 
     def test_corrupt_store_raises_clear_error(self) -> None:
         from daecore.memory.canonical.backend import SqlcipherBackend
-        from daecore.storage.encrypted import EncryptedDbUnavailable
+        from daecore.storage.database.encrypted import EncryptedDbUnavailable
         backend = SqlcipherBackend(self._tmp / 'memory', b'g' * 32)
         commit_test_records(
             backend, {_record_id(i): _make_record(i) for i in range(5)},
@@ -456,8 +456,8 @@ class SqlcipherBackendTests:
     def test_unsupported_schema_version_is_refused_without_mutation(self) -> None:
         """A non-current store refuses rather than silently self-healing."""
         from daecore.memory.canonical.backend import SqlcipherBackend
-        from daecore.storage.encrypted import open_encrypted_db
-        from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
+        from daecore.memory.canonical.store_schema import EncryptedSchemaMismatchError
+        from daecore.storage.database.encrypted import open_encrypted_db
 
         backend = self._backend()
         backend.read_records()
@@ -491,8 +491,8 @@ class SqlcipherBackendTests:
         """A store written by a NEWER runtime stays refused — the stamp guard
         never downgrades, so forward-compat detection holds."""
         from daecore.memory.canonical.backend import SqlcipherBackend
-        from daecore.storage.encrypted import open_encrypted_db
-        from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
+        from daecore.memory.canonical.store_schema import EncryptedSchemaMismatchError
+        from daecore.storage.database.encrypted import open_encrypted_db
 
         backend = self._backend()
         backend.read_records()

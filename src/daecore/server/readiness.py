@@ -181,7 +181,7 @@ class ReadinessCoordinator:
             if self._begun:
                 if self._failure_class != FAILURE_INDEX_UNAVAILABLE:
                     return
-                from daecore.storage import index_generations as gens
+                from daecore.storage.index import generations as gens
 
                 index_path = self._serving.config().index_path
                 if (not gens.index_exists(index_path)

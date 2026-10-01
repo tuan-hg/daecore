@@ -22,7 +22,7 @@ from daecore import storage
 from daecore.config import Config, SourceConfig
 from daecore.filesystem_walk import resolved_logical_path
 from daecore.retrieval.build import discovery
-from daecore.storage.index_generations import index_exists
+from daecore.storage.index.generations import index_exists
 from daecore.term import task as _term_task
 
 _AUTHORITY_MEMO_LOCK = threading.Lock()

@@ -155,7 +155,7 @@ def _snapshot_restore_targets(
 ) -> Path:
     """Snapshot destination files so a failed restore can be rolled back."""
 
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         generation_activation_marker,
         pointer_path,
         resolve_index_path,
@@ -171,7 +171,7 @@ def _snapshot_restore_targets(
 
     index_base = _config_path(config, 'index_path')
     if index_base is not None:
-        from daecore.storage.index_snapshots import snapshot_family
+        from daecore.storage.index.snapshots import snapshot_family
 
         # Export one committed metadata snapshot, with independent shared
         # protection. Its WAL is folded into the snapshot rather than copied
@@ -271,7 +271,7 @@ def _restore_rollback(
             shutil.copytree(rollback_dir / 'keystore', target)
 
     # Restore custody before opening the encrypted rollback descriptor.
-    from daecore.storage.index_snapshots import restore_families
+    from daecore.storage.index.snapshots import restore_families
 
     restore_families(manifest.get('index', []), rollback_dir / 'index')
     for item in manifest.get('index_control', []):
@@ -395,8 +395,8 @@ def backup_encrypted_store(
     snapshot/checkpoint fails, or the destination fails integrity or semantic
     verification.
     """
-    from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
-    from daecore.storage.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database.encrypted import open_encrypted_db, verify_page_integrity
+    from daecore.storage.database.fs_safety import StoreFsUnsafeError
 
     source_path = Path(source_path)
     dest_path = Path(dest_path)

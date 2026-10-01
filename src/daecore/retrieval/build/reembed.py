@@ -14,7 +14,7 @@ from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import discovery, global_build
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.state import BuildStateIntegrityError, clear_finalized_build_receipt
-from daecore.storage.search_atoms import search_revision
+from daecore.storage.index.search_atoms import search_revision
 from daecore.term import Progress
 from daecore.term import task as _term_task
 
@@ -80,7 +80,7 @@ def verify_coverage(conn) -> int:
 
 def compatible_candidate(path: Path, identity: dict) -> bool:
     """Environmental read errors propagate; mismatched work is not reused."""
-    from daecore.storage.chunk_projection import vector_schema_matches
+    from daecore.storage.index.chunk_projection import vector_schema_matches
 
     conn = storage.open_db_readonly(path, allow_wal=True)
     try:
@@ -159,7 +159,7 @@ def reembed_index(
     source currency rechecked before the atomic pointer flip. Readers keep the
     serving generation until publication; failure never deletes their file.
     """
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     started = time.perf_counter()
     base_path = Path(config.index_path)

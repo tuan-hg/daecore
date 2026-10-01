@@ -55,7 +55,7 @@ def _copy_existing(source: Path, target: Path) -> bool:
 
 def rollback_footprint_parts(config: Any, home: Path) -> tuple[int, int, Path | None]:
     """Separate home-owned and index-owned rollback bytes for disk preflight."""
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         generation_activation_marker,
         numeric_generations,
         pointer_path,
@@ -106,7 +106,7 @@ def snapshot_publication_targets(
     sealed publication (roll forward) from an unfinished one (roll back).
     """
     from daecore._atomic_file import publish_bytes
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         generation_activation_marker,
         numeric_generations,
         pointer_path,
@@ -130,7 +130,7 @@ def snapshot_publication_targets(
     if index_base:
         base = Path(index_base)
         manifest['index_base'] = str(base)
-        from daecore.storage.index_snapshots import snapshot_family
+        from daecore.storage.index.snapshots import snapshot_family
 
         generations = [path for _number, path in numeric_generations(base)]
         if generations:
@@ -194,7 +194,7 @@ def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
     manifest = load_publication_manifest(rollback_dir, journal_id=journal_id)
     index_base = manifest.get('index_base')
     if isinstance(index_base, str) and index_base:
-        from daecore.storage.index_generations import (
+        from daecore.storage.index.generations import (
             numeric_generations,
             orphaned_generation_sidecars,
         )
@@ -206,7 +206,7 @@ def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
                 candidate.unlink(missing_ok=True)
         for candidate in orphaned_generation_sidecars(base):
             candidate.unlink(missing_ok=True)
-    from daecore.storage.index_snapshots import restore_families
+    from daecore.storage.index.snapshots import restore_families
 
     for section in ('index_generations', 'index'):
         restore_families(manifest[section], rollback_dir / section.replace('_', '-'))

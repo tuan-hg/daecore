@@ -28,7 +28,7 @@ from daecore.documents.links import written_links
 from daecore.memory.records.coordinates import Origin, primary_content_type
 from daecore.memory.records.origin_rights import SOURCE_ID_KEY, mirrored_header_length
 from daecore.memory.records.schema import ANNOTATIONS_KEY, MemoryRecord, validate_content_types
-from daecore.storage.schema import (
+from daecore.storage.index.schema import (
     PROJECTION_VERSION,
     memory_projection_identity,
 )
@@ -164,7 +164,7 @@ def document_citations(record: MemoryRecord) -> tuple[tuple[str, dict[str, Any]]
 
 def current_memory_link_owners(conn, record: MemoryRecord) -> dict[str, bool]:
     """Current body and note order, with whether each revision is projected."""
-    from daecore.storage.documents import matching_memory_link_owners
+    from daecore.storage.index.document_state import matching_memory_link_owners
 
     revisions = link_revisions(record)
     ready = matching_memory_link_owners(conn, record.id, revisions)
@@ -178,7 +178,7 @@ def current_memory_link_page(conn, record: MemoryRecord, *, after: tuple[int, in
     consume a link allowance. At most limit + 1 link rows are hydrated across
     all owners, and a missing revision contributes one pending entry.
     """
-    from daecore.storage.documents import read_memory_links
+    from daecore.storage.index.document_state import read_memory_links
 
     if limit < 1:
         raise ValueError('a memory link page needs a positive limit')
@@ -204,7 +204,7 @@ def current_memory_linkers(conn, records) -> set[str]:
 
     This establishes the link's presence, without resolving its target.
     """
-    from daecore.storage.documents import memories_writing_links
+    from daecore.storage.index.document_state import memories_writing_links
 
     return memories_writing_links(conn, [(record.id, owner, revision) for record in records
                                          for owner, revision in link_revisions(record).items()])
@@ -264,7 +264,7 @@ def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) ->
     Returns False when the record is skipped.
     """
     from daecore.memory.consent import imported_record_is_eligible
-    from daecore.storage.documents import links_changed, links_key
+    from daecore.storage.index.document_state import links_changed, links_key
 
     if not record.is_current or not imported_record_is_eligible(record, consent):
         return False
@@ -280,8 +280,8 @@ def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) ->
 
 def _project_links(conn, record: MemoryRecord, *, now: int) -> None:
     """Local written links and cited document statuses beside the index row."""
-    from daecore.storage.citation_reading import write_citation_statuses
-    from daecore.storage.documents import write_memory_links
+    from daecore.storage.index.citation_reading import write_citation_statuses
+    from daecore.storage.index.document_state import write_memory_links
     from daecore.workspace.registry import load_registry_cached
 
     write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record))
@@ -296,8 +296,8 @@ def remove_record(conn, memory_id: str) -> bool:
     """Remove a record's index row (forgotten/expired records), its written
     links, its cited documents' statuses, and a mirrored record's place in its
     file's document."""
-    from daecore.storage.citation_reading import delete_citation_statuses
-    from daecore.storage.documents import delete_memory_links
+    from daecore.storage.index.citation_reading import delete_citation_statuses
+    from daecore.storage.index.document_state import delete_memory_links
 
     removed = storage.delete_memory_chunk(conn, memory_id)
     delete_memory_links(conn, memory_id)
@@ -312,8 +312,8 @@ def remove_record(conn, memory_id: str) -> bool:
 def _projection_matches(
     record: MemoryRecord, row: dict | None, links: dict[str, str], statuses: dict, *, dimensions: int, citation_roots: dict,
 ) -> bool:
-    from daecore.storage.citation_reading import citation_status_keys
-    from daecore.storage.vector_encoding import encoded_vector_size
+    from daecore.storage.index.citation_reading import citation_status_keys
+    from daecore.storage.index.vector_encoding import encoded_vector_size
 
     if row is None or row['id'] != storage.memory_chunk_id(record.id):
         return False
@@ -357,7 +357,7 @@ def converge_projection(
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Authority, Effect
     from daecore.retrieval.freshness import embed_compat_mismatch
-    from daecore.storage.index_generations import generation_lease, index_exists
+    from daecore.storage.index.generations import generation_lease, index_exists
 
     if current_operation_context() is not fence.operation_context:
         raise RuntimeError('projection convergence requires its active containing fence')
@@ -377,7 +377,7 @@ def converge_projection(
             conn = storage.open_db_readonly(config.index_path, allow_wal=True)
             try:
                 storage.verify_schema(conn, embed_dim=dimensions, embedder_model=config.embedder_model)
-                from daecore.storage.lexical import require_coverage
+                from daecore.storage.index.lexical import require_coverage
 
                 require_coverage(conn)
                 if (
@@ -389,7 +389,7 @@ def converge_projection(
                     'SELECT chunks.*, chunk_vectors.embedding_ref AS _embedding_ref FROM chunks '
                     'LEFT JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid WHERE chunks.memory_id IS NOT NULL'
                 ).fetchall()
-                from daecore.storage.index_payloads import hydrate_text_rows, payloads
+                from daecore.storage.index.payloads import hydrate_text_rows, payloads
 
                 rows = hydrate_text_rows(conn, rows)
                 present = [row for row in rows if row['_embedding_ref'] is not None]
@@ -400,8 +400,8 @@ def converge_projection(
                     row['_embedding'] = vector
                 for row in rows:
                     row.pop('_embedding_ref')
-                from daecore.storage.citation_reading import read_citation_status_keys
-                from daecore.storage.documents import read_memory_link_revisions
+                from daecore.storage.index.citation_reading import read_citation_status_keys
+                from daecore.storage.index.document_state import read_memory_link_revisions
 
                 links = read_memory_link_revisions(conn)
                 statuses = read_citation_status_keys(conn)
@@ -452,7 +452,7 @@ def converge_projection(
         if not record.is_current or not imported_record_is_eligible(record, consent):
             remove(record.id)
             return
-        from daecore.storage.vector_encoding import encoded_vector_size
+        from daecore.storage.index.vector_encoding import encoded_vector_size
 
         prior = indexed.get(record.id)
         vector = None

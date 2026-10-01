@@ -15,7 +15,7 @@ from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
-from daecore.storage.documents import IndexedDocument, document_id, write_document
+from daecore.storage.index.document_state import IndexedDocument, document_id, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.records import make_record

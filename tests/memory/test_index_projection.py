@@ -18,7 +18,7 @@ from daecore.memory.index_projection import converge_projection, record_to_chunk
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.store import MemoryStore
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-from daecore.storage.documents import IndexedDocument, document_id, write_document
+from daecore.storage.index.document_state import IndexedDocument, document_id, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.execution_profile import stamp_active_embedding_execution
 from tests._helpers.memory_state import set_exact_record_state
@@ -122,7 +122,7 @@ def test_convergence_accounts_for_derived_rows_left_without_a_memory(tmp_path, s
         # Each family must be accounted for even when every other family is gone.
         storage.delete_memory_chunk(conn, record.id)
         if derived == 'statuses':
-            from daecore.storage.documents import delete_memory_links
+            from daecore.storage.index.document_state import delete_memory_links
 
             delete_memory_links(conn, record.id)
             assert conn.execute('SELECT COUNT(*) FROM citation_statuses').fetchone()[0] == 2

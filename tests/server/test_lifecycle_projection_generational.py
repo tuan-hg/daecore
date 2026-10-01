@@ -13,7 +13,7 @@ from daecore import storage
 from daecore.inference.model import registry
 from daecore.memory import index_projection
 from daecore.server import lifecycle
-from daecore.storage import index_generations as gens
+from daecore.storage.index import generations as gens
 from daecore.time_utils import utc_now
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.serving_index import config_for_index, publish_index

@@ -189,7 +189,7 @@ def cmd_memory(args) -> int:
         MemoryStore,
         StoreNotProvisionedError,
     )
-    from daecore.storage.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database.fs_safety import StoreFsUnsafeError
 
     try:
         from daecore.cli.common import _load_config

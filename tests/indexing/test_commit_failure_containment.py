@@ -37,8 +37,8 @@ from daecore.config import load_config
 from daecore.retrieval import freshness
 from daecore.retrieval.build import discovery, global_build, reembed, workspace_build
 from daecore.retrieval.build import ingest as build_ingest
-from daecore.storage import index_generations as gens
-from daecore.storage import model_policy
+from daecore.storage.index import generations as gens
+from daecore.storage.index import model_policy
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 

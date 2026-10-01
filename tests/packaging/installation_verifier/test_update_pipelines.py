@@ -250,7 +250,7 @@ def test_the_predecessor_probe_is_never_edited():
 def test_pipeline_probe_retries_only_generation_contention(monkeypatch):
     from installation_verifier import update_probe
 
-    from daecore.storage.index_generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations import GenerationLeaseHeldError
 
     attempts = []
 
@@ -327,7 +327,7 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
     original_import = builtins.__import__
 
     def without_candidate_decoder(name, *args, **kwargs):
-        if name == 'daecore.storage.vector_encoding':
+        if name == 'daecore.storage.index.vector_encoding':
             raise ModuleNotFoundError(name)
         return original_import(name, *args, **kwargs)
 
@@ -342,7 +342,7 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
 
         conn = storage.open_db(config.index_path)
         try:
-            from daecore.storage.index_payloads import payloads
+            from daecore.storage.index.payloads import payloads
 
             row = conn.execute('SELECT rowid, embedding_ref FROM vec_chunks LIMIT 1').fetchone()
             rowid = row['rowid']
@@ -379,7 +379,7 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
         build_citation_entry,
     )
     from daecore.memory.store import MemoryStore
-    from daecore.storage.documents import delete_memory_links, document_id
+    from daecore.storage.index.document_state import delete_memory_links, document_id
     from daecore.time_utils import utc_now
     from tests._authority_fixtures import write_authority
     from tests._helpers.memory_state import set_exact_record_state

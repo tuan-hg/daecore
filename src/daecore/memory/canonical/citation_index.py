@@ -58,7 +58,7 @@ _INSERT = ('INSERT INTO canonical_citations(' + ', '.join(CITATION_COLUMNS) + ')
 
 def _row(kind, owner_id, holder, subject, owner, entry, correction_id=None):
     from daecore.documents import locator_from_binding
-    from daecore.storage.documents import document_id
+    from daecore.storage.index.document_state import document_id
 
     binding = entry['target_binding']
     if 'scope' in binding:

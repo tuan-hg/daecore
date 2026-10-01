@@ -445,7 +445,7 @@ def _chunk_row(index_conn, chunk_id: str):
         return None
     if row is None:
         return None
-    from daecore.storage.index_payloads import hydrate_text_rows
+    from daecore.storage.index.payloads import hydrate_text_rows
 
     return hydrate_text_rows(index_conn, [row])[0]
 
@@ -500,7 +500,7 @@ def _row_instant(row, key) -> str | None:
 
 def _corpus_context(index_conn, row) -> dict[str, Any]:
     """Current surrounding source context for one exact occurrence."""
-    from daecore.storage.index_payloads import hydrate_text_rows, read_texts
+    from daecore.storage.index.payloads import hydrate_text_rows, read_texts
 
     context: dict[str, Any] = {'parent_excerpt': None, 'siblings': []}
     parent_id = _row_get(row, 'parent_id')

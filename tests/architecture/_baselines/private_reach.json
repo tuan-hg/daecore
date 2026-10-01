@@ -810,10 +810,10 @@
  "daecore.status": [
   "_served_generation"
  ],
- "daecore.storage.encrypted": [
+ "daecore.storage.database.encrypted": [
   "_sqlcipher"
  ],
- "daecore.storage.fs_safety": [
+ "daecore.storage.database.fs_safety": [
   "_drive_type",
   "_is_windows",
   "_linux_mount_kind",
@@ -825,10 +825,10 @@
   "_resolve_final",
   "_stat_no_follow"
  ],
- "daecore.storage.index_generations": [
+ "daecore.storage.index.generations": [
   "_write_activation_marker"
  ],
- "daecore.storage.ingestion_reports": [
+ "daecore.storage.index.ingestion_reports": [
   "_recompute_report_state"
  ],
  "daecore.storage.janitor": [

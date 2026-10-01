@@ -94,7 +94,7 @@ def test_require_database_integrity_rejects_non_ok_result() -> None:
 
 @pytest.mark.parametrize('invalid', [False, True])
 def test_readonly_integrity_checks_saved_expressions_without_editing_file(tmp_path, invalid):
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     path = tmp_path / 'checks.enc'
     key = b'c' * 32

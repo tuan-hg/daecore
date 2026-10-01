@@ -17,7 +17,7 @@ from daecore.assurance.contracts import (
 )
 from daecore.assurance.declarations import FeatureDeclarations
 from daecore.inference.model.registry import EMBED_MODEL_SPECS
-from daecore.storage.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
+from daecore.storage.index.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
 
 _MODELS_ID = "models.inference"
 _ACCELERATION_ID = "models.acceleration"

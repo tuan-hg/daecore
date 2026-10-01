@@ -19,9 +19,9 @@ pytestmark = pytest.mark.ci
 def authoritative_store(request, tmp_path, canonical_store_authority):
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureAuthorityError
+    from daecore.memory.canonical.store_schema import EncryptedSchemaMismatchError
     from daecore.security.key_material import derive_erasure_ledger_key
     from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
-    from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
     from daecore.storage.meta_store import MetaStore
 
     kind = request.param
@@ -58,7 +58,7 @@ def authoritative_store(request, tmp_path, canonical_store_authority):
 
 @pytest.mark.parametrize('defect', ['unsupported_version', 'partial_schema'])
 def test_authoritative_refusal_preserves_file_and_journal(authoritative_store, defect):
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     path, key, opened, stamp, error = authoritative_store
     if defect == 'unsupported_version':
@@ -89,7 +89,7 @@ def test_authoritative_refusal_preserves_file_and_journal(authoritative_store, d
 
 def test_authoritative_open_checks_replacement_before_writable_setup(authoritative_store, monkeypatch):
     from daecore.memory.canonical.errors import MemoryQueryChanged
-    from daecore.storage import encrypted
+    from daecore.storage.database import encrypted
 
     path, key, opened, _, error = authoritative_store
     with opened() as connection:
@@ -124,7 +124,7 @@ def test_authoritative_open_checks_replacement_before_writable_setup(authoritati
 def test_interrupted_authority_creation_retries_atomically(authoritative_store):
     import subprocess
 
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     path, key, opened, _, _ = authoritative_store
     child = subprocess.run([sys.executable, '-c', '''
@@ -135,7 +135,7 @@ from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
-from daecore.storage import encrypted
+from daecore.storage.database import encrypted
 from daecore.storage.meta_store import MetaStore
 path = Path(sys.argv[1])
 connect = encrypted._sqlcipher.connect
@@ -176,7 +176,7 @@ class OpenEncryptedDbTests:
         self._tmp = tmp_path
 
     def test_open_with_key_creates_encrypted_db(self) -> None:
-        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.database.encrypted import open_encrypted_db
         key = b'k' * 32
         path = self._tmp / 'first.enc'
         conn = open_encrypted_db(path, key)
@@ -200,7 +200,7 @@ class OpenEncryptedDbTests:
         # An encrypted db opened by sqlite3 (no key applied) raises on
         # the first real query — matches the canonical "file is not a
         # database" verdict SQLCipher emits.
-        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.database.encrypted import open_encrypted_db
         key = b'k' * 32
         path = self._tmp / 'noopen.enc'
         conn = open_encrypted_db(path, key)
@@ -217,7 +217,7 @@ class OpenEncryptedDbTests:
             plain.close()
 
     def test_open_wrong_key_fails(self) -> None:
-        from daecore.storage.encrypted import (
+        from daecore.storage.database.encrypted import (
             EncryptedDbUnavailable,
             open_encrypted_db,
         )
@@ -234,7 +234,7 @@ class OpenEncryptedDbTests:
             open_encrypted_db(path, bad)
 
     def test_pragma_chain_applied(self) -> None:
-        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.database.encrypted import open_encrypted_db
         key = b'k' * 32
         path = self._tmp / 'pragma.enc'
         conn = open_encrypted_db(path, key)
@@ -252,7 +252,7 @@ class OpenEncryptedDbTests:
             conn.close()
 
     def test_page_integrity_check_passes_on_clean(self) -> None:
-        from daecore.storage.encrypted import (
+        from daecore.storage.database.encrypted import (
             open_encrypted_db,
             verify_page_integrity,
         )
@@ -270,7 +270,7 @@ class OpenEncryptedDbTests:
             conn.close()
 
     def test_page_integrity_check_fails_on_corruption(self) -> None:
-        from daecore.storage.encrypted import (
+        from daecore.storage.database.encrypted import (
             open_encrypted_db,
             verify_page_integrity,
         )
@@ -298,7 +298,7 @@ class OpenEncryptedDbTests:
         # Re-open and run integrity check; expect either False (mismatch
         # detected) or the cipher_integrity_check raising — both count
         # as "corruption surfaced", not silently passed.
-        from daecore.storage.encrypted import EncryptedDbUnavailable
+        from daecore.storage.database.encrypted import EncryptedDbUnavailable
         try:
             conn = open_encrypted_db(path, key)
             try:
@@ -313,8 +313,8 @@ class OpenEncryptedDbTests:
 
 
 def test_active_open_refuses_unsafe_home_before_creating_parent(monkeypatch, tmp_path):
-    from daecore.storage import fs_probe, fs_safety
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database import fs_probe, fs_safety
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     home = tmp_path / 'unsafe-home'
     path = home / 'projects' / 'p' / 'store.enc'
@@ -336,7 +336,7 @@ def test_active_open_refuses_unsafe_home_before_creating_parent(monkeypatch, tmp
 
 def test_encrypted_index_refuses_before_creating_parent(monkeypatch, tmp_path):
     from daecore import storage
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     path = tmp_path / 'unsafe-index' / 'index.db'
 
@@ -353,7 +353,7 @@ def test_encrypted_index_refuses_before_creating_parent(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize('read_mode', ['recovery-ro', 'snapshot-ro'])
 def test_read_only_open_rejects_writes(tmp_path, read_mode):
-    from daecore.storage import encrypted
+    from daecore.storage.database import encrypted
 
     path = tmp_path / 'recovery.enc'
     key = b'k' * 32
@@ -380,8 +380,8 @@ def test_read_only_open_rejects_writes(tmp_path, read_mode):
 
 @pytest.mark.parametrize('read_mode', ['recovery-ro', 'snapshot-ro'])
 def test_read_only_missing_file_never_creates(monkeypatch, tmp_path, read_mode):
-    from daecore.storage import fs_safety
-    from daecore.storage.encrypted import EncryptedDbUnavailable, open_encrypted_db
+    from daecore.storage.database import fs_safety
+    from daecore.storage.database.encrypted import EncryptedDbUnavailable, open_encrypted_db
 
     path = tmp_path / 'missing-parent' / 'missing.enc'
     monkeypatch.setattr(
@@ -397,7 +397,7 @@ def test_read_only_missing_file_never_creates(monkeypatch, tmp_path, read_mode):
 
 
 def test_frozen_snapshot_refuses_committed_rows_still_in_wal(tmp_path):
-    from daecore.storage import encrypted
+    from daecore.storage.database import encrypted
 
     path = tmp_path / 'unsettled.enc'
     key = b'k' * 32

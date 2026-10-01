@@ -13,7 +13,7 @@ from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.workspace_resolution import sources_to_manifest_data
-from daecore.storage.schema import canonical_json
+from daecore.storage.index.schema import canonical_json
 
 
 def _collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
@@ -116,7 +116,7 @@ def _ingestion_report_header(config: Config) -> dict[str, object]:
 def _ingestion_report_seed_entries(config: Config):
     """Return every discovery decision before parser traversal begins."""
 
-    from daecore.storage.ingestion_reports import IngestionReportEntry
+    from daecore.storage.index.ingestion_reports import IngestionReportEntry
 
     report = getattr(config, "admission_report", None)
     if report is None:
@@ -343,7 +343,7 @@ def _reconcile_discovered_admission(
 def _ingestion_entries_for_parse(config, source, path, outcome, chunks):
     """Project one parsed source occurrence into admission and parser rows."""
 
-    from daecore.storage.ingestion_reports import IngestionReportEntry
+    from daecore.storage.index.ingestion_reports import IngestionReportEntry
 
     workspace_id = config.workspace_id or ""
     try:

@@ -26,7 +26,12 @@ from daecore.memory import index_projection
 from daecore.server import application
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
-from daecore.storage.documents import IndexedDocument, document_id, heading_id, write_document
+from daecore.storage.index.document_state import (
+    IndexedDocument,
+    document_id,
+    heading_id,
+    write_document,
+)
 from tests._helpers.evidence_ids import shown, stored
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -67,7 +72,7 @@ def world(monkeypatch):
     """The registered server over a real store and a real serving index holding one guide."""
     from daecore.memory.projection_outbox import OutboxDrainer
     from daecore.memory.store import MemoryStore
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.chunks import make_chunk, project_chunks
     from tests._helpers.execution_profile import stamp_embedding_execution

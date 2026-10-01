@@ -94,7 +94,7 @@ ALLOWED: dict[str, set[str]] = {
         "sync",
         "transfer",
     },
-    # storage.schema identity/hash primitives (passage_content_hash,
+    # storage.index.schema identity/hash primitives (passage_content_hash,
     # stable_qrel_target_id) anchor geometry identity to the persisted layout.
     "chunking": {"storage"},
     # Configuration publishes its bounded health provider through assurance.

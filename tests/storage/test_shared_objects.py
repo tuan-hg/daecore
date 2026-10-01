@@ -10,9 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from daecore._exclusive_lock import LockHeldError
-from daecore.storage.encrypted import open_encrypted_db
-from daecore.storage.profiles import SchemaMismatchError
-from daecore.storage.shared_objects import SharedObjects
+from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.index.profiles import SchemaMismatchError
+from daecore.storage.index.shared_objects import SharedObjects
 
 KEY = bytes(range(32))
 
@@ -50,7 +50,7 @@ def test_process_death_during_root_allocation_leaves_collectible_ownership(catal
     script = '''
 import os, sys
 from pathlib import Path
-from daecore.storage import shared_objects
+from daecore.storage.index import shared_objects
 original = shared_objects.publish_bytes
 def die_after_publish(*args, **kwargs):
     original(*args, **kwargs)

@@ -47,7 +47,7 @@ AUTO_PROVENANCE_REGISTER = frozenset({
     'src/daecore/retrieval/embedders.py', 'src/daecore/retrieval/build/identity.py',
     'src/daecore/retrieval/build/source.py',
     'src/daecore/retrieval/projection.py',
-    'src/daecore/storage/schema.py',
+    'src/daecore/storage/index/schema.py',
 })
 
 # Manual section: composed (non-literal) source-identity references that the

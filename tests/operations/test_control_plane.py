@@ -583,7 +583,7 @@ def test_generation_publication_rejects_missing_operation_context(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.storage.index_generations import commit_generation
+    from daecore.storage.index.generations import commit_generation
 
     with pytest.raises(OperationAuthorityError, match="admitted operation context"):
         commit_generation(tmp_path / "index.db", tmp_path / "index.db.gen-0001")
@@ -883,7 +883,7 @@ def test_virtualized_filesystem_ack_requires_configuration_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.storage.fs_probe import (
+    from daecore.storage.database.fs_probe import (
         FsVirtualizationFinding,
         write_virtualization_ack,
     )

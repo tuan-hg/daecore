@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.storage.fs_probe import (
+from daecore.storage.database.fs_probe import (
     detect_virtualized_path,
     read_virtualization_ack,
     write_virtualization_ack,

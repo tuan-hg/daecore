@@ -417,7 +417,7 @@ class TestRegistryDriftGuards:
     def test_model_ids_match_the_release_policy(self):
         from daecore.inference.classifier import CLASSIFIER_BUNDLE
         from daecore.inference.profile import registry
-        from daecore.storage.model_policy import EMBED_MODEL, RERANKER_MODEL
+        from daecore.storage.index.model_policy import EMBED_MODEL, RERANKER_MODEL
 
         assert registry.EMBEDDER_MODEL_ID == EMBED_MODEL
         assert registry.RERANKER_MODEL_ID == RERANKER_MODEL

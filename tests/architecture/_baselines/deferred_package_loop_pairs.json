@@ -101,7 +101,6 @@
  "status->storage",
  "status->workspace",
  "storage->chunking",
- "storage->memory",
  "storage->security",
  "sync->config",
  "sync->operations",

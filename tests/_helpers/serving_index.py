@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from daecore import storage
 from daecore.config import Config
-from daecore.storage import index_generations as gens
+from daecore.storage.index import generations as gens
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
 

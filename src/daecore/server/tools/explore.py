@@ -35,7 +35,7 @@ def _lanes():
     None while no memory was ever written, when documents still link."""
     from daecore.server.search.links import LinkReadError
     from daecore.storage import EmbedderMismatchError, SchemaMismatchError
-    from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable
+    from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable
 
     try:
         searcher = get_context().searcher(allow_build=False)
@@ -123,7 +123,7 @@ def explore_link(
     """
     from daecore.server.search.link_walks import WalkRequest, WalkRestart, WalkRootError
     from daecore.server.search.links import LinkReadError, explore_page, reader_access
-    from daecore.storage.read_pool import ReadPoolUnavailable
+    from daecore.storage.database.read_pool import ReadPoolUnavailable
 
     started = time.perf_counter()
 

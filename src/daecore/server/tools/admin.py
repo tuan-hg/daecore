@@ -35,7 +35,7 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
     from daecore import storage
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids, indexed_memory_selection
-    from daecore.storage.citation_reading import lasting_stale_citations
+    from daecore.storage.index.citation_reading import lasting_stale_citations
     from daecore.workspace.registry import load_registry_cached
 
     try:
@@ -76,7 +76,7 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
     holding any appear, as history reads see them; None when the index cannot
     be read."""
     from daecore import storage
-    from daecore.storage.documents import IndexLinkView
+    from daecore.storage.index.document_state import IndexLinkView
     from daecore.workspace.registry import load_registry_cached
 
     try:

@@ -4,10 +4,7 @@ import sqlite3
 
 import pytest
 
-from daecore.memory.records.schema import MemoryEventType
-from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-from daecore.sqlite_identity import DatabaseIntegrityError
-from daecore.storage.encrypted_schema import (
+from daecore.memory.canonical.store_schema import (
     ENCRYPTED_SCHEMA_VERSION,
     EXPECTED_ENCRYPTED_INDEXES,
     EXPECTED_ENCRYPTED_TABLES,
@@ -16,6 +13,9 @@ from daecore.storage.encrypted_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
+from daecore.memory.records.schema import MemoryEventType
+from daecore.schema_versions import MEMORY_SCHEMA_VERSION
+from daecore.sqlite_identity import DatabaseIntegrityError
 
 pytestmark = [pytest.mark.usefixtures("canonical_store_authority"), pytest.mark.ci]
 
@@ -77,7 +77,7 @@ def test_engine_statistics_preserve_canonical_reopen(tmp_path, maintenance):
 
 def test_partial_canonical_schema_stays_refused(tmp_path):
     from daecore.memory.canonical.backend import SqlcipherBackend
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     path = tmp_path / 'store.enc'
     backend = SqlcipherBackend(tmp_path, b's' * 32)
@@ -102,11 +102,12 @@ def test_partial_canonical_schema_stays_refused(tmp_path):
 @pytest.mark.parametrize('store_kind', ['canonical', 'assurance'])
 def test_open_rechecks_a_schema_completed_by_another_connection(tmp_path, monkeypatch, store_kind):
     from daecore.memory.canonical import backend as sqlcipher_backend
-    from daecore.storage import canonical_admission, meta_store
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.memory.canonical import store_schema
+    from daecore.storage import meta_store
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     if store_kind == 'canonical':
-        owner = canonical_admission
+        owner = store_schema
         writer = sqlcipher_backend.SqlcipherBackend(tmp_path, b'r' * 32)
         reader = sqlcipher_backend.SqlcipherBackend(tmp_path, b'r' * 32)
         validator_name = 'validate_encrypted_schema'
@@ -447,7 +448,7 @@ def test_pending_winner_constraint_rejects_a_closed_or_superseded_revision(tmp_p
 
     from daecore.memory.records.schema import format_time
     from daecore.memory.store import MemoryStore
-    from daecore.storage.encrypted import DB_ERRORS
+    from daecore.storage.database.encrypted import DB_ERRORS
     from tests._helpers.evidence_ids import mem_ref
 
     with closing(MemoryStore(tmp_path, encryption_key=b'p' * 32)) as store:

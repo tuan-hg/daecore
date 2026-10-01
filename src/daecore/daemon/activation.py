@@ -687,13 +687,13 @@ def _recovery_seams(runtime_current, runtime_restore, index_current, index_resto
 
         runtime_restore = restore_current_target
     if index_current is None:
-        from daecore.storage.index_generations import read_pointer
+        from daecore.storage.index.generations import read_pointer
 
         def index_current(base: Path) -> Path | None:
             pointer = read_pointer(base)
             return pointer.path if pointer is not None else None
     if index_restore is None:
-        from daecore.storage.index_generations import commit_generation
+        from daecore.storage.index.generations import commit_generation
 
         def index_restore(base: Path, target: Path) -> None:
             commit_generation(base, target)
@@ -2353,7 +2353,7 @@ class _PairSwap:
         ):
             return False
         if self.journal.phase == "pair-activation":
-            from daecore.storage.index_generations import read_pointer
+            from daecore.storage.index.generations import read_pointer
 
             pointer = read_pointer(Path(str(self.journal.index_base)))
             return pointer is not None and _paths_match(
@@ -2679,7 +2679,7 @@ class PairActivationSession:
     ):
         from daecore.daemon import runtime as runtime_mod
         from daecore.inference.profile import state as profile_state
-        from daecore.storage import index_generations as generations
+        from daecore.storage.index import generations
         from daecore.testing.crashpoints import crashpoint
 
         stopped = False

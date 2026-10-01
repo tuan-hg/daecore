@@ -22,8 +22,8 @@ from pathlib import Path
 
 from daecore._atomic_file import publish_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_lease
-from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable, open_encrypted_db
-from daecore.storage.profiles import SchemaMismatchError
+from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable, open_encrypted_db
+from daecore.storage.index.profiles import SchemaMismatchError
 
 _BATCH_ROWS = 512
 _DDL = (
@@ -132,7 +132,7 @@ class SharedObjects:
             self._conn = open_encrypted_db(self.path, key, durability='full',
                                            mode='recovery-ro' if readonly else 'active')
             self._lifetime.callback(self._conn.close)
-            from daecore.storage.read_pool import PAYLOAD_PAGE_CACHE_KIB
+            from daecore.storage.database.read_pool import PAYLOAD_PAGE_CACHE_KIB
 
             self._conn.execute(f'PRAGMA cache_size=-{PAYLOAD_PAGE_CACHE_KIB}')
             self._conn.create_function('daecore_payload_hash', 1, lambda value: hashlib.sha256(value).digest(), deterministic=True)
@@ -411,7 +411,7 @@ class SharedObjects:
                                     if populated:
                                         raise SchemaMismatchError('A populated generation lost its shared binding; its payloads remain protected.')
                                 elif tuple(binding) != (self.identity, identity):
-                                    from daecore.storage.index_payloads import IndexPayloads
+                                    from daecore.storage.index.payloads import IndexPayloads
 
                                     # A damaged binding is not proof that a
                                     # different, valid owner replaced this root.
@@ -432,7 +432,7 @@ class SharedObjects:
                         root.retire()
                         retired += 1
                     else:
-                        from daecore.storage.shared_generations import sweep_retained_root
+                        from daecore.storage.index.shared_generations import sweep_retained_root
 
                         released, inspected = sweep_retained_root(root, descriptors, key)
                         removed += released

@@ -34,9 +34,9 @@ from daecore.daemon.maintenance.manifest import (
     transition_maintenance_manifest,
 )
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.registry import policy_binding_for
-from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
-from daecore.storage.schema import SCHEMA_VERSION
+from daecore.storage.index.schema import SCHEMA_VERSION
 
 _OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
 

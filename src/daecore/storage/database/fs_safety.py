@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from daecore.storage import fs_probe
+from daecore.storage.database import fs_probe
 
 FsSafetyStatus = Literal['safe', 'unsafe', 'indeterminate']
 FsSafetyRule = Literal[
@@ -494,7 +494,7 @@ def ensure_active_store_fs(home: Path, *, ack_present: bool = False) -> None:
 def ensure_active_config_filesystems(_config) -> None:
     """Revalidate the installation home for active use."""
     from daecore.paths import home
-    from daecore.storage.fs_probe import read_virtualization_ack
+    from daecore.storage.database.fs_probe import read_virtualization_ack
 
     acknowledgement = read_virtualization_ack() is not None
     ensure_active_store_fs(home(), ack_present=acknowledgement)

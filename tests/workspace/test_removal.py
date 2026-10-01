@@ -7,8 +7,8 @@ from daecore import storage
 from daecore.config import load_authority_document
 from daecore.memory.index_projection import project_record
 from daecore.retrieval.workspace_withdrawal import finish_removal
-from daecore.storage import index_key
-from daecore.storage.index_payloads import verify_payloads
+from daecore.storage.index import key as index_key
+from daecore.storage.index.payloads import verify_payloads
 from daecore.workspace import config_transaction
 from daecore.workspace.availability import RemovalDeferred, request_removal
 from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry, save_registry
@@ -180,7 +180,7 @@ def test_explicit_removal_takes_over_an_automatic_pending_intent(installation):
 
 def test_declined_removal_leaves_registration_and_corpus_intact(installation):
     first, _second, base, _memory = installation
-    from daecore.storage.index_generations import generation_lease
+    from daecore.storage.index.generations import generation_lease
 
     def decline(count):
         assert count == 1

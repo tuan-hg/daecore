@@ -87,7 +87,7 @@ def _any_citation(payload: str, condition: str) -> str:
 
 def _cached_status_sql(links: Mapping[str, Any], scopes: Collection[str], roots: Mapping[str, str]) -> tuple[str, list[Any]]:
     """Status cache rows holding the status or move a links filter asks for, for this reader."""
-    from daecore.storage.citation_reading import citation_visibility_keys
+    from daecore.storage.index.citation_reading import citation_visibility_keys
 
     visible = 's.scope IN (SELECT key FROM json_each(?))'
     policies = json.dumps(citation_visibility_keys(scopes, roots))
@@ -240,7 +240,7 @@ def citation_counts(
     each owner makes. ``pending`` counts document citations the index has not
     judged yet. Raises :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.memory.policy import canonical_selection_sql
-    from daecore.storage.citation_reading import IndexCitationView
+    from daecore.storage.index.citation_reading import IndexCitationView
 
     statuses = dict.fromkeys((*CITATION_STATUSES, 'pending'), 0)
     owners = {'body': 0, 'note': 0}
@@ -296,7 +296,7 @@ def written_link_counts(
     reason it does not. Forms that are not links, such as unqualified prose
     paths, are not counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.documents import LinkSource, resolve_link
-    from daecore.storage.documents import (
+    from daecore.storage.index.document_state import (
         IndexLinkView,
         document_id,
         document_links_of,
@@ -308,7 +308,7 @@ def written_link_counts(
 
     def written():
         for chunk in _chunks(list(memory_ids)):
-            from daecore.storage.documents import link_from_row
+            from daecore.storage.index.document_state import link_from_row
 
             with closing(index_conn.execute(
                 'SELECT l.ordinal, 0, l.start_byte, l.end_byte, l.form, l.kind, l.written, '

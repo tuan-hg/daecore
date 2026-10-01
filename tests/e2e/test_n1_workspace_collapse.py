@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from daecore import storage
-from daecore.storage.index_generations import resolve_index_path
+from daecore.storage.index.generations import resolve_index_path
 from daecore.workspace.registry import load_registry, registry_path
 
 
@@ -202,7 +202,7 @@ def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
     gidx = home() / "index.db"
     # Generational layout: the build lands in index.db.gen-NNNN + pointer,
     # never the bare logical filename — check through the pointer.
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
     assert index_exists(gidx), "absorb must build the shared global index"
 
     # Now refresh (the second operator step) -- must succeed in global mode.

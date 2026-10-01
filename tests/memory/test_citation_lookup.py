@@ -27,8 +27,13 @@ from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.schema import MemoryEventType
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.build.memory import project_memory_records
-from daecore.storage.citation_reading import IndexCitationView
-from daecore.storage.documents import IndexedDocument, delete_document, document_id, write_document
+from daecore.storage.index.citation_reading import IndexCitationView
+from daecore.storage.index.document_state import (
+    IndexedDocument,
+    delete_document,
+    document_id,
+    write_document,
+)
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.document_targets import document_target

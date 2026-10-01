@@ -3,8 +3,8 @@ import pytest
 
 from daecore import storage
 from daecore.retrieval.searcher import embedding_compatibility_evidence
-from daecore.storage.chunk_projection import vector_schema_matches
-from daecore.storage.search_atoms import init_vector_view
+from daecore.storage.index.chunk_projection import vector_schema_matches
+from daecore.storage.index.search_atoms import init_vector_view
 
 
 @pytest.mark.parametrize('peak', [float('nan'), float('inf'), -float('inf'), -1.0])
@@ -30,7 +30,7 @@ def test_batch_decoder_checks_the_callers_width_even_within_one_code_padding_gro
 
 
 def test_missing_code_retirement_index_is_refused(native_text_searcher):
-    from daecore.storage.search_atoms import code_schema_matches
+    from daecore.storage.index.search_atoms import code_schema_matches
 
     conn = native_text_searcher.conn
     assert code_schema_matches(conn, 3)
@@ -52,7 +52,7 @@ def test_old_vector_storage_refuses_writes_but_keeps_upgrade_metadata_readable(t
     conn.close()
     opener = storage.open_db_readonly if readonly else storage.open_db
     if readonly:
-        from daecore.storage.search_atoms import chunk_vector_relation
+        from daecore.storage.index.search_atoms import chunk_vector_relation
 
         conn = opener(path, encryption_key=key)
         try:
@@ -75,7 +75,7 @@ def test_missing_width_constraint_is_refused_by_both_read_guards(native_text_sea
     conn.execute('DROP TABLE vec_chunks')
     conn.execute('CREATE TABLE vec_chunks(rowid INTEGER PRIMARY KEY, embedding_ref BLOB NOT NULL)')
     init_vector_view(conn)
-    from daecore.storage.index_payloads import initialize_retention
+    from daecore.storage.index.payloads import initialize_retention
 
     initialize_retention(conn)
     assert not vector_schema_matches(conn, 3)

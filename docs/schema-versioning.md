@@ -41,8 +41,8 @@ runtime owner for each current contract.
 |---|---|---|
 | `AUTHORITY_SCHEMA_VERSION` | `daecore.config.authority` | Installation authority `~/.daecore/daecore.toml` |
 | `SOURCE_CONFIG_SCHEMA_VERSION` | `daecore.config.schema` | Nested normalized source payloads carried by generation manifests; not a second live config file |
-| `SCHEMA_VERSION` | `daecore.storage.schema` | Encrypted retrieval-index generations |
-| `ENCRYPTED_SCHEMA_VERSION` | `daecore.storage.encrypted_schema` | Canonical `store.enc` tables |
+| `SCHEMA_VERSION` | `daecore.storage.index.schema` | Encrypted retrieval-index generations |
+| `ENCRYPTED_SCHEMA_VERSION` | `daecore.memory.canonical.store_schema` | Canonical `store.enc` tables |
 | `MEMORY_SCHEMA_VERSION` | `daecore.schema_versions` (re-exported by `daecore.memory.records.schema`) | Memory record and event payloads inside `store.enc` |
 | `ENCRYPTED_META_SCHEMA_VERSION` | `daecore.storage.encrypted_meta_schema` | Installation-global `meta.enc` tables |
 | `SYNC_POLICY_SCHEMA_VERSION` | `daecore.daemon.sync_policy` | Installation-global `~/.daecore/sync-policy.json` automatic-sync choice |

@@ -326,7 +326,7 @@ def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeyp
 @pytest.mark.parametrize('stop', ['record_cap', 'time_budget', 'contribution_budget'])
 def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, monkeypatch, stop):
     from daecore.server.search import browse as metadata_reads
-    from daecore.storage.encrypted import DB_ERRORS
+    from daecore.storage.database.encrypted import DB_ERRORS
 
     retained = []
     clock = [0.0]

@@ -828,7 +828,7 @@ def _cmd_refresh(
 
     t0 = time.perf_counter()
     from daecore.inference.residency import ResidencyEscalationRequired
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     def _run_build():
         return rebuild.rebuild_index(
@@ -1178,7 +1178,7 @@ def _cmd_refresh_offline(
     )
     from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
     from daecore.operations.runtime import domain_operation_scope
-    from daecore.storage.index_generations import read_pointer
+    from daecore.storage.index.generations import read_pointer
 
     operation_type = REFRESH_OFFLINE_OPERATION_TYPE
     journal_id = uuid.uuid4().hex

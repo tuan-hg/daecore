@@ -24,7 +24,7 @@ from typing import Any
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-from daecore.storage.encrypted import EncryptedDbUnavailable, open_encrypted_db
+from daecore.storage.database.encrypted import EncryptedDbUnavailable, open_encrypted_db
 from daecore.storage.encrypted_meta_schema import (
     EncryptedMetaSchemaMismatchError,
     init_encrypted_meta_schema,
@@ -82,7 +82,7 @@ class MetaStore:
         with self._conn_lock:
             if self._conn is not None:
                 return self._conn
-            from daecore.storage.fs_safety import StoreFsUnsafeError
+            from daecore.storage.database.fs_safety import StoreFsUnsafeError
 
             try:
                 store_existed = self.store_path.exists()

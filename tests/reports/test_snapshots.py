@@ -15,7 +15,7 @@ from daecore.reports import (
     build_telemetry_snapshot,
 )
 from daecore.reports.snapshots import _index_memory_facts
-from daecore.storage.ingestion_reports import IngestionReportEntry
+from daecore.storage.index.ingestion_reports import IngestionReportEntry
 from tests._helpers.annotations import make_annotation
 from tests._helpers.chunks import projected_chunk
 from tests._helpers.evidence_ids import evt_ref

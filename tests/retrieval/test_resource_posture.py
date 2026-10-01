@@ -135,7 +135,7 @@ def test_serving_index_resolves_reads_false_on_broken_pointer(monkeypatch):
     # Behavior: a broken/absent activation pointer raises from the resolver and
     # must read as 'nothing servable' (COLD), never crash classification.
     # Killing mutation: dropping the guard so the raise propagates.
-    import daecore.storage.index_generations as gens
+    import daecore.storage.index.generations as gens
 
     def _boom(_base):
         raise gens.GenerationActivationError("dangling pointer")

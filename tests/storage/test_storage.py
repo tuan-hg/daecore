@@ -3,13 +3,13 @@
 import pytest
 
 from daecore import storage
-from daecore.storage.documents import init_document_schema
-from daecore.storage.search_atoms import code_table_ddl, init_search_schema
+from daecore.storage.index.document_state import init_document_schema
+from daecore.storage.index.search_atoms import code_table_ddl, init_search_schema
 from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
 
 def _current_chunks_ddl() -> str:
-    from daecore.storage.schema import chunks_ddl
+    from daecore.storage.index.schema import chunks_ddl
 
     return chunks_ddl('chunks') + ';' + chunks_ddl('chunk_parents')
 
@@ -91,7 +91,7 @@ class VerifySchemaTests:
         ''')
         init_search_schema(self.conn)
         init_document_schema(self.conn)
-        from daecore.storage.index_payloads import initialize_retention
+        from daecore.storage.index.payloads import initialize_retention
 
         if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
             initialize_retention(self.conn)
@@ -202,7 +202,7 @@ class EmbedderMismatchTests:
         ''')
         init_search_schema(self.conn)
         init_document_schema(self.conn)
-        from daecore.storage.index_payloads import initialize_retention
+        from daecore.storage.index.payloads import initialize_retention
 
         if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
             initialize_retention(self.conn)
@@ -242,7 +242,7 @@ class EmbedderMismatchTests:
         ''')
         init_search_schema(c2)
         init_document_schema(c2)
-        from daecore.storage.index_payloads import initialize_retention
+        from daecore.storage.index.payloads import initialize_retention
 
         initialize_retention(c2)
         storage.set_meta(c2, 'schema_version', str(storage.SCHEMA_VERSION))

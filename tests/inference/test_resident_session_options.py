@@ -54,7 +54,7 @@ class SessionSitesUseResidentOptionsTests:
 
     def test_fastembed_gets_thread_cap(self) -> None:
         from daecore.retrieval import embedders
-        from daecore.storage import model_policy
+        from daecore.storage.index import model_policy
 
         captured = {}
         sentinel = object()
@@ -89,7 +89,7 @@ class SessionSitesUseResidentOptionsTests:
     def test_qualified_vulkan_embedder_keeps_its_provider_chain(self) -> None:
         from daecore.inference import embedding
         from daecore.retrieval import embedders
-        from daecore.storage import model_policy
+        from daecore.storage.index import model_policy
 
         captured = {}
         sentinel = object()

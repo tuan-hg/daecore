@@ -67,7 +67,7 @@ def deltas(monkeypatch):
 
 def test_generation_contention_defers_delta_without_an_error_receipt(watched_corpus, deltas, capsys):
     from daecore.server.change_queue import QueueOutcome
-    from daecore.storage.index_generations import generation_lease
+    from daecore.storage.index.generations import generation_lease
 
     harness = watched_corpus
     path = write_document(harness)

@@ -25,10 +25,10 @@ from daecore.daemon.maintenance.verification import (
     installation_identity_sha256,
 )
 from daecore.lifecycle_gate import read_lifecycle_decision
+from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
-from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
-from daecore.storage.schema import SCHEMA_VERSION
+from daecore.storage.index.schema import SCHEMA_VERSION
 
 _CLASSIFIER_OPERATION = "daecore.cli.memory.reclassify.apply"
 _RESTORE_OPERATION = "daecore.cli.store.restore"

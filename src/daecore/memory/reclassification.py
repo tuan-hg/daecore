@@ -181,7 +181,7 @@ def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
     unreadable index as empty would publish a false global anchor.
     """
     from daecore import storage
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
 
     if not index_exists(config.index_path):
         return [], 0
@@ -197,7 +197,7 @@ def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
             fetched = conn.execute(
                 f"SELECT {columns} FROM {table} WHERE memory_id IS NULL"
             ).fetchall()
-            from daecore.storage.index_payloads import hydrate_text_rows
+            from daecore.storage.index.payloads import hydrate_text_rows
 
             rows.extend((table, row) for row in hydrate_text_rows(conn, fetched))
     finally:
@@ -350,7 +350,7 @@ def _restamp_corpus_chunks(
     from daecore import storage
     from daecore.retrieval.build.facets import classify_and_stamp_facets
     from daecore.retrieval.freshness import read_existing_facets
-    from daecore.storage.schema import FACET_STAMP_COLUMNS as stamp_fields
+    from daecore.storage.index.schema import FACET_STAMP_COLUMNS as stamp_fields
     conn = storage.open_db(config.index_path)
     try:
         facet_cache = read_existing_facets(conn)
@@ -463,7 +463,7 @@ def _anchor_classifier_version(config, store) -> None:
     from daecore import storage
     from daecore.inference import classifier as cc
     from daecore.memory.facet_restamp import write_store_meta
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
     from daecore.testing.crashpoints import crashpoint
 
     version = cc.CLASSIFIER_BUNDLE.classifier_version
@@ -539,7 +539,7 @@ def execute_classifier_transition(
     from daecore.held_lock import acquire_held_lock
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.operations.runtime import domain_operation_scope
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         GenerationLeaseHeldError,
         generation_lease,
     )
@@ -699,7 +699,7 @@ def _execute_classifier_transition_locked(
         restamp_records,
     )
     from daecore.paths import home
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
     from daecore.testing.crashpoints import crashpoint
 
     cutover_started = False

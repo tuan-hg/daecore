@@ -11,7 +11,7 @@ def test_memory_store_refuses_unsafe_home_before_backend_use(
     tmp_path,
 ):
     from daecore.memory.store import MemoryStore
-    from daecore.storage import fs_probe, fs_safety
+    from daecore.storage.database import fs_probe, fs_safety
 
     repo = tmp_path / 'unsafe'
     guarded: list[tuple[Path, bool]] = []
@@ -32,7 +32,7 @@ def test_memory_store_refuses_unsafe_home_before_backend_use(
 
 def test_memory_store_create_false_still_enforces_active_guard(monkeypatch, tmp_path):
     from daecore.memory.store import MemoryStore
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     repo = tmp_path / 'unsafe-existing'
     monkeypatch.setattr(

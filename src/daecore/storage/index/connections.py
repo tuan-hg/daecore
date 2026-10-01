@@ -14,7 +14,7 @@ def _check_vector_storage(conn) -> None:
     """Refuse unsupported storage before SQLite tries to load a removed extension."""
     row = conn.execute("SELECT sql FROM sqlite_master WHERE name='vec_chunks'").fetchone()
     if row and row[0] and 'VIRTUAL TABLE' in ' '.join(row[0].upper().split()):
-        from daecore.storage.profiles import SchemaMismatchError
+        from daecore.storage.index.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index uses unsupported virtual-vector storage. '
                                   'Run `daecore refresh --all` to rebuild; all passages will be re-embedded.')
@@ -38,15 +38,15 @@ def open_db(
     artifacts are refused.
 
     Generational resolution: when a ``<db_path>.pointer.json`` sibling exists
-    (see :mod:`daecore.storage.index_generations`), the connection opens the
+    (see :mod:`daecore.storage.index.generations`), the connection opens the
     generation file the pointer names instead of ``db_path`` itself. This is
     what lets every consumer keep passing the logical ``config.index_path``
     while builds install side-by-side generations; explicit temp/generation
     paths and direct isolated databases pass through untouched. Retrieval
     storage requires a file-backed descriptor for durable payload ownership.
     """
-    from daecore.storage.index_generations import logical_index_base, resolve_index_path
-    from daecore.storage.index_key import key_for_open
+    from daecore.storage.index.generations import logical_index_base, resolve_index_path
+    from daecore.storage.index.key import key_for_open
 
     if str(db_path) == ':memory:':
         raise ValueError('retrieval storage requires a file-backed index descriptor')
@@ -62,8 +62,8 @@ def open_db(
             logical_base=logical_base,
             resolved_path=resolved_path,
         )
-    from daecore.storage.encrypted import _sqlcipher, open_encrypted_db
-    from daecore.storage.lexical import connection_factory
+    from daecore.storage.database.encrypted import _sqlcipher, open_encrypted_db
+    from daecore.storage.index.lexical import connection_factory
 
     conn = open_encrypted_db(resolved_path, encryption_key,
                              connection_factory=connection_factory(_sqlcipher) if _sqlcipher is not None else None)
@@ -112,8 +112,8 @@ def open_db_readonly(
     "refused" for the whole time it is up. The connection remains URI
     read-only and ``query_only`` either way.
     """
-    from daecore.storage.index_generations import logical_index_base, resolve_index_path
-    from daecore.storage.index_key import key_for_open
+    from daecore.storage.index.generations import logical_index_base, resolve_index_path
+    from daecore.storage.index.key import key_for_open
 
     requested_path = Path(db_path)
     logical_base = logical_index_base(requested_path)
@@ -132,8 +132,8 @@ def open_db_readonly(
             logical_base=logical_base,
             resolved_path=resolved,
         )
-    from daecore.storage.encrypted import _sqlcipher, open_encrypted_db
-    from daecore.storage.lexical import connection_factory
+    from daecore.storage.database.encrypted import _sqlcipher, open_encrypted_db
+    from daecore.storage.index.lexical import connection_factory
 
     conn = open_encrypted_db(resolved, encryption_key, mode='recovery-ro',
                              connection_factory=connection_factory(_sqlcipher) if _sqlcipher is not None else None)
@@ -159,7 +159,7 @@ def is_database_error(exc: BaseException) -> bool:
     if isinstance(exc, sqlite3.DatabaseError):
         return True
     try:
-        from daecore.storage.encrypted import _sqlcipher
+        from daecore.storage.database.encrypted import _sqlcipher
     except ImportError:
         return False
     return bool(
@@ -179,7 +179,7 @@ def snapshot_index_copy(
     ``source_snapshot`` is for a frozen rollback descriptor held by its owner.
     Live sources retain WAL-aware snapshot reads.
     """
-    from daecore.storage.index_key import (
+    from daecore.storage.index.key import (
         is_plaintext_sqlite,
         key_for_open,
     )
@@ -193,7 +193,7 @@ def snapshot_index_copy(
         raise FileExistsError(f'index snapshot target already exists: {target}')
 
     key = key_for_open(logical_base=source, resolved_path=source)
-    from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
+    from daecore.storage.database.encrypted import open_encrypted_db, verify_page_integrity
 
     # A saved rollback descriptor is immutable evidence. Even changing its
     # journal mode would invalidate the recovery plan's snapshot digest.
@@ -205,14 +205,14 @@ def snapshot_index_copy(
         conn.execute('BEGIN')
         owner = None
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone():
-            from daecore.storage.index_payloads import IndexPayloads
+            from daecore.storage.index.payloads import IndexPayloads
 
             owner = ownership.enter_context(IndexPayloads(conn, source, key))
         with closing(open_encrypted_db(target, key, durability='full')) as destination:
             conn.backup(destination)
             if owner is not None:
-                from daecore.storage.index_payloads import reference_batches
-                from daecore.storage.shared_objects import path_locator
+                from daecore.storage.index.payloads import reference_batches
+                from daecore.storage.index.shared_objects import path_locator
 
                 catalog = owner.catalog
                 protection = ownership.enter_context(catalog.create_root(target))

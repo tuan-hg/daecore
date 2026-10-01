@@ -36,7 +36,7 @@ class _PragmaInterrupt(BaseException):
 
 def test_open_db_closes_its_connection_when_a_writer_pragma_fails(tmp_path, monkeypatch):
     from daecore import storage
-    from daecore.storage import lexical
+    from daecore.storage.index import lexical
 
     opened = []
     index_connection_class = lexical.connection_factory

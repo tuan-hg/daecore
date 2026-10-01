@@ -351,7 +351,7 @@ class ErasureAuthority:
         if not exists:
             require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
         from daecore.security.key_material import derive_erasure_ledger_key
-        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.database.encrypted import open_encrypted_db
 
         provision = False
 

@@ -15,7 +15,7 @@ from daecore.backup.core import BackupRestoreError, backup_encrypted_store
 from daecore.daemon.maintenance.manifest import MaintenancePhase
 from daecore.operations.contract import Authority, Effect
 from daecore.security.key_material import derive_meta_key
-from daecore.storage.schema import sha256_file
+from daecore.storage.index.schema import sha256_file
 
 from .contracts import (
     CheckpointError,
@@ -549,7 +549,7 @@ def _derived_index_artifacts_exist(config: Any) -> bool:
     value = getattr(config, "index_path", None)
     if value is None:
         return False
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         generation_activation_marker,
         pointer_path,
     )
@@ -570,7 +570,7 @@ def _derived_index_artifacts_exist(config: Any) -> bool:
 def _rebuild_derived_index(config: Any, *, required: bool) -> int | None:
     """Build one clean derived generation from restored canonical state."""
     from daecore.retrieval.rebuild import rebuild_index
-    from daecore.storage.index_generations import manual_build_priority
+    from daecore.storage.index.generations import manual_build_priority
     from daecore.workspace.registry import load_registry
 
     registry = load_registry()
@@ -658,8 +658,8 @@ def _restore_checkpoint_owned(
         # against a rendered plan before this fence is ever entered.
         replaced_existing = _canonical_state_exists(home)
 
-        from daecore.storage.fs_probe import read_virtualization_ack
-        from daecore.storage.fs_safety import ensure_active_store_fs
+        from daecore.storage.database.fs_probe import read_virtualization_ack
+        from daecore.storage.database.fs_safety import ensure_active_store_fs
 
         ensure_active_store_fs(home, ack_present=read_virtualization_ack() is not None)
         from daecore.work import WorkArea

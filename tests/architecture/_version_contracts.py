@@ -121,7 +121,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/storage/test_encrypted_schema.py', rows={
-            'src/daecore/storage/encrypted_schema.py:ENCRYPTED_SCHEMA_VERSION':
+            'src/daecore/memory/canonical/store_schema.py:ENCRYPTED_SCHEMA_VERSION':
                 'memory.encrypted-store',
         },
     ),
@@ -141,11 +141,11 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='rebuild', disposition='current',
         test_owner='tests/storage/test_index_generations.py', rows={
-            'src/daecore/storage/index_generations.py:_POINTER_SCHEMA':
+            'src/daecore/storage/index/generations.py:_POINTER_SCHEMA':
                 'retrieval.index-generation-pointer',
-            'src/daecore/storage/index_generations.py:_BUILD_PRIORITY_SCHEMA':
+            'src/daecore/storage/index/generations.py:_BUILD_PRIORITY_SCHEMA':
                 'retrieval.manual-build-priority',
-            'src/daecore/storage/index_generations.py:_ACTIVATION_MARKER_SCHEMA':
+            'src/daecore/storage/index/generations.py:_ACTIVATION_MARKER_SCHEMA':
                 'retrieval.index-generation-activation',
         },
     ),
@@ -307,9 +307,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'memory.projection-contract',
             'src/daecore/memory/index_projection.py:MEMORY_GEOMETRY_VERSION':
                 'memory.projection-geometry',
-            'src/daecore/storage/schema.py:PROJECTION_IDENTITY_SCHEMA':
+            'src/daecore/storage/index/schema.py:PROJECTION_IDENTITY_SCHEMA':
                 'retrieval.projection-identity',
-            'src/daecore/storage/schema.py:PROJECTION_VERSION':
+            'src/daecore/storage/index/schema.py:PROJECTION_VERSION':
                 'retrieval.corpus-projection',
         },
     ),
@@ -456,7 +456,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'observability.query-result',
             'src/daecore/retrieval/context_composer.py:CONTEXT_SCHEMA_VERSION':
                 'retrieval.context-packet',
-            'src/daecore/storage/schema.py:INGESTION_REPORT_SCHEMA':
+            'src/daecore/storage/index/schema.py:INGESTION_REPORT_SCHEMA':
                 'retrieval.ingestion-report-identity',
         },
     ),
@@ -616,9 +616,9 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/memory/canonical/backend.py:_QUERY_REVISION_KEY': 'field name',
     'src/daecore/memory/as_of.py:_MAX_HISTORICAL_VERSIONS': 'query work limit',
     'src/daecore/memory/records/schema.py:REVISION_TOKEN_WIDTH': 'token width',
-    'src/daecore/storage/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
-    'src/daecore/storage/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
-    'src/daecore/storage/documents.py:_CONTRACTS': 'schema object registry',
+    'src/daecore/storage/index/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
+    'src/daecore/storage/index/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
+    'src/daecore/storage/index/document_state.py:_CONTRACTS': 'schema object registry',
     'src/daecore/observability/semconv.py:LOG_SCHEMAS': 'schema registry',
     'src/daecore/retrieval/build/state.py:_BUILD_PUBLICATION_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_SCHEMA': 'SQL DDL',

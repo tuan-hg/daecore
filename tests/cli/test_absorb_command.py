@@ -22,7 +22,7 @@ import pytest
 from daecore.cli import exit_codes
 from daecore.cli.absorb_commands import cmd_absorb
 from daecore.retrieval.build import workspace_build
-from daecore.storage.index_generations import index_exists
+from daecore.storage.index.generations import index_exists
 from daecore.workspace.registry import load_registry
 from tests._helpers.model_stubs import model_free_release_stack
 
@@ -109,7 +109,7 @@ def test_absorb_registers_and_builds(tmp_path, capsys):
     # stamping the pre-intake config makes the new index immediately stale.
     from daecore import storage
     from daecore.config import load_config
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.generations import resolve_index_path
 
     conn = storage.open_db_readonly(
         resolve_index_path(tmp_path / 'home' / 'index.db'), allow_wal=True,

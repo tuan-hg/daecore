@@ -43,14 +43,14 @@ from daecore.lifecycle_gate import (
     acquire_lifecycle_lease,
     read_lifecycle_decision,
 )
+from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.recovery import (
     OperationRecoveryPlan,
     OperationRecoveryRequest,
 )
 from daecore.operations.registry import policy_binding_for
 from daecore.operations.runtime import recovery_operation_scope
-from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
-from daecore.storage.schema import SCHEMA_VERSION
+from daecore.storage.index.schema import SCHEMA_VERSION
 
 _RESTORE_OPERATION = "daecore.cli.store.restore"
 

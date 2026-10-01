@@ -299,7 +299,7 @@ def test_retrieval_deep_identity_ignores_empty_sqlite_wal_creation(
     generation = tmp_path / "index.db.gen-0001"
     generation.write_bytes(b"encrypted-index")
     monkeypatch.setattr(
-        "daecore.storage.index_generations.capture_generation_snapshot",
+        "daecore.storage.index.generations.capture_generation_snapshot",
         lambda _base: SimpleNamespace(
             path=generation,
             generation=1,
@@ -327,7 +327,7 @@ def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
     from daecore import storage
     from daecore.retrieval.assurance_provider import inspect_retrieval_generation
     from daecore.security import key_material as keys
-    from daecore.storage import index_generations
+    from daecore.storage.index import generations as index_generations
 
     generation_path = tmp_path / 'index.db.gen-0028'
     generation_path.touch()
@@ -367,7 +367,7 @@ def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
         lambda *_args, **_kwargs: _Connection(),
     )
     monkeypatch.setattr(storage, 'verify_schema', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr('daecore.storage.lexical.require_coverage', lambda _conn: None)
+    monkeypatch.setattr('daecore.storage.index.lexical.require_coverage', lambda _conn: None)
     monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 768)
     monkeypatch.setattr(keys, 'derive_index_key', lambda _key: b'index-key')
     monkeypatch.setattr(
@@ -561,7 +561,7 @@ def test_stored_full_dimension_quantization_preserves_the_probe_self_cosine(tmp_
 def test_probe_reports_a_typed_dense_integrity_fault(native_text_searcher, monkeypatch):
     from daecore.retrieval import dense
     from daecore.retrieval.assurance_provider import _functional_retrieval_probe
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.profiles import SchemaMismatchError
     from tests.retrieval.test_unique_text_ranking import _put
 
     _put(native_text_searcher, 'probe.md', 'broken dense integrity')

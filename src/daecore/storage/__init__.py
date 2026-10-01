@@ -32,7 +32,7 @@ means to reach such code patches the owner. Cross-module calls inside storage
 on patchable seams (``set_meta``, ``open_db``) resolve through this package at
 call time, so a patched or rebound package attribute is honored there.
 """
-from daecore.storage.chunk_projection import (  # noqa: F401
+from daecore.storage.index.chunk_projection import (  # noqa: F401
     _chunk_row_values,
     _upsert_chunk_row,
     _vec_chunks_ddl,
@@ -55,13 +55,13 @@ from daecore.storage.chunk_projection import (  # noqa: F401
     update_chunk_classifier_stamp,
     upsert_memory_chunk,
 )
-from daecore.storage.connections import (  # noqa: F401
+from daecore.storage.index.connections import (  # noqa: F401
     is_database_error,
     open_db,
     open_db_readonly,
     snapshot_index_copy,
 )
-from daecore.storage.ingestion_reports import (  # noqa: F401
+from daecore.storage.index.ingestion_reports import (  # noqa: F401
     INGESTION_REPORT_SCHEMA,
     IngestionReportEntry,
     IngestionReportIntegrityError,
@@ -78,7 +78,7 @@ from daecore.storage.ingestion_reports import (  # noqa: F401
     verify_ingestion_report,
     verify_ingestion_report_summary,
 )
-from daecore.storage.model_policy import (  # noqa: F401
+from daecore.storage.index.model_policy import (  # noqa: F401
     _DIM_BY_MODEL_PREFIX,
     ALLOWED_EMBEDDER_MODELS,
     ALLOWED_RERANKER_MODELS,
@@ -91,7 +91,7 @@ from daecore.storage.model_policy import (  # noqa: F401
     infer_embed_dim,
     model_is_allowed,
 )
-from daecore.storage.profiles import (  # noqa: F401
+from daecore.storage.index.profiles import (  # noqa: F401
     _OK_REPORT,
     CURRENT_CHUNK_COLUMNS,
     PARENT_GEOMETRY_COLUMNS,
@@ -114,7 +114,7 @@ from daecore.storage.profiles import (  # noqa: F401
     set_meta,
     verify_schema,
 )
-from daecore.storage.schema import (  # noqa: F401
+from daecore.storage.index.schema import (  # noqa: F401
     CHUNK_COLUMNS,
     CHUNK_DIGEST_COLUMNS,
     INGESTION_REPORT_ENTRIES_DDL,
@@ -124,7 +124,7 @@ from daecore.storage.schema import (  # noqa: F401
     SCHEMA_VERSION,
     chunks_ddl,
 )
-from daecore.storage.vector_encoding import (  # noqa: F401
+from daecore.storage.index.vector_encoding import (  # noqa: F401
     pack_embedding,
     unpack_embedding,
     unpack_embeddings,

@@ -213,8 +213,8 @@ def open_encrypted_db(
         finally:
             preview.close()
     if writable:
-        from daecore.storage.fs_probe import read_virtualization_ack
-        from daecore.storage.fs_safety import ensure_active_store_fs
+        from daecore.storage.database.fs_probe import read_virtualization_ack
+        from daecore.storage.database.fs_safety import ensure_active_store_fs
 
         store_home = store_home_for_db(path)
         ack_present = read_virtualization_ack() is not None

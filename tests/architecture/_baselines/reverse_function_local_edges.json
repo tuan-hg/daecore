@@ -102,11 +102,7 @@
   "setup/install/readiness.py"
  ],
  "storage->chunking": [
-  "storage/chunk_projection.py",
-  "storage/profiles.py"
- ],
- "storage->memory": [
-  "storage/encrypted_schema.py",
-  "storage/query_projection.py"
+  "storage/index/chunk_projection.py",
+  "storage/index/profiles.py"
  ]
 }

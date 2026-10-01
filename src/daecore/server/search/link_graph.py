@@ -53,8 +53,8 @@ from daecore.server.search.link_walks import (
     WalkRequest,
     WalkRootError,
 )
-from daecore.storage.citation_reading import CitationReading, IndexCitationView
-from daecore.storage.documents import (
+from daecore.storage.index.citation_reading import CitationReading, IndexCitationView
+from daecore.storage.index.document_state import (
     IndexLinkView,
     StoredDocument,
     links_revision,
@@ -303,7 +303,7 @@ class IndexGraph:
 
     def _passage(self, passage: str) -> str:
         """The heading holding a current passage's words, else its file."""
-        from daecore.storage.index_payloads import hydrate_text_rows
+        from daecore.storage.index.payloads import hydrate_text_rows
 
         row = self._conn.execute(_CURRENT_PASSAGE_SQL, (passage,)).fetchone()
         rows = hydrate_text_rows(self._conn, [row]) if row is not None else []

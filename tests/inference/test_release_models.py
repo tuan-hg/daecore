@@ -14,7 +14,7 @@ from daecore.inference.profile.contracts import (
     ModelRole,
 )
 from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
-from daecore.storage.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
+from daecore.storage.index.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
 
 REGISTRY = Path(__file__).resolve().parents[2] / 'eval/retrieval/model_registry'
 

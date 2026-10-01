@@ -30,7 +30,7 @@ from daecore.config import ArchiveConfig, Config, LiveReindexConfig, SourceConfi
 from daecore.retrieval import delta, freshness, workspace_resolution
 from daecore.retrieval.build import facets, global_build
 from daecore.retrieval.build import source as build_source
-from daecore.storage import connections
+from daecore.storage.index import connections
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,

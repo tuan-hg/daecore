@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import storage
-from daecore.storage import index_generations as generations
-from daecore.storage.documents import replace_workspace_documents
+from daecore.storage.index import generations
+from daecore.storage.index.document_state import replace_workspace_documents
 
 
 @dataclass

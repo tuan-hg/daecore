@@ -13,7 +13,7 @@ from daecore.retrieval.build import discovery, facets, global_build
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
-from daecore.storage import (
+from daecore.storage.index import (
     chunk_projection,
     connections,
     ingestion_reports,
@@ -58,7 +58,7 @@ def build_workspace_index(
     never written, so a live daemon's own index writers cannot interleave
     with this out-of-process build.
     """
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     # Intentionally NOT residency-gated: a scoped/delta update is BuildClass.DELTA,
     # which never escalates to the offline path (it degrades to the least
@@ -169,7 +169,7 @@ def build_workspace_index(
                     )
                 )
                 if chunks:
-                    from daecore.storage.schema import normalize_path
+                    from daecore.storage.index.schema import normalize_path
 
                     parse_outcomes.setdefault(
                         (source.name, normalize_path(str(chunks[0].get('source_path') or ''))),
@@ -507,7 +507,7 @@ def _project_workspace_corpus(
         project_sources,
         read_previous_source_revisions,
     )
-    from daecore.storage.schema import PROJECTION_VERSION
+    from daecore.storage.index.schema import PROJECTION_VERSION
 
     projection_epoch = time.time() if started_micro is None else started_micro
     projection_time = datetime.fromtimestamp(
@@ -527,7 +527,7 @@ def _project_workspace_corpus(
         archive=pcfg.archive,
     )
     from daecore.retrieval.document_projection import document_for_file
-    from daecore.storage.schema import normalize_path
+    from daecore.storage.index.schema import normalize_path
 
     files: dict[tuple[str, str], list[dict]] = {}
     for chunk in raw:
@@ -718,7 +718,7 @@ def _replace_workspace_rows(
         chunk_projection.insert_chunk(
             conn, chunk=c, embedding=emb, now_epoch=now_epoch,
         )
-    from daecore.storage.documents import replace_workspace_documents
+    from daecore.storage.index.document_state import replace_workspace_documents
 
     replace_workspace_documents(conn, workspace_id, documents.values())
     return withdrawn_corpus_result_ids

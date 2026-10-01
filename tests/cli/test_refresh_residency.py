@@ -22,10 +22,10 @@ from daecore.inference.residency import (
     ResidencyEscalationRequired,
     ResidencyMode,
 )
+from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
 from daecore.retrieval import rebuild
-from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
-from daecore.storage.schema import SCHEMA_VERSION
+from daecore.storage.index.schema import SCHEMA_VERSION
 
 
 def _offline_decision() -> ResidencyDecision:

@@ -12,6 +12,11 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 
+from daecore.memory.canonical.query_projection import (
+    RECORDS_QUERY_WORDS,
+    records_phrase_query,
+    records_word_query,
+)
 from daecore.retrieval.selection import ChunkSelection
 from daecore.server.search.pagination import (
     PageError,
@@ -20,11 +25,6 @@ from daecore.server.search.pagination import (
     decode_cursor,
     digest,
     encode_cursor,
-)
-from daecore.storage.query_projection import (
-    RECORDS_QUERY_WORDS,
-    records_phrase_query,
-    records_word_query,
 )
 from daecore.time_utils import format_time
 
@@ -69,7 +69,7 @@ def _window_sql(timestamp, identity, lower, upper, after, direction):
 
 def _corpus_candidates(searcher, selection, matched, lower, upper, after, direction, limit):
     """One batch of dated passages carrying the query's words, newest page first."""
-    from daecore.storage.index_payloads import hydrate_text_rows
+    from daecore.storage.index.payloads import hydrate_text_rows
 
     conn = searcher.conn
     order = 'ASC' if direction == 'oldest_first' else 'DESC'
@@ -199,7 +199,7 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
     from daecore import storage
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.read_pool import ReadPoolUnavailable
+    from daecore.storage.database.read_pool import ReadPoolUnavailable
 
     if direction not in ('oldest_first', 'newest_first'):
         raise PageError('invalid_request', 'direction must be oldest_first or newest_first')

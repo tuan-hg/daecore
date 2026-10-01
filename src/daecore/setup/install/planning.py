@@ -498,7 +498,7 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     from daecore.admission.prototypes import admission_bands
     from daecore.cli.absorb_commands import prospective_workspace_policy
     from daecore.config import load_authority
-    from daecore.storage.model_policy import EMBED_MODEL
+    from daecore.storage.index.model_policy import EMBED_MODEL
 
     try:
         policy = prospective_workspace_policy(
@@ -634,7 +634,7 @@ def _refresh_install_plan_currentness(
             indexed_at_threshold,
         )
         from daecore.retrieval.workspace_resolution import resolve_workspace_config
-        from daecore.storage.index_generations import resolve_index_path
+        from daecore.storage.index.generations import resolve_index_path
         from daecore.workspace.registry import load_registry
 
         serving = resolve_index_path(Path(config.index_path))
@@ -1103,7 +1103,7 @@ def prepare_install(opts: InstallOptions, *, flow) -> InstallPlan:
                     ),
                 )
     if refresh_plan is not None and workspace_plan.indexable is False:
-        from daecore.storage.index_generations import resolve_index_path
+        from daecore.storage.index.generations import resolve_index_path
 
         if not resolve_index_path(runtime_config.config.index_path).exists():
             refresh_plan = replace(refresh_plan, workspace_id=None, detail='no indexable content or previous index')

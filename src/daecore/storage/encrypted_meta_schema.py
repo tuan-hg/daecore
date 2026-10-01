@@ -5,7 +5,7 @@ projections, and the cryptographic proof tables that cannot live in a
 project store. :mod:`daecore.assurance.schema` defines the assurance
 tables; this module defines the rest and provisions them together.
 
-Kept distinct from :mod:`daecore.storage.encrypted_schema` (the per-project
+Kept distinct from :mod:`daecore.memory.canonical.store_schema` (the per-project
 schema) so the meta-store can evolve independently of the records and events
 that ``store.enc`` carries.
 

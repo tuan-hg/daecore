@@ -368,7 +368,7 @@ def recall_support(
     from daecore.memory.index_projection import current_memory_linkers
     from daecore.memory.records.citations import cites_document, record_citations
     from daecore.server.search.browse_links import cited_memories
-    from daecore.storage.citation_reading import IndexCitationView
+    from daecore.storage.index.citation_reading import IndexCitationView
 
     memories = [reference for reference in references if reference.startswith(('mem_', 'imp_'))]
     passages = [reference for reference in references if reference.startswith('corp_')]
@@ -447,7 +447,7 @@ def _followable(entry: Mapping[str, Any], view, record_for, access: LinkAccess, 
 
 def _passages_linking(conn, passages: Sequence[str]) -> set[str]:
     """The passages whose file writes an explicit link that is not a web address."""
-    from daecore.storage.documents import document_id
+    from daecore.storage.index.document_state import document_id
 
     if not passages:
         return set()
@@ -476,7 +476,7 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
     from daecore.documents import LinkSource, resolve_link
     from daecore.memory.index_projection import memory_link_owners
     from daecore.server.scoping import _load_registry_or_none
-    from daecore.storage.documents import IndexLinkView
+    from daecore.storage.index.document_state import IndexLinkView
 
     if record.citations:
         return False

@@ -16,7 +16,7 @@ import pytest
 from daecore import storage
 from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
-from daecore.storage.schema import PROJECTION_VERSION
+from daecore.storage.index.schema import PROJECTION_VERSION
 
 FACET_COLUMNS = {
     'content_type', 'content_types', 'facet_confidence', 'facet_posteriors',
@@ -196,7 +196,7 @@ class ChunksFacetSchemaTests:
         from daecore.retrieval.searcher import SemanticSearcher
         s = SemanticSearcher.__new__(SemanticSearcher)
         s.conn = self.conn
-        from daecore.storage.read_pool import ReadPool
+        from daecore.storage.database.read_pool import ReadPool
 
         self.conn.commit()
         s._query_readers = ReadPool(lambda: storage.open_db_readonly(

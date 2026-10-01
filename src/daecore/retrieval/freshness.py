@@ -16,7 +16,7 @@ from daecore.parsers import expand_paths
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
-from daecore.storage import chunk_projection, connections, model_policy, profiles
+from daecore.storage.index import chunk_projection, connections, model_policy, profiles
 
 
 def _publication_drift_notes(
@@ -96,7 +96,7 @@ def index_is_stale(config: Config) -> bool:
     forensic default would refuse it and every healthy index would report
     stale until the daemon stopped.
     """
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.generations import resolve_index_path
 
     p = resolve_index_path(Path(config.index_path))
     if not p.exists():
@@ -246,7 +246,7 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     Returned deleted paths need not exist — the delta engine uses their stored
     workspace-relative identity to remove the old rows and entries.
     """
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.generations import resolve_index_path
 
     if not resolve_index_path(Path(config.index_path)).exists():
         return SweepReport.empty()
@@ -605,7 +605,7 @@ def _reembed_layout_drift(db_path: str) -> str | None:
                 embed_dim=int(stored_dim),
                 embedder_model=stored_model,
             )
-            from daecore.storage.lexical import require_coverage
+            from daecore.storage.index.lexical import require_coverage
 
             require_coverage(conn)
         finally:
@@ -679,7 +679,7 @@ def _read_existing_embeddings(
                 stream=sys.stderr,
             )
         return {}
-    from daecore.storage.search_atoms import chunk_vector_relation
+    from daecore.storage.index.search_atoms import chunk_vector_relation
 
     try:
         relation = chunk_vector_relation(conn)
@@ -689,7 +689,7 @@ def _read_existing_embeddings(
         ).fetchall()
     except Exception:  # noqa: BLE001 untriaged
         return {}
-    from daecore.storage.index_payloads import payloads
+    from daecore.storage.index.payloads import payloads
 
     rows = [row for row in rows if row['embedding_ref'] is not None]
     vectors = payloads(conn).read(row['embedding_ref'] for row in rows)
@@ -736,7 +736,7 @@ def read_existing_facets(
         ).fetchall()
     except Exception:  # noqa: BLE001 - unreadable serving facets mean the build classifies afresh
         return {}
-    from daecore.storage.index_payloads import hydrate_text_rows
+    from daecore.storage.index.payloads import hydrate_text_rows
 
     out: dict[str, object] = {}
     for r in hydrate_text_rows(conn, rows):

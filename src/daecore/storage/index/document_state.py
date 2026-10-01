@@ -18,7 +18,7 @@ An owned memory's body and each of its notes have their written links too,
 recorded with the revision they were found in, in the transaction that
 projects the memory. The status of every document citation a projected memory
 makes is cached beside them and judged again by each change to a document it
-can depend on, in the same transaction (see ``storage.citation_reading``).
+can depend on, in the same transaction (see ``storage.index.citation_reading``).
 """
 
 from __future__ import annotations
@@ -51,8 +51,8 @@ from daecore.documents import (
 )
 from daecore.evidence_identity import EvidenceKind, derive, sql_reference_check
 from daecore.sqlite_identity import sql_contract_tokens
-from daecore.storage.document_visibility import DocumentVisibility
-from daecore.storage.schema import normalize_path
+from daecore.storage.index.document_visibility import DocumentVisibility
+from daecore.storage.index.schema import normalize_path
 
 StoredFormat = Literal['markdown', 'text', 'records']
 DocumentOrigin = Literal['corpus', 'imported']
@@ -394,7 +394,7 @@ def _one_snapshot(conn, *, protect_payloads: bool):
     opens one and ends it, and shared payloads it hydrates stay protected for
     the whole read, beginning before its first statement.
     """
-    from daecore.storage.index_payloads import payloads
+    from daecore.storage.index.payloads import payloads
 
     with ExitStack() as stack:
         if protect_payloads:
@@ -444,7 +444,7 @@ def _file_words(conn, doc_id: str) -> tuple[_Placement, bytes | None] | None:
 def _document_changed(conn, doc_id: str, scope: str, words, placements) -> None:
     """What one document's change moves: every cached citation it can decide,
     judged again, and the links revision of each place it was or now is."""
-    from daecore.storage.citation_reading import refresh_citation_statuses
+    from daecore.storage.index.citation_reading import refresh_citation_statuses
 
     refresh_citation_statuses(conn, doc_id, scope, words)
     for placement in set(placements):
@@ -553,7 +553,7 @@ def write_document(conn, document: IndexedDocument) -> bool:
     current resolver contract. Otherwise every cached citation the old or new
     document can decide is judged again. Returns whether anything was written.
     """
-    from daecore.storage.index_payloads import payloads
+    from daecore.storage.index.payloads import payloads
 
     doc_id = document.id
     source_path = normalize_path(document.source_path)
@@ -815,7 +815,7 @@ def read_document_by_id(
         ) if include_navigation else ()
         text = None
         if include_text and row[6] is not None:
-            from daecore.storage.index_payloads import read_text_payloads
+            from daecore.storage.index.payloads import read_text_payloads
 
             text = read_text_payloads(conn, [bytes(row[6])])[0]
     return StoredDocument(
@@ -838,7 +838,7 @@ def read_document_by_id(
 
 def read_document_text(conn, doc_id: str) -> str | None:
     """Normalized text alone for an excerpt, without hydrating the outline."""
-    from daecore.storage.index_payloads import read_text_payloads
+    from daecore.storage.index.payloads import read_text_payloads
 
     with _one_snapshot(conn, protect_payloads=True):
         row = conn.execute('SELECT text_sha256_bytes FROM documents WHERE id = ?', (doc_id,)).fetchone()

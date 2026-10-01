@@ -69,8 +69,8 @@ def _missing_document() -> CitationError:
 
 def _passage_targets(conn, rows, read_file) -> dict[str, dict]:
     """Current passages placed in their files: the passage's own words find its section."""
-    from daecore.storage.documents import document_id
-    from daecore.storage.index_payloads import hydrate_text_rows
+    from daecore.storage.index.document_state import document_id
+    from daecore.storage.index.payloads import hydrate_text_rows
 
     targets = {}
     for row in hydrate_text_rows(conn, rows) if rows else ():
@@ -109,7 +109,7 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
     from functools import cache
 
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.documents import read_document_by_id
+    from daecore.storage.index.document_state import read_document_by_id
 
     for _attempt in range(2):
         try:

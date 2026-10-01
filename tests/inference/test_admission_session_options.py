@@ -9,7 +9,7 @@ from daecore.inference.providers import (
     resident_session_options,
 )
 from daecore.retrieval import embedders
-from daecore.storage import model_policy
+from daecore.storage.index import model_policy
 
 
 def test_admission_auto_uses_bounded_smt_capacity() -> None:

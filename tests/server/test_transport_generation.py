@@ -9,7 +9,7 @@ import pytest
 
 from daecore import storage
 from daecore.server import lifecycle
-from daecore.storage import index_generations as gens
+from daecore.storage.index import generations as gens
 from tests._helpers.serving_index import create_index
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')

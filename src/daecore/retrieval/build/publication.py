@@ -11,7 +11,7 @@ from daecore.config import Config
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import ingest as build_ingest
-from daecore.storage import connections, profiles
+from daecore.storage.index import connections, profiles
 
 
 def _memory_store_watermark(config: Config) -> dict:
@@ -349,7 +349,7 @@ def _interrupted_publication_pointer(config: Config):
     """
     from daecore.retrieval.build.reconcile import PUBLICATION_COMPLETE
     from daecore.retrieval.build.state import read_earned_publication_state
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     try:
         pointer = gens.read_pointer(Path(config.index_path))
@@ -388,7 +388,7 @@ def complete_interrupted_publication(config: Config, registry):
     """
     from daecore.retrieval.build.capture import HintCaptureSession
     from daecore.retrieval.build.reconcile import PublicationOutcome
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     if registry is None or not registry.workspaces:
         return None

@@ -67,7 +67,7 @@ def collect_runtime_census(
         MCP_ENTRYPOINT_OPERATION_TYPES,
         OPERATION_REGISTRY,
     )
-    from daecore.storage.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
+    from daecore.storage.index.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
 
     if provider_ids is None or recipe_ids is None:
         from daecore.assurance.builtin import builtin_registry_ids

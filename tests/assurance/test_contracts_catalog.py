@@ -203,8 +203,8 @@ def test_builtin_catalog_covers_the_live_runtime_census() -> None:
 
 def test_the_census_declares_the_tables_each_store_schema_expects() -> None:
     from daecore.assurance.census import META_TABLES, STORE_TABLES
+    from daecore.memory.canonical.store_schema import EXPECTED_ENCRYPTED_TABLES
     from daecore.storage.encrypted_meta_schema import EXPECTED_ENCRYPTED_META_TABLES
-    from daecore.storage.encrypted_schema import EXPECTED_ENCRYPTED_TABLES
 
     assert STORE_TABLES == EXPECTED_ENCRYPTED_TABLES
     assert META_TABLES == EXPECTED_ENCRYPTED_META_TABLES

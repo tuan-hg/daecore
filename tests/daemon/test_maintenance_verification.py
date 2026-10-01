@@ -12,8 +12,8 @@ from daecore.daemon.maintenance.verification import (
     installation_identity_sha256,
     verify_reopen_state,
 )
-from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
-from daecore.storage.schema import SCHEMA_VERSION
+from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
+from daecore.storage.index.schema import SCHEMA_VERSION
 
 
 def _identity(seed: str = "a", *, captured_at: str = "2026-07-17T12:00:00Z"):

@@ -19,7 +19,7 @@ from daecore.retrieval.workspace_resolution import (
     _workspace_manifest_payload,
     _ws_source_manifest_key,
 )
-from daecore.storage import (
+from daecore.storage.index import (
     chunk_projection,
     connections,
     ingestion_reports,
@@ -220,7 +220,7 @@ def delta_update_for_file(
     # Resolve to the installed generation before the existence gate: under a
     # pointer layout the bare index_path does not exist, and bailing here
     # would silently kill every watcher delta until the next full refresh.
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.generations import resolve_index_path
 
     db_path = str(resolve_index_path(Path(config.index_path)))
     if not Path(db_path).exists():
@@ -595,7 +595,7 @@ def _project_file(
         CorpusProjector,
         read_previous_source_revisions,
     )
-    from daecore.storage.schema import PROJECTION_VERSION
+    from daecore.storage.index.schema import PROJECTION_VERSION
 
     projection_time = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     CorpusProjector(
@@ -739,7 +739,7 @@ def _apply_chunk_diff(
         chunk_projection.insert_chunk(
             conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
         )
-    from daecore.storage import documents as indexed_documents
+    from daecore.storage.index import document_state as indexed_documents
 
     # The file's document moves with its passages: rewritten when its
     # bytes changed, removed when the file no longer projects any.
@@ -879,7 +879,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     digest = _file_sha256_for_delta(abs_path)
     if digest is None:
         return None
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.generations import resolve_index_path
 
     workspace_id = str(getattr(config, 'workspace_id', None) or '')
     try:
@@ -1002,7 +1002,7 @@ def _bump_index_watermark(config: Config) -> None:
     an already-committed delta is idempotent (content-derived chunk_id), so
     the retry converges on the same index a full rebuild would produce.
     """
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index.generations import resolve_index_path
     db_path = str(resolve_index_path(Path(config.index_path)))
     if not Path(db_path).exists():
         # Index vanished between the deltas and the bump — do not recreate an

@@ -78,7 +78,7 @@ def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> 
         lambda: SimpleNamespace(index_path='missing-index'),
     )
     monkeypatch.setattr(
-        'daecore.storage.index_generations.index_exists',
+        'daecore.storage.index.generations.index_exists',
         lambda _path: False,
     )
     monkeypatch.setattr(
@@ -127,7 +127,7 @@ def test_corpus_inspection_routes_relative_paths_to_their_own_workspace(
         ),) if registered else ())
 
     monkeypatch.setattr('daecore.workspace.registry.load_registry_cached', load_registry)
-    monkeypatch.setattr('daecore.storage.index_generations.index_exists', lambda _path: False)
+    monkeypatch.setattr('daecore.storage.index.generations.index_exists', lambda _path: False)
     # This fixture isolates location enrichment after evidence lookup. The
     # tool tests cover access refusal and recovery with persisted passages.
     monkeypatch.setattr('daecore.memory.evidence_inspection.inspect_evidence', lambda value, **_kw: {

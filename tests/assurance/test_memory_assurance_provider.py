@@ -21,7 +21,7 @@ def test_deep_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
     from daecore.security.key_material import derive_memory_key
-    from daecore.storage import encrypted
+    from daecore.storage.database import encrypted
 
     master = b'm' * 32
     writer = SqlcipherBackend(tmp_path / 'projects' / 'default', derive_memory_key(master))
@@ -117,17 +117,17 @@ def _connection_with_record(
         _event_row,
         _record_row,
     )
+    from daecore.memory.canonical.store_schema import (
+        CURRENT_DDL,
+        RECORD_COLUMNS,
+        records_ddl,
+    )
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.schema import (
         MemoryEvent,
         MemoryEventType,
         MemoryRecord,
         TierMode,
-    )
-    from daecore.storage.encrypted_schema import (
-        CURRENT_DDL,
-        RECORD_COLUMNS,
-        records_ddl,
     )
 
     connection = sqlite3.connect(":memory:")
@@ -426,6 +426,7 @@ def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) ->
     """Replay must match the independent materialization's token and full bindings."""
     from daecore.memory.assurance_provider import inspect_memory_connection
     from daecore.memory.canonical.backend import _EVENT_INSERT_SQL, _event_row, _record_row
+    from daecore.memory.canonical.store_schema import CURRENT_DDL, RECORD_COLUMNS, records_ddl
     from daecore.memory.records.citations import (
         CitationTarget,
         apply_citation_delta,
@@ -434,7 +435,6 @@ def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) ->
     )
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord, TierMode
-    from daecore.storage.encrypted_schema import CURRENT_DDL, RECORD_COLUMNS, records_ddl
     from tests._helpers.records import make_record
 
     connection = sqlite3.connect(':memory:')

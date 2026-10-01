@@ -34,7 +34,7 @@ from daecore.filesystem_walk import (
 def _sha256_file(path: Path | str) -> str:
     """Canonical file hash. Lazy: the discovery walker runs early and must
     not pull the storage package in at module level (layering contract)."""
-    from daecore.storage.schema import sha256_file
+    from daecore.storage.index.schema import sha256_file
 
     return sha256_file(path)
 

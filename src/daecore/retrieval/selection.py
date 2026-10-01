@@ -93,7 +93,7 @@ class ChunkSelection:
 
     def revision(self, conn, *, include_vectors=True) -> int:
         """The existing watermark for this selection's reachable scopes."""
-        from daecore.storage.search_atoms import search_revision
+        from daecore.storage.index.search_atoms import search_revision
 
         if self.scopes is None or CORPUS_SCOPES in self.scopes:
             return search_revision(conn)

@@ -98,7 +98,7 @@ def _seed_governed_state(home) -> None:
 
 def test_project_identity_and_counts_use_one_snapshot_during_a_concurrent_commit(tmp_path, monkeypatch):
     from daecore.backup.checkpoint import engine
-    from daecore.storage import encrypted_schema
+    from daecore.memory.canonical import store_schema as encrypted_schema
     from tests._helpers.records import commit_test_records
 
     writer = _seed_project(tmp_path)
@@ -343,7 +343,7 @@ def test_managed_checkpoint_requires_change_idle_and_six_hour_boundary(tmp_path)
 def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) -> None:
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.contracts import canonical_json_bytes
-    from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+    from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 
     home = tmp_path / "home"
     _seed_governed_state(home)

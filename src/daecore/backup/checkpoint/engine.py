@@ -42,10 +42,10 @@ from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
 from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
-from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
+from daecore.storage.database.encrypted import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
+from daecore.storage.index.schema import sha256_file
 from daecore.storage.meta_store import open_meta_store
-from daecore.storage.schema import sha256_file
 from daecore.time_utils import utc_now
 from daecore.work import WorkArea, WorkError, WorkResult
 
@@ -214,7 +214,7 @@ def _meta_change_identity(conn: Any) -> tuple[str, int]:
 
 
 def _project_change_identity(conn: Any) -> str:
-    from daecore.storage.query_projection import QUERY_TABLES
+    from daecore.memory.canonical.query_projection import QUERY_TABLES
 
     tables = tuple(
         str(row[0])
@@ -265,8 +265,11 @@ def _inspect_meta(path: Path, master_key: bytes) -> _MetaIdentity:
 
 
 def _inspect_project(path: Path, project_id: str, master_key: bytes) -> _ProjectIdentity:
+    from daecore.memory.canonical.store_schema import (
+        open_store_snapshot,
+        read_encrypted_store_identity,
+    )
     from daecore.security.key_material import derive_project_key
-    from daecore.storage.encrypted_schema import open_store_snapshot, read_encrypted_store_identity
 
     with open_store_snapshot(path, derive_project_key(master_key, project_id)) as conn:
         identity = read_encrypted_store_identity(conn)
@@ -504,8 +507,8 @@ def _checkpoint_declares_current_schemas(path: Path) -> bool:
     to open after an upgrade. This is a cheap manifest decision; full content
     and restore verification remain owned by the checkpoint verifier.
     """
+    from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
     from daecore.storage.encrypted_meta_schema import ENCRYPTED_META_SCHEMA_VERSION
-    from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 
     manifest, _digest = load_manifest(path)
     canonical = manifest["canonical"]

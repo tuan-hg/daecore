@@ -12,7 +12,7 @@ from daecore.retrieval.build.state import (
     read_stage,
     verify_stage_membership,
 )
-from daecore.storage.documents import delete_document_by_id, write_document
+from daecore.storage.index.document_state import delete_document_by_id, write_document
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,7 @@ def stage_chunk_batch(
 
     staged = 0
     reused = 0
-    from daecore.storage.index_payloads import payloads
+    from daecore.storage.index.payloads import payloads
 
     payloads(conn).prepare_texts(chunk['content'] for chunk in unique.values())
     conn.execute("BEGIN")

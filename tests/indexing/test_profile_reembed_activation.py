@@ -10,7 +10,7 @@ import pytest
 from daecore import storage
 from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import reembed
-from daecore.storage import index_generations as generations
+from daecore.storage.index import generations
 from tests.indexing import test_indexer as _indexer_tests
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')

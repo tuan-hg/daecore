@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from daecore.cli import relocate_commands
-from daecore.storage.fs_safety import FsSafetyVerdict
+from daecore.storage.database.fs_safety import FsSafetyVerdict
 from daecore.work import WorkArea
 
 

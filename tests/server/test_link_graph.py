@@ -42,7 +42,7 @@ from daecore.server.search.link_walks import (
     WalkRootError,
     walk_page,
 )
-from daecore.storage.documents import (
+from daecore.storage.index.document_state import (
     IndexedDocument,
     delete_document,
     document_id,
@@ -663,7 +663,7 @@ def test_imported_memory_files_are_walked_while_their_source_is_admitted(tmp_pat
 @pytest.mark.parametrize('budget', [1, 8])
 def test_the_co_citation_shortcut_charges_both_readings_and_resumes(tmp_path, store, monkeypatch, budget):
     """Small pages finish without eagerly reading every citation of the root."""
-    from daecore.storage.citation_reading import IndexCitationView
+    from daecore.storage.index.citation_reading import IndexCitationView
 
     memory = store.remember('Installs, usage and rollback all matter.', corpus_resolver=_resolve, citations=(
         _cite(_doc('docs/guide.md'), QUOTE), _cite(_doc('docs/guide.md'), 'Use it daily'),

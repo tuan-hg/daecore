@@ -350,7 +350,7 @@ def _execute_search(
     from daecore.inference.execution import AcceleratorError
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.read_pool import ReadPoolUnavailable
+    from daecore.storage.database.read_pool import ReadPoolUnavailable
 
     try:
         corpus_results, memory_hits, memory_rank_metadata = (
@@ -625,7 +625,7 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
     from daecore import storage
     from daecore.evidence_identity import EvidenceKind, require_kind
     from daecore.memory.evidence_inspection import inspect_evidence
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
 
     started = time.perf_counter()
     reference = request.reference or ''

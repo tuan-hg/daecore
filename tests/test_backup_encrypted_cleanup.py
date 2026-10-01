@@ -12,7 +12,7 @@ pytestmark = [pytest.mark.usefixtures("offline_store_replacement_authority"), py
 def test_backup_requests_write_through_publication(tmp_path, monkeypatch):
     from daecore import _durable_file
     from daecore.backup import backup_encrypted_store
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     source, destination = tmp_path / 'source.enc', tmp_path / 'backup.enc'
     key = b'w' * 32
@@ -42,7 +42,7 @@ def test_backup_requests_write_through_publication(tmp_path, monkeypatch):
 @pytest.mark.parametrize('replaced', [False, True])
 def test_backup_publication_failure_preserves_visible_destination(tmp_path, monkeypatch, replaced):
     from daecore.backup import BackupRestoreError, core
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     source, destination = tmp_path / 'source.enc', tmp_path / 'backup.enc'
     key = b'f' * 32
@@ -78,7 +78,7 @@ def test_published_backup_survives_sidecar_cleanup_failure(
     caplog,
 ) -> None:
     from daecore.backup import backup_encrypted_store
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     key = b"s" * 32
     source = tmp_path / "source.enc"
@@ -108,7 +108,7 @@ def test_published_backup_survives_sidecar_cleanup_failure(
 
 def test_snapshot_uses_its_explicit_home_before_resolving_an_ambient_home(tmp_path, monkeypatch):
     from daecore.backup import backup_encrypted_store
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
     from daecore.work import WorkArea
 
     owner = tmp_path / 'selected-home'
@@ -141,7 +141,7 @@ def test_snapshot_publication_owner_failure_preserves_the_backup_error_contract(
 
 def test_snapshot_includes_committed_wal_without_copying_independent_files(tmp_path, monkeypatch):
     from daecore.backup import backup_encrypted_store
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     key = b'w' * 32
     source = tmp_path / 'with-wal.enc'
@@ -166,7 +166,7 @@ def test_snapshot_includes_committed_wal_without_copying_independent_files(tmp_p
 
 def test_backup_refuses_a_destination_with_committed_wal_without_changing_it(tmp_path):
     from daecore.backup import BackupRestoreError, backup_encrypted_store
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     key = b'q' * 32
     source, destination = tmp_path / 'source.enc', tmp_path / 'destination.enc'
@@ -204,7 +204,7 @@ import os
 from pathlib import Path
 from daecore.backup import backup_encrypted_store, core
 from daecore.paths import home
-from daecore.storage.encrypted import open_encrypted_db
+from daecore.storage.database.encrypted import open_encrypted_db
 key = b's' * 32
 source = home() / 'source.enc'
 conn = open_encrypted_db(source, key)

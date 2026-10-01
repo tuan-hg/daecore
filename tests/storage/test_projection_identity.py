@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.retrieval.projection import detect_corpus_state, project_sources
-from daecore.storage.schema import (
+from daecore.storage.index.schema import (
     passage_content_hash,
     stable_atom_identity,
     stable_qrel_target_id,

@@ -25,7 +25,7 @@ def _fake_mounts(*lines: str) -> str:
 
 @pytest.fixture(autouse=True)
 def _clear_fs_safety_cache():
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     fs_safety.clear_cache()
     yield
@@ -33,7 +33,7 @@ def _clear_fs_safety_cache():
 
 
 def test_unc_final_is_hard_unsafe(monkeypatch):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(fs_safety, '_is_windows', lambda: True)
     monkeypatch.setattr(
@@ -55,7 +55,7 @@ def test_unc_final_is_hard_unsafe(monkeypatch):
 
 
 def test_remote_drive_is_hard_unsafe(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
     monkeypatch.setattr(fs_safety, '_drive_type', lambda _root: 4)
@@ -68,7 +68,7 @@ def test_remote_drive_is_hard_unsafe(monkeypatch, tmp_path):
 
 
 def test_missing_drive_root_is_indeterminate(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
     monkeypatch.setattr(fs_safety, '_drive_type', lambda _root: 1)
@@ -94,7 +94,7 @@ def test_cloud_backed_reparse_tag_on_ancestor_is_hard_unsafe(
     tag,
     rule,
 ):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
     tagged = tmp_path / 'provider-root'
@@ -120,7 +120,7 @@ def test_cloud_backed_reparse_tag_on_ancestor_is_hard_unsafe(
 
 @pytest.mark.parametrize('tag', [0xA0000003, 0xA000000C])
 def test_structural_reparse_tag_is_not_denied(monkeypatch, tmp_path, tag):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
     final = tmp_path / 'local' / '.daecore'
@@ -142,7 +142,7 @@ def test_structural_reparse_tag_is_not_denied(monkeypatch, tmp_path, tag):
 
 
 def test_unknown_reparse_tag_is_indeterminate_and_refused(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
     final = tmp_path / '.daecore'
@@ -165,7 +165,7 @@ def test_unknown_reparse_tag_is_indeterminate_and_refused(monkeypatch, tmp_path)
 
 
 def test_name_advisory_is_the_only_overridable_verdict(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
     final = tmp_path / 'OneDrive - Example' / '.daecore'
@@ -181,7 +181,7 @@ def test_name_advisory_is_the_only_overridable_verdict(monkeypatch, tmp_path):
 
 
 def test_retired_marker_refuses_active_use(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
     marker = fs_safety.retired_marker_path(tmp_path)
@@ -200,7 +200,7 @@ def test_retired_marker_refuses_active_use(monkeypatch, tmp_path):
 
 
 def test_probe_memo_skips_drive_and_stat_probes_on_second_call(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(fs_safety, '_is_windows', lambda: True)
     calls = {'drive': 0, 'stat': 0}
@@ -227,7 +227,7 @@ def test_probe_memo_skips_drive_and_stat_probes_on_second_call(monkeypatch, tmp_
 
 
 def test_cached_safe_verdict_reprobes_after_ttl(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(fs_safety, '_is_windows', lambda: True)
     now = [0.0]
@@ -261,7 +261,7 @@ def test_cached_safe_verdict_reprobes_after_ttl(monkeypatch, tmp_path):
 
 def test_retired_marker_writer_invalidates_cached_safe_verdict(monkeypatch, tmp_path):
     from daecore.cli.relocate_commands import _write_retired_marker
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
     assert fs_safety.probe_path_safety(tmp_path).status == 'safe'
@@ -278,7 +278,7 @@ def test_retired_marker_writer_invalidates_cached_safe_verdict(monkeypatch, tmp_
 
 def test_posix_network_mount_is_hard_unsafe(monkeypatch, tmp_path):
     """Through the ``_posix_mount_kind`` seam — no real mount involved."""
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(fs_safety, '_is_windows', lambda: False)
     monkeypatch.setattr(fs_safety, '_posix_mount_kind', lambda _final: 'network')
@@ -294,7 +294,7 @@ def test_posix_network_mount_is_hard_unsafe(monkeypatch, tmp_path):
 def test_posix_mount_probe_unknown_is_indeterminate_and_refused(monkeypatch, tmp_path):
     """'unknown' ("could not determine") must fail closed, never fall
     through to "confirmed local" — that conflation was the bug."""
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(fs_safety, '_is_windows', lambda: False)
     monkeypatch.setattr(fs_safety, '_posix_mount_kind', lambda _final: 'unknown')
@@ -308,7 +308,7 @@ def test_posix_mount_probe_unknown_is_indeterminate_and_refused(monkeypatch, tmp
 
 
 def test_posix_mount_kind_local_is_safe(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(fs_safety, '_is_windows', lambda: False)
     monkeypatch.setattr(fs_safety, '_posix_mount_kind', lambda _final: 'local')
@@ -320,7 +320,7 @@ def test_posix_mount_kind_local_is_safe(monkeypatch, tmp_path):
 
 
 def test_linux_mount_kind_network_fstype_is_network(monkeypatch):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(
         fs_safety,
@@ -337,7 +337,7 @@ def test_linux_mount_kind_network_fstype_is_network(monkeypatch):
 
 
 def test_linux_mount_kind_local_fstype_is_local(monkeypatch):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(
         fs_safety,
@@ -351,7 +351,7 @@ def test_linux_mount_kind_local_fstype_is_local(monkeypatch):
 
 
 def test_linux_mount_kind_longest_prefix_match_wins(monkeypatch):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(
         fs_safety,
@@ -375,7 +375,7 @@ def test_linux_mount_kind_no_match_is_unknown_not_local(monkeypatch):
     prefix line was silently treated as "confirmed local". It must be
     'unknown' instead.
     """
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(
         fs_safety,
@@ -389,7 +389,7 @@ def test_linux_mount_kind_no_match_is_unknown_not_local(monkeypatch):
 
 
 def test_linux_mount_kind_unreadable_mounts_is_unknown(monkeypatch):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     def raise_oserror():
         raise OSError('simulated /proc/mounts read failure')
@@ -402,7 +402,7 @@ def test_linux_mount_kind_unreadable_mounts_is_unknown(monkeypatch):
 
 
 def test_macos_mount_kind_mnt_local_unset_is_network(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(
         fs_safety,
@@ -416,7 +416,7 @@ def test_macos_mount_kind_mnt_local_unset_is_network(monkeypatch, tmp_path):
 
 
 def test_macos_mount_kind_local_flag_and_local_fstype_is_local(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(
         fs_safety,
@@ -434,7 +434,7 @@ def test_macos_mount_kind_local_flag_and_local_fstype_is_local(monkeypatch, tmp_
 def test_macos_mount_kind_network_fstype_overrides_local_flag(monkeypatch, tmp_path):
     """A known network ``f_fstypename`` is 'network' even when the
     ``MNT_LOCAL`` flag happens to be set."""
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(
         fs_safety,
@@ -450,7 +450,7 @@ def test_macos_mount_kind_network_fstype_overrides_local_flag(monkeypatch, tmp_p
 
 
 def test_macos_mount_kind_statfs_failure_is_unknown(monkeypatch, tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     monkeypatch.setattr(fs_safety, '_macos_statfs', lambda _path: None)
 
@@ -464,7 +464,7 @@ def test_macos_mount_kind_walks_up_to_existing_ancestor(monkeypatch, tmp_path):
     the nearest EXISTING ancestor, not the (nonexistent) leaf — mirrors
     the Windows reparse-tag probe's parent walk for the same reason.
     """
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     probed: list[Path] = []
 
@@ -485,13 +485,13 @@ def test_macos_mount_kind_walks_up_to_existing_ancestor(monkeypatch, tmp_path):
 
 
 def test_is_retired_no_marker_is_false(tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     assert fs_safety.is_retired(tmp_path) is False
 
 
 def test_is_retired_valid_marker_is_true(tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     fs_safety.retired_marker_path(tmp_path).write_text(
         json.dumps({'retired': True, 'reason': 'relocate-backup'}),
@@ -502,7 +502,7 @@ def test_is_retired_valid_marker_is_true(tmp_path):
 
 
 def test_is_retired_corrupted_json_fails_closed(tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     fs_safety.retired_marker_path(tmp_path).write_text(
         '{not valid json', encoding='utf-8',
@@ -512,7 +512,7 @@ def test_is_retired_corrupted_json_fails_closed(tmp_path):
 
 
 def test_is_retired_empty_file_fails_closed(tmp_path):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     fs_safety.retired_marker_path(tmp_path).write_text('', encoding='utf-8')
 
@@ -525,7 +525,7 @@ def test_is_retired_unreadable_marker_fails_closed(monkeypatch, tmp_path):
     the pre-fix bug caught this under the same ``except OSError`` as a
     genuinely absent file.
     """
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     marker = fs_safety.retired_marker_path(tmp_path)
     marker.write_text(json.dumps({'retired': True}), encoding='utf-8')

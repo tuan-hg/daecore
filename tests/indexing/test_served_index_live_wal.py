@@ -32,7 +32,7 @@ def served_index_with_live_wal(tmp_path, monkeypatch):
     The metadata each probe reads lives only in the WAL, so a probe that reads
     the main file alone gets a stale answer rather than merely refusing.
     """
-    from daecore.storage import index_key
+    from daecore.storage.index import key as index_key
     from tests._helpers.chunks import make_chunk, project_chunks
 
     home = tmp_path / 'home'
@@ -147,7 +147,7 @@ def test_quick_check_of_a_served_generation_reads_past_the_live_wal(
     served_index_with_live_wal: Path,
 ):
     """The forensic default stays for a built candidate no writer holds."""
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         IndexIntegrityError,
         verify_index_file,
     )
@@ -164,7 +164,7 @@ def test_offline_recovery_verifies_the_generation_a_daemon_is_serving(
     the daemon may still be up; refusing its WAL failed every such recovery
     as "not verifiable"."""
     from daecore.operations import refresh_recovery
-    from daecore.storage import index_generations
+    from daecore.storage.index import generations as index_generations
 
     pointer = SimpleNamespace(generation=7, path=served_index_with_live_wal)
     monkeypatch.setattr(index_generations, 'read_pointer', lambda _base: pointer)

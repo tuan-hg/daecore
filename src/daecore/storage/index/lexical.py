@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from functools import cache
 from threading import RLock
 
-from daecore.storage.profiles import SchemaMismatchError
+from daecore.storage.index.profiles import SchemaMismatchError
 
 PAGE_BYTES = 65536
 BLOCK_ROWS = 65536
@@ -186,7 +186,7 @@ class Directory:
             expected = range(first, last + 1)
             if [row[0] for row in rows] != list(expected):
                 raise SchemaMismatchError('Index contains missing lexical pages; run `daecore refresh --all`.')
-            from daecore.storage.index_payloads import payloads
+            from daecore.storage.index.payloads import payloads
 
             values = payloads(self.connection()).read(row[1] for row in rows)
             if any(len(value) != row[2] for value, row in zip(values, rows, strict=True)):
@@ -222,7 +222,7 @@ class Directory:
                 view = view[size:]
 
     def _store_page(self, conn, name, page, value):
-        from daecore.storage.index_payloads import payloads
+        from daecore.storage.index.payloads import payloads
 
         reference = payloads(conn).stage(value)
         conn.execute('INSERT INTO lexical_pages VALUES(?,?,?,?)', (name, page, reference, len(value)))
@@ -325,7 +325,7 @@ def prepare_commit(conn) -> None:
         added, removed = [], []
         frequencies = Counter()
         document_delta = token_delta = 0
-        from daecore.storage.index_payloads import read_texts
+        from daecore.storage.index.payloads import read_texts
 
         changes = []
         for atom, digest, deleted, previous_tokens, current_digest in pending:
@@ -395,7 +395,7 @@ def connection_factory(driver):
             """Bind encryption and generation identity after the key is verified."""
             self._payload_readonly = readonly
             if self.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone():
-                from daecore.storage.index_payloads import IndexPayloads
+                from daecore.storage.index.payloads import IndexPayloads
 
                 self.payloads = IndexPayloads(self, path, key, readonly=readonly)
                 self._payload_binding = None
@@ -406,7 +406,7 @@ def connection_factory(driver):
 
         def initialize_payloads(self):
             if self.payloads is None:
-                from daecore.storage.index_payloads import IndexPayloads
+                from daecore.storage.index.payloads import IndexPayloads
 
                 if self._payload_binding is None:
                     raise RuntimeError('index payload initialization requires a bound writer')

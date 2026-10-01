@@ -307,7 +307,7 @@ def inspect_memory_connection(
     reference_index_faults = len(
         expected_reference_rows.symmetric_difference(actual_reference_rows)
     )
-    from daecore.storage.citation_index import (
+    from daecore.memory.canonical.citation_index import (
         CITATION_COLUMNS,
         event_citation_rows,
         record_citation_rows,
@@ -363,8 +363,8 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
     if not (store_dir / "store.enc").is_file():
         return MemoryInspection(present=False)
 
+    from daecore.memory.canonical.store_schema import open_store_snapshot
     from daecore.security.key_material import derive_memory_key
-    from daecore.storage.encrypted_schema import open_store_snapshot
 
     with open_store_snapshot(store_dir / 'store.enc', derive_memory_key(bytes(master_key))) as connection:
         missing_superseders = int(
@@ -388,8 +388,8 @@ def inspect_memory_lifecycle_deep(home: Path, master_key: bytes) -> MemoryInspec
     if not (store_dir / "store.enc").is_file():
         return MemoryInspection(present=False)
 
+    from daecore.memory.canonical.store_schema import open_store_snapshot
     from daecore.security.key_material import derive_memory_key
-    from daecore.storage.encrypted_schema import open_store_snapshot
 
     with open_store_snapshot(store_dir / 'store.enc', derive_memory_key(bytes(master_key))) as connection:
         return inspect_memory_connection(

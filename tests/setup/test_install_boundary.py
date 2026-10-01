@@ -148,7 +148,7 @@ def test_apply_refuses_a_different_home_even_without_host_or_workspace_steps(pro
 
 
 def test_apply_rechecks_filesystem_properties_before_provisioning(project, monkeypatch):
-    from daecore.storage import fs_safety
+    from daecore.storage.database import fs_safety
 
     fs_safety.invalidate_path(home())
     from types import SimpleNamespace

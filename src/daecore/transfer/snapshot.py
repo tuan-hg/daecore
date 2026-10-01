@@ -83,7 +83,7 @@ class SenderStaging:
     """Encrypted, bounded staging for serialized members and packed chunks."""
 
     def __init__(self, path: Path, key: bytes) -> None:
-        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.database.encrypted import open_encrypted_db
 
         self.path = Path(path)
         self._conn = open_encrypted_db(self.path, key)
@@ -236,7 +236,7 @@ class SenderStaging:
 def _staging_refusal(exc: BaseException) -> TransferRefusal | None:
     """Translate only expected filesystem/database staging failures."""
     from daecore.storage import is_database_error
-    from daecore.storage.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database.encrypted import EncryptedDbUnavailable
 
     if isinstance(exc, OSError | EncryptedDbUnavailable) or is_database_error(exc):
         return TransferRefusal(
@@ -424,10 +424,10 @@ def capture_source_snapshot(
     back rather than converted, so a move never re-owns forgotten text.
     """
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
     from daecore.memory.consent import NativeConsentError, consent_state
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-    from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 
     try:
         ledger = consent_state()

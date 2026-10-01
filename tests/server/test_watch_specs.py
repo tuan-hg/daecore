@@ -127,7 +127,7 @@ def _publish_config(config):
     from contextlib import closing
 
     from daecore import storage
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     from tests._helpers.serving_index import create_index
 
     staged = gens.begin_generation(config.index_path)

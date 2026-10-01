@@ -547,7 +547,7 @@ def _quarantine_generation(target: Path) -> tuple[Path, ...]:
         (_shm(target), _shm(quarantine)),
         (target, quarantine),
     )
-    from daecore.storage.shared_generations import protect_index_move
+    from daecore.storage.index.shared_generations import protect_index_move
 
     with protect_index_move(target, quarantine, rejected=True):
         for source, destination in pairs:
@@ -589,7 +589,7 @@ def verify_index_file(
     default would answer "not verifiable" for its whole uptime.
     """
     from daecore.security.key_material import KeyMaterialUnavailableError
-    from daecore.storage.index_key import IndexKeyUnavailable
+    from daecore.storage.index.key import IndexKeyUnavailable
 
     try:
         from daecore import storage
@@ -600,7 +600,7 @@ def verify_index_file(
         try:
             row = conn.execute('PRAGMA quick_check').fetchone()
             if storage.get_meta(conn, 'schema_version') == str(storage.SCHEMA_VERSION):
-                from daecore.storage.index_payloads import verify_payloads
+                from daecore.storage.index.payloads import verify_payloads
 
                 verify_payloads(conn)
         finally:
@@ -666,7 +666,7 @@ def commit_generation(
     verify_index_file(built_path, encryption_key=encryption_key)
     crashpoint('generation-verified-pre-marker')
 
-    from daecore.storage.index_key import plain_sqlite_can_read
+    from daecore.storage.index.key import plain_sqlite_can_read
 
     if plain_sqlite_can_read(built_path):
         raise GenerationActivationError(

@@ -15,7 +15,7 @@ from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import reembed
 from daecore.retrieval.build import reembed as reembed_module
 from daecore.retrieval.build.state import BuildStateIntegrityError
-from daecore.storage import index_generations as gens
+from daecore.storage.index import generations as gens
 from tests.indexing import test_indexer as indexer_tests
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -40,7 +40,7 @@ def _vectors(path):
             'SELECT a.text_sha256, v.embedding_ref FROM search_atoms a '
             'JOIN vec_chunks v ON v.rowid=a.atom_id ORDER BY a.atom_id'
         ).fetchall()
-        from daecore.storage.index_payloads import read_texts
+        from daecore.storage.index.payloads import read_texts
 
         return dict(zip(read_texts(conn, (row[0] for row in rows)),
                         conn.payloads.read(row[1] for row in rows), strict=True))
@@ -141,7 +141,7 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
     assert not list(base.parent.glob('*.quarantined-*'))
     final = _vectors(base)
     assert final.keys() == set(texts)
-    from daecore.storage.vector_encoding import unpack_embedding
+    from daecore.storage.index.vector_encoding import unpack_embedding
 
     for text, blob in final.items():
         np.testing.assert_array_equal(unpack_embedding(blob),
@@ -203,7 +203,7 @@ def test_changed_inputs_cannot_resume_old_vectors(operation, monkeypatch, change
     target = gens.generation_path(base, 1)
     saved = _vectors(target)
     if change == 'source':
-        from daecore.storage.search_atoms import advance_search_revision
+        from daecore.storage.index.search_atoms import advance_search_revision
 
         conn = storage.open_db(base)
         advance_search_revision(conn)
@@ -228,7 +228,7 @@ def test_changed_inputs_cannot_resume_old_vectors(operation, monkeypatch, change
 @pytest.mark.parametrize('change_at', ['inference', 'activation'])
 def test_source_changes_prevent_publication(operation, monkeypatch, change_at):
     config, base, _ = operation
-    from daecore.storage.search_atoms import advance_search_revision
+    from daecore.storage.index.search_atoms import advance_search_revision
 
     def change_source():
         conn = storage.open_db(base)

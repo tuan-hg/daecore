@@ -113,7 +113,7 @@ class WorkspaceAwareDeltaTests:
     def _ws_rows(self, workspace_id: str) -> list[tuple[str, str]]:
         conn = storage.open_db(str(self.shared_index))
         try:
-            from daecore.storage.index_payloads import hydrate_text_rows
+            from daecore.storage.index.payloads import hydrate_text_rows
 
             rows = hydrate_text_rows(conn, conn.execute(
                     "SELECT id, content_ref FROM chunks "

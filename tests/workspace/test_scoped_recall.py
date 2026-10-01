@@ -19,7 +19,7 @@ from daecore.config import ConfigError
 from daecore.retrieval.build import global_build
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.retrieval.selection import ChunkSelection
-from daecore.storage.index_generations import resolve_index_path
+from daecore.storage.index.generations import resolve_index_path
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -181,7 +181,7 @@ def _open_searcher(cfg) -> SemanticSearcher:
     # sites that open an already-built index (e.g. server/lifecycle.py's
     # get_searcher).
     with mock.patch(
-        "daecore.storage.index_key.resolve_index_key",
+        "daecore.storage.index.key.resolve_index_key",
         return_value=_INDEX_KEY,
     ):
         return SemanticSearcher(

@@ -1,6 +1,6 @@
 """Atomic global builds and reranker import-path regressions.
 
-The generational build/install primitives (`daecore.storage.index_generations`)
+The generational build/install primitives (`daecore.storage.index.generations`)
 are exercised independently of the full embed-and-write pipeline so the suite
 runs with deterministic embedding doubles and real vector storage.
 """
@@ -25,7 +25,7 @@ from daecore.retrieval.build import (
     reembed,
 )
 from daecore.retrieval.build import ingest as build_ingest
-from daecore.storage import index_generations as gens
+from daecore.storage.index import generations as gens
 from tests._helpers.evidence_ids import mem_ref
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -79,7 +79,7 @@ class GenerationalBuildSafetyTests:
     A build/reembed never mutates the serving file: `begin_generation`
     reserves a fresh `index.db.gen-NNNN` target, the write lands there, and
     `commit_generation` installs it with one atomic pointer-file replace
-    (`daecore.storage.index_generations`). A failed build never touches the
+    (`daecore.storage.index.generations`). A failed build never touches the
     prior generation at all — there is nothing to restore, because nothing
     was ever overwritten in place. `_discard_generation` best-effort-removes
     the FAILED target (+ its WAL/SHM sidecars) so it doesn't accrete as an
@@ -343,13 +343,13 @@ class ReembedOnlyTests:
                 # Verify every output against its text, independently of batch order.
                 import numpy as np
 
-                from daecore.storage.vector_encoding import unpack_embedding
+                from daecore.storage.index.vector_encoding import unpack_embedding
                 vec_rows = conn.execute(
                     'SELECT a.text_sha256, v.embedding_ref FROM search_atoms a '
                     'JOIN vec_chunks v ON v.rowid=a.atom_id'
                 ).fetchall()
                 assert len(vec_rows) == 5
-                from daecore.storage.index_payloads import read_texts
+                from daecore.storage.index.payloads import read_texts
 
                 texts = read_texts(conn, (row[0] for row in vec_rows))
                 blobs = conn.payloads.read(row[1] for row in vec_rows)
@@ -410,7 +410,7 @@ class ReembedOnlyTests:
         from unittest.mock import patch
 
         from daecore import storage
-        from daecore.storage.search_atoms import exact_text_sha256
+        from daecore.storage.index.search_atoms import exact_text_sha256
 
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'

@@ -11,7 +11,7 @@ import pytest
 
 from daecore import storage
 from daecore.documents import LinkSource, outline_document, resolve_link, written_links
-from daecore.storage import documents
+from daecore.storage.index import document_state as documents
 
 ROOTS = {
     'ws-a': 'C:/work/a',

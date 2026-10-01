@@ -11,7 +11,7 @@ from daecore import storage
 from daecore.config import load_config
 from daecore.retrieval import embedders
 from daecore.retrieval.build import facets, global_build
-from daecore.storage.index_generations import read_pointer
+from daecore.storage.index.generations import read_pointer
 from daecore.workspace.registry import load_registry, register_workspace
 from tests.indexing.test_global_build import (
     _DIM,

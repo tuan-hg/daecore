@@ -9,12 +9,12 @@ from daecore.setup.install.types import (
     FsInstallPlan,
     InstallOptions,
 )
-from daecore.storage import fs_probe
+from daecore.storage.database import fs_probe
 
 
 def _resolve_fs_install_plan(opts: InstallOptions) -> FsInstallPlan:
     """Resolve filesystem safety without persisting the advisory acknowledgement."""
-    from daecore.storage.fs_safety import probe_path_safety
+    from daecore.storage.database.fs_safety import probe_path_safety
 
     verdict = probe_path_safety(home())
     if verdict.status == 'safe':
@@ -56,7 +56,7 @@ def _resolve_fs_install_plan(opts: InstallOptions) -> FsInstallPlan:
 
 def _validate_fs_install_plan(plan: FsInstallPlan, opts: InstallOptions) -> str | None:
     """Recheck properties after approval rather than trusting a cached verdict."""
-    from daecore.storage.fs_safety import invalidate_path
+    from daecore.storage.database.fs_safety import invalidate_path
 
     invalidate_path(home())
     current = _resolve_fs_install_plan(opts)

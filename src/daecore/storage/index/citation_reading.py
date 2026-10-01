@@ -33,8 +33,7 @@ from typing import Any
 
 from daecore.documents import CitationStatus, DocumentLocator, locator_from_binding, read_locator
 from daecore.source_identity import is_native_source_id
-from daecore.storage.document_visibility import DocumentVisibility
-from daecore.storage.documents import (
+from daecore.storage.index.document_state import (
     LINKS_MEMORY,
     IndexLinkView,
     StoredDocument,
@@ -43,6 +42,7 @@ from daecore.storage.documents import (
     links_key,
     read_document_by_id,
 )
+from daecore.storage.index.document_visibility import DocumentVisibility
 
 
 @dataclass(frozen=True, slots=True)

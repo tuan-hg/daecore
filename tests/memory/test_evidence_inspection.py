@@ -37,7 +37,7 @@ def _config(root):
 @pytest.fixture
 def _index_conn(tmp_path):
     from daecore import storage
-    from daecore.storage.schema import digest_column
+    from daecore.storage.index.schema import digest_column
 
     connections = []
 

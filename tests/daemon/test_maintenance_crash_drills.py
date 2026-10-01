@@ -32,8 +32,8 @@ _CRASH_OWNER = textwrap.dedent(
         transition_maintenance_manifest,
     )
     from daecore.operations.registry import policy_binding_for
-    from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
-    from daecore.storage.schema import SCHEMA_VERSION
+    from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
+    from daecore.storage.index.schema import SCHEMA_VERSION
 
 
     def identity(seed: str) -> InstallationIdentity:

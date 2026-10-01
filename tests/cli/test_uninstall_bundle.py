@@ -1368,9 +1368,9 @@ def test_bundle_proof_validates_counts_and_closes_connection(tmp_path, monkeypat
         def close(self):
             closed.append(True)
 
+    import daecore.memory.canonical.store_schema as _schema
     import daecore.security.key_material as key_material
-    import daecore.storage.encrypted as _enc
-    import daecore.storage.encrypted_schema as _schema
+    import daecore.storage.database.encrypted as _enc
 
     monkeypatch.setattr(
         key_material,
@@ -1414,9 +1414,9 @@ def test_bundle_proof_opens_with_derived_project_key_not_master(tmp_path, monkey
             close=lambda: None,
         )
 
+    import daecore.memory.canonical.store_schema as _schema
     import daecore.security.key_material as key_material
-    import daecore.storage.encrypted as _enc
-    import daecore.storage.encrypted_schema as _schema
+    import daecore.storage.database.encrypted as _enc
 
     monkeypatch.setattr(
         key_material,

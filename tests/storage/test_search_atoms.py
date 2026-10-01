@@ -6,8 +6,8 @@ import pytest
 from daecore import storage
 from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
-from daecore.storage.index_payloads import payloads
-from daecore.storage.schema import PROJECTION_VERSION
+from daecore.storage.index.payloads import payloads
+from daecore.storage.index.schema import PROJECTION_VERSION
 
 pytestmark = pytest.mark.ci
 
@@ -66,7 +66,7 @@ def _lexical(conn, query='anchor'):
 
     conn.commit()
     found = retrieve(lambda: conn, None, [query], ChunkSelection())[0]
-    from daecore.storage.index_payloads import read_texts
+    from daecore.storage.index.payloads import read_texts
 
     references = [conn.execute('SELECT text_sha256 FROM search_atoms WHERE atom_id=?', (atom,)).fetchone()[0]
                   for atom, _, _ in found]
@@ -130,7 +130,7 @@ def test_scoped_replacement_of_the_same_text_reuses_keyword_segments(index):
 
 
 def test_digest_collision_is_refused_without_rebinding(index, monkeypatch):
-    from daecore.storage import search_atoms
+    from daecore.storage.index import search_atoms
 
     _put(index, 'docs/a.md', 'anchor original')
     digest = search_atoms.exact_text_sha256('anchor original')
@@ -170,7 +170,7 @@ def test_missing_text_reference_blocks_publication(index):
 def test_explicit_repair_replaces_bad_shared_vector_and_rolls_back(index):
     import struct
 
-    from daecore.storage.search_atoms import replace_chunk_vector, search_revision
+    from daecore.storage.index.search_atoms import replace_chunk_vector, search_revision
 
     first = _put(index, 'docs/a.md', 'anchor text')
     _put(index, 'docs/b.md', 'anchor text')
@@ -200,7 +200,7 @@ def test_vector_batch_cannot_replace_existing_shared_text(index, repetitions):
 
 
 def test_vector_repair_does_not_read_a_damaged_replaced_object(index):
-    from daecore.storage.search_atoms import replace_chunk_vector
+    from daecore.storage.index.search_atoms import replace_chunk_vector
 
     rowid = _put(index, 'docs/a.md', 'anchor text')
     index.commit()
@@ -223,7 +223,7 @@ def test_finite_peak_with_overflowing_components_is_refused(index, repair):
     corrupt = struct.pack('<f', 3.4028234663852886e38) + bytes([128, 0, 0])
     with pytest.raises(ValueError, match='non-finite'):
         if repair:
-            from daecore.storage.search_atoms import replace_chunk_vector
+            from daecore.storage.index.search_atoms import replace_chunk_vector
 
             replace_chunk_vector(index, rowid, corrupt)
         else:
@@ -242,7 +242,7 @@ def test_wrong_reference_content_blocks_publication(index):
 
 
 def test_binder_refuses_missing_chunk_without_leaving_search_text(index):
-    from daecore.storage.search_atoms import bind_chunk_text
+    from daecore.storage.index.search_atoms import bind_chunk_text
 
     with pytest.raises(ValueError, match='persisted chunk'):
         bind_chunk_text(index, chunk_id='missing', content='anchor text')
@@ -262,7 +262,7 @@ def test_binder_refuses_missing_chunk_without_leaving_search_text(index):
     ('corpus_state=?, corpus_state_reason=?', ('sealed', 'superseded')),
 ])
 def test_eligibility_projection_tracks_updates_and_rollback(index, assignment, parameters):
-    from daecore.storage.search_atoms import search_integrity_faults
+    from daecore.storage.index.search_atoms import search_integrity_faults
 
     rowid = _put(index, 'a.md', 'anchor current')
     index.commit()
@@ -275,8 +275,8 @@ def test_eligibility_projection_tracks_updates_and_rollback(index, assignment, p
 
 
 def test_deferred_upsert_projects_the_preserved_facet_stamp(index):
-    from daecore.storage.schema import FACET_STAMP_COLUMNS
-    from daecore.storage.search_atoms import search_integrity_faults
+    from daecore.storage.index.schema import FACET_STAMP_COLUMNS
+    from daecore.storage.index.search_atoms import search_integrity_faults
 
     chunk = _projected_chunk('a.md', 'anchor classified')
     storage.insert_chunk(index, chunk=chunk, embedding=(1., 0., 0.), now_epoch=1)
@@ -289,7 +289,7 @@ def test_deferred_upsert_projects_the_preserved_facet_stamp(index):
 
 
 def test_binding_repairs_stale_eligibility_without_invalidating_vectors(index):
-    from daecore.storage.search_atoms import (
+    from daecore.storage.index.search_atoms import (
         bind_chunk_text,
         search_integrity_faults,
         search_revision,
@@ -312,7 +312,7 @@ def test_binding_repairs_stale_eligibility_without_invalidating_vectors(index):
 
 
 def test_schema_guard_rejects_a_named_trigger_that_does_not_maintain_eligibility(index):
-    from daecore.storage.search_atoms import search_schema_faults
+    from daecore.storage.index.search_atoms import search_schema_faults
 
     index.execute('DROP TRIGGER chunks_search_eligibility_update')
     index.execute('CREATE TRIGGER chunks_search_eligibility_update AFTER UPDATE ON chunks BEGIN SELECT 1; END')
@@ -320,7 +320,7 @@ def test_schema_guard_rejects_a_named_trigger_that_does_not_maintain_eligibility
 
 
 def test_schema_guard_requires_the_covering_text_identity_index(index):
-    from daecore.storage.search_atoms import search_schema_faults
+    from daecore.storage.index.search_atoms import search_schema_faults
 
     index.execute('DROP INDEX search_atom_hash_lookup')
     assert search_schema_faults(index) == ['search_atom_hash_lookup']

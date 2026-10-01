@@ -11,7 +11,7 @@ from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.records.coordinates import Origin
 from daecore.source_identity import is_native_source_id
-from daecore.storage.documents import (
+from daecore.storage.index.document_state import (
     IndexedDocument,
     IndexLinkView,
     delete_document,

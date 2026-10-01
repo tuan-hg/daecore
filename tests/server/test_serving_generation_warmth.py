@@ -8,7 +8,7 @@ from daecore import storage
 from daecore.server import lifecycle, tool_runtime
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.search.recall import search_channels
-from daecore.storage import index_generations as gens
+from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server

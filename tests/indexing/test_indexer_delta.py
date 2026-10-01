@@ -30,7 +30,7 @@ from daecore import storage
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
-from daecore.storage import profiles
+from daecore.storage.index import profiles
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 
 _EMBED_DIM = 768
@@ -149,7 +149,7 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
             "SELECT id, content_ref, content_type, origin, origin_subtype, "
             "corpus_state, facet_confidence, corpus_date FROM chunks"
         ).fetchall()
-        from daecore.storage.index_payloads import hydrate_text_rows
+        from daecore.storage.index.payloads import hydrate_text_rows
 
         rows = hydrate_text_rows(conn, rows)
     finally:
@@ -307,7 +307,7 @@ class DeltaUpdateTests:
 
     def test_delta_report_update_does_not_scan_unrelated_evidence(self) -> None:
         """One changed path must not trigger full report-row recomputation."""
-        from daecore.storage import ingestion_reports
+        from daecore.storage.index import ingestion_reports
 
         self.f.write_text(
             f"## Section A\n\n{BODY_A}\n\n"

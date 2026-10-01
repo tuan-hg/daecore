@@ -19,7 +19,7 @@ from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents import HeadingLocator, match_heading
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
-from daecore.storage import documents
+from daecore.storage.index import document_state as documents
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
@@ -204,7 +204,7 @@ def test_a_changed_resolver_contract_recomputes_every_document(workspace) -> Non
 @pytest.mark.parametrize('mode', ['delta', 'full'])
 def test_a_document_write_failure_keeps_the_served_passages_and_document(workspace, monkeypatch, mode):
     from daecore.retrieval.build import rows
-    from daecore.storage.index_generations import read_pointer
+    from daecore.storage.index.generations import read_pointer
 
     cfg = _config(workspace)
     _build(cfg)
@@ -338,7 +338,7 @@ def test_section_passages_record_the_frame_their_parser_prepended(workspace) -> 
     _build(cfg)
     conn = storage.open_db(cfg.index_path)
     try:
-        from daecore.storage.index_payloads import hydrate_text_rows
+        from daecore.storage.index.payloads import hydrate_text_rows
 
         rows = hydrate_text_rows(conn, conn.execute(
             "SELECT id, content_ref, header_length, section_path, passage_ordinal FROM chunks "

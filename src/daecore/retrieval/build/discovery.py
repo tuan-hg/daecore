@@ -319,7 +319,7 @@ def validated_build_source_plan(config: Config) -> None:
     if snapshot_store is None:
         return
     from daecore.admission.discovery import CandidateFingerprint
-    from daecore.storage.schema import sha256_file
+    from daecore.storage.index.schema import sha256_file
 
     try:
         snapshot_store.validate_snapshots()

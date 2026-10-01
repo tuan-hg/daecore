@@ -13,10 +13,10 @@ import sqlite3
 from itertools import islice
 
 from daecore.sqlite_identity import sql_contract_tokens
-from daecore.storage.lexical import BLOCK_ROWS as CODE_BLOCK_ROWS
-from daecore.storage.lexical import DDL as LEXICAL_DDL
-from daecore.storage.lexical import DELETE_BODY, INSERT_BODY
-from daecore.storage.lexical import initialize as initialize_lexical
+from daecore.storage.index.lexical import BLOCK_ROWS as CODE_BLOCK_ROWS
+from daecore.storage.index.lexical import DDL as LEXICAL_DDL
+from daecore.storage.index.lexical import DELETE_BODY, INSERT_BODY
+from daecore.storage.index.lexical import initialize as initialize_lexical
 
 # Float32 rows are invalidated per block so a write retires a bounded set of
 # cached accurate rows, never the whole generation.
@@ -508,7 +508,7 @@ def withdrawal_revision(conn, *, workspace_ids=None, include_memory=True) -> int
 def chunk_vector_relation(conn) -> str:
     """Validate current vector ownership before any reuse or comparison."""
     from daecore.schema_versions import INDEX_SCHEMA_VERSION
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     row = conn.execute(
         "SELECT value FROM daecore_meta WHERE key='schema_version'",
@@ -541,7 +541,7 @@ def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:
         'SELECT atom_id FROM search_atoms WHERE text_sha256_bytes=?', (digest,),
     ).fetchone()
     if row is None:
-        from daecore.storage.index_payloads import payloads
+        from daecore.storage.index.payloads import payloads
 
         atom_id, _ = payloads(conn).text_atom(content)
         conn.execute(
@@ -563,7 +563,7 @@ def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:
 
 
 def _vector_dimension(conn) -> int:
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     row = conn.execute("SELECT value FROM daecore_meta WHERE key='embedder_dim'").fetchone()
     try:
@@ -581,7 +581,7 @@ def _write_codes(conn, rows) -> None:
         return
     import numpy as np
 
-    from daecore.storage.vector_encoding import pack_embedding, unpack_embeddings
+    from daecore.storage.index.vector_encoding import pack_embedding, unpack_embeddings
 
     # Shared references carry no inline width; the generation's one geometry
     # authority must validate bytes before the first metadata write.
@@ -626,7 +626,7 @@ def insert_chunk_vectors(conn, rows) -> int:
             if existing is None:
                 vectors.setdefault(int(atom_id), payload)
         if vectors:
-            from daecore.storage.index_payloads import payloads
+            from daecore.storage.index.payloads import payloads
 
             # Decode against the generation's declared width before staging
             # any metadata reference or its derived sign code.
@@ -655,8 +655,8 @@ def replace_chunk_vector(conn, chunk_rowid: int, payload: bytes) -> bool:
     if row is None:
         raise KeyError('vector repair requires an indexed chunk text reference')
     atom_id, existing = row
-    from daecore.storage.index_payloads import payloads
-    from daecore.storage.vector_encoding import pack_embedding, unpack_embeddings
+    from daecore.storage.index.payloads import payloads
+    from daecore.storage.index.vector_encoding import pack_embedding, unpack_embeddings
 
     dimension = _vector_dimension(conn)
     payload = pack_embedding(payload)

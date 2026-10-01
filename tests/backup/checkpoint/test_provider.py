@@ -27,7 +27,7 @@ def test_routine_checkpoint_status_reads_only_latest_evidence(tmp_path):
     from daecore.assurance.ledger import AssuranceLedger, LedgerIntegrityError
     from daecore.backup.checkpoint.provider import RecoveryCheckpointProvider
     from daecore.security.key_material import derive_meta_key
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.database.encrypted import open_encrypted_db
 
     store = _open(tmp_path)
     writer = store.assurance_ledger()

@@ -13,13 +13,13 @@ from daecore.memory.index_projection import (
 )
 from daecore.memory.mirrored_documents import MirroredDocumentPass
 from daecore.memory.records.coordinates import Origin
-from daecore.storage.citation_reading import clear_citation_statuses, write_citation_statuses
-from daecore.storage.documents import (
+from daecore.storage.index.citation_reading import clear_citation_statuses, write_citation_statuses
+from daecore.storage.index.document_state import (
     clear_memory_links,
     clear_mirrored_documents,
     write_memory_links,
 )
-from daecore.storage.search_atoms import chunk_vector_relation
+from daecore.storage.index.search_atoms import chunk_vector_relation
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ def _serving_embeddings(serving, records) -> dict[str, tuple[str, bytes]]:
             "WHERE chunks.memory_id IN (" + placeholders + ")",
             ids,
         ).fetchall()
-        from daecore.storage.index_payloads import payloads, read_texts
+        from daecore.storage.index.payloads import payloads, read_texts
 
         rows = [row for row in rows if row[0] is not None and row[2] is not None]
         texts = read_texts(serving, (row[1] for row in rows))

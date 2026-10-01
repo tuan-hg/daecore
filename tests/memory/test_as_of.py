@@ -8,7 +8,7 @@ from daecore.memory.as_of import HistoricalContextTooLarge, parse_as_of, resolve
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.canonical.errors import MemoryQueryChanged
 from daecore.retrieval.context_composer import compose_context_bundle
-from daecore.storage.search_atoms import exact_text_sha256
+from daecore.storage.index.search_atoms import exact_text_sha256
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.recall_packet import packaged
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture

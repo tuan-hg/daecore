@@ -31,7 +31,7 @@ import pytest
 
 from daecore.config import load_config
 from daecore.retrieval.build import global_build, workspace_build
-from daecore.storage import index_generations as gens
+from daecore.storage.index import generations as gens
 
 
 def _stranded_config(tmp_path):

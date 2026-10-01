@@ -8,7 +8,7 @@ import pytest
 
 from daecore import storage
 from daecore.retrieval.build.workspace_build import build_workspace_index
-from daecore.storage.documents import document_id, read_document_by_id
+from daecore.storage.index.document_state import document_id, read_document_by_id
 from daecore.workspace.registry import Registry
 from tests._helpers.chunk_geometry import character_geometry
 from tests.indexing.test_scoped_absorb import (
@@ -167,7 +167,7 @@ def test_scoped_update_projects_oversized_parent_with_bounded_children(
             "SELECT content_ref, parent_id, passage_ordinal, passage_count "
             "FROM chunks WHERE workspace_id = 'ws-a' ORDER BY passage_ordinal"
         ).fetchall()
-        from daecore.storage.index_payloads import hydrate_text_rows
+        from daecore.storage.index.payloads import hydrate_text_rows
 
         parent = hydrate_text_rows(conn, [parent])[0]
         passages = hydrate_text_rows(conn, passages)

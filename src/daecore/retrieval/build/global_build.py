@@ -14,7 +14,7 @@ from daecore.retrieval import embedders, freshness, workspace_resolution
 from daecore.retrieval.build import discovery, facets
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
-from daecore.storage import connections, model_policy, profiles
+from daecore.storage.index import connections, model_policy, profiles
 
 LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
 
@@ -143,7 +143,7 @@ def build_global_index(
     `reports stats` showing an unknown build time. Stamped on full publication
     only: a withheld publication keeps the previous successful duration.
     """
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     config = discovery._pin_build_authority_revision(config, registry)
     started = time.perf_counter()
@@ -176,7 +176,7 @@ def _resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
     base while carrying an explicit flag that routing code uses to force the
     global repair path.
     """
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     base = Path(index_path)
     try:
@@ -226,7 +226,7 @@ def _build_global_index_leased(
     Builds a fresh GENERATION file side-by-side, refuses to install a 0-chunk
     result over a populated index, verifies the artifact with PRAGMA
     quick_check, then installs it with one atomic pointer flip
-    (`storage.index_generations`).
+    (`storage.index.generations`).
     The serving index file is never renamed over or mutated, so a live daemon
     — a legitimate concurrent writer via its watcher and memory-outbox
     projections — can keep serving its open generation through the entire
@@ -254,7 +254,7 @@ def _build_global_index_leased(
     # derives from that same master instead of caching a machine-derived
     # fallback that the mid-build store bootstrap would immediately orphan.
     from daecore.memory.store import ensure_master_key_provisioned
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     ensure_master_key_provisioned(config)
 
     src_path = Path(config.index_path)
@@ -742,7 +742,7 @@ def _acquire_candidate(
     Returns the acquisition and, when a candidate was probed, its assessment.
     """
     from daecore.retrieval.build.candidate import assess_candidate
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     assessment = None
 
@@ -858,7 +858,7 @@ def _activate_generation(
     target_encryption_key: bytes | None,
 ):
     """Flip the pointer to the candidate, through the caller's activator when one is given."""
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
 
     if generation_activator is None:
         return gens.commit_generation(
@@ -935,7 +935,7 @@ def _existing_index_is_populated(db_path: str) -> bool:
     into a full rebuild and picks a COLD build class over FULL.
     """
     p = Path(db_path)
-    from daecore.storage.index_generations import GenerationActivationError, index_exists
+    from daecore.storage.index.generations import GenerationActivationError, index_exists
     try:
         if not index_exists(p):
             return False

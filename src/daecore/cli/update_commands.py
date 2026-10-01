@@ -762,11 +762,11 @@ def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
         ) from exc
     try:
         from daecore import storage
-        from daecore.storage.index_generations import index_exists
+        from daecore.storage.index.generations import index_exists
 
         if not index_exists(config.index_path):
             return None
-        from daecore.storage.index_generations import read_pointer
+        from daecore.storage.index.generations import read_pointer
 
         pointer = read_pointer(config.index_path)
         conn = storage.open_db_readonly(config.index_path, allow_wal=True)

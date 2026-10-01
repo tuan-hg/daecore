@@ -68,7 +68,7 @@ def _lanes(filters, *, links: bool):
     index when ``links`` are read: citation statuses and written links live
     there whatever lanes the population reads."""
     from daecore.storage import EmbedderMismatchError, SchemaMismatchError
-    from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable
+    from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable
 
     store = get_context().memory_store(prepare=False) if filters.wants_memory else None
     if not filters.wants_corpus and not links:

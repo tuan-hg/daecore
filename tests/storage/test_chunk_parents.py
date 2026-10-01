@@ -7,7 +7,7 @@ import pytest
 from daecore import storage
 from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
 from daecore.retrieval.searcher import SemanticSearcher, embedding_compatibility_evidence
-from daecore.storage.schema import stable_qrel_target_id
+from daecore.storage.index.schema import stable_qrel_target_id
 
 
 @pytest.mark.parametrize('table', ['chunks', 'chunk_parents'])
@@ -35,7 +35,7 @@ def test_invalid_header_boundaries_cannot_enter_storage(tmp_path, table, offset)
 
 
 def test_parent_and_child_header_offsets_survive_storage_and_refresh(tmp_path):
-    from daecore.storage.index_payloads import hydrate_text_rows
+    from daecore.storage.index.payloads import hydrate_text_rows
     from tests._helpers.chunk_geometry import character_geometry
     from tests._helpers.chunks import projected_chunk
 

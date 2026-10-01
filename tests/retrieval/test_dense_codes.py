@@ -11,7 +11,7 @@ from daecore import storage
 from daecore.retrieval import dense
 from daecore.retrieval.searcher import _DenseCacheOwner
 from daecore.retrieval.selection import ChunkSelection
-from daecore.storage.search_atoms import (
+from daecore.storage.index.search_atoms import (
     CODE_BLOCK_ROWS,
     replace_chunk_vector,
     search_integrity_faults,
@@ -58,7 +58,7 @@ def test_three_forms_match_reference_cosine_order_with_cutoff_ties(native_text_s
 def test_coarse_head_prunes_before_the_exact_rescore(native_text_searcher, monkeypatch):
     """A head that covers every atom at or inside the exact top-k's Hamming
     radius reproduces the exact result; a head below k returns only the head."""
-    from daecore.storage.search_atoms import sign_codes
+    from daecore.storage.index.search_atoms import sign_codes
 
     searcher = native_text_searcher
     rng = np.random.default_rng(7)
@@ -500,7 +500,7 @@ def test_working_set_beyond_the_code_budget_is_reported_as_blocked(native_text_s
 
 
 def test_a_full_replacement_resets_the_capacity_latch(native_text_searcher, monkeypatch):
-    from daecore.storage.search_atoms import advance_search_revision
+    from daecore.storage.index.search_atoms import advance_search_revision
 
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'budget text')
@@ -629,7 +629,7 @@ def test_exact_dimension_is_checked_before_any_code_scan(native_text_searcher, m
 
 
 def test_an_orphan_code_tie_reports_a_repairable_index_fault(native_text_searcher):
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     with pytest.raises(SchemaMismatchError, match='orphan sign codes.*refresh'):
         dense._nearest(native_text_searcher.conn, np.array([0, 0]), np.array([9001, 9002]), 1,
@@ -726,7 +726,7 @@ def test_a_fitting_scan_clears_blocked_and_the_miss_stays_counted(native_text_se
 
 
 def test_code_retirement_looks_a_text_up_across_scopes_without_a_partition_scan(native_text_searcher):
-    from daecore.storage.chunk_projection import recreate_vec_chunks
+    from daecore.storage.index.chunk_projection import recreate_vec_chunks
 
     conn = native_text_searcher.conn
     _put(native_text_searcher, 'a.md', 'indexed retirement')
@@ -741,7 +741,7 @@ def test_code_retirement_looks_a_text_up_across_scopes_without_a_partition_scan(
 
 
 def test_a_stalled_shared_loader_cannot_hold_every_waiter(monkeypatch):
-    from daecore.storage.read_pool import ReadPoolUnavailable
+    from daecore.storage.database.read_pool import ReadPoolUnavailable
 
     cache, owner = dense._ByteCache(1024), _DenseCacheOwner()
     entered, finish = Event(), Event()
@@ -767,7 +767,7 @@ def test_a_stalled_shared_loader_cannot_hold_every_waiter(monkeypatch):
 
 
 def test_codes_without_an_accurate_vector_are_a_typed_index_fault(native_text_searcher):
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     searcher = native_text_searcher
     _put(searcher, 'orphan.md', 'orphan vector code')
@@ -816,7 +816,7 @@ def test_native_sweep_refuses_a_ragged_or_misaligned_buffer():
 
 
 def test_native_sweep_refuses_buffers_that_can_change_while_the_interpreter_is_released():
-    from daecore.storage.lexical import native_module
+    from daecore.storage.index.lexical import native_module
 
     # A read-only view is still mutable through another alias of its owner.
     mutable = bytearray(8)
@@ -827,7 +827,7 @@ def test_native_sweep_refuses_buffers_that_can_change_while_the_interpreter_is_r
 
 
 def test_sweep_borrows_a_whole_immutable_block_and_copies_only_other_views(monkeypatch):
-    from daecore.storage import lexical
+    from daecore.storage.index import lexical
 
     data = bytes(range(64))
     matrix = np.frombuffer(data, dtype='<u8').reshape(4, 2)
@@ -880,7 +880,7 @@ def test_resident_row_blocks_score_exactly_like_freshly_read_rows(native_text_se
     assert report['rows_resident'] and report['row_blocks'] == 1 and report['code_blocks'] == 0
     assert not report['stopped']
     assert searcher.preload_search_state()['row_blocks'] == 0, 'a warm pass loads nothing'
-    from daecore.storage.index_payloads import IndexPayloads
+    from daecore.storage.index.payloads import IndexPayloads
 
     def refuse(*args, **kwargs):
         raise AssertionError('resident blocks must serve the head without a row read')
@@ -946,8 +946,8 @@ def test_preload_stops_between_blocks_and_when_codes_would_not_fit(native_text_s
 def test_preload_reports_malformed_vectors_as_index_faults(native_text_searcher):
     """Vectors of one wrong width are a dimension mismatch; mixed widths or
     missing bytes are index damage, the same distinction the per-row path draws."""
-    from daecore.storage.index_payloads import IndexPayloads
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.payloads import IndexPayloads
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     searcher = native_text_searcher
     for i in range(2):
@@ -976,8 +976,8 @@ def test_a_resident_block_with_interior_gaps_serves_its_rows_and_refuses_a_code_
     """Deleted vectors leave holes inside a block. The packed block stores only
     the rows it holds, serves every one of them without a row read, and treats
     a code that names a hole as the index fault the per-row path reports."""
-    from daecore.storage.index_payloads import IndexPayloads
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.payloads import IndexPayloads
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     searcher = native_text_searcher
     for i in range(8):

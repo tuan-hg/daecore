@@ -8,9 +8,12 @@ from threading import Event
 
 import pytest
 
-from daecore.memory.canonical.retry_outcomes import MutationInvocation, MutationRetryError
+from daecore.memory.canonical.retry_outcomes import (
+    RETRY_WINDOW_MS,
+    MutationInvocation,
+    MutationRetryError,
+)
 from daecore.memory.store import MemoryStore
-from daecore.storage.invocation_schema import RETRY_WINDOW_MS
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW_MS = 1_800_000_000_000

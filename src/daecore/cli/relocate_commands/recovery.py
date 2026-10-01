@@ -21,7 +21,7 @@ from daecore.cli.relocation_state import (
     relocation_paths_equal,
     relocation_staging_path,
 )
-from daecore.storage.fs_safety import invalidate_path
+from daecore.storage.database.fs_safety import invalidate_path
 
 
 def _journal_bound_backups(source: Path, journal_id: str) -> list[Path]:

@@ -101,7 +101,7 @@ def projected_memory_index(harness, monkeypatch):
     from contextlib import closing
 
     from daecore import storage
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.execution_profile import stamp_embedding_execution
 
@@ -1027,7 +1027,7 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
 def test_recent_context_packets_on_every_branch(harness, monkeypatch):
     from daecore.server.search import recent_context
     from daecore.server.tools import recall as recall_tools
-    from daecore.storage.read_pool import ReadPoolUnavailable
+    from daecore.storage.database.read_pool import ReadPoolUnavailable
 
     tool = recall_tools._make_recent_context_tool()
     item = {'reference': mem_ref('recent'), 'memory_id': mem_ref('recent'), 'kind': 'owned_memory',

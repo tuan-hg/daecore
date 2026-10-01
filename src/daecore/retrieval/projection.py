@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from daecore.config import ArchiveConfig
-from daecore.storage.schema import (
+from daecore.storage.index.schema import (
     CorpusRevisionIdentity,
     corpus_revision_identity,
     normalize_path,

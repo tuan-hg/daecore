@@ -5,7 +5,7 @@ missing-anchor fail-safe, and purity."""
 from __future__ import annotations
 
 from daecore.reconcile import RECONCILE_RULES, plan_reconciliations
-from daecore.storage.schema import SCHEMA_VERSION
+from daecore.storage.index.schema import SCHEMA_VERSION
 
 CURRENT_SCHEMA = str(SCHEMA_VERSION)
 NON_CURRENT_SCHEMA = str(SCHEMA_VERSION - 1)

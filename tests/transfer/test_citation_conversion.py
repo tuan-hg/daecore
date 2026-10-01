@@ -283,7 +283,7 @@ def test_encrypted_staging_keeps_files_and_assertion_history_off_the_python_heap
 
 
 def test_failed_citation_staging_setup_closes_the_database(tmp_path, monkeypatch):
-    from daecore.storage import encrypted
+    from daecore.storage.database import encrypted
     from daecore.transfer.snapshot import SenderStaging
 
     opened = []

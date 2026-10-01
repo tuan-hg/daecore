@@ -18,7 +18,7 @@ from daecore.retrieval import delta as delta_module
 from daecore.retrieval import embedders, workspace_resolution
 from daecore.retrieval.build import discovery, global_build
 from daecore.retrieval.build import pipeline as pipeline_mod
-from daecore.storage.schema import canonical_json
+from daecore.storage.index.schema import canonical_json
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,

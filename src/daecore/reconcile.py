@@ -231,7 +231,7 @@ def index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool]
     store (the CLI dispatch preamble) takes alone.
     """
     from daecore import storage
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
 
     fingerprints: dict[str, str | None] = {
         'schema_version': None,
@@ -282,7 +282,7 @@ def store_classifier_state(config) -> tuple[str | None, bool]:
     from daecore.memory.facet_restamp import read_store_meta
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.paths import store_presence
-    from daecore.storage.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database.fs_safety import StoreFsUnsafeError
 
     presence, _ = store_presence(config)
     if presence != 'present':
@@ -381,7 +381,7 @@ def subjects_on_disk(config) -> frozenset[str]:
     the store to tell an empty authority from one with records.
     """
     from daecore.paths import store_on_disk
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
 
     present = set()
     if index_exists(config.index_path):
@@ -401,7 +401,7 @@ def eligible_rules(
     never provision absent state; unreadable populations are not called empty.
     """
     from daecore.paths import store_on_disk
-    from daecore.storage.index_generations import index_exists
+    from daecore.storage.index.generations import index_exists
 
     subjects = {rule.subject for rule in rules}
     store_has_records = False

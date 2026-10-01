@@ -10,7 +10,7 @@ import pytest
 
 from daecore.retrieval import dense
 from daecore.retrieval.searcher import _DenseCacheOwner
-from daecore.storage.profiles import _OK_REPORT
+from daecore.storage.index.profiles import _OK_REPORT
 from tests.retrieval.test_dense_codes import _put
 
 

@@ -33,7 +33,7 @@ def _stamp(posteriors: dict[str, float] | None, labels: list[str]) -> dict:
 def test_focused_recall_labels_classified_passages_and_marks_the_rest(monkeypatch):
     from daecore.inference.classifier import CLASSIFIER_BUNDLE
     from daecore.memory.store import MemoryStore
-    from daecore.storage import index_generations as gens
+    from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.chunks import make_chunk, project_chunks
     from tests._helpers.execution_profile import stamp_embedding_execution

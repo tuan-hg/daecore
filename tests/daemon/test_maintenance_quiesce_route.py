@@ -12,6 +12,7 @@ from daecore.daemon.maintenance.intent import (
 from daecore.daemon.maintenance.manifest import begin_maintenance_manifest
 from daecore.daemon.maintenance.quiescence import MaintenanceQuiescenceController
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.registry import policy_binding_for
 from daecore.server import transport as transport_module
 from daecore.server.transport import (
@@ -19,7 +20,6 @@ from daecore.server.transport import (
     quiesce_for_maintenance,
     reopen_after_failed_maintenance,
 )
-from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 
 _OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
 

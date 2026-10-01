@@ -81,7 +81,7 @@ def fake_generations():
     drill free of an encrypted SQLite generation while every authoritative
     move still lands on disk.
     """
-    from daecore.storage import index_generations as gen
+    from daecore.storage.index import generations as gen
 
     base = home / "index" / "corpus.db"
     base.parent.mkdir(parents=True, exist_ok=True)

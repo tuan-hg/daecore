@@ -10,10 +10,10 @@ from contextlib import closing
 import pytest
 
 from daecore import storage
-from daecore.storage import index_key
-from daecore.storage.index_payloads import reference_batches, verify_payloads
-from daecore.storage.shared_generations import sweep_retained_root
-from daecore.storage.shared_objects import SharedObjects
+from daecore.storage.index import key as index_key
+from daecore.storage.index.payloads import reference_batches, verify_payloads
+from daecore.storage.index.shared_generations import sweep_retained_root
+from daecore.storage.index.shared_objects import SharedObjects
 from tests.storage.test_search_atoms import _put
 
 pytestmark = pytest.mark.ci
@@ -23,7 +23,7 @@ KEY = b'g' * 32
 
 @pytest.mark.parametrize('residue', [b'', b'SQLite format 3\x00' + bytes(4096)])
 def test_rejected_plain_candidate_cannot_block_cold_recovery(tmp_path, monkeypatch, residue):
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         generation_path,
         quarantine_next_generation_candidate,
     )
@@ -66,7 +66,7 @@ def _expected(conn):
 
 
 def test_snapshot_payload_membership_uses_the_copied_database_view(generation, monkeypatch):
-    from daecore.storage import encrypted
+    from daecore.storage.database import encrypted
 
     path, catalog_path, _ = generation
     snapshot = path.with_name('concurrent-copy.db')
@@ -220,7 +220,7 @@ def test_metadata_reader_defers_collection_without_waiting_for_its_snapshot(gene
 
 
 def test_reclamation_retries_after_metadata_acknowledgement_fails(generation, monkeypatch):
-    from daecore.storage import encrypted
+    from daecore.storage.database import encrypted
 
     path, catalog_path, identity = generation
     with closing(storage.open_db(path, encryption_key=KEY)) as conn:
@@ -265,7 +265,7 @@ def test_vector_table_replacement_releases_old_vectors(generation):
 
 
 def test_publication_refuses_a_passage_bound_to_another_valid_text(generation):
-    from daecore.storage.profiles import SchemaMismatchError
+    from daecore.storage.index.profiles import SchemaMismatchError
 
     path, _, _ = generation
     with closing(storage.open_db(path, encryption_key=KEY)) as conn:
@@ -276,7 +276,7 @@ def test_publication_refuses_a_passage_bound_to_another_valid_text(generation):
 
 
 def test_empty_catalog_removal_waits_for_idle_handles_and_retries(generation):
-    from daecore.storage.shared_generations import remove_empty_catalog
+    from daecore.storage.index.shared_generations import remove_empty_catalog
 
     path, catalog_path, _ = generation
     path.unlink()
@@ -289,7 +289,7 @@ def test_empty_catalog_removal_waits_for_idle_handles_and_retries(generation):
 
 
 def test_damaged_descriptor_can_move_without_losing_registered_payloads(generation):
-    from daecore.storage.shared_generations import protect_index_move
+    from daecore.storage.index.shared_generations import protect_index_move
 
     path, catalog_path, identity = generation
     destination = path.with_name(path.name + '.quarantined')
@@ -324,7 +324,7 @@ def test_relocated_home_preserves_generation_and_rollback_bindings(generation, t
 
 
 def test_sealed_update_snapshot_keeps_its_payloads_after_source_retirement(generation):
-    from daecore.storage.index_snapshots import protect_snapshot_move, snapshot_family
+    from daecore.storage.index.snapshots import protect_snapshot_move, snapshot_family
 
     path, catalog_path, _ = generation
     staging = path.parent / 'recovery' / '.preimage-stage'
@@ -359,8 +359,8 @@ def test_damaged_descriptor_does_not_pin_unrelated_roots(generation):
 
 @pytest.mark.parametrize('failure', ['corrupt_first', 'missing_key', 'second_export'])
 def test_rollback_preparation_failure_keeps_every_live_generation(generation, monkeypatch, failure):
-    from daecore.storage import index_snapshots
-    from daecore.storage.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.index import snapshots as index_snapshots
 
     first, _, _ = generation
     second = first.with_name('second.db')
@@ -392,8 +392,8 @@ def test_rollback_preparation_failure_keeps_every_live_generation(generation, mo
 
 @pytest.mark.parametrize('journal_mode', ['delete', 'wal'])
 def test_rollback_preserves_snapshot_and_relocates_shared_bindings(generation, journal_mode):
-    from daecore.storage.encrypted import open_encrypted_db
-    from daecore.storage.index_snapshots import restore_families, snapshot_family
+    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.index.snapshots import restore_families, snapshot_family
 
     path, catalog_path, _ = generation
     directory = path.parent / 'deep' / 'recovery' / 'snapshot'

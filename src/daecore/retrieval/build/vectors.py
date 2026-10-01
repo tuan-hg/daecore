@@ -12,7 +12,7 @@ from daecore.retrieval.build.state import (
     vector_membership,
     verify_stage_membership,
 )
-from daecore.storage.search_atoms import chunk_vector_relation
+from daecore.storage.index.search_atoms import chunk_vector_relation
 
 
 @dataclass(frozen=True)
@@ -91,7 +91,7 @@ def reuse_serving_vectors(
             'WHERE r.atom_id=a.atom_id AND c.memory_id IS NULL)',
             [row[1] for row in pending],
         ).fetchall()
-        from daecore.storage.index_payloads import payloads
+        from daecore.storage.index.payloads import payloads
 
         vectors = payloads(candidate).reuse(payloads(serving), (row[1] for row in found))
         by_text = {row[0]: vector for row, vector in zip(found, vectors, strict=True)}
@@ -169,7 +169,7 @@ def _hydrate_vector_window(candidate, ordered_rows):
     rows = candidate.execute(
         f"SELECT rowid, content_ref FROM chunks WHERE rowid IN ({placeholders})", rowids,
     ).fetchall()
-    from daecore.storage.index_payloads import read_texts
+    from daecore.storage.index.payloads import read_texts
 
     texts = read_texts(candidate, (row[1] for row in rows))
     content_by_rowid = {int(row[0]): text for row, text in zip(rows, texts, strict=True)}

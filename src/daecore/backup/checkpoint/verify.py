@@ -35,9 +35,9 @@ from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
 from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
-from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
+from daecore.storage.database.encrypted import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
-from daecore.storage.schema import sha256_file
+from daecore.storage.index.schema import sha256_file
 from daecore.work import WorkArea, WorkError, WorkResult
 
 
@@ -430,8 +430,11 @@ def _verify_meta(path: Path, master_key: bytes, expected: dict[str, Any]) -> Non
 
 
 def _verify_project(path: Path, master_key: bytes, expected: dict[str, Any]) -> None:
+    from daecore.memory.canonical.store_schema import (
+        open_store_snapshot,
+        read_encrypted_store_identity,
+    )
     from daecore.security.key_material import derive_project_key
-    from daecore.storage.encrypted_schema import open_store_snapshot, read_encrypted_store_identity
 
     with open_store_snapshot(path, derive_project_key(master_key, expected['id'])) as conn:
         identity = read_encrypted_store_identity(conn)
@@ -456,7 +459,7 @@ _NON_RESTORABLE_PROJECT_TABLES = frozenset(
 
 
 def _canonical_project_row_count(conn: Any) -> int:
-    from daecore.storage.query_projection import QUERY_TABLES
+    from daecore.memory.canonical.query_projection import QUERY_TABLES
 
     tables = tuple(
         str(row[0])

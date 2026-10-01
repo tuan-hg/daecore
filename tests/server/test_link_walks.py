@@ -240,7 +240,7 @@ def test_an_expired_or_evicted_walk_restarts():
 
 @pytest.mark.parametrize('heading_chars', [20_000, 40_000])
 def test_the_cache_counts_saved_text_and_stops_a_walk_that_cannot_fit(heading_chars):
-    from daecore.storage.citation_reading import CitationReading
+    from daecore.storage.index.citation_reading import CitationReading
 
     class SavedReading(Graph):
         def expand(self, item, kind, phase, resume, *, examine):

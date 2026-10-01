@@ -97,17 +97,17 @@
  ],
  "storage": [
   "daecore.storage",
-  "daecore.storage.chunk_projection",
-  "daecore.storage.citation_reading",
-  "daecore.storage.connections",
-  "daecore.storage.documents",
-  "daecore.storage.index_generations",
-  "daecore.storage.index_payloads",
-  "daecore.storage.lexical",
-  "daecore.storage.profiles",
-  "daecore.storage.search_atoms",
-  "daecore.storage.shared_generations",
-  "daecore.storage.shared_objects"
+  "daecore.storage.index.chunk_projection",
+  "daecore.storage.index.citation_reading",
+  "daecore.storage.index.connections",
+  "daecore.storage.index.document_state",
+  "daecore.storage.index.generations",
+  "daecore.storage.index.lexical",
+  "daecore.storage.index.payloads",
+  "daecore.storage.index.profiles",
+  "daecore.storage.index.search_atoms",
+  "daecore.storage.index.shared_generations",
+  "daecore.storage.index.shared_objects"
  ],
  "term": [
   "daecore.term",

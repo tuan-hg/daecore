@@ -12,7 +12,7 @@ UNREGISTER_SCHEMA_VERSION = 1
 
 def cmd_unregister(args) -> int:
     from daecore.retrieval.workspace_withdrawal import finish_removal
-    from daecore.storage.index_generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations import GenerationLeaseHeldError
     from daecore.workspace.availability import RemovalDeferred, cancel_removal
     from daecore.workspace.config_transaction import recover_config_transaction
     from daecore.workspace.reattach import recover_reattach
@@ -33,7 +33,7 @@ def cmd_unregister(args) -> int:
         else:
             from daecore.cli.approval import approve_binary
             from daecore.retrieval.rebuild import wait_for_manual_build
-            from daecore.storage.index_generations import manual_build_priority
+            from daecore.storage.index.generations import manual_build_priority
 
             decision = None
             with ExitStack() as priority:

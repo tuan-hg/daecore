@@ -13,7 +13,7 @@ from daecore import storage
 from daecore.retrieval import delta as delta_module
 from daecore.server import watcher
 from daecore.server.watcher_state import read_corpus_pause
-from daecore.storage import index_generations as gens
+from daecore.storage.index import generations as gens
 from tests._helpers.serving_index import publish_index
 from tests._helpers.watching import wait_for
 

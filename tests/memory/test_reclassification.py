@@ -215,7 +215,7 @@ def _seed_corpus_chunk(
     from daecore import storage
     from daecore.config import SourceConfig
     from daecore.retrieval.projection import CorpusProjector
-    from daecore.storage.schema import PROJECTION_IDENTITY_SCHEMA
+    from daecore.storage.index.schema import PROJECTION_IDENTITY_SCHEMA
 
     config = _config(args)
     workspace_id = workspace_id or "ws-test"
@@ -326,7 +326,7 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
     from daecore.memory import reclassification
     from daecore.memory.facet_restamp import read_store_meta
     from daecore.memory.index_projection import project_record
-    from daecore.storage import index_generations as generations
+    from daecore.storage.index import generations
 
     args = _args(tmp_path, monkeypatch)
     chunk_id = _seed_corpus_chunk(

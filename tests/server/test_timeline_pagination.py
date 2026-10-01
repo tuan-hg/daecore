@@ -184,7 +184,7 @@ def test_unrelated_workspace_writes_and_vector_work_do_not_stale_timeline(timeli
     first = page()
     continuation = page(cursor=first['cursor'])
     _dated(searcher, 'other.md', 'anchor other workspace', '2026-09-01', workspace='b')
-    from daecore.storage.search_atoms import replace_chunk_vector
+    from daecore.storage.index.search_atoms import replace_chunk_vector
 
     replace_chunk_vector(searcher.conn, rowid, storage.pack_embedding([0., 1., 0.]))
     searcher.conn.commit()

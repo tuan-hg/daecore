@@ -43,7 +43,7 @@ def _runtime_fingerprint() -> str:
 
 def _sha256_file(path: Path) -> str:
     # Lazy: daemon -> storage is not a module-level layering edge.
-    from daecore.storage.schema import sha256_file
+    from daecore.storage.index.schema import sha256_file
 
     try:
         return sha256_file(path)
@@ -241,7 +241,7 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
         require_database_integrity,
         semantic_database_digest,
     )
-    from daecore.storage.index_generations import (
+    from daecore.storage.index.generations import (
         capture_generation_snapshot,
         generation_token,
         pointer_path,

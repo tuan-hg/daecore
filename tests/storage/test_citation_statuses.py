@@ -32,8 +32,8 @@ from daecore.memory.records.schema import (
     memory_event_id,
 )
 from daecore.retrieval.build.memory import clear_projected_memory_rows, project_memory_records
-from daecore.storage.citation_reading import NOT_AVAILABLE, IndexCitationView
-from daecore.storage.documents import (
+from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView
+from daecore.storage.index.document_state import (
     IndexedDocument,
     delete_document,
     document_id,
@@ -166,7 +166,7 @@ def test_cached_moves_are_independent_of_hidden_copies_and_match_the_history_vie
     def unexpected_parse(*_args):
         raise AssertionError('a policy-matched cache read reparsed the document')
 
-    monkeypatch.setattr('daecore.storage.citation_reading.read_locator', unexpected_parse)
+    monkeypatch.setattr('daecore.storage.index.citation_reading.read_locator', unexpected_parse)
     for history, expected in ((False, 'current'), (True, 'stale')):
         view = IndexCitationView(index, ('ws-a',), history=history)
         view.prefetch([entry])
@@ -178,7 +178,7 @@ def test_cached_moves_are_independent_of_hidden_copies_and_match_the_history_vie
 
 @pytest.mark.parametrize('ambiguous_before', [False, True])
 def test_a_changed_workspace_boundary_invalidates_cached_judgments_until_reprojection(index, ambiguous_before):
-    from daecore.storage.citation_reading import write_citation_statuses
+    from daecore.storage.index.citation_reading import write_citation_statuses
 
     record = _citing('Follow the deployment instructions.', (_target(), QUOTE))
     _write(index, 'private/moved.md')
@@ -532,7 +532,10 @@ def test_each_status_fault_is_reported(index, fault):
 def test_the_lasting_stale_count_keeps_first_observations_for_selected_memories(index):
     import json
 
-    from daecore.storage.citation_reading import lasting_stale_citations, write_citation_statuses
+    from daecore.storage.index.citation_reading import (
+        lasting_stale_citations,
+        write_citation_statuses,
+    )
     from tests._helpers.evidence_ids import imp_ref
 
     _write(index, 'docs/deploy.md')
@@ -570,7 +573,10 @@ def test_a_citation_into_a_source_the_reader_may_not_see_is_neither_checked_nor_
     the reader's consent does not admit. Whether that file is present or long
     gone must not change the counts; once the source is admitted again, the
     same citation is checked and its stale observation counts."""
-    from daecore.storage.citation_reading import lasting_stale_citations, write_citation_statuses
+    from daecore.storage.index.citation_reading import (
+        lasting_stale_citations,
+        write_citation_statuses,
+    )
     from tests._helpers.records import source_id_fixture
 
     source = source_id_fixture('imported:hidden')
