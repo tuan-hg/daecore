@@ -69,15 +69,6 @@ def test_a_retired_revision_refuses_new_citations_instead_of_dropping_them(tmp_p
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-@pytest.fixture
-def store(tmp_path):
-    value = MemoryStore(tmp_path, encryption_key=KEY)
-    try:
-        yield value
-    finally:
-        value.close()
-
-
 def _remember(store: MemoryStore, content: str, **kwargs):
     kwargs.setdefault('now', NOW)
     return store.remember(content, **kwargs).record

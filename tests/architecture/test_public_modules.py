@@ -5,6 +5,9 @@ deep module: its interface lives in ``__init__`` and every other module in it
 is private. Retrieval publishes the modules other packages use; its tests and
 the eval harness may also reach the internals ``TEST_INTERNALS`` names, a list
 that only shrinks, since an entry nothing there reaches any more must leave it.
+Memory publishes the modules other packages use and grants its tests nothing
+more; its native import is one deep module whose interface lives in its
+``__init__``.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
 the package and the attributes read through them, calls of ``getattr``,
@@ -46,6 +49,51 @@ from tests.architecture import _census
 # Package -> the modules code outside it may import.
 PUBLIC_MODULES = {
     'daecore.config': frozenset({'daecore.config'}),
+    'daecore.memory': frozenset({
+        'daecore.memory',
+        'daecore.memory.action_preflight',
+        'daecore.memory.as_of',
+        'daecore.memory.canonical',
+        'daecore.memory.canonical.access_lock',
+        'daecore.memory.canonical.backend',
+        'daecore.memory.canonical.erasure_ledger',
+        'daecore.memory.canonical.errors',
+        'daecore.memory.canonical.location',
+        'daecore.memory.canonical.record_holds',
+        'daecore.memory.canonical.reference_cleanup',
+        'daecore.memory.canonical.retry_outcomes',
+        'daecore.memory.citation_lookup',
+        'daecore.memory.citation_resolution',
+        'daecore.memory.consent',
+        'daecore.memory.correction',
+        'daecore.memory.deferred_classification',
+        'daecore.memory.engine',
+        'daecore.memory.evidence_inspection',
+        'daecore.memory.facet_restamp',
+        'daecore.memory.forget',
+        'daecore.memory.index_projection',
+        'daecore.memory.mirrored_documents',
+        'daecore.memory.native_import',
+        'daecore.memory.native_providers',
+        'daecore.memory.policy',
+        'daecore.memory.projection_outbox',
+        'daecore.memory.reclassification',
+        'daecore.memory.records',
+        'daecore.memory.records.annotations',
+        'daecore.memory.records.authoring',
+        'daecore.memory.records.authorship',
+        'daecore.memory.records.citations',
+        'daecore.memory.records.continuity_provenance',
+        'daecore.memory.records.coordinates',
+        'daecore.memory.records.lifecycle',
+        'daecore.memory.records.origin_rights',
+        'daecore.memory.records.remember',
+        'daecore.memory.records.schema',
+        'daecore.memory.records.validation',
+        'daecore.memory.reference',
+        'daecore.memory.search',
+        'daecore.memory.store',
+    }),
     'daecore.retrieval': frozenset({
         'daecore.retrieval',
         'daecore.retrieval.build.discovery',
@@ -666,6 +714,11 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         ('src/daecore/cli/example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
         ('scripts/example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
         ('tests/indexing/test_example.py', 'from daecore.retrieval.document_projection import document_for_file\n'),
+        ('tests/memory/test_example.py', 'from daecore.memory.native_import.mapping import body_signal\n'),
+        ('tests/memory/test_example.py',
+         "monkeypatch.setattr('daecore.memory.canonical.mirror_evidence.observe_mirror_presence', f)\n"),
+        ('src/daecore/sync/example.py', 'from daecore.memory.native_import import discovery\n'),
+        ('tests/transfer/test_example.py', 'from daecore.memory.assurance_provider import MemoryLifecycleProvider\n'),
     ],
 )
 def test_a_private_module_reach_is_refused(rel, source):
@@ -712,6 +765,10 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('tests/indexing/test_example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
         ('eval/example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
         ('src/daecore/retrieval/example.py', 'from daecore.retrieval.document_projection import document_for_file\n'),
+        ('tests/memory/test_example.py', 'from daecore.memory.native_import import import_native_memory_sources\n'),
+        ('tests/memory/test_example.py', 'from daecore.memory.records import schema\n'),
+        ('src/daecore/memory/native_import/example.py', 'from daecore.memory.native_import.mapping import body_signal\n'),
+        ('tests/assurance/test_example.py', 'from daecore.memory.assurance_provider import MemoryLifecycleProvider\n'),
     ],
 )
 def test_the_interface_and_plugins_stay_reachable(rel, source):

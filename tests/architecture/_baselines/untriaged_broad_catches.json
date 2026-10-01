@@ -350,25 +350,15 @@
  "tests/daemon/test_pidfile_contract.py": {
   "WriterTests.test_concurrent_publishers_never_expose_partial_json._writer: except BaseException as exc": 1
  },
- "tests/memory/test_maintenance_concurrency.py": {
-  "test_concurrent_annotation_and_tier_writes_lose_no_events_or_state.annotator: except Exception as exc": 1,
-  "test_concurrent_annotation_and_tier_writes_lose_no_events_or_state.pinner: except Exception as exc": 1
- },
  "tests/memory/test_memory_concurrency.py": {
   "MemoryStoreConcurrencyTests.test_a_batch_write_does_not_deadlock.run: except Exception as exc": 1,
   "MemoryStoreConcurrencyTests.test_two_threads_no_lost_writes.worker: except Exception as exc": 1
- },
- "tests/memory/test_sqlcipher_backend.py": {
-  "SqlcipherBackendTests.test_lock_semantics_block_concurrent_write.writer: except Exception as exc": 1
  },
  "tests/setup/test_bootstrap_ordering.py": {
   "test_pidfile_written_after_bind: except Exception": 1
  },
  "tests/test_backup_encrypted.py": {
   "BackupEncryptedTests.test_backup_during_active_write.writer: except Exception as exc": 1
- },
- "tests/transfer/test_transfer_resilience.py": {
-  "test_out_of_order_tampered_and_truncated_chunks_are_refused_then_a_resume_completes._launch.run: except BaseException as exc": 1
  },
  "scripts/installation_verifier/runner.py": {
   "free_memory_mb: except Exception": 1

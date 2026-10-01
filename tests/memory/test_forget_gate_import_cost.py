@@ -1,24 +1,16 @@
-"""The forget watermark must stay reachable without opening the store.
+"""The forget watermark stays reachable without opening the store.
 
 Daemon boot and MCP entry consult the watermark before opening the canonical
-store. That only stays cheap if reaching the gate is cheap too: while
-``daecore.memory.__init__`` used to re-export ``MemoryStore`` and
-``daecore.memory.forget`` imported it at module level. Consulting the gate
-therefore imported the SQLCipher backend and NumPy before it could
-report that no work was due.
-
-The store is no longer part of the package facade, and the forget module opens
-it only when work is actually due. These tests pin the import boundary.
+store, so reaching the gate must stay cheap: importing the forget module loads
+neither the store nor NumPy, and the module opens the store only when work is
+due.
 """
 from __future__ import annotations
 
 import subprocess
 import sys
 
-import pytest
-
-# Watched because each is a distinct symptom: the store is the module that was
-# imported, and the other two are what it drags in.
+# The store is the module that must stay unloaded; NumPy is what it drags in.
 WATCHED = ('daecore.memory.store', 'numpy')
 
 _PROBE = """
@@ -55,20 +47,13 @@ def _import_in_fresh_interpreter(module: str, attribute: str) -> tuple[str, str]
     return lines.get('LOADED', '<missing>'), lines.get('SENTINEL_OK', '<missing>')
 
 
-@pytest.mark.parametrize(
-    ('module', 'attribute'),
-    [
-        ('daecore.memory.forget', 'forget_watermark'),
-        ('daecore.memory.records.schema', 'MemoryRecord'),
-    ],
-)
-def test_module_import_does_not_open_the_store_stack(module, attribute):
-    loaded, sentinel = _import_in_fresh_interpreter(module, attribute)
-    assert sentinel == 'True', f'{module} did not expose {attribute}'
+def test_importing_forget_does_not_open_the_store_stack():
+    loaded, sentinel = _import_in_fresh_interpreter('daecore.memory.forget', 'forget_watermark')
+    assert sentinel == 'True', 'the forget module did not expose forget_watermark'
     # Empty means the probe reported `LOADED=` with nothing after it. The
     # `<missing>` default fails here rather than passing, so a probe that
     # never printed the line cannot be read as "loaded nothing".
-    assert loaded == '', f'importing {module} pulled the store stack: {loaded}'
+    assert loaded == '', f'importing the forget module pulled the store stack: {loaded}'
 
 
 def test_the_gate_answers_without_opening_the_store(tmp_path, monkeypatch):

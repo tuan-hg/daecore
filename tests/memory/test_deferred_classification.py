@@ -26,15 +26,6 @@ KEY = b'C' * 32
 pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]
 
 
-@pytest.fixture
-def store(tmp_path):
-    value = MemoryStore(tmp_path, encryption_key=KEY)
-    try:
-        yield value
-    finally:
-        value.close()
-
-
 def _ops(store) -> list[tuple[str, str]]:
     return [(item.record_id, item.op) for item in store.backend.pending_projection()]
 

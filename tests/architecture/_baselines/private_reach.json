@@ -429,14 +429,6 @@
   "_resolve_workspace_selector",
   "_utc_now"
  ],
- "daecore.memory.native_import.discovery": [
-  "_scan_importable_files"
- ],
- "daecore.memory.native_import.mapping": [
-  "_import_chunk",
-  "_native_record_id",
-  "_parse_native_chunks"
- ],
  "daecore.memory.projection_outbox": [
   "_decode_query_withdrawal"
  ],

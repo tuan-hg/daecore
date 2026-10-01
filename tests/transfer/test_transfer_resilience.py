@@ -11,13 +11,7 @@ from daecore.testing.crashpoints import CRASH_EXIT_CODE
 from tests.transfer._harness import (
     DESTINATION_USER,
     ProtocolClient,
-    TransferHomes,
 )
-
-
-@pytest.fixture
-def homes(tmp_path) -> TransferHomes:
-    return TransferHomes(tmp_path)
 
 
 def test_out_of_order_tampered_and_truncated_chunks_are_refused_then_a_resume_completes(homes) -> None:
@@ -67,7 +61,7 @@ def test_out_of_order_tampered_and_truncated_chunks_are_refused_then_a_resume_co
         def run():
             try:
                 _rogue(request)
-            except BaseException as exc:  # noqa: BLE001 untriaged
+            except BaseException as exc:  # noqa: BLE001 - the thread hands its failure to the test, which re-raises it
                 failures.append(exc)
 
         thread = threading.Thread(target=run, daemon=True)

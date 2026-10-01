@@ -25,19 +25,9 @@ from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 
 NOW = datetime(2026, 6, 24, tzinfo=UTC)
-KEY = b"C" * 32
 
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
-
-
-@pytest.fixture
-def store(tmp_path):
-    value = MemoryStore(tmp_path, encryption_key=KEY)
-    try:
-        yield value
-    finally:
-        value.close()
 
 
 def _remember(store: MemoryStore, content: str, **kwargs):

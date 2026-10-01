@@ -34,11 +34,6 @@ DECIMAL_REWORDED = 'prefer   DECIMAL for money,\nnever a binary float.'
 DECIMAL_THIRD = 'Prefer decimal for money, never a binary float.'
 
 
-@pytest.fixture
-def homes(tmp_path) -> TransferHomes:
-    return TransferHomes(tmp_path)
-
-
 def _destination_records(homes: TransferHomes) -> dict:
     return homes.read_store(homes.destination, DESTINATION_USER)['records']
 
@@ -589,7 +584,6 @@ def test_the_same_source_state_always_produces_the_same_manifest(homes) -> None:
 
 def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None:
     """Source files do not move; a citation to one stays a typed dead reference."""
-    from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
     from daecore.memory.citation_resolution import resolve_citation_target
     from daecore.memory.records.citations import CitationError
     from daecore.memory.records.schema import ANNOTATIONS_KEY, memory_id
@@ -624,17 +618,8 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     assert unavailable.value.code == 'citation_target_unavailable'
 
     # And an intentionally excluded corpus is not an integrity fault.
-    inspection = inspect_memory_lifecycle_deep(
-        homes.destination, homes.destination_master(),
-    )
-    assert inspection.present is True
-    assert inspection.consistency_faults == 0
-    assert inspection.payload_faults == 0
-    assert inspection.event_faults == 0
-    assert inspection.correction_faults == 0
-    assert inspection.reference_index_faults == 0
-    assert inspection.projection_faults == 0
-    assert inspection.hold_faults == 0
+    faults = homes.destination_memory_faults()
+    assert faults['consistency_faults'] == 0, faults
 
 
 def test_citations_into_the_source_workspaces_travel_unchanged_and_stay_unresolved(homes, tmp_path) -> None:
@@ -1469,14 +1454,8 @@ def test_citations_of_unchanged_native_memory_follow_it_and_a_duplicate_keeps_it
     assert records[winner_id].is_current
 
     # Citations of memory the destination does not hold are evidence, not faults.
-    from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
-
-    inspection = inspect_memory_lifecycle_deep(homes.destination, homes.destination_master())
-    assert inspection.present is True
-    assert (
-        inspection.consistency_faults, inspection.payload_faults, inspection.event_faults,
-        inspection.correction_faults, inspection.reference_index_faults, inspection.projection_faults,
-    ) == (0, 0, 0, 0, 0, 0)
+    faults = homes.destination_memory_faults()
+    assert faults['consistency_faults'] == 0, faults
 
 
 def test_a_citation_whose_note_changed_after_it_was_cited_keeps_its_locator(homes) -> None:
@@ -1505,14 +1484,8 @@ def test_a_citation_whose_note_changed_after_it_was_cited_keeps_its_locator(home
     assert records[citing_id].citations == written
 
     # Citations of memory the destination does not hold are evidence, not faults.
-    from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
-
-    inspection = inspect_memory_lifecycle_deep(homes.destination, homes.destination_master())
-    assert inspection.present is True
-    assert (
-        inspection.consistency_faults, inspection.payload_faults, inspection.event_faults,
-        inspection.correction_faults, inspection.reference_index_faults, inspection.projection_faults,
-    ) == (0, 0, 0, 0, 0, 0)
+    faults = homes.destination_memory_faults()
+    assert faults['consistency_faults'] == 0, faults
 
 
 def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes) -> None:

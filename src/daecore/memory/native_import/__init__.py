@@ -14,10 +14,11 @@ the universal parser so large or structured native files become stable memory
 chunks, but they are not embedded into the canonical corpus SQLite index
 during import; recall consumes them through the generated-memory store.
 
-The implementation lives in this package's modules: `intake` owns discovery,
-scanning, and workspace mapping; `consent` owns the ledger; `mapping` owns file
-parsing and record construction; and `reconcile` owns mirror convergence. This
-initializer exposes the supported shared seam used by product callers.
+The implementation lives in this package's modules: `discovery` finds and scans
+each provider's files and maps them to workspaces; `mapping` owns file parsing,
+identity matching and record construction; and `reconcile` owns mirror
+convergence. Consent lives in `daecore.memory.consent`. This initializer is the
+package's whole interface: code outside it, tests included, imports only this.
 """
 from __future__ import annotations
 

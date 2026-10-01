@@ -5,12 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from tests.transfer._harness import DESTINATION_USER, SOURCE_USER, TransferHomes
-
-
-@pytest.fixture
-def homes(tmp_path) -> TransferHomes:
-    return TransferHomes(tmp_path)
+from tests.transfer._harness import DESTINATION_USER, SOURCE_USER
 
 
 @pytest.fixture(autouse=True)

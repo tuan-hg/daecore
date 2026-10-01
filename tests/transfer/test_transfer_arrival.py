@@ -19,11 +19,6 @@ from tests.transfer._harness import DESTINATION_USER, TransferHomes
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-@pytest.fixture
-def homes(tmp_path) -> TransferHomes:
-    return TransferHomes(tmp_path)
-
-
 def _arrivals(destination) -> list:
     return [
         event for event in destination['event_list']
@@ -357,7 +352,6 @@ def test_a_correction_at_receipt_time_supersedes_the_received_snapshot(homes):
 def test_doctor_checks_the_received_note_membership_against_current_notes(homes):
     import json
 
-    from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
     from daecore.memory.store import MemoryStore
 
     seeded = homes.seed_source(imported=False)
@@ -366,7 +360,7 @@ def test_doctor_checks_the_received_note_membership_against_current_notes(homes)
     homes.prepare_destination()
     outcome, sent = homes.receive()
     assert outcome.ok and sent['ok'], outcome.to_dict()
-    assert inspect_memory_lifecycle_deep(homes.destination, homes.destination_master()).correction_faults == 0
+    assert homes.destination_memory_faults()['correction_faults'] == 0
     with homes.receiving() as config, closing(MemoryStore(config)) as store:
         arrival = next(event for event in store.subject_events_for_record(subject)
                        if event.event_type.value == 'arrived')
@@ -375,7 +369,7 @@ def test_doctor_checks_the_received_note_membership_against_current_notes(homes)
         connection.execute('UPDATE events SET payload=? WHERE event_id=?',
                            (json.dumps(arrival.to_dict()), arrival.event_id))
         connection.commit()
-    assert inspect_memory_lifecycle_deep(homes.destination, homes.destination_master()).correction_faults == 1
+    assert homes.destination_memory_faults()['correction_faults'] == 1
 
 
 def test_erasing_a_cited_memory_preserves_received_note_order_and_history(homes):

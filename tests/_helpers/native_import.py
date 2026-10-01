@@ -1,12 +1,15 @@
 """Shared native-import fixtures for focused memory test modules."""
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 from daecore.memory import consent as memory_consent
+from daecore.memory import native_import
 from daecore.memory.native_import import NativeReconciliation
+from daecore.memory.store import MemoryStore
 
 _RECONCILIATION_BASE = datetime(2030, 1, 1, tzinfo=UTC)
 
@@ -88,3 +91,36 @@ def _revoke_consent(source) -> None:
         entry['imported_count'] = 0
         entries[source.consent_key] = entry
         save_consent_entries(entries)
+
+
+def _parse_every_chunk_as(monkeypatch, content: str) -> None:
+    """Hand the importer each parsed chunk carrying ``content`` instead.
+
+    A real parse never yields an oversized or blank chunk, so this is how the
+    importer's own refusal of one is reached through a real import.
+    """
+    chunk_type = native_import.NativeMemoryChunk
+    chunk_hash = 'sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest()
+    monkeypatch.setattr(
+        native_import,
+        'NativeMemoryChunk',
+        lambda **fields: chunk_type(**{**fields, 'content': content, 'chunk_hash': chunk_hash, 'header_length': 0}),
+    )
+
+
+def _import_native_file(root: Path, monkeypatch, text: str):
+    """Import one consented Codex memory file holding exactly ``text``: the report and every record."""
+    root.mkdir(parents=True, exist_ok=True)
+    fake_home = _wire_home(monkeypatch, root)
+    memory = fake_home / '.codex' / 'memories'
+    memory.mkdir(parents=True)
+    (memory / 'raw_memories.md').write_bytes(text.encode('utf-8'))
+    source = native_import.discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    config = _config(root)
+    report = native_import.import_native_memory_sources(config, [source], classifier=None)
+    store = MemoryStore(config)
+    try:
+        return report, store.list_records(include_inactive=True)
+    finally:
+        store.close()

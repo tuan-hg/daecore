@@ -21,6 +21,7 @@ from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
     native_mirror_record_ids,
+    refresh_native_memory_source,
     remove_native_mirror,
 )
 from daecore.memory.native_providers import SOURCE_CLAUDE, SOURCE_CODEX
@@ -29,6 +30,7 @@ from tests._helpers.native_import import (
     _claude_project_dir_name,
     _config,
     _grant_consent,
+    _parse_every_chunk_as,
     _reconciliation,
     _revoke_consent,
     _select_consented_sources,
@@ -82,9 +84,6 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
     tmp_path,
     monkeypatch,
 ):
-    import hashlib
-
-    from daecore.memory.native_import import NativeMemoryChunk, mapping
     from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -101,17 +100,7 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
         prior = store.list_records(include_inactive=True)[0]
     finally:
         store.close()
-    oversized = 'x' * (MAX_MEMORY_CONTENT_BYTES + 1)
-    monkeypatch.setattr(
-        mapping,
-        '_parse_native_chunks',
-        lambda *_args, **_kwargs: [NativeMemoryChunk(
-            content=oversized,
-            index=0,
-            count=1,
-            chunk_hash='sha256:' + hashlib.sha256(oversized.encode()).hexdigest(),
-        )],
-    )
+    _parse_every_chunk_as(monkeypatch, 'x' * (MAX_MEMORY_CONTENT_BYTES + 1))
 
     report = import_native_memory_sources(
         cfg,
@@ -182,6 +171,83 @@ def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
     assert not records[0].is_current
     assert states[records[0].id].missing_readable_epochs == 2
     assert states[records[0].id].last_missing_epoch_id == 'test-epoch-2'
+
+
+def test_an_unreadable_epoch_neither_confirms_nor_resets_a_pending_removal(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    source_file = codex_memory / 'raw_memories.md'
+    source_file.write_text('Native memory behind an unreliable mount.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None, reconciliation=_reconciliation(0))
+
+    source_file.unlink()
+    first_miss = import_native_memory_sources(
+        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(1),
+    )
+    codex_memory.rmdir()
+    unavailable = import_native_memory_sources(
+        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(2),
+    )
+    codex_memory.mkdir()
+    second_miss = import_native_memory_sources(
+        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(3),
+    )
+
+    store = MemoryStore(cfg)
+    try:
+        records = store.list_records(include_inactive=True)
+        states = store.backend.read_mirror_presence_states()
+    finally:
+        store.close()
+    assert first_miss.records_pending_removal == 1
+    assert unavailable.transient_unavailable_sources == 1
+    assert unavailable.records_withdrawn == 0
+    assert second_miss.records_withdrawn == 1
+    assert [record.is_current for record in records] == [False]
+    assert states[records[0].id].missing_readable_epochs == 2
+
+
+def test_a_returning_file_resets_its_pending_removal(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    source_file = codex_memory / 'raw_memories.md'
+    source_file.write_text('Native memory that briefly disappears.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None, reconciliation=_reconciliation(0))
+
+    source_file.unlink()
+    first_miss = import_native_memory_sources(
+        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(1),
+    )
+    source_file.write_text('Native memory that briefly disappears.', encoding='utf-8')
+    returned = import_native_memory_sources(
+        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(2),
+    )
+    source_file.unlink()
+    missing_again = import_native_memory_sources(
+        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(3),
+    )
+
+    store = MemoryStore(cfg)
+    try:
+        records = store.list_records(include_inactive=True)
+        states = store.backend.read_mirror_presence_states()
+    finally:
+        store.close()
+    assert first_miss.records_pending_removal == 1
+    assert returned.records_withdrawn == 0
+    # Without the reset this would be the second readable miss, and withdraw.
+    assert missing_again.records_pending_removal == 1
+    assert missing_again.records_withdrawn == 0
+    assert [record.is_current for record in records] == [True]
+    assert states[records[0].id].missing_readable_epochs == 1
 
 
 def test_positive_file_removal_keeps_old_annotations_historical_after_restoration(

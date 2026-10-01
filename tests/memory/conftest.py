@@ -10,33 +10,37 @@ as live-state damage.
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore import paths  # noqa: E402  (after sys.path bootstrap)
 
 
 @pytest.fixture(autouse=True)
-def _isolate_daecore_home(monkeypatch, tmp_path):
-    """Redirect DAECORE_HOME to a per-test tmp dir and prove it stuck.
+def _isolate_daecore_home(checked_daecore_home):
+    return checked_daecore_home
 
-    Autouse fixtures fire around ``unittest.TestCase`` methods even though
-    those methods cannot take funcargs, so this protects every test in the
-    package without per-test opt-in.
-    """
-    home = tmp_path / 'daecore_home'
-    home.mkdir()
-    monkeypatch.setenv('DAECORE_HOME', str(home))
-    resolved = paths.home()
-    assert paths.paths_equal(resolved, home), (
-        f'DAECORE_HOME isolation failed: paths.home() resolved to {resolved!r}, '
-        f'expected {home!r}. A test would have touched the live install.'
-    )
-    yield home
+
+@pytest.fixture
+def store(tmp_path):
+    """A canonical store under ``tmp_path``, opened with a fixed test key."""
+    from daecore.memory.store import MemoryStore
+
+    value = MemoryStore(tmp_path, encryption_key=b'C' * 32)
+    try:
+        yield value
+    finally:
+        value.close()
+
+
+@pytest.fixture
+def frozen_forget_clock(request, monkeypatch):
+    """Freeze the forget protocol's clock at the requesting module's ``_NOW``."""
+    now = request.module._NOW
+    monkeypatch.setattr('daecore.memory.forget._utc_now', lambda: now)
+
+
+@pytest.fixture
+def reclassify_apply_authority():
+    """Run under the offline operation that applies a reclassification."""
+    from tests._helpers.operation_authority import offline_store_operation
+
+    with offline_store_operation('daecore.cli.memory.reclassify.apply'):
+        yield

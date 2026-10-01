@@ -16,18 +16,12 @@ import pytest
 from tests.transfer._harness import (
     DESTINATION_USER,
     SOURCE_USER,
-    TransferHomes,
     canonical_mutation,
     cli_operation,
 )
 
 NATIVE_A = 'Cold index rebuilds must be verified with a read, never an exit code.'
 NATIVE_B = 'The offline fence journals every file it may replace before cutover.'
-
-
-@pytest.fixture
-def homes(tmp_path) -> TransferHomes:
-    return TransferHomes(tmp_path)
 
 
 @pytest.fixture

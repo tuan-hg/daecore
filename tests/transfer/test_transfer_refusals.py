@@ -20,11 +20,6 @@ from tests.transfer._harness import (
 )
 
 
-@pytest.fixture
-def homes(tmp_path) -> TransferHomes:
-    return TransferHomes(tmp_path)
-
-
 def test_sender_crash_reports_stderr_without_waiting_for_receive_expiry(homes, monkeypatch):
     homes.prepare_destination()
 

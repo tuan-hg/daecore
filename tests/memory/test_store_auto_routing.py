@@ -11,17 +11,13 @@ Also covers the global-memory location rule: other project-scoped stores and
 the retired ``DAECORE_PROJECT_ID`` environment variable cannot partition or
 redirect generated memory.
 
-Every test uses ``tempfile.mkdtemp(prefix='daecore-ecs-test-')`` so the
-operator's live ``~/.daecore`` is never touched.
+Every test builds its home under ``tmp_path``, so the operator's live
+``~/.daecore`` is never touched.
 """
 from __future__ import annotations
 
 import os
-import shutil
-import sys
-import tempfile
 import types
-import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,11 +26,6 @@ import pytest
 from tests._helpers.evidence_ids import mem_ref
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -47,24 +38,17 @@ def _remember_typed(store, content, types, **kw):
     ).record
 
 
-class StoreConstructionTests(unittest.TestCase):
-    """Construction invariants for the mandatory encrypted canonical store."""
+class _IsolatedHome:
+    """Each test owns a home under ``tmp_path``. Location resolution anchors to
+    the home derived from ``config.memory_root.parent``, so the config is shaped
+    with ``memory_root=<home>/memory``."""
 
-    def setUp(self) -> None:
-        # Every test mkdtemps its own DAECORE_HOME and never touches the
-        # operator's live ~/.daecore. Location resolution anchors to <home>
-        # derived from config.memory_root.parent, so the config is shaped
-        # with memory_root=<tmp>/memory.
-        self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
-        self._memory_dir = self._home / 'memory'
-        self._memory_dir.mkdir(parents=True, exist_ok=True)
-        self._config = types.SimpleNamespace(
-            memory_root=self._memory_dir, repo_root=self._home,
-        )
-        self.addCleanup(self._cleanup)
-
-    def _cleanup(self) -> None:
-        shutil.rmtree(self._home, ignore_errors=True)
+    @pytest.fixture(autouse=True)
+    def _isolated_home(self, tmp_path):
+        self._home = tmp_path
+        self._memory_dir = tmp_path / 'memory'
+        self._memory_dir.mkdir()
+        self._config = types.SimpleNamespace(memory_root=self._memory_dir, repo_root=tmp_path)
 
     def _patched_master(self, master_key: bytes):
         """Pin both key-material entries to one master for this construction."""
@@ -77,6 +61,10 @@ class StoreConstructionTests(unittest.TestCase):
         stack.enter_context(patch.object(km, 'resolve_master', lambda **_k: pinned))
         stack.enter_context(patch.object(km, 'bootstrap_master', lambda *_a, **_k: pinned))
         return stack
+
+
+class StoreConstructionTests(_IsolatedHome):
+    """Construction invariants for the mandatory encrypted canonical store."""
 
     def _create_encrypted_store(self, master_key: bytes) -> None:
         from daecore.security.key_material import derive_project_key
@@ -100,14 +88,9 @@ class StoreConstructionTests(unittest.TestCase):
         store = MemoryStore(self._config)
         try:
             _remember_typed(store, 'fresh encrypted default probe', ['observation'])
-            self.assertIsInstance(store.backend, SqlcipherBackend)
-            self.assertTrue(
-                (self._home / 'projects' / 'default' / 'store.enc').is_file(),
-            )
-            self.assertFalse(
-                (self._memory_dir / 'records.jsonl').exists(),
-                'fresh encrypted homes must not create plaintext residue',
-            )
+            assert isinstance(store.backend, SqlcipherBackend)
+            assert (self._home / 'projects' / 'default' / 'store.enc').is_file()
+            assert not (self._memory_dir / 'records.jsonl').exists(), 'fresh encrypted homes must not create plaintext residue'
         finally:
             store.backend.close()
 
@@ -119,9 +102,9 @@ class StoreConstructionTests(unittest.TestCase):
         with self._patched_master(b'\x17' * 32):
             store_dir, key = _resolve_memory_store_key(self._config)
 
-        self.assertEqual(store_dir, self._home / 'projects' / 'default')
-        self.assertEqual(key, km.derive_project_key(b'\x17' * 32, 'default'))
-        self.assertFalse((store_dir / 'store.enc').exists())
+        assert store_dir == self._home / 'projects' / 'default'
+        assert key == km.derive_project_key(b'\x17' * 32, 'default')
+        assert not (store_dir / 'store.enc').exists()
 
     def test_create_false_raises_for_unprovisioned_global_store(self) -> None:
         """Read-only construction never provisions the global store."""
@@ -129,12 +112,10 @@ class StoreConstructionTests(unittest.TestCase):
             MemoryStore,
             StoreNotProvisionedError,
         )
-        with self.assertRaises(StoreNotProvisionedError):
+        with pytest.raises(StoreNotProvisionedError):
             MemoryStore(self._config, create=False)
         # Nothing provisioned as a side effect (no key sealed, no store).
-        self.assertFalse(
-            (self._home / 'projects' / 'default' / 'store.enc').exists()
-        )
+        assert not (self._home / 'projects' / 'default' / 'store.enc').exists()
 
     def test_construction_over_an_existing_store_fails_closed_rather_than_minting(
         self,
@@ -158,13 +139,10 @@ class StoreConstructionTests(unittest.TestCase):
 
         with patch.object(km, 'resolve_master', refuse), \
                 patch.object(km, 'bootstrap_master', refuse):
-            with self.assertRaises(EcsRequiredButUnavailableError):
+            with pytest.raises(EcsRequiredButUnavailableError):
                 MemoryStore(self._config)
 
-        self.assertTrue(
-            (self._home / 'projects' / 'default' / 'store.enc').is_file(),
-            'the existing store must survive a refused construction',
-        )
+        assert (self._home / 'projects' / 'default' / 'store.enc').is_file(), 'the existing store must survive a refused construction'
 
     def test_an_existing_store_reads_through_get_only_resolution(self) -> None:
         """An existing store resolves; it never enters the provisioning path."""
@@ -185,24 +163,12 @@ class StoreConstructionTests(unittest.TestCase):
         ), patch.object(km, 'bootstrap_master', never):
             _store_dir, key = _resolve_memory_store_key(self._config)
 
-        self.assertEqual(key, km.derive_project_key(master, 'default'))
-        self.assertEqual(minted, [])
+        assert key == km.derive_project_key(master, 'default')
+        assert minted == []
 
 
-class GlobalMemoryStoreRoutingTests(unittest.TestCase):
+class GlobalMemoryStoreRoutingTests(_IsolatedHome):
     """Generated memory always resolves to one installation-global store."""
-
-    def setUp(self) -> None:
-        self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
-        self._memory_dir = self._home / 'memory'
-        self._memory_dir.mkdir(parents=True, exist_ok=True)
-        self._config = types.SimpleNamespace(
-            memory_root=self._memory_dir, repo_root=self._home,
-        )
-        self.addCleanup(self._cleanup)
-
-    def _cleanup(self) -> None:
-        shutil.rmtree(self._home, ignore_errors=True)
 
     def _make_store_enc(self, project_id: str) -> Path:
         """Create a <home>/projects/<id>/store.enc stub for testing."""
@@ -217,10 +183,7 @@ class GlobalMemoryStoreRoutingTests(unittest.TestCase):
         self._make_store_enc('alpha')
         self._make_store_enc('beta')
 
-        self.assertEqual(
-            resolve_memory_store_location(self._config).store_dir,
-            self._home / 'projects' / 'default',
-        )
+        assert resolve_memory_store_location(self._config).store_dir == self._home / 'projects' / 'default'
 
     def test_environment_project_id_cannot_partition_memory(self) -> None:
         from daecore.memory.canonical.location import resolve_memory_store_location
@@ -231,20 +194,15 @@ class GlobalMemoryStoreRoutingTests(unittest.TestCase):
         with patch.dict(os.environ, {'DAECORE_PROJECT_ID': 'alpha'}):
             result = resolve_memory_store_location(self._config).store_dir
 
-        self.assertEqual(
-            result,
-            self._home / 'projects' / 'default',
-        )
+        assert result == self._home / 'projects' / 'default'
 
     def test_global_memory_store_uses_one_lazy_target(self) -> None:
         from daecore.memory.canonical.location import resolve_memory_store_location
 
         expected = self._home / 'projects' / 'default'
-        self.assertEqual(
-            resolve_memory_store_location(self._config).store_dir, expected,
-        )
+        assert resolve_memory_store_location(self._config).store_dir == expected
         # Lazy target — the directory need not exist yet.
-        self.assertFalse(expected.exists())
+        assert not expected.exists()
 
     def test_resolved_home_and_config_share_the_same_store_layout(self) -> None:
         from daecore.memory.canonical.location import (
@@ -254,12 +212,12 @@ class GlobalMemoryStoreRoutingTests(unittest.TestCase):
 
         from_home = memory_store_location_for_home(self._home)
         from_config = resolve_memory_store_location(self._config)
-        self.assertEqual(from_home.home, from_config.home)
-        self.assertEqual(from_home.store_dir, from_config.store_dir)
-        self.assertIsNone(from_home.repo_root)
+        assert from_home.home == from_config.home
+        assert from_home.store_dir == from_config.store_dir
+        assert from_home.repo_root is None
 
 
-class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
+class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
     """MemoryStore(recovery_ro=True): F5 primitive.
 
     Read-only construction over a home the active filesystem guard would
@@ -267,30 +225,6 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
     keychain. Every test uses a mkdtemp home; the real ``~/.daecore`` and
     the real OS keychain are never touched.
     """
-
-    def setUp(self) -> None:
-        self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
-        self._memory_dir = self._home / 'memory'
-        self._memory_dir.mkdir(parents=True, exist_ok=True)
-        self._config = types.SimpleNamespace(
-            memory_root=self._memory_dir, repo_root=self._home,
-        )
-        self.addCleanup(self._cleanup)
-
-    def _cleanup(self) -> None:
-        shutil.rmtree(self._home, ignore_errors=True)
-
-    def _patched_master(self, master_key: bytes):
-        """Pin both key-material entries to one master for this construction."""
-        from contextlib import ExitStack
-
-        from daecore.security import key_material as km
-
-        pinned = km.MasterKey(master_key, km.ProviderId.OS_KEYCHAIN)
-        stack = ExitStack()
-        stack.enter_context(patch.object(km, 'resolve_master', lambda **_k: pinned))
-        stack.enter_context(patch.object(km, 'bootstrap_master', lambda *_a, **_k: pinned))
-        return stack
 
     def _seed_encrypted_store(self, master_key: bytes) -> None:
         from daecore.security.key_material import derive_project_key
@@ -324,15 +258,15 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
         with self._patched_master(master_key):
             with patch.object(fs_safety, 'ensure_active_store_fs', _refuse):
                 # Active (default) construction is refused by the guard.
-                with self.assertRaises(fs_safety.StoreFsUnsafeError):
+                with pytest.raises(fs_safety.StoreFsUnsafeError):
                     MemoryStore(self._config)
                 # recovery_ro bypasses the guard and opens read-only.
                 store = MemoryStore(self._config, recovery_ro=True)
 
         try:
-            self.assertIsInstance(store.backend, SqlcipherBackend)
-            self.assertEqual(store.backend._mode, 'recovery-ro')
-            with self.assertRaises(_encrypted._sqlcipher.DatabaseError):
+            assert isinstance(store.backend, SqlcipherBackend)
+            assert store.backend._mode == 'recovery-ro'
+            with pytest.raises(_encrypted._sqlcipher.DatabaseError):
                 store.backend.enqueue_projection(mem_ref('recovery_probe'))
         finally:
             store.backend.close()
@@ -354,13 +288,10 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
 
         with patch.object(km, 'resolve_master', never), \
                 patch.object(km, 'bootstrap_master', never):
-            with self.assertRaises(StoreNotProvisionedError):
+            with pytest.raises(StoreNotProvisionedError):
                 MemoryStore(self._config, recovery_ro=True)
 
-        self.assertEqual(
-            calls, [],
-            'recovery_ro over an absent store must never consult key material',
-        )
+        assert calls == [], 'recovery_ro over an absent store must never consult key material'
 
     def test_safe_home_default_recovery_ro_false_behavior_unchanged(self) -> None:
         """Default (recovery_ro=False) construction on a SAFE home is
@@ -374,8 +305,8 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
         with self._patched_master(master_key):
             store = MemoryStore(self._config)
         try:
-            self.assertIsInstance(store.backend, SqlcipherBackend)
-            self.assertEqual(store.backend._mode, 'active')
+            assert isinstance(store.backend, SqlcipherBackend)
+            assert store.backend._mode == 'active'
             _remember_typed(
                 store, 'safe-home unchanged behavior probe', ['observation'],
             )
@@ -383,7 +314,7 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
             store.backend.close()
 
 
-class BareDeclaredTypesProvenanceTests(unittest.TestCase):
+class BareDeclaredTypesProvenanceTests(_IsolatedHome):
     """A bare ``content_types=`` without posteriors never routes but is provenance.
 
     Classify-only writes ignore caller-declared facets for routing; the
@@ -391,16 +322,6 @@ class BareDeclaredTypesProvenanceTests(unittest.TestCase):
     silently dropped -- the legacy-WAL drain path forwards exactly this
     shape.
     """
-
-    def setUp(self) -> None:
-        self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
-        self._memory_dir = self._home / 'memory'
-        self._memory_dir.mkdir(parents=True, exist_ok=True)
-        self._config = types.SimpleNamespace(
-            memory_root=self._memory_dir, repo_root=self._home,
-        )
-        self.addCleanup(
-            lambda: shutil.rmtree(self._home, ignore_errors=True))
 
     def test_bare_types_land_in_declared_types_not_routing(self) -> None:
         from daecore.memory.store import MemoryStore
@@ -410,8 +331,8 @@ class BareDeclaredTypesProvenanceTests(unittest.TestCase):
             'daecore.memory.engine._get_write_classifier', return_value=None,
         ):
             rec = store.remember('a free-form body', content_types=['trap']).record
-        self.assertEqual(rec.content_types, ['observation'])
-        self.assertEqual(rec.declared_types, ['trap'])
+        assert rec.content_types == ['observation']
+        assert rec.declared_types == ['trap']
 
     def test_explicit_declared_types_win_over_bare_types(self) -> None:
         from daecore.memory.store import MemoryStore
@@ -424,8 +345,4 @@ class BareDeclaredTypesProvenanceTests(unittest.TestCase):
                 'a free-form body', content_types=['trap'],
                 declared_types=['legacy-label'],
             ).record
-        self.assertEqual(rec.declared_types, ['legacy-label'])
-
-
-if __name__ == '__main__':
-    unittest.main()
+        assert rec.declared_types == ['legacy-label']

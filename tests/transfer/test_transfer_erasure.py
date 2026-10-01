@@ -3,12 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.transfer._harness import DESTINATION_USER, TransferHomes
-
-
-@pytest.fixture
-def homes(tmp_path) -> TransferHomes:
-    return TransferHomes(tmp_path)
+from tests.transfer._harness import DESTINATION_USER
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

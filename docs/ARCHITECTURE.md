@@ -279,7 +279,10 @@ domain        memory ─→ assurance, inference, operations, storage, workspace
                         native_providers and policy; canonical/, the SQL
                         store with its locks, errors and durable ledgers;
                         the operations on memory; native_import/, one deep
-                        module behind a single interface)
+                        module behind a single interface. Code outside
+                        memory, tests included, imports only the modules it
+                        publishes; records and consent import only what
+                        their recorded contract allows)
 
 retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                            observability, operations (resource posture

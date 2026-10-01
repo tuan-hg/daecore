@@ -11,20 +11,12 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
-import pytest
-
 from tests.transfer._harness import (
     DESTINATION_USER,
     NATIVE_CONTENT,
     OWNED_CONTENTS,
     SOURCE_USER,
-    TransferHomes,
 )
-
-
-@pytest.fixture
-def homes(tmp_path) -> TransferHomes:
-    return TransferHomes(tmp_path)
 
 
 def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(tmp_path, monkeypatch):

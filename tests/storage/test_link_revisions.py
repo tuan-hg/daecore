@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-from contextlib import closing
-
-import pytest
 
 from daecore import storage
 from daecore.documents import outline_document
@@ -25,18 +22,9 @@ from daecore.storage.documents import (
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.records import make_record
-from tests._helpers.serving_index import create_index
 
 TEXT = '# Deploys\n\nRebuild the index before every deploy, as [the guide](guide.md) says.\n'
 DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
-
-
-@pytest.fixture
-def index(tmp_path):
-    path = tmp_path / 'index.db'
-    create_index(path)
-    with closing(storage.open_db(path)) as conn:
-        yield conn
 
 
 def _write(conn, text=TEXT, *, scope='ws-a', path='docs/deploy.md', state='live'):

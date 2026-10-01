@@ -17,15 +17,10 @@ from daecore.memory.facet_restamp import (
 from daecore.memory.records.schema import MemoryEventType
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
-from tests._helpers.operation_authority import offline_store_operation
+
+pytestmark = pytest.mark.usefixtures('reclassify_apply_authority')
 
 NOW = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
-
-
-@pytest.fixture(autouse=True)
-def _authority():
-    with offline_store_operation('daecore.cli.memory.reclassify.apply'):
-        yield
 
 
 @contextmanager

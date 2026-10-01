@@ -1096,6 +1096,34 @@ class TransferHomes:
         with self.as_destination():
             return bytes(bootstrap_master(config=load_config(), home=self.destination).key)
 
+    def destination_memory_faults(self) -> dict[str, int]:
+        """The fault counts Doctor's deep memory check reports for the destination's store.
+
+        ``consistency_faults`` totals every fault, the reference-index ones included.
+        """
+        from types import SimpleNamespace
+
+        from daecore.assurance.builtin import build_builtin_catalog
+        from daecore.assurance.provider_set import build_assurance_provider_set
+
+        catalog = build_builtin_catalog()
+        providers = build_assurance_provider_set(
+            home=self.destination,
+            config=SimpleNamespace(index_path=self.destination / 'index.db'),
+            master=SimpleNamespace(key=self.destination_master()),
+            meta_store=SimpleNamespace(),
+            ledger=SimpleNamespace(),
+            catalog=catalog,
+            checkpoint_engine=SimpleNamespace(),
+            integrity_owner=SimpleNamespace(),
+            workspace_count=0,
+        )
+        provider = providers.deep.require('memory.lifecycle.provider')
+        health = catalog.health_contracts['memory.lifecycle.health']
+        result = provider.observe_deep(health, provider.plan(health), lambda _done, action=None: None)
+        assert result.reason_code != 'memory_not_initialized', 'the destination holds no memory store'
+        return {name: count for name, count in result.counts.items() if name.endswith('_faults')}
+
     def seal_destination_erasure(self, record_id: str, incarnation_id: str) -> int:
         """Record a completed permanent erasure of one identity on the destination."""
         from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget

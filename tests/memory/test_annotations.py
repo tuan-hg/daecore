@@ -25,13 +25,11 @@ from daecore.memory.records.schema import (
     annotation_revision,
 )
 from daecore.memory.records.validation import RecordValidationError, validate_record
-from daecore.memory.store import MemoryStore
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.records import make_record
 
 NOW = datetime(2026, 9, 17, tzinfo=UTC)
-KEY = b'C' * 32
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -83,15 +81,6 @@ def test_note_and_correction_writes_do_not_scan_unrelated_records(store, monkeyp
     merged = merge_records(store, [parent.id, peer.id], winner=winner, reason='Consolidate.', now=NOW)
     revert_correction(store, merged['correction_id'], now=NOW)
     assert all(store.get(record.id).is_current for record in (parent, winner, peer))
-
-
-@pytest.fixture
-def store(tmp_path):
-    value = MemoryStore(tmp_path, encryption_key=KEY)
-    try:
-        yield value
-    finally:
-        value.close()
 
 
 def _note_events(store, record_id):

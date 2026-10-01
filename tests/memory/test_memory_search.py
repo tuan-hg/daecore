@@ -11,15 +11,6 @@ from daecore.memory.store import MemoryStore
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 
-@pytest.fixture
-def store(tmp_path):
-    value = MemoryStore(tmp_path)
-    try:
-        yield value
-    finally:
-        value.close()
-
-
 def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     relevant = store.remember("Run Daecore parity check eventually.", now=now).record

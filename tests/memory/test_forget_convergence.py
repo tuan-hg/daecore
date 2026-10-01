@@ -19,13 +19,10 @@ from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from daecore.memory.store import MemoryStore
 from tests._helpers.annotations import make_annotation
 
+pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')
+
 _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 _DUE = _NOW + FORGET_DELAY + timedelta(seconds=1)
-
-
-@pytest.fixture(autouse=True)
-def _freeze_forget_clock(monkeypatch):
-    monkeypatch.setattr('daecore.memory.forget._utc_now', lambda: _NOW)
 
 
 def _config(root):
@@ -308,18 +305,6 @@ def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_p
     assert row['invalid_at'] is None
     payload = json.loads(row['payload'])
     assert payload['linked_memory_ids'] == [] and payload['invalid_at'] == 'not-a-time'
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority():
-    from daecore.operations.contract import Initiator
-    from daecore.operations.runtime import operation_scope
-
-    with operation_scope(
-        'daecore.background.due_forget_sweep',
-        initiator=Initiator.SCHEDULER,
-    ):
-        yield
 
 
 def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(tmp_path):

@@ -8,29 +8,30 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.chunking.structural import MAX_SECTION_CHARS, TextPart
-from daecore.memory.native_import.mapping import NATIVE_PARSER_OPTIONS
+from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
 from daecore.parsers.auto import parse_auto
 from daecore.parsers.builtin import _pack_paragraphs
+from tests._helpers.native_import import _import_native_file
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize(('frame', 'expected'), [(9, 7), (0, 0), (None, None), (False, None), (99, None), ('9', None)])
-def test_native_mapping_adjusts_real_boundaries_and_rejects_invalid_ones(tmp_path, monkeypatch, frame, expected):
-    from daecore.memory.native_import.mapping import _parse_native_chunks
-
+def test_the_importer_adjusts_real_header_boundaries_and_rejects_invalid_ones(tmp_path, monkeypatch, frame, expected):
     raw = ' \nTitle\n\nBody  '
     digest = hashlib.sha256(raw.encode()).hexdigest()
     monkeypatch.setattr('daecore.parsers.auto.parse_auto_outcome', lambda *_: SimpleNamespace(
         input_content_hash=digest, chunks=[{'content': raw, 'header_length': frame}],
     ))
-    source = SimpleNamespace(provenance='native', path=tmp_path)
-    item = SimpleNamespace(path=tmp_path / 'note.md')
+
+    report, records = _import_native_file(tmp_path, monkeypatch, raw)
+
     if expected is None:
-        with pytest.raises(ValueError, match='header length'):
-            _parse_native_chunks(source, item, raw, content_hash='sha256:' + digest)
+        assert records == []
+        assert len(report.errors) == 1 and 'header length' in report.errors[0], report.errors
     else:
-        [chunk] = _parse_native_chunks(source, item, raw, content_hash='sha256:' + digest)
-        assert chunk.content == 'Title\n\nBody'
-        assert chunk.header_length == expected
+        [record] = records
+        assert record.content == 'Title\n\nBody'
+        assert record.metadata.get(HEADER_LENGTH_KEY, 0) == expected
 
 _FRONTMATTER = (
     '---\n'
@@ -48,10 +49,13 @@ def _paragraph(index: int, width: int = 900) -> str:
     return body.rsplit(' ', 1)[0] + '.'
 
 
-def _write_memory_file(root: Path, paragraphs: int = 20) -> Path:
+def _memory_text(paragraphs: int = 20) -> str:
+    return _FRONTMATTER + '# Recall-path trace\n\n' + '\n\n'.join(_paragraph(index) for index in range(paragraphs))
+
+
+def _write_memory_file(root: Path) -> Path:
     path = root / 'project_retrieval_trace.md'
-    body = '\n\n'.join(_paragraph(index) for index in range(paragraphs))
-    path.write_text(_FRONTMATTER + '# Recall-path trace\n\n' + body, encoding='utf-8')
+    path.write_text(_memory_text(), encoding='utf-8')
     return path
 
 
@@ -107,20 +111,20 @@ def test_pack_paragraphs_frames_a_fence_longer_than_the_budget() -> None:
     assert all(part.count('```') % 2 == 0 for part in parts[1:])
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_native_chunks_open_with_title_and_description_and_start_at_paragraphs(
-    tmp_path,
+    tmp_path, monkeypatch,
 ) -> None:
-    path = _write_memory_file(tmp_path)
-    chunks = parse_auto(path, 'imported:claude-code', dict(NATIVE_PARSER_OPTIONS), tmp_path)
+    report, records = _import_native_file(tmp_path, monkeypatch, _memory_text())
 
-    assert len(chunks) > 1
+    assert report.records_imported == len(records) > 1
     lead = 'Recall-path trace — Where the recall path was traced and what it found'
-    for chunk in chunks:
-        content = chunk['content']
+    for record in records:
+        content = record.content
         assert content.startswith(lead), content[:120]
         assert len(content) <= MAX_SECTION_CHARS
         # The chunk title stays the plain document title for browse displays.
-        assert chunk.get('title') == 'Recall-path trace'
+        assert record.metadata.get('_daecore_parser_title') == 'Recall-path trace'
         body = content[len(lead):].lstrip('\n')
         assert body.startswith('Paragraph '), body[:60]
         # The head the lead summarizes is not repeated inside the body.
@@ -150,39 +154,30 @@ def test_frontmatter_lead_ignores_block_scalars_and_empty_values() -> None:
     ) == 'toml value'
 
 
-def test_head_stripping_never_leaves_a_file_with_zero_chunks(tmp_path) -> None:
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_head_stripping_never_leaves_a_file_with_zero_chunks(tmp_path, monkeypatch) -> None:
     """Recover short facts without losing the formerly emitted head fallback,
     and bound the output even when the title consumes the whole envelope."""
-    from daecore.memory.native_import.mapping import NATIVE_PARSER_OPTIONS
-    from daecore.parsers.builtin import MAX_SECTION_CHARS, parse_sections
-
-    tiny = tmp_path / 'tiny.md'
-    tiny.write_text(
+    _, tiny = _import_native_file(
+        tmp_path / 'tiny', monkeypatch,
         '---\ndescription: a tiny note\nretries: 3\n---\n# Notes\n\n## A\n\ntiny\n',
-        encoding='utf-8',
     )
-    chunks = parse_sections(tiny, 'src', NATIVE_PARSER_OPTIONS, tmp_path)
-    assert [chunk['content'] for chunk in chunks] == [
-        'Notes — a tiny note\n\n---\ndescription: a tiny note\nretries: 3\n---\n# Notes',
-        'Notes — a tiny note\n\n## A\n\ntiny',
-    ]
-    assert [chunk.get('section_path') for chunk in chunks] == [None, '## A']
+    assert {record.metadata.get('_daecore_parser_section_path'): record.content for record in tiny} == {
+        None: 'Notes — a tiny note\n\n---\ndescription: a tiny note\nretries: 3\n---\n# Notes',
+        '## A': 'Notes — a tiny note\n\n## A\n\ntiny',
+    }
 
-    huge = tmp_path / 'huge.md'
-    huge.write_text(
-        '# ' + 'T' * 200_000 + '\n\n## Body\n\nshort body line\n',
-        encoding='utf-8',
+    _, huge = _import_native_file(
+        tmp_path / 'huge', monkeypatch, '# ' + 'T' * 200_000 + '\n\n## Body\n\nshort body line\n',
     )
-    chunks = parse_sections(huge, 'src', NATIVE_PARSER_OPTIONS, tmp_path)
-    assert len(chunks) > 1
-    assert all(len(chunk['content']) <= MAX_SECTION_CHARS for chunk in chunks)
+    assert len(huge) > 1
+    assert all(len(record.content) <= MAX_SECTION_CHARS for record in huge)
 
     # Even with no body, stripping a giant native title must not send the
     # importer back to its unbounded whole-file fallback.
-    huge.write_text('# ' + 'T' * 200_000 + '\n', encoding='utf-8')
-    chunks = parse_sections(huge, 'src', NATIVE_PARSER_OPTIONS, tmp_path)
-    assert len(chunks) > 1
-    assert all(len(chunk['content']) <= MAX_SECTION_CHARS for chunk in chunks)
+    _, bodiless = _import_native_file(tmp_path / 'bodiless', monkeypatch, '# ' + 'T' * 200_000 + '\n')
+    assert len(bodiless) > 1
+    assert all(len(record.content) <= MAX_SECTION_CHARS for record in bodiless)
 
 
 def test_default_options_keep_the_windowed_geometry(tmp_path) -> None:
@@ -201,27 +196,11 @@ def test_default_options_keep_the_windowed_geometry(tmp_path) -> None:
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_native_import_persists_short_fact_beside_long_section(tmp_path, monkeypatch):
-    from daecore.memory.native_import import (
-        discover_native_memory_sources,
-        import_native_memory_sources,
-    )
-    from daecore.memory.store import MemoryStore
-    from tests._helpers.native_import import _config, _grant_consent, _wire_home
-
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    memory_dir = fake_home / '.codex' / 'memories'
-    memory_dir.mkdir(parents=True)
-    (memory_dir / 'raw_memories.md').write_text(
+    report, records = _import_native_file(
+        tmp_path, monkeypatch,
         '# Operations\n\n## Retries\n\n3\n\n## Recovery\n\n'
         'Restart after checking the durable job status and recording the failure.\n',
-        encoding='utf-8',
     )
-    source = discover_native_memory_sources(fake_home)[0]
-    _grant_consent(source)
-    config = _config(tmp_path)
-
-    report = import_native_memory_sources(config, [source], classifier=None)
-    records = MemoryStore(config).list_records(include_inactive=True)
 
     assert report.records_imported == 2
     assert {record.metadata['_daecore_parser_section_path']: record.content for record in records} == {

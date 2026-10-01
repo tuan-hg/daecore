@@ -61,14 +61,6 @@ STATUS_FAULTS = {
 }
 
 
-@pytest.fixture
-def index(tmp_path):
-    path = tmp_path / 'index.db'
-    create_index(path)
-    with closing(storage.open_db(path)) as conn:
-        yield conn
-
-
 def _write(conn, path, text=NOTES):
     write_document(conn, IndexedDocument(
         workspace_id='ws-a', source_path=path, corpus_state='live',

@@ -20,13 +20,10 @@ from daecore.memory.forget import (
 )
 from daecore.memory.store import MemoryStore
 
+pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')
+
 _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 _DUE = _NOW + FORGET_DELAY + timedelta(seconds=1)
-
-
-@pytest.fixture(autouse=True)
-def _freeze_forget_clock(monkeypatch):
-    monkeypatch.setattr('daecore.memory.forget._utc_now', lambda: _NOW)
 
 
 def _config(root):
@@ -218,14 +215,3 @@ def test_workspace_plan_includes_attributable_quarantined_records(
     assert plan.quarantined_count == 1
     assert plan.unattributable_held_count == 0
 
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority():
-    from daecore.operations.contract import Initiator
-    from daecore.operations.runtime import operation_scope
-
-    with operation_scope(
-        'daecore.background.due_forget_sweep',
-        initiator=Initiator.SCHEDULER,
-    ):
-        yield

@@ -1,0 +1,175 @@
+"""Memory's lowest layers import only what their tables record.
+
+Every other memory module builds on the record types and on consent, so their
+own imports are a contract. The records (the record and event types, their
+lifecycle, coordinates and validation) import nothing else in memory; consent
+imports only the provider identities and, once a guard runs, records. A new
+import, or one moving from call time to module level, is a deliberate change
+to the tables below, and an entry no import needs any more must leave them.
+Imports count at module level, at call time and through string routes;
+typing-only imports do not, as in the loop checks.
+
+Importing a layer stays light: in a fresh interpreter it loads no memory
+module beyond the layer and its module-level imports, no package outside
+memory that its table does not record, and neither NumPy nor the native core
+that carries the SQLCipher driver.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+import pytest
+
+from tests.architecture import _import_graph
+
+LAYERS = {
+    'records': 'daecore.memory.records',
+    'consent': 'daecore.memory.consent',
+}
+# Layer -> what its modules import from outside it at module level.
+MODULE_LEVEL = {
+    'records': frozenset({
+        'daecore.classifier_facets',
+        # Citation locators use the document locator grammar.
+        'daecore.documents',
+        'daecore.evidence_identity',
+        'daecore.schema_versions',
+        'daecore.time_utils',
+    }),
+    'consent': frozenset({
+        'daecore.memory.native_providers',
+        'daecore.paths',
+        'daecore.time_utils',
+    }),
+}
+# Layer -> what its modules import from outside it only when a function runs.
+CALL_TIME = {
+    'records': frozenset({
+        # Validation checks a mirrored record's header frame by the chunker's rule.
+        'daecore.chunking.structural',
+        'daecore.source_identity',
+    }),
+    'consent': frozenset({
+        # The write and transition guards: their lock files, the operation
+        # authority they require, and the workspace a source belongs to.
+        'daecore._atomic_file',
+        'daecore.held_lock',
+        'daecore.memory.records.coordinates',
+        'daecore.operations.context',
+        'daecore.operations.contract',
+        'daecore.operations.registry',
+        'daecore.operations.runtime',
+        'daecore.source_identity',
+        'daecore.workspace.identity',
+    }),
+}
+# Layer -> the packages outside memory that importing it loads; root modules aside.
+LOADED_PACKAGES = {
+    'records': frozenset({'daecore.documents'}),
+    # The provider identities qualify names through the workspace identity.
+    'consent': frozenset({'daecore.workspace'}),
+}
+# Top-level modules that importing a low layer must never load.
+HEAVY = frozenset({'numpy', 'daecore_core'})
+
+
+def _in_layer(layer: str, module: str) -> bool:
+    root = LAYERS[layer]
+    return module == root or module.startswith(root + '.')
+
+
+def _layer_imports(layer: str, edges) -> tuple[set[str], set[str]]:
+    """What a layer's modules import from outside it: at module level, and only at call time.
+    A package is left out when one of its modules is listed, which runs it first anyway."""
+    module_level: set[str] = set()
+    call_time: set[str] = set()
+    for source, targets in edges.items():
+        if not _in_layer(layer, source):
+            continue
+        for target, kinds in targets.items():
+            if not _in_layer(layer, target):
+                (module_level if 'module' in kinds else call_time).add(target)
+    call_time -= module_level
+
+    def explicit(found: set[str], wider: set[str]) -> set[str]:
+        return {module for module in found if not any(other.startswith(module + '.') for other in wider)}
+
+    return explicit(module_level, module_level), explicit(call_time, call_time | module_level)
+
+
+def _unrecorded(layer: str, edges) -> list[str]:
+    module_level, call_time = _layer_imports(layer, edges)
+    problems = []
+    for when, found, recorded in (
+        ('module level', module_level, MODULE_LEVEL[layer]),
+        ('call time', call_time, CALL_TIME[layer]),
+    ):
+        problems += [f'{layer} imports {module} at {when}, unrecorded' for module in sorted(found - recorded)]
+        problems += [f'{layer} no longer imports {module} at {when}; remove it' for module in sorted(recorded - found)]
+    return problems
+
+
+@pytest.mark.parametrize('layer', sorted(LAYERS))
+def test_a_low_layer_imports_only_what_its_tables_record(layer):
+    problems = _unrecorded(layer, _import_graph.import_graph().edges)
+    assert problems == [], '\n'.join(problems)
+
+
+@pytest.mark.parametrize(
+    ('layer', 'source', 'target', 'kind'),
+    [
+        ('records', 'daecore.memory.records.schema', 'daecore.memory.store', 'module'),
+        ('records', 'daecore.memory.records.validation', 'daecore.memory.canonical.backend', 'deferred'),
+        ('records', 'daecore.memory.records.origin_rights', 'daecore.chunking.structural', 'module'),
+        ('consent', 'daecore.memory.consent', 'daecore.sync.consent', 'deferred'),
+        ('consent', 'daecore.memory.consent', 'daecore.memory.native_import', 'module'),
+    ],
+)
+def test_an_unrecorded_low_layer_import_is_found(layer, source, target, kind):
+    edges = {module: dict(targets) for module, targets in _import_graph.import_graph().edges.items()}
+    edges[source][target] = frozenset({kind})
+    assert _unrecorded(layer, edges)
+
+
+_PROBE = """
+import importlib
+import json
+import sys
+
+for name in sys.argv[1:]:
+    importlib.import_module(name)
+print(json.dumps(sorted(sys.modules)))
+"""
+
+
+def _loaded_by(modules: list[str]) -> list[str]:
+    """Every module a fresh interpreter holds after importing ``modules``."""
+    probe = subprocess.run(
+        [sys.executable, '-c', _PROBE, *modules],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert probe.returncode == 0, f'probe failed:\n{probe.stderr}'
+    return json.loads(probe.stdout)
+
+
+@pytest.mark.parametrize('layer', sorted(LAYERS))
+def test_importing_a_low_layer_stays_light(layer):
+    graph = _import_graph.import_graph()
+    loaded = _loaded_by(sorted(module for module in graph.modules if _in_layer(layer, module)))
+    above = sorted(
+        module for module in loaded
+        if module.startswith('daecore.memory.') and not _in_layer(layer, module)
+        and module not in MODULE_LEVEL[layer]
+    )
+    assert above == [], f'importing {layer} loads memory above it: {above}'
+    packages = {
+        'daecore.' + module.split('.')[1] for module in loaded
+        if module.startswith('daecore.') and not module.startswith('daecore.memory')
+        and _import_graph.package_of(module) != '(root)'
+    }
+    assert packages == LOADED_PACKAGES[layer]
+    assert sorted({module.split('.')[0] for module in loaded} & HEAVY) == []

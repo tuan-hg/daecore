@@ -735,3 +735,46 @@ def controlled_embedder(controlled_embedder_assets, monkeypatch):
     embedder = FakeEmbedder(dim=768)
     monkeypatch.setattr(embedders, 'make_embedder', lambda *_args, **_kwargs: embedder)
     return embedder
+
+
+@pytest.fixture
+def index(tmp_path):
+    """An open connection to a serving index created under ``tmp_path``."""
+    from contextlib import closing
+
+    from daecore import storage
+    from tests._helpers.serving_index import create_index
+
+    path = tmp_path / 'index.db'
+    create_index(path)
+    with closing(storage.open_db(path)) as conn:
+        yield conn
+
+
+@pytest.fixture
+def isolated_daemon_endpoint(monkeypatch):
+    """Report the daemon endpoint as down, so a test never reaches the operator's daemon."""
+    from daecore import relay
+
+    monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: False)
+
+
+@pytest.fixture
+def checked_daecore_home(monkeypatch, tmp_path):
+    """Redirect DAECORE_HOME to a per-test directory and prove the redirect held.
+
+    The assertion is the load-bearing part: if ``paths.home()`` ever cached its
+    result at import time, defeating the redirect, this fails loud instead of
+    writing to the operator's live install.
+    """
+    from daecore import paths
+
+    home = tmp_path / 'daecore_home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    resolved = paths.home()
+    assert paths.paths_equal(resolved, home), (
+        f'DAECORE_HOME isolation failed: paths.home() resolved to {resolved!r}, '
+        f'expected {home!r}. A test would have touched the live install.'
+    )
+    yield home

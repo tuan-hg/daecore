@@ -32,9 +32,9 @@ from daecore.evidence_identity import (
     sql_reference_check,
 )
 from daecore.memory.correction import new_correction_id
-from daecore.memory.native_import.mapping import _native_record_id
 from daecore.memory.records.schema import memory_event_id, memory_id
 from tests._helpers.evidence_ids import colliding_refs
+from tests._helpers.native_import import _import_native_file
 
 CANONICAL = {kind: f"{kind.prefix}{'a' * CANONICAL_BODY_LENGTH}" for kind in EvidenceKind}
 
@@ -185,26 +185,12 @@ def test_occurrence_kinds_do_not_collide_across_namespaces() -> None:
     )
 
 
-def test_imported_identity_stays_imported() -> None:
-    from pathlib import Path
+@pytest.mark.usefixtures("canonical_store_authority")
+def test_imported_identity_stays_imported(tmp_path, monkeypatch) -> None:
+    _, (record,) = _import_native_file(tmp_path, monkeypatch, "## S\n\nAn imported passage.\n")
 
-    class _Source:
-        consent_key = "consent"
-        path = Path("/agent/memories")
-        segment_key = ""
-
-    class _Item:
-        path = Path("/agent/memories/notes.md")
-        basename = "notes.md"
-
-    class _Chunk:
-        section_path = "## S"
-        chunk_hash = "sha256:" + "c" * 64
-        index = 0
-
-    reference = _native_record_id(_Source(), _Item(), _Chunk())
-    assert parse_lookup(reference).kind is EvidenceKind.IMPORTED
-    assert classify(reference) is not EvidenceKind.MEMORY
+    assert parse_lookup(record.id).kind is EvidenceKind.IMPORTED
+    assert classify(record.id) is not EvidenceKind.MEMORY
 
 
 # --------------------------------------------------------------------------

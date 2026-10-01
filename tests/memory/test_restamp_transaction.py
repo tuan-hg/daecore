@@ -26,7 +26,8 @@ from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_state import set_exact_record_state
-from tests._helpers.operation_authority import offline_store_operation
+
+pytestmark = pytest.mark.usefixtures('reclassify_apply_authority')
 
 NOW = datetime(2026, 4, 2, 9, 0, tzinfo=UTC)
 RESTAMP_AT = NOW + timedelta(days=1)
@@ -43,12 +44,6 @@ RESTAMP_OWNED_FIELDS = {
     'tau_version',
     'updated_at',
 }
-
-
-@pytest.fixture(autouse=True)
-def _restamp_operation_authority():
-    with offline_store_operation('daecore.cli.memory.reclassify.apply'):
-        yield
 
 
 @contextmanager

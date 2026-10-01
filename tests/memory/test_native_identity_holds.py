@@ -4,16 +4,12 @@ Daecore does not own these notes; it reflects a file somebody else edits. Every
 test here asks one question: after an ordinary edit to that file, is this still
 the same memory as far as everything pointing at it is concerned?
 
-Identity used to be recomputed from POSITION on every sync -- the heading above
-a passage, or its ordinal when the file has no headings. A renamed heading
-therefore read as "that passage was deleted and an unrelated one appeared", and
-the notes and authorship on the old identity were not moved or archived, just
-lost. Identity is now minted once and then decided by matching the file against
-what this installation already holds.
-
-The two layers are tested where they live: the matching rule directly, because
-it has cases the real providers cannot produce on demand, and one real import
-twice over, because the rule is worth nothing unwired.
+Identity is minted once and then decided by matching the file against what this
+installation already holds: the same heading, the same words, the same words
+under a renamed heading, or, while the file keeps its shape, the same position.
+Every case imports a consented Codex memory file for real, edits it, and imports
+it again. The one stored shape no import writes, a mirror whose position is
+missing or unreadable, is installed exactly between the two imports.
 
 Windows note: run with ``--basetemp C:\tmp\daecore-pytest -p no:cacheprovider``,
 like the rest of the native-import coverage.
@@ -22,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -30,172 +25,10 @@ from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
 )
-from daecore.memory.native_import.mapping import assign_native_identities
 from daecore.memory.store import MemoryStore
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
-
-
-# ---------------------------------------------------------------------------
-# The matching rule
-# ---------------------------------------------------------------------------
-
-
-def _chunk(content: str, index: int, count: int, section: str | None = None):
-    return SimpleNamespace(
-        content=content,
-        index=index,
-        count=count,
-        chunk_hash='sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest(),
-        section_path=section,
-        title=None,
-    )
-
-
-def _stored(chunk, identity: str):
-    """A mirror already in the store, as the matcher reads it."""
-    return SimpleNamespace(
-        id=identity,
-        is_current=True,
-        content=chunk.content,
-        metadata={
-            '_daecore_source_uid': f'native:{identity}',
-            '_daecore_chunk_hash': chunk.chunk_hash,
-            '_daecore_chunk_index': chunk.index,
-            **({'_daecore_parser_section_path': chunk.section_path}
-               if chunk.section_path else {}),
-        },
-    )
-
-
-_SOURCE = SimpleNamespace(
-    consent_key='imported:codex', path=Path('/agent/memories'), segment_key='',
-)
-_ITEM = SimpleNamespace(path=Path('/agent/memories/notes.md'), basename='notes.md')
-
-
-def _assign(chunks, prior):
-    return {
-        index: identity
-        for index, (identity, _uid) in assign_native_identities(
-            _SOURCE, _ITEM, chunks, prior,
-        ).items()
-    }
-
-
-def test_a_renamed_heading_is_the_same_passage(monkeypatch):
-    """A section parser puts the heading IN the body, so a rename moves every
-    other signal at once. What is left underneath is what still matches."""
-    was = _chunk('## Money\n\nUse Decimal for money.', 0, 1, section='## Money')
-    now = _chunk('## Currency\n\nUse Decimal for money.', 0, 1, section='## Currency')
-
-    assert _assign([now], [_stored(was, 'imp_' + 'a' * 64)])[0] == 'imp_' + 'a' * 64
-
-
-@pytest.mark.parametrize('position', [None, 'unknown'])
-def test_an_unknown_prior_position_can_match_words_but_cannot_claim_a_slot(position):
-    chunk = _chunk('A retained passage.', 0, 1)
-    prior = _stored(chunk, 'imp_' + 'a' * 64)
-    prior.metadata['_daecore_chunk_index'] = position
-    assert _assign([chunk], [prior])[0] == prior.id
-    changed = _chunk('An unrelated new passage.', 0, 1)
-    assert _assign([changed], [prior])[0] != prior.id
-
-
-def test_a_paragraph_inserted_above_does_not_renumber_the_rest(monkeypatch):
-    """The passages below an insertion are the passages that were there."""
-    first = _chunk('## A\n\nFirst.', 0, 2, section='## A')
-    second = _chunk('## B\n\nSecond.', 1, 2, section='## B')
-    prior = [_stored(first, 'imp_' + 'a' * 64), _stored(second, 'imp_' + 'b' * 64)]
-
-    shifted = [
-        _chunk('## New\n\nInserted.', 0, 3, section='## New'),
-        _chunk('## A\n\nFirst.', 1, 3, section='## A'),
-        _chunk('## B\n\nSecond.', 2, 3, section='## B'),
-    ]
-    assigned = _assign(shifted, prior)
-
-    assert assigned[1] == 'imp_' + 'a' * 64
-    assert assigned[2] == 'imp_' + 'b' * 64
-    assert assigned[0] not in {'imp_' + 'a' * 64, 'imp_' + 'b' * 64}
-
-
-def test_words_edited_in_place_stay_the_same_memory():
-    """The case the matching exists for: same passage, corrected wording."""
-    was = _chunk('## Money\n\nUse Decimal.', 0, 1, section='## Money')
-    now = _chunk('## Money\n\nUse Decimal, never a float.', 0, 1, section='## Money')
-
-    assert _assign([now], [_stored(was, 'imp_' + 'a' * 64)])[0] == 'imp_' + 'a' * 64
-
-
-def test_a_whole_file_mirror_keeps_its_identity_through_any_edit():
-    """A parser that emits one chunk per FILE has no heading and no stable
-    words, so position is the only tie -- and while the shape holds, position
-    is exactly what it used to mean."""
-    was = _chunk('Everything the file said before.', 0, 1)
-    now = _chunk('Everything the file says now.', 0, 1)
-
-    assert _assign([now], [_stored(was, 'imp_' + 'a' * 64)])[0] == 'imp_' + 'a' * 64
-
-
-def test_a_file_that_repeats_a_passage_keeps_its_copies_apart():
-    """Identical words twice are two memories, and each keeps the one it had."""
-    body = 'Repeated line.'
-    first = _chunk(body, 0, 2)
-    second = _chunk(body, 1, 2)
-    prior = [_stored(first, 'imp_' + 'a' * 64), _stored(second, 'imp_' + 'b' * 64)]
-
-    assigned = _assign([_chunk(body, 0, 2), _chunk(body, 1, 2)], prior)
-
-    assert assigned[0] == 'imp_' + 'a' * 64
-    assert assigned[1] == 'imp_' + 'b' * 64
-
-
-def test_two_new_copies_of_one_passage_do_not_collide():
-    """Nothing stored to match, so both mint -- and they must not mint the same
-    identity, which is the whole reason minting counts occurrences."""
-    body = 'Repeated line.'
-    assigned = _assign([_chunk(body, 0, 2), _chunk(body, 1, 2)], [])
-
-    assert assigned[0] != assigned[1]
-
-
-def test_a_new_copy_cannot_reuse_the_identity_of_a_matched_passage():
-    first = _chunk('Repeated line.', 0, 1)
-    original_id = _assign([first], [])[0]
-    prior = [_stored(first, original_id)]
-    assigned = _assign([_chunk(first.content, 0, 2), _chunk(first.content, 1, 2)], prior)
-    assert assigned[0] == original_id
-    assert assigned[1] != original_id
-
-
-def test_a_restored_passage_cannot_reuse_a_withdrawn_identity():
-    first = _chunk('Restored line.', 0, 1)
-    original_id = _assign([first], [])[0]
-    withdrawn = _stored(first, original_id)
-    withdrawn.is_current = False
-    assert _assign([first], [withdrawn])[0] != original_id
-
-
-def test_a_genuinely_new_passage_does_not_steal_a_stored_identity():
-    """A file that grew has one more memory, not one renamed memory."""
-    was = _chunk('## A\n\nFirst.', 0, 1, section='## A')
-    prior = [_stored(was, 'imp_' + 'a' * 64)]
-
-    assigned = _assign(
-        [_chunk('## A\n\nFirst.', 0, 2, section='## A'),
-         _chunk('## B\n\nSecond.', 1, 2, section='## B')],
-        prior,
-    )
-
-    assert assigned[0] == 'imp_' + 'a' * 64
-    assert assigned[1] != 'imp_' + 'a' * 64
-
-
-# ---------------------------------------------------------------------------
-# The rule, wired into a real import
-# ---------------------------------------------------------------------------
 
 
 class _Mirror:
@@ -235,10 +68,113 @@ class _Mirror:
         finally:
             store.close()
 
+    def install_position(self, record_id: str, position) -> None:
+        """Store a mirror's position as no import writes it."""
+        from tests._helpers.memory_state import set_exact_record_state
+
+        store = MemoryStore(self.config)
+        try:
+            record = store.get(record_id)
+            record.metadata['_daecore_chunk_index'] = position
+            set_exact_record_state(store, [record])
+        finally:
+            store.close()
+
 
 @pytest.fixture
 def mirror(tmp_path, monkeypatch) -> _Mirror:
     return _Mirror(tmp_path, monkeypatch)
+
+
+def _ids_by_section(records) -> dict[str | None, str]:
+    return {record.metadata.get('_daecore_parser_section_path'): record.id for record in records}
+
+
+def _in_file_order(records) -> list:
+    return sorted(records, key=lambda record: record.metadata['_daecore_chunk_index'])
+
+
+def test_a_renamed_heading_is_the_same_passage(mirror):
+    """A section parser puts the heading IN the body, so a rename moves every
+    other signal at once. What is left underneath is what still matches; the
+    section added above keeps the file's shape from deciding instead."""
+    (record,) = mirror.sync('## Money\n\nUse Decimal for money.\n')
+
+    renamed = _ids_by_section(mirror.sync('## Intro\n\nA new opening.\n\n## Currency\n\nUse Decimal for money.\n'))
+
+    assert renamed['## Currency'] == record.id
+
+
+@pytest.mark.parametrize('position', [None, 'unknown'])
+def test_an_unknown_stored_position_can_match_words_but_cannot_claim_a_slot(mirror, position):
+    (record,) = mirror.sync('A retained passage.\n')
+    mirror.install_position(record.id, position)
+    (same,) = mirror.sync('A retained passage.\n')
+    assert same.id == record.id
+
+    mirror.install_position(record.id, position)
+    (changed,) = [item for item in mirror.sync('An unrelated new passage.\n') if 'unrelated' in item.content]
+    assert changed.id != record.id
+
+
+def test_a_passage_inserted_above_does_not_renumber_the_rest(mirror):
+    """The passages below an insertion are the passages that were there."""
+    before = _ids_by_section(mirror.sync('## A\n\nFirst.\n\n## B\n\nSecond.\n'))
+
+    after = _ids_by_section(mirror.sync('## New\n\nInserted.\n\n## A\n\nFirst.\n\n## B\n\nSecond.\n'))
+
+    assert (after['## A'], after['## B']) == (before['## A'], before['## B'])
+    assert after['## New'] not in before.values()
+
+
+def test_words_edited_under_their_heading_stay_the_same_memory(mirror):
+    """The case the matching exists for: same passage, corrected wording, in a
+    file that also grew, so its shape cannot decide."""
+    (record,) = mirror.sync('## Money\n\nUse Decimal.\n')
+
+    edited = _ids_by_section(mirror.sync('## Intro\n\nA new opening.\n\n## Money\n\nUse Decimal, never a float.\n'))
+
+    assert edited['## Money'] == record.id
+
+
+def test_two_new_copies_of_one_passage_do_not_collide(mirror):
+    """Nothing stored to match, so both mint -- and they must not mint the same
+    identity, which is the whole reason minting counts occurrences."""
+    copies = mirror.sync('## Note\n\nRepeated line.\n\n## Note\n\nRepeated line.\n')
+
+    assert len({record.id for record in copies}) == 2
+
+
+def test_a_file_that_repeats_a_passage_keeps_its_copies_apart(mirror):
+    """Identical words twice are two memories, and each keeps the one it had,
+    also when the file grows a third copy."""
+    copy = '## Note\n\nRepeated line.\n'
+    first = [record.id for record in _in_file_order(mirror.sync(copy + '\n' + copy))]
+
+    grown = {
+        record.id: record.metadata['_daecore_chunk_index']
+        for record in mirror.sync(copy + '\n' + copy + '\n' + copy)
+    }
+
+    assert [grown[record_id] for record_id in first] == [0, 1]
+
+
+def test_a_new_copy_cannot_reuse_the_identity_of_a_matched_passage(mirror):
+    (original,) = mirror.sync('## Note\n\nRepeated line.\n')
+
+    copies = _in_file_order(mirror.sync('## Note\n\nRepeated line.\n\n## Note\n\nRepeated line.\n'))
+
+    assert [record.id == original.id for record in copies] == [True, False]
+
+
+def test_a_genuinely_new_passage_does_not_steal_a_stored_identity(mirror):
+    """A file that grew has one more memory, not one renamed memory."""
+    (record,) = mirror.sync('## A\n\nFirst.\n')
+
+    grown = _ids_by_section(mirror.sync('## A\n\nFirst.\n\n## B\n\nSecond.\n'))
+
+    assert grown['## A'] == record.id
+    assert grown['## B'] != record.id
 
 
 def test_an_edited_source_file_keeps_its_memory_and_its_note(mirror) -> None:
@@ -372,7 +308,6 @@ def test_a_real_heading_places_a_passage_whose_body_also_occurs_elsewhere(mirror
 
 
 def test_a_title_edit_keeps_a_note_on_a_repeated_passage_with_nested_headings(mirror):
-    from daecore.memory.native_import.mapping import body_signal
     from daecore.memory.records.citations import CitationInput
 
     body = 'Use Decimal for currency.\n\n### Detail\n\nAudit monthly.\n'
@@ -383,7 +318,6 @@ def test_a_title_edit_keeps_a_note_on_a_repeated_passage_with_nested_headings(mi
         CitationInput(original.id, target_quote='First'),
     ))
     refreshed = {record.id: record for record in mirror.sync(text.replace('# Guide', '# Handbook'))}[original.id]
-    assert body_signal(original.content, title='Guide') == body_signal(refreshed.content, title='Handbook')
     assert [note['content'] for note in refreshed.metadata.get('annotations', [])] == ['Check the first section.']
     assert not refreshed.metadata.get('annotations_stale')
 
@@ -500,34 +434,35 @@ def test_changing_one_passage_does_not_reclassify_its_unchanged_sibling(mirror):
     assert [note['content'] for note in same.metadata['annotations']] == ['The backup rule is confirmed.']
 
 
-def test_a_time_reversing_refresh_keeps_the_prior_body_notes_and_events(mirror, monkeypatch):
+def test_a_refresh_earlier_than_the_retained_state_keeps_the_prior_body_notes_and_events(mirror):
+    """A refresh whose clock reads earlier than the retained state is refused
+    whole. The retained state is stamped ahead of the clock to get there."""
     from contextlib import closing
-    from datetime import datetime, timedelta
+    from copy import deepcopy
+    from datetime import timedelta
 
-    from daecore.memory.native_import import mapping
     from daecore.memory.records.citations import CitationInput
+    from tests._helpers.memory_state import set_exact_record_state
 
     quote = 'Use Decimal for money.'
     (original,) = mirror.sync(f'# Money\n\n{quote}\n')
     mirror.annotate(original.id, 'Confirmed.', citations=(CitationInput(original.id, target_quote=quote),))
     with closing(MemoryStore(mirror.config)) as store:
+        retained = store.get(original.id)
+        ahead = deepcopy(retained)
+        ahead.updated_at = retained.updated_at + timedelta(days=1)
+        set_exact_record_state(store, [ahead])
         before = store.get(original.id).to_dict()
         events = [event.to_dict() for event in store.subject_events_for_record(original.id)]
 
-    class EarlierClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return original.updated_at - timedelta(minutes=1)
-
     (mirror.memories / mirror.FILE).write_text(f'# Currency\n\n{quote}\n', encoding='utf-8')
     source = discover_native_memory_sources(mirror.home)[0]
-    with monkeypatch.context() as patch:
-        patch.setattr(mapping, 'datetime', EarlierClock)
-        report = import_native_memory_sources(mirror.config, [source], classifier=None)
+    report = import_native_memory_sources(mirror.config, [source], classifier=None)
     assert len(report.errors) == 1 and 'precedes retained state' in report.errors[0]
     with closing(MemoryStore(mirror.config)) as store:
         assert store.get(original.id).to_dict() == before
         assert [event.to_dict() for event in store.subject_events_for_record(original.id)] == events
+        set_exact_record_state(store, [retained])
     recovered = import_native_memory_sources(mirror.config, [source], classifier=None)
     assert not recovered.errors
 

@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import pytest
 
+from tests.transfer._harness import TransferHomes
+
 
 @pytest.fixture(autouse=True)
-def _isolated_daemon_endpoint(monkeypatch):
-    from daecore import relay
+def _no_live_daemon(isolated_daemon_endpoint):
+    """Every transfer test runs with the daemon endpoint reported down."""
 
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: False)
+
+@pytest.fixture
+def homes(tmp_path) -> TransferHomes:
+    return TransferHomes(tmp_path)

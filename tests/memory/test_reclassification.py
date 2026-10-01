@@ -22,14 +22,9 @@ from daecore.memory.records.schema import memory_id
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_state import set_exact_record_state
 
+pytestmark = pytest.mark.usefixtures('isolated_daemon_endpoint')
+
 FACETS = ("trap", "decision", "constraint", "mechanism", "procedure")
-
-
-@pytest.fixture(autouse=True)
-def _isolate_daemon_endpoint(monkeypatch):
-    from daecore import relay
-
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: False)
 
 
 class _Classifier:

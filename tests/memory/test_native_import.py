@@ -39,27 +39,6 @@ from tests._helpers.native_import import (
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-def test_provider_catalog_is_the_complete_discovery_driver(tmp_path, monkeypatch):
-    from daecore.memory.native_import import discovery as intake
-    calls: list[tuple[str, Path, Path | None, bool]] = []
-
-    def discover(name):
-        return lambda root, *, project_root, include_empty, registry: (
-            calls.append((name, root, project_root, include_empty)) or []
-        )
-
-    providers = tuple(SimpleNamespace(kind=name) for name in ('first', 'second', 'third'))
-    monkeypatch.setattr(intake, 'NATIVE_MEMORY_PROVIDERS', providers)
-    monkeypatch.setattr(intake, '_DISCOVERY', {p.kind: (discover(p.kind), None) for p in providers})
-
-    assert intake.discover_native_memory_sources(
-        tmp_path,
-        project_root=tmp_path / 'workspace',
-        include_empty=True,
-    ) == []
-    assert [call[0] for call in calls] == ['first', 'second', 'third']
-
-
 def test_supported_provider_catalog_is_closed_and_unique():
     from daecore.memory.native_providers import provider_for_kind
 
@@ -97,7 +76,8 @@ def test_discovery_reads_only_native_memory_dirs_and_known_files(tmp_path, monke
 
     sources = discover_native_memory_sources(fake_home)
 
-    assert {source.kind for source in sources} == {SOURCE_CLAUDE, SOURCE_CODEX}
+    # Discovery runs every catalog provider, in catalog order.
+    assert [source.kind for source in sources] == [provider.kind for provider in NATIVE_MEMORY_PROVIDERS]
     claude = next(source for source in sources if source.kind == SOURCE_CLAUDE)
     codex = next(source for source in sources if source.kind == SOURCE_CODEX)
     assert {item.basename for item in claude.files} == {
@@ -116,7 +96,7 @@ def test_discovery_reads_only_native_memory_dirs_and_known_files(tmp_path, monke
 def test_one_unreadable_file_marks_scan_incomplete_without_hiding_source(
     tmp_path, monkeypatch,
 ):
-    from daecore.memory.native_import.discovery import _scan_importable_files
+    from daecore.memory.native_import import NativeMemorySource, refresh_native_memory_source
 
     memory = tmp_path / 'memories'
     memory.mkdir()
@@ -133,15 +113,18 @@ def test_one_unreadable_file_marks_scan_incomplete_without_hiding_source(
 
     monkeypatch.setattr(Path, 'is_file', guarded_is_file)
 
-    files, readable, complete, withdrawal_safe, blocked = (
-        _scan_importable_files(memory, SOURCE_CODEX)
-    )
+    refreshed = refresh_native_memory_source(NativeMemorySource(
+        kind=SOURCE_CODEX,
+        path=memory,
+        files=(),
+        consent_key='codex',
+    ))
 
-    assert readable is True
-    assert complete is False
-    assert withdrawal_safe is True
-    assert blocked == (bad.resolve(),)
-    assert [item.path for item in files] == [good]
+    assert refreshed.readable is True
+    assert refreshed.scan_complete is False
+    assert refreshed.withdrawal_safe is True
+    assert refreshed.blocked_files == (bad.resolve(),)
+    assert [item.path for item in refreshed.files] == [good]
 
 
 def test_claude_discovery_with_project_root_selects_exact_project_dir(
@@ -1055,7 +1038,6 @@ def test_catch_up_never_grants_new_consent_and_keeps_global_reconciliation(
 def test_consent_routes_do_not_scan_native_source_trees(tmp_path, monkeypatch):
     """Per-event routing needs the ledger, not recursive installation discovery."""
     from daecore.memory import native_import as ni
-    from daecore.memory.native_import import discovery as intake
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
@@ -1063,11 +1045,9 @@ def test_consent_routes_do_not_scan_native_source_trees(tmp_path, monkeypatch):
     source = ni.discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     monkeypatch.setattr(
-        intake,
-        '_scan_importable_files',
-        lambda *_args, **_kwargs: pytest.fail(
-            'route lookup must not scan source contents',
-        ),
+        Path,
+        'rglob',
+        lambda *_args, **_kwargs: pytest.fail('route lookup must not scan source contents'),
     )
 
     routes = ni.consented_native_memory_routes()
@@ -1077,28 +1057,26 @@ def test_consent_routes_do_not_scan_native_source_trees(tmp_path, monkeypatch):
     ]
 
 
-def test_refresh_uses_the_intake_owned_scan_seam(tmp_path, monkeypatch):
+def test_refresh_reports_a_missing_source_directory_as_unreadable(tmp_path):
     from daecore.memory import native_import as ni
-    from daecore.memory.native_import import discovery as intake
-    scans: list[tuple[Path, str]] = []
-
-    def fake_scan(path, kind):
-        scans.append((path, kind))
-        return [], False, False, False, ()
-
-    monkeypatch.setattr(intake, '_scan_importable_files', fake_scan)
     source = ni.NativeMemorySource(
         kind=SOURCE_CODEX,
         path=tmp_path / 'memories',
-        files=(),
+        files=(ni.NativeMemoryFile(
+            path=tmp_path / 'memories' / 'raw_memories.md',
+            basename='raw_memories.md',
+            prefix='raw',
+            memory_type='observation',
+        ),),
         consent_key='codex',
     )
 
     refreshed = ni.refresh_native_memory_source(source)
 
-    assert scans == [(tmp_path / 'memories', SOURCE_CODEX)]
     assert refreshed.files == ()
     assert refreshed.readable is False
+    assert refreshed.scan_complete is False
+    assert refreshed.withdrawal_authoritative is False
 
 
 def test_consent_write_guard_acquires_its_owner_lock(tmp_path, monkeypatch):

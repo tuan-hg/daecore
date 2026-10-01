@@ -33,14 +33,6 @@ BODY = 'Deploys follow `docs/deploy.md` and [the runbook](ops/runbook.md#rollbac
 DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
 
 
-@pytest.fixture
-def index(tmp_path):
-    path = tmp_path / 'index.db'
-    create_index(path)
-    with closing(storage.open_db(path)) as conn:
-        yield conn
-
-
 def _project(conn, record):
     consent = {} if record.is_owned else {
         record.metadata['_daecore_source_consent_key']: {
