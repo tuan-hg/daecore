@@ -255,6 +255,20 @@ def test_string_routes_are_edges_and_stale_ones_fail(tmp_path, monkeypatch):
         _tree(tmp_path, monkeypatch, files)
 
 
+@pytest.mark.parametrize('alias', [
+    'from importlib import import_module as load',
+    'from builtins import __import__ as load',
+], ids=['importlib', 'builtins'])
+def test_a_literal_import_through_an_aliased_importer_is_a_route(tmp_path, monkeypatch, alias):
+    graph = _tree(tmp_path, monkeypatch, {
+        '__init__.py': '', 'pkg/__init__.py': '', 'pkg/peer.py': '',
+        'pkg/loader.py': f"{alias}\nload('daecore.pkg.peer')\n",
+    })
+
+    assert graph.string_routes['literal_imports'] == frozenset({('daecore.pkg.loader', 'daecore.pkg.peer')})
+    assert graph.dynamic_sites == frozenset()
+
+
 def test_a_registration_without_a_module_literal_fails(tmp_path, monkeypatch):
     with pytest.raises(AssertionError, match='string literal'):
         _tree(tmp_path, monkeypatch, {
@@ -342,7 +356,9 @@ def test_decorators_and_default_values_load_when_the_def_runs(tmp_path, monkeypa
     ("import importlib\ndef load():\n    return importlib.import_module('.peer', __package__)\n", 'load'),
     ("def load():\n    return __import__('daecore', fromlist=['pkg'])\n", 'load'),
     ("def load():\n    return __import__('peer', globals(), None, (), 1)\n", 'load'),
-], ids=['computed', 'aliased', 'passed-on', 'relative', 'fromlist', 'level'])
+    ("from builtins import __import__ as load\ndef load_peer():\n    return load('daecore', fromlist=['pkg'])\n",
+     'load_peer'),
+], ids=['computed', 'aliased', 'passed-on', 'relative', 'fromlist', 'level', 'aliased-fromlist'])
 def test_an_unregistered_dynamic_import_site_is_found(tmp_path, monkeypatch, body, site):
     graph = _tree(tmp_path, monkeypatch, {
         '__init__.py': '', 'pkg/__init__.py': '', 'pkg/peer.py': '', 'pkg/loader.py': body,

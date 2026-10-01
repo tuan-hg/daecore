@@ -32,6 +32,8 @@ from pathlib import Path
 from tests.architecture import _census
 
 _DYNAMIC_IMPORT_CALLS = frozenset({'import_module', '__import__'})
+# Modules a dynamic importer can be imported from under another name.
+_IMPORTER_MODULES = frozenset({'importlib', 'builtins'})
 
 # Dynamic import sites whose target is computed at run time, keyed by
 # (module, enclosing qualified name), with the route that supplies their
@@ -196,10 +198,11 @@ def _enclosing_packages(target: str, source: str, known) -> list[str]:
 
 
 def _importer_aliases(tree: ast.Module) -> frozenset[str]:
-    """Local names that call a dynamic importer, ``import_module as load`` included."""
+    """Local names that call a dynamic importer, ``import_module as load`` and
+    ``from builtins import __import__ as load`` included."""
     names = set(_DYNAMIC_IMPORT_CALLS)
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == 'importlib' and not node.level:
+        if isinstance(node, ast.ImportFrom) and node.module in _IMPORTER_MODULES and not node.level:
             names.update(
                 alias.asname for alias in node.names
                 if alias.name in _DYNAMIC_IMPORT_CALLS and alias.asname

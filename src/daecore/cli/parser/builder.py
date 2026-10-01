@@ -39,8 +39,8 @@ def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level CLI parser with every subcommand wired."""
     parser = _SuggestiveParser(prog='daecore')
     # `--version` prints `daecore.__version__`, the `_version.py` value the
-    # build also writes into the package metadata, so what it prints matches
-    # what `pip show daecore` reports — no second source of truth.
+    # build also writes, normalized, into the package metadata that
+    # `pip show daecore` reports — no second source of truth.
     from daecore import __version__ as _pkg_version
     parser.add_argument(
         '--version', action='version', version=f'daecore {_pkg_version}',

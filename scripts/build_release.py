@@ -239,9 +239,10 @@ def declared_wheel_payload(pyproject: dict) -> tuple[frozenset[str], tuple[str, 
     Returns the explicitly declared files, the declared glob prefixes, and the
     declared package prefixes. Package prefixes are kept separate because only
     Python modules may rely on them. Hatchling's ``packages`` key also ships
-    data files, but only those version control does not ignore, so a data
-    asset needs its own ``artifacts`` or ``force-include`` declaration, which
-    keeps it in the wheel even if an ignore rule comes to match it.
+    data files that version control does not ignore, yet the release check
+    asks each data asset for its own ``artifacts`` or ``force-include``
+    declaration, so every one is named; the release floor is what proves the
+    built wheel carries it.
     """
     wheel_target = pyproject['tool']['hatch']['build']['targets']['wheel']
     files: set[str] = set()
