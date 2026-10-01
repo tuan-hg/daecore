@@ -38,6 +38,10 @@ from tests._authority_fixtures import write_authority
 from tests._config_factory import config_section
 from tests.admission._support import _AbstainingStudent
 
+# Run every test in this module under the registered store+index write capability; index builds and
+# store seeding reach guarded writers that refuse without an admitted operation.
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
+
 
 def test_discovery_read_and_build_use_the_same_embedder_threshold_identity(tmp_path, monkeypatch):
     from daecore.admission.prototypes import RELEASE_BANDS
@@ -767,11 +771,3 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
         "without a pinned manifest, the resolve must fall back to the live "
         "discovery cascade (proves the pin above is manifest-driven)"
     )
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    """Run every test in this module under the registered store+index
-    write capability; index builds and store seeding reach guarded
-    writers that refuse without an admitted operation."""
-    yield

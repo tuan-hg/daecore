@@ -21,7 +21,8 @@ from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
 from daecore.storage import documents
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
-from tests._helpers.model_stubs import model_free_release_stack
+
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 
 _WSID = 'ws-docs'
 _ARCHITECTURE = Path(__file__).resolve().parents[2] / 'docs' / 'ARCHITECTURE.md'
@@ -68,12 +69,6 @@ def _config(repo: Path) -> Config:
         live_reindex=LiveReindexConfig(),
         workspace_id=_WSID,
     )
-
-
-@pytest.fixture(autouse=True)
-def _model_free(monkeypatch):
-    with model_free_release_stack(monkeypatch=monkeypatch):
-        yield
 
 
 @pytest.fixture
@@ -367,8 +362,3 @@ def test_section_passages_record_the_frame_their_parser_prepended(workspace) -> 
     }
     assert all(row['header_length'] == 0 for row in later)
     assert not any(row['content'].startswith('Operator Guide') for row in later)
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    yield

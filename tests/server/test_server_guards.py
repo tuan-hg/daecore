@@ -2,7 +2,6 @@
 
 import os
 import tempfile
-import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,7 +18,7 @@ def _index_directory(request, tmp_path):
         request.instance.db_path = tmp_path / 'index.db'
 
 
-class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
+class BackgroundRebuildEmptySwapGuardTests:
     """`_background_rebuild_and_swap` must not swap an empty temp DB.
 
     Without the guard, a typo'd `[[sources]]` path or a missing-on-boot
@@ -48,7 +47,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
             # tests/server/conftest.py quiesces abandoned writers as well.
             patch.object(index_generations, 'durable_replace') as publish,
         ):
-            self.assertFalse(serving_context().rebuild())
+            assert not serving_context().rebuild()
             publish.assert_not_called()
 
     def test_zero_chunks_with_override_env_proceeds(self):
@@ -66,13 +65,13 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
                     return_value={'chunk_count': 0},
                 ) as build,
             ):
-                self.assertTrue(serving_context().rebuild())
+                assert serving_context().rebuild()
                 build.assert_called_once()
         finally:
             os.environ.pop('DAECORE_ALLOW_EMPTY_REBUILD', None)
 
 
-class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
+class BackgroundRebuildKeyUnavailableTests:
     """Environmental install failures retain a resumable candidate."""
 
     def test_key_unavailable_preserves_candidate_and_records_category(self):
@@ -103,19 +102,16 @@ class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
             ):
                 result = serving_context().rebuild()
 
-            self.assertFalse(result)
-            self.assertTrue(
-                gen_file.exists(),
-                'a key-unavailable install must preserve resumable work',
-            )
+            assert not result
+            assert gen_file.exists(), 'a key-unavailable install must preserve resumable work'
             msg = stderr.getvalue()
-            self.assertIn('index key unavailable', msg)
+            assert 'index key unavailable' in msg
             event = append_event.call_args.args[0]
-            self.assertEqual(event['kind'], 'error')
-            self.assertIn('index key unavailable', event['error'])
+            assert event['kind'] == 'error'
+            assert 'index key unavailable' in event['error']
 
 
-class VerifySchemaLexicalTests(unittest.TestCase):
+class VerifySchemaLexicalTests:
     """A missing keyword schema must be visible before any query serves."""
 
     def test_missing_keyword_table_raises_schema_mismatch(self):
@@ -126,15 +122,15 @@ class VerifySchemaLexicalTests(unittest.TestCase):
             storage.init_schema(conn)
             conn.execute('DROP TABLE lexical_terms')
             conn.commit()
-            with self.assertRaises(storage.SchemaMismatchError) as error:
+            with pytest.raises(storage.SchemaMismatchError) as error:
                 storage.verify_schema(conn, embed_dim=storage.EMBED_DIM)
-            self.assertIn('lexical_terms', str(error.exception))
-            self.assertIn('refresh --all', str(error.exception))
+            assert 'lexical_terms' in str(error.value)
+            assert 'refresh --all' in str(error.value)
         finally:
             conn.close()
 
 
-class McpInputClampTests(unittest.TestCase):
+class McpInputClampTests:
     """MCP input clamps for `query`, `threshold`, `max_results`.
 
     Untrusted MCP tool inputs were once passed through unchecked. Long
@@ -145,25 +141,23 @@ class McpInputClampTests(unittest.TestCase):
     """
 
     @classmethod
-    def setUpClass(cls):
+    def setup_class(cls):
         cls.server, _ = configured_server(_BASIC_TOML)
 
     def testvalidate_query_rejects_non_string(self):
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             server_search_clamps.validate_query(123)
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             server_search_clamps.validate_query(None)
 
     def testvalidate_query_rejects_empty(self):
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             server_search_clamps.validate_query('')
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             server_search_clamps.validate_query('   ')
 
     def testvalidate_query_refuses_long_input(self):
-        with self.assertRaisesRegex(
-            server_search_clamps.QueryTooLongError, '4000-character request limit',
-        ):
+        with pytest.raises(server_search_clamps.QueryTooLongError, match='4000-character request limit'):
             server_search_clamps.validate_query('x' * (server_search_clamps._MCP_MAX_QUERY_CHARS + 1))
     def testvalidate_query_passes_short_through(self):
-        self.assertEqual(server_search_clamps.validate_query('hello'), 'hello')
+        assert server_search_clamps.validate_query('hello') == 'hello'

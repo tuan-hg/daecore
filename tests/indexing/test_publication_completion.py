@@ -51,27 +51,19 @@ from daecore.workspace.registry import (
     register_workspace,
 )
 
-_DIM = 768
+pytestmark = pytest.mark.usefixtures(
+    # Index builds reach guarded writers that refuse without an admitted operation.
+    'index_and_store_write_authority',
+    'isolated_daecore_home',
+    'controlled_embedder_assets',
+)
 
-pytestmark = pytest.mark.usefixtures('controlled_embedder_assets')
+_DIM = 768
 
 
 class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
-
-
-@pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    return tmp_path
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    """Index builds reach guarded writers that refuse without an admitted
-    operation."""
-    yield
 
 
 def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:

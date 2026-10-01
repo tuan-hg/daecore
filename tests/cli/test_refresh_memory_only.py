@@ -11,10 +11,7 @@ from daecore.retrieval.rebuild import (
     memory_only_index_exists,
 )
 
-
-@pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+pytestmark = pytest.mark.usefixtures('isolated_daecore_home')
 
 
 def _config(tmp_path):

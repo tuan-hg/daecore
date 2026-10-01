@@ -25,22 +25,16 @@ from daecore.workspace.registry import (
     register_workspace,
 )
 
-pytestmark = pytest.mark.usefixtures('controlled_embedder_assets')
+pytestmark = pytest.mark.usefixtures(
+    'index_and_store_write_authority',
+    'isolated_daecore_home',
+    'controlled_embedder_assets',
+)
 
 
 class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):  # noqa: ARG002
         return [np.ones(768, dtype=np.float32) for _ in texts]
-
-
-@pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    yield
 
 
 def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):

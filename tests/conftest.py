@@ -302,6 +302,23 @@ def control_plane_authority():
 
 
 @pytest.fixture
+def isolated_daecore_home(tmp_path, monkeypatch):
+    """A fresh DAECORE_HOME under the test's own temporary directory."""
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    return home
+
+
+@pytest.fixture
+def model_free_release(monkeypatch):
+    """Release identities with model I/O and inference replaced (see tests/_helpers/model_stubs)."""
+    from tests._helpers.model_stubs import model_free_release_stack
+
+    with model_free_release_stack(monkeypatch=monkeypatch):
+        yield
+
+
+@pytest.fixture
 def index_and_store_write_authority():
     """Run index-build tests that also seed store rows under one registered
     policy. The projection-outbox background operation is the production

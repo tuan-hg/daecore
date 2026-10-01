@@ -31,7 +31,11 @@ from daecore.workspace.registry import (
 )
 from tests._authority_fixtures import sync_authority_with_registry
 
-pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'controlled_embedder_assets')
+pytestmark = pytest.mark.usefixtures(
+    'isolated_daecore_home',
+    'index_and_store_write_authority',
+    'controlled_embedder_assets',
+)
 
 _DIM = 768
 
@@ -39,13 +43,6 @@ _DIM = 768
 class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
-
-
-@pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '1')
-    return tmp_path
 
 
 def _seed_workspace(tmp_path, wsid: str = 'ws-a') -> Path:

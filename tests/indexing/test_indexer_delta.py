@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
-import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from daecore import storage
 from daecore.config import Config, LiveReindexConfig, SourceConfig
@@ -207,14 +208,14 @@ def _seeded_index(cfg: Config, f: Path, content: str) -> None:
 # Tests
 # ---------------------------------------------------------------------------
 
-class DeltaUpdateTests(unittest.TestCase):
+class DeltaUpdateTests:
     """Stub-embedder tests for `delta_update_for_file`.
 
     Note: `tests/test_delta_update.py` covers the same action paths with a
     real embedder.  This suite's value-add is speed — no ONNX/fastembed load.
     """
 
-    def setUp(self) -> None:
+    def setup_method(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self._tmp.name).resolve()
         (self.repo / "docs").mkdir()
@@ -225,9 +226,9 @@ class DeltaUpdateTests(unittest.TestCase):
             self.f,
             f"## Section A\n\n{BODY_A}\n\n## Section B\n\n{BODY_B}\n",
         )
-        self.assertEqual(_chunk_count(self.cfg.index_path), 2)
+        assert _chunk_count(self.cfg.index_path) == 2
 
-    def tearDown(self) -> None:
+    def teardown_method(self) -> None:
         # The build core's memory projection leaves its encrypted store
         # connection to garbage collection; on Windows the open handle blocks
         # TemporaryDirectory cleanup, so collect before removing the tree.
@@ -246,20 +247,20 @@ class DeltaUpdateTests(unittest.TestCase):
         with _stub_embedder():
             r = delta.delta_update_for_file(self.cfg, new_file)
 
-        self.assertEqual(r["action"], "created")
-        self.assertEqual(r["inserted"], 1)
-        self.assertEqual(r["deleted"], 0)
-        self.assertEqual(r["unchanged"], 0)
+        assert r["action"] == "created"
+        assert r["inserted"] == 1
+        assert r["deleted"] == 0
+        assert r["unchanged"] == 0
         # inserted_ids must be a list of strings with the right length.
-        self.assertIsInstance(r["inserted_ids"], list)
-        self.assertEqual(len(r["inserted_ids"]), 1)
-        self.assertTrue(all(isinstance(x, str) for x in r["inserted_ids"]))
+        assert isinstance(r["inserted_ids"], list)
+        assert len(r["inserted_ids"]) == 1
+        assert all(isinstance(x, str) for x in r["inserted_ids"])
         # deleted_ids must be an empty list for a pure create.
-        self.assertIsInstance(r["deleted_ids"], list)
-        self.assertEqual(len(r["deleted_ids"]), 0)
+        assert isinstance(r["deleted_ids"], list)
+        assert len(r["deleted_ids"]) == 0
         # DB grew by one chunk.
-        self.assertEqual(_chunk_count(self.cfg.index_path), 3)
-        self.assertEqual(r["chunk_count"], 3)
+        assert _chunk_count(self.cfg.index_path) == 3
+        assert r["chunk_count"] == 3
 
     # ------------------------------------------------------------------
     # 2. modified
@@ -282,13 +283,13 @@ class DeltaUpdateTests(unittest.TestCase):
         with _stub_embedder():
             r = delta.delta_update_for_file(self.cfg, self.f)
 
-        self.assertEqual(r["action"], "modified")
-        self.assertEqual(r["inserted"], 1)
-        self.assertEqual(r["deleted"], 0)
-        self.assertEqual(r["unchanged"], 2)
-        self.assertEqual(len(r["inserted_ids"]), 1)
-        self.assertEqual(len(r["deleted_ids"]), 0)
-        self.assertEqual(_chunk_count(self.cfg.index_path), 3)
+        assert r["action"] == "modified"
+        assert r["inserted"] == 1
+        assert r["deleted"] == 0
+        assert r["unchanged"] == 2
+        assert len(r["inserted_ids"]) == 1
+        assert len(r["deleted_ids"]) == 0
+        assert _chunk_count(self.cfg.index_path) == 3
         conn = storage.open_db(str(self.cfg.index_path))
         try:
             report_after = storage.verify_ingestion_report(conn, _WSID)
@@ -300,9 +301,9 @@ class DeltaUpdateTests(unittest.TestCase):
             )
         finally:
             conn.close()
-        self.assertNotEqual(report_after.report_sha256, report_before)
-        self.assertEqual(len(parser_rows), 1)
-        self.assertEqual(parser_rows[0].chunk_count, 3)
+        assert report_after.report_sha256 != report_before
+        assert len(parser_rows) == 1
+        assert parser_rows[0].chunk_count == 3
 
     def test_delta_report_update_does_not_scan_unrelated_evidence(self) -> None:
         """One changed path must not trigger full report-row recomputation."""
@@ -324,10 +325,10 @@ class DeltaUpdateTests(unittest.TestCase):
         ):
             result = delta.delta_update_for_file(self.cfg, self.f)
 
-        self.assertEqual(result["action"], "modified")
+        assert result["action"] == "modified"
         conn = storage.open_db(str(self.cfg.index_path))
         try:
-            self.assertTrue(storage.verify_ingestion_report(conn, _WSID).complete)
+            assert storage.verify_ingestion_report(conn, _WSID).complete
         finally:
             conn.close()
 
@@ -347,15 +348,13 @@ class DeltaUpdateTests(unittest.TestCase):
         before = _facet_snapshot(self.cfg.index_path)
         self.f.write_text(f"## Changed\n\n{BODY_C}\n", encoding="utf-8")
 
-        with _stub_embedder(), self.assertRaises(
-            storage.IngestionReportIntegrityError
-        ):
+        with _stub_embedder(), pytest.raises(storage.IngestionReportIntegrityError):
             delta.delta_update_for_file(discovered_cfg, self.f)
 
-        self.assertEqual(_facet_snapshot(self.cfg.index_path), before)
+        assert _facet_snapshot(self.cfg.index_path) == before
         conn = storage.open_db(str(self.cfg.index_path))
         try:
-            self.assertTrue(storage.verify_ingestion_report(conn, _WSID).complete)
+            assert storage.verify_ingestion_report(conn, _WSID).complete
         finally:
             conn.close()
 
@@ -391,7 +390,7 @@ class DeltaUpdateTests(unittest.TestCase):
             ).fetchone()['id'])
         finally:
             conn.close()
-        self.assertTrue(target_ids)
+        assert target_ids
 
         from datetime import UTC, datetime
 
@@ -451,9 +450,9 @@ class DeltaUpdateTests(unittest.TestCase):
         with _stub_embedder():
             r = delta.delta_update_for_file(cfg, target)
 
-        self.assertEqual(r["action"], "deleted")
-        self.assertEqual(r["inserted"], 0)
-        self.assertGreater(r["deleted"], 0)
+        assert r["action"] == "deleted"
+        assert r["inserted"] == 0
+        assert r["deleted"] > 0
 
         # No chunks remain for the deleted path.
         conn = storage.open_db(str(cfg.index_path))
@@ -470,19 +469,19 @@ class DeltaUpdateTests(unittest.TestCase):
             )
         finally:
             conn.close()
-        self.assertEqual(remaining, 0)
-        self.assertTrue(report.complete)
-        self.assertEqual(deleted_evidence, [])
+        assert remaining == 0
+        assert report.complete
+        assert deleted_evidence == []
 
         # inserted_ids empty; deleted_ids populated.
-        self.assertEqual(len(r["inserted_ids"]), 0)
-        self.assertIsInstance(r["deleted_ids"], list)
+        assert len(r["inserted_ids"]) == 0
+        assert isinstance(r["deleted_ids"], list)
 
         # The index commit journals exact withdrawal work; it never reaches
         # across the authority boundary into the canonical store.
         history = MemoryStore(cfg, create=False)
         try:
-            self.assertIsNotNone(history.delivered_query('occ-delta-corpus-only'))
+            assert history.delivered_query('occ-delta-corpus-only') is not None
         finally:
             history.close()
         from tests._helpers.query_withdrawal import (
@@ -490,18 +489,15 @@ class DeltaUpdateTests(unittest.TestCase):
             pending_query_withdrawal_ids,
         )
 
-        self.assertTrue(set(r['deleted_ids']) <= pending_query_withdrawal_ids(cfg))
-        self.assertEqual(drain_query_withdrawals(cfg), 1)
+        assert set(r['deleted_ids']) <= pending_query_withdrawal_ids(cfg)
+        assert drain_query_withdrawals(cfg) == 1
 
         history = MemoryStore(cfg, create=False)
         try:
-            self.assertIsNone(history.delivered_query('occ-delta-corpus-only'))
+            assert history.delivered_query('occ-delta-corpus-only') is None
             shared = history.delivered_query('occ-delta-corpus-shared')
-            self.assertIsNotNone(shared)
-            self.assertEqual(
-                [link['memory_id'] for link in shared['links']],
-                [surviving_id],
-            )
+            assert shared is not None
+            assert ([link['memory_id'] for link in shared['links']]) == [surviving_id]
         finally:
             history.close()
 
@@ -516,12 +512,12 @@ class DeltaUpdateTests(unittest.TestCase):
         # no_match fires before any DB or embedder access.
         r = delta.delta_update_for_file(self.cfg, outside)
 
-        self.assertEqual(r["action"], "no_match")
-        self.assertEqual(r["inserted"], 0)
-        self.assertEqual(r["deleted"], 0)
-        self.assertEqual(r["unchanged"], 0)
-        self.assertEqual(r["chunk_count"], 0)
-        self.assertEqual(_chunk_count(self.cfg.index_path), 2)
+        assert r["action"] == "no_match"
+        assert r["inserted"] == 0
+        assert r["deleted"] == 0
+        assert r["unchanged"] == 0
+        assert r["chunk_count"] == 0
+        assert _chunk_count(self.cfg.index_path) == 2
 
     # ------------------------------------------------------------------
     # 5. no_chunks
@@ -540,13 +536,13 @@ class DeltaUpdateTests(unittest.TestCase):
         with _stub_embedder():
             r = delta.delta_update_for_file(self.cfg, self.f)
 
-        self.assertEqual(r["action"], "no_chunks")
-        self.assertEqual(r["inserted"], 0)
-        self.assertEqual(r["deleted"], 0)
-        self.assertEqual(r["unchanged"], 2)
-        self.assertEqual(len(r["inserted_ids"]), 0)
-        self.assertEqual(len(r["deleted_ids"]), 0)
-        self.assertEqual(_chunk_count(self.cfg.index_path), 2)
+        assert r["action"] == "no_chunks"
+        assert r["inserted"] == 0
+        assert r["deleted"] == 0
+        assert r["unchanged"] == 2
+        assert len(r["inserted_ids"]) == 0
+        assert len(r["deleted_ids"]) == 0
+        assert _chunk_count(self.cfg.index_path) == 2
 
     def test_malformed_structured_file_returns_parse_outcome_evidence(self) -> None:
         malformed = self.repo / "docs" / "broken.csv"
@@ -566,14 +562,11 @@ class DeltaUpdateTests(unittest.TestCase):
         with _stub_embedder():
             result = delta.delta_update_for_file(csv_cfg, malformed)
 
-        self.assertEqual(result["action"], "created")
-        self.assertEqual(result["inserted"], 0)
-        self.assertEqual(result["parse_outcome"]["disposition"], "malformed")
-        self.assertEqual(result["parse_outcome"]["reason"], "csv_malformed")
-        self.assertEqual(
-            result["parse_outcome"]["input_content_hash"],
-            hashlib.sha256(malformed.read_bytes()).hexdigest(),
-        )
+        assert result["action"] == "created"
+        assert result["inserted"] == 0
+        assert result["parse_outcome"]["disposition"] == "malformed"
+        assert result["parse_outcome"]["reason"] == "csv_malformed"
+        assert result["parse_outcome"]["input_content_hash"] == hashlib.sha256(malformed.read_bytes()).hexdigest()
 
     # ------------------------------------------------------------------
     # 6. rollback
@@ -606,18 +599,14 @@ class DeltaUpdateTests(unittest.TestCase):
 
         with patch.object(profiles, 'set_meta', side_effect=_raising_set_meta):
             with _stub_embedder():
-                with self.assertRaises(RuntimeError):
+                with pytest.raises(RuntimeError):
                     delta.delta_update_for_file(self.cfg, self.f)
 
         after = _chunk_count(self.cfg.index_path)
-        self.assertEqual(
-            after,
-            before,
-            f"rollback failed: chunk count changed from {before} to {after}",
-        )
+        assert after == before, f"rollback failed: chunk count changed from {before} to {after}"
 
 
-class DeltaDurabilityTests(unittest.TestCase):
+class DeltaDurabilityTests:
     """Delta-path durability: a delta must converge on the same index a full
     rebuild produces, even across a mid-batch failure or a duplicate chunk_id.
     """
@@ -631,7 +620,7 @@ class DeltaDurabilityTests(unittest.TestCase):
     _PAST_WATERMARK = 1_000_000_000.0  # ~2001-09-09
     _PAST_MTIME = 1_000_000_500.0      # same era, just after the watermark
 
-    def setUp(self) -> None:
+    def setup_method(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self._tmp.name).resolve()
         (self.repo / "docs").mkdir()
@@ -643,9 +632,9 @@ class DeltaDurabilityTests(unittest.TestCase):
         self.b.write_text(f"## Beta\n\n{BODY_B}\n")
         with _stub_embedder():
             _seed_via_global_core(self.cfg)
-        self.assertEqual(_chunk_count(self.cfg.index_path), 2)
+        assert _chunk_count(self.cfg.index_path) == 2
 
-    def tearDown(self) -> None:
+    def teardown_method(self) -> None:
         # See DeltaUpdateTests.tearDown: drop the build's collectable store
         # handle before removing the tree (Windows unlink-while-open).
         import gc
@@ -688,11 +677,7 @@ class DeltaDurabilityTests(unittest.TestCase):
         with _stub_embedder():
             delta.delta_update_for_file(self.cfg, self.a)
         after_nonce = _meta(self.cfg.index_path, "rebuild_nonce")
-        self.assertNotEqual(
-            before_nonce,
-            after_nonce,
-            "single-file delta must bump the freshness watermark (rebuild_nonce)",
-        )
+        assert before_nonce != after_nonce, "single-file delta must bump the freshness watermark (rebuild_nonce)"
 
     def test_bump_index_watermark_advances_meta_under_generational_layout(self) -> None:
         """`_bump_index_watermark` (the batched-refresh finalizer, distinct from
@@ -703,17 +688,11 @@ class DeltaDurabilityTests(unittest.TestCase):
         incremental refresh — staleness detection and nonce-keyed cache
         invalidation then read forever-stale meta.
         """
-        self.assertFalse(
-            Path(self.cfg.index_path).exists(),
-            "precondition: the generational build leaves no bare index.db",
-        )
+        assert not Path(self.cfg.index_path).exists(), "precondition: the generational build leaves no bare index.db"
         before = _meta(self.cfg.index_path, "rebuild_nonce")
         delta._bump_index_watermark(self.cfg)
         after = _meta(self.cfg.index_path, "rebuild_nonce")
-        self.assertNotEqual(
-            before, after,
-            "_bump_index_watermark must advance the watermark on the resolved index",
-        )
+        assert before != after, "_bump_index_watermark must advance the watermark on the resolved index"
 
     # ------------------------------------------------------------------
     # FIX 2 — repeated atoms must retain the same occurrence identity as a full build
@@ -731,31 +710,19 @@ class DeltaDurabilityTests(unittest.TestCase):
             storage.chunk_id(c["content"], c.get("source_path", ""), c.get("section_path"))
             for c in parsed
         ]
-        self.assertLess(
-            len(set(ids)), len(ids),
-            "test corpus must produce a duplicate chunk_id for this to be meaningful",
-        )
+        assert len(set(ids)) < len(ids), "test corpus must produce a duplicate chunk_id for this to be meaningful"
 
         with _stub_embedder():
             r = delta.delta_update_for_file(self.cfg, self.a)
         # Atom ordinals distinguish both siblings before vector/FTS insertion.
-        self.assertEqual(r["action"], "modified")
-        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/a.md"), 2)
+        assert r["action"] == "modified"
+        assert _source_path_count(self.cfg.index_path, "docs/a.md") == 2
 
         delta_snap = _facet_snapshot(self.cfg.index_path)
         full_snap = self._full_build_snapshot()
-        self.assertEqual(
-            delta_snap,
-            full_snap,
-            "delta and full builds must assign the same identities to repeated atoms",
-        )
+        assert delta_snap == full_snap, "delta and full builds must assign the same identities to repeated atoms"
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

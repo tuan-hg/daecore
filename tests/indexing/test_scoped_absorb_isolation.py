@@ -19,6 +19,8 @@ from tests.indexing.test_scoped_absorb import (
     _seed_index,
 )
 
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
+
 
 def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
     tmp_path,
@@ -182,8 +184,3 @@ def test_scoped_update_projects_oversized_parent_with_bounded_children(
     assert [row["passage_ordinal"] for row in passages] == list(range(len(passages)))
     assert {row["passage_count"] for row in passages} == {len(passages)}
     assert "bounded passage content" in parent["content"]
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    yield

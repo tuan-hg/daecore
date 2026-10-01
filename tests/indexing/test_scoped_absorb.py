@@ -7,11 +7,6 @@ so the delete+insert isolation guarantee is actually exercised.
 from __future__ import annotations
 
 import os
-
-# ---------------------------------------------------------------------------
-# sys.path bootstrap (mirrors conftest.py — safe to repeat, idempotent)
-# ---------------------------------------------------------------------------
-import sys as _sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,27 +15,26 @@ from unittest import mock
 import numpy as np
 import pytest
 
+from daecore import storage
 from daecore.admission.prototypes import RELEASE_BANDS
-from tests._helpers.model_stubs import model_free_release_stack
-
-_SRC = str(Path(__file__).resolve().parents[2] / "src")
-if _SRC not in _sys.path:
-    _sys.path.insert(0, _SRC)
-
-from daecore import storage  # noqa: E402
-from daecore.retrieval.build import discovery  # noqa: E402
-from daecore.retrieval.build import residency as build_residency  # noqa: E402
-from daecore.retrieval.build.discovery import EmptyRebuildError  # noqa: E402
-from daecore.retrieval.build.global_build import build_global_index  # noqa: E402
-from daecore.retrieval.build.workspace_build import build_workspace_index  # noqa: E402
+from daecore.retrieval.build import discovery
+from daecore.retrieval.build import residency as build_residency
+from daecore.retrieval.build.discovery import EmptyRebuildError
+from daecore.retrieval.build.global_build import build_global_index
+from daecore.retrieval.build.workspace_build import build_workspace_index
 
 # Builds (global AND scoped — build_workspace_index VACUUM-INTO-copies the
 # serving generation and commits via pointer flip) install generationally:
 # the bare logical index.db filename is never written, so existence checks
 # must go through the pointer. Reads in this module already self-resolve via
 # storage.open_db.
-from daecore.storage.index_generations import index_exists  # noqa: E402
-from daecore.workspace.registry import Registry, WorkspaceEntry  # noqa: E402
+from daecore.storage.index_generations import index_exists
+from daecore.workspace.registry import Registry, WorkspaceEntry
+from tests._helpers.model_stubs import model_free_release_stack
+
+# Run every test in this module under the registered store+index write capability; index builds and
+# store seeding reach guarded writers that refuse without an admitted operation.
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 
 # Default model is daecore/embeddinggemma-300m-memory-ft-v2 → 768d
 _MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
@@ -1012,11 +1006,3 @@ class TestPerSourceDataLossGuard:
             "(temp+swap; the rebuilt temp is discarded)"
         )
         assert _corpus_row_ids(index_path, "ws-b") == b_before, "ws-b untouched"
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    """Run every test in this module under the registered store+index
-    write capability; index builds and store seeding reach guarded
-    writers that refuse without an admitted operation."""
-    yield

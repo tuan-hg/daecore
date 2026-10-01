@@ -32,8 +32,7 @@ def test_corpus_realization_changes_vector_reuse_identity():
 
 def test_reembed_uses_pair_activator_and_stamps_corpus_execution():
     case = _indexer_tests.ReembedOnlyTests()
-    case.setUp()
-    try:
+    with case.controlled_identity():
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / 'index.db'
             case._seed_real_index(
@@ -85,5 +84,3 @@ def test_reembed_uses_pair_activator_and_stamps_corpus_execution():
                 ) == 'fp32-cpu'
             finally:
                 connection.close()
-    finally:
-        case.doCleanups()

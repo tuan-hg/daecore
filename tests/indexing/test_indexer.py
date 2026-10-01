@@ -4,32 +4,31 @@ The generational build/install primitives (`daecore.storage.index_generations`)
 are exercised independently of the full embed-and-write pipeline so the suite
 runs with deterministic embedding doubles and real vector storage.
 """
+import contextlib
 import json
 import tempfile
 import types
-import unittest
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
+from daecore import storage
+from daecore.retrieval import (
+    embedders,
+    freshness,
+    workspace_resolution,
+)
+from daecore.retrieval.build import (
+    discovery,
+    global_build,
+    reembed,
+)
+from daecore.retrieval.build import ingest as build_ingest
+from daecore.storage import index_generations as gens
+from tests._helpers.evidence_ids import mem_ref
+
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
-
-
-from daecore import storage  # noqa: E402
-from daecore.retrieval import (  # noqa: E402
-    embedders,  # noqa: E402
-    freshness,  # noqa: E402
-    workspace_resolution,  # noqa: E402
-)
-from daecore.retrieval.build import (  # noqa: E402
-    discovery,  # noqa: E402
-    global_build,  # noqa: E402
-    reembed,  # noqa: E402
-)
-from daecore.retrieval.build import ingest as build_ingest  # noqa: E402
-from daecore.storage import index_generations as gens  # noqa: E402
-from tests._helpers.evidence_ids import mem_ref  # noqa: E402
 
 
 def _build_index_with_chunks(db_path: Path, n: int) -> None:
@@ -72,7 +71,7 @@ def _count_chunks(db_path: Path) -> int:
         conn.close()
 
 
-class GenerationalBuildSafetyTests(unittest.TestCase):
+class GenerationalBuildSafetyTests:
     """The generational replacement for the retired in-place
     snapshot/restore-on-failure mechanics (`_maybe_snapshot_existing_index`
     / `_restore_index_snapshot`, since deleted).
@@ -92,7 +91,7 @@ class GenerationalBuildSafetyTests(unittest.TestCase):
         # lose, no pointer installed, resolution is a pass-through.
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / 'index.db'
-            self.assertEqual(gens.resolve_index_path(base), base)
+            assert gens.resolve_index_path(base) == base
 
     def test_first_commit_installs_pointer_without_writing_base_path(self):
         # Analog of test_chunks_present_snapshot_created (something real to
@@ -105,10 +104,10 @@ class GenerationalBuildSafetyTests(unittest.TestCase):
             _build_index_with_chunks(target, n=3)
             gens.commit_generation(base, target)
 
-            self.assertFalse(base.exists(), 'the bare base filename is never written')
+            assert not base.exists(), 'the bare base filename is never written'
             resolved = gens.resolve_index_path(base)
-            self.assertEqual(resolved, target)
-            self.assertEqual(_count_chunks(resolved), 3)
+            assert resolved == target
+            assert _count_chunks(resolved) == 3
 
     def test_failed_build_discards_target_leaves_serving_generation_untouched(self):
         # Analog of test_restore_replaces_corrupt_with_backup, reframed: the
@@ -126,16 +125,10 @@ class GenerationalBuildSafetyTests(unittest.TestCase):
             _build_index_with_chunks(gen2, n=0)  # simulate a destructive partial build
             global_build._discard_generation(gen2)  # the failure-path cleanup
 
-            self.assertFalse(gen2.exists(), 'the failed generation must be discarded')
+            assert not gen2.exists(), 'the failed generation must be discarded'
             resolved = gens.resolve_index_path(base)
-            self.assertEqual(
-                resolved, gen1,
-                'the pointer must still name the prior good generation',
-            )
-            self.assertEqual(
-                _count_chunks(resolved), 5,
-                'the serving generation must be untouched by the failed build',
-            )
+            assert resolved == gen1, 'the pointer must still name the prior good generation'
+            assert _count_chunks(resolved) == 5, 'the serving generation must be untouched by the failed build'
 
     def test_discard_generation_clears_stale_wal_and_shm_sidecars(self):
         # Analog of test_restore_clears_stale_wal_sidecars: a failed build can
@@ -152,9 +145,9 @@ class GenerationalBuildSafetyTests(unittest.TestCase):
 
             global_build._discard_generation(target)
 
-            self.assertFalse(target.exists())
-            self.assertFalse(wal.exists(), 'discard must clear the -wal sidecar')
-            self.assertFalse(shm.exists(), 'discard must clear the -shm sidecar')
+            assert not target.exists()
+            assert not wal.exists(), 'discard must clear the -wal sidecar'
+            assert not shm.exists(), 'discard must clear the -shm sidecar'
 
 
 class _RecordingEmbedder:
@@ -185,7 +178,7 @@ def _stored_vector_bytes(conn):
     return list(zip((row[0] for row in rows), conn.payloads.read(row[1] for row in rows), strict=True))
 
 
-class ReembedOnlyTests(unittest.TestCase):
+class ReembedOnlyTests:
     """`reembed_index` — re-vector existing chunks without re-parse/classify.
 
     Pins the embedder-swap fast path: chunks + facets + FTS are preserved,
@@ -194,31 +187,39 @@ class ReembedOnlyTests(unittest.TestCase):
     a failure retains resumable work and never touches the serving index.
     """
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def _controlled_identity(self):
+        with self.controlled_identity():
+            yield
+
+    @contextlib.contextmanager
+    def controlled_identity(self):
+        """Deterministic geometry and local model bytes for the identity reader.
+
+        Re-embedding tests in other modules enter it around the seeding helpers below.
+        """
         from unittest.mock import patch
 
         from tests._helpers.chunk_geometry import character_geometry
 
         self._geometry = character_geometry()
-        geometry_patch = patch(
-            'daecore.retrieval.build.identity.passage_geometry_for_config',
-            return_value=self._geometry,
-        )
-        geometry_patch.start()
-        self.addCleanup(geometry_patch.stop)
         # These tests control geometry and model outputs. Give the identity
         # reader deterministic local bytes so re-embedding never downloads a
         # real model before reaching the behavior under test.
-        bundle = tempfile.TemporaryDirectory()
-        self.addCleanup(bundle.cleanup)
-        bundle_path = Path(bundle.name)
-        (bundle_path / 'model.onnx').write_bytes(b'controlled re-embedding model')
-        bundle_patch = patch(
-            'daecore.retrieval.build.identity.stage_embedder_bundle',
-            return_value=bundle_path,
-        )
-        bundle_patch.start()
-        self.addCleanup(bundle_patch.stop)
+        with tempfile.TemporaryDirectory() as bundle:
+            bundle_path = Path(bundle)
+            (bundle_path / 'model.onnx').write_bytes(b'controlled re-embedding model')
+            with (
+                patch(
+                    'daecore.retrieval.build.identity.passage_geometry_for_config',
+                    return_value=self._geometry,
+                ),
+                patch(
+                    'daecore.retrieval.build.identity.stage_embedder_bundle',
+                    return_value=bundle_path,
+                ),
+            ):
+                yield
 
     def _build_minimal_config(self, repo_root: Path, db_path: Path,
                               model: str = 'daecore/embeddinggemma-300m-memory-ft-v2'):
@@ -315,33 +316,30 @@ class ReembedOnlyTests(unittest.TestCase):
             ):
                 result = reembed.reembed_index(cfg)
 
-            self.assertEqual(result['mode'], 'reembed')
-            self.assertEqual(result['embedded'], 5)
+            assert result['mode'] == 'reembed'
+            assert result['embedded'] == 5
             # Stored text is embedded once, including the memory-only atom.
-            self.assertCountEqual(fake.seen, contents)
+            assert sorted(fake.seen) == sorted(contents)
 
             conn = storage.open_db(str(db))
             try:
-                self.assertEqual(storage.get_chunk_count(conn), 5)
+                assert storage.get_chunk_count(conn) == 5
                 # Facet stamp survives (no re-classify).
                 row = conn.execute(
                     "SELECT content_type, facet_confidence FROM chunks "
                     "WHERE source_path='lessons/0.md'"
                 ).fetchone()
-                self.assertEqual(row['content_type'], 'trap')
-                self.assertAlmostEqual(row['facet_confidence'], 0.9)
+                assert row['content_type'] == 'trap'
+                assert round(abs(row['facet_confidence'] - 0.9), 7) == 0
                 # Memory row + FTS rows all survive — reembed touches ONLY
                 # vec_chunks, never the content-derived state.
                 mem = conn.execute(
                     "SELECT memory_id, correction_revision_identity FROM chunks "
                     "WHERE source_path='lessons/1.md'"
                 ).fetchone()
-                self.assertEqual(
-                    (mem['memory_id'], mem['correction_revision_identity']),
-                    (mem_ref('1'), 'rev-1'),
-                )
+                assert (mem['memory_id'], mem['correction_revision_identity']) == (mem_ref('1'), 'rev-1')
                 fts_n = conn.execute('SELECT COUNT(*) FROM lexical_documents').fetchone()[0]
-                self.assertEqual(fts_n, 5)
+                assert fts_n == 5
                 # Verify every output against its text, independently of batch order.
                 import numpy as np
 
@@ -350,7 +348,7 @@ class ReembedOnlyTests(unittest.TestCase):
                     'SELECT a.text_sha256, v.embedding_ref FROM search_atoms a '
                     'JOIN vec_chunks v ON v.rowid=a.atom_id'
                 ).fetchall()
-                self.assertEqual(len(vec_rows), 5)
+                assert len(vec_rows) == 5
                 from daecore.storage.index_payloads import read_texts
 
                 texts = read_texts(conn, (row[0] for row in vec_rows))
@@ -361,21 +359,20 @@ class ReembedOnlyTests(unittest.TestCase):
                     expected[0] = fake.seen.index(text) + 1
                     np.testing.assert_array_equal(actual, expected)
                 # Embedder meta now reflects the swap.
-                self.assertEqual(storage.get_meta(conn, 'embedder_model'),
-                                 'daecore/embeddinggemma-300m-memory-ft-v2')
-                self.assertEqual(storage.get_meta(conn, 'embedder_dim'), '768')
+                assert storage.get_meta(conn, 'embedder_model') == 'daecore/embeddinggemma-300m-memory-ft-v2'
+                assert storage.get_meta(conn, 'embedder_dim') == '768'
                 fingerprint = storage.get_meta(
                     conn,
                     'embedding_semantic_sha256',
                 )
-                self.assertIsNotNone(fingerprint)
-                self.assertEqual(len(fingerprint), 64)
+                assert fingerprint is not None
+                assert len(fingerprint) == 64
             finally:
                 conn.close()
             # Generational install: the re-vector landed in a generation file
             # named by the pointer, and prune retired the legacy bare path.
-            self.assertIsNotNone(gens.read_pointer(db))
-            self.assertFalse(db.exists())
+            assert gens.read_pointer(db) is not None
+            assert not db.exists()
 
     def test_reembed_failure_leaves_serving_index_untouched(self):
         from unittest.mock import patch
@@ -393,7 +390,7 @@ class ReembedOnlyTests(unittest.TestCase):
                              return_value=_RaisingEmbedder()),
                 patch.object(freshness, '_reembed_content_drift', return_value=None),
             ):
-                with self.assertRaises(RuntimeError):
+                with pytest.raises(RuntimeError):
                     reembed.reembed_index(cfg)
 
             conn = storage.open_db(str(db))
@@ -401,18 +398,13 @@ class ReembedOnlyTests(unittest.TestCase):
                 # Original index fully intact: count, embedder meta, and dim
                 # are the pre-reembed values — the failed re-vector ran on a
                 # generation copy that was never installed.
-                self.assertEqual(storage.get_chunk_count(conn), 6)
-                self.assertEqual(storage.get_meta(conn, 'embedder_model'),
-                                 'old/model-sentinel')
-                self.assertEqual(storage.get_meta(conn, 'embedder_dim'), '4')
+                assert storage.get_chunk_count(conn) == 6
+                assert storage.get_meta(conn, 'embedder_model') == 'old/model-sentinel'
+                assert storage.get_meta(conn, 'embedder_dim') == '4'
             finally:
                 conn.close()
-            self.assertIsNone(gens.read_pointer(db),
-                              'a failed reembed must not install a pointer')
-            self.assertTrue(
-                gens.generation_path(db, 1).exists(),
-                'a failed reembed must retain its unpublished progress',
-            )
+            assert gens.read_pointer(db) is None, 'a failed reembed must not install a pointer'
+            assert gens.generation_path(db, 1).exists(), 'a failed reembed must retain its unpublished progress'
 
     def test_reembed_refuses_orphan_text_and_preserves_previous_vectors(self):
         from unittest.mock import patch
@@ -439,14 +431,14 @@ class ReembedOnlyTests(unittest.TestCase):
                 patch.object(embedders, 'make_embedder', return_value=fake) as load,
                 patch.object(freshness, '_reembed_content_drift', return_value=None),
             ):
-                with self.assertRaisesRegex(ValueError, 'no canonical occurrence'):
+                with pytest.raises(ValueError, match='no canonical occurrence'):
                     reembed.reembed_index(cfg)
                 load.assert_not_called()
             conn = storage.open_db(str(db))
             try:
                 after = _stored_vector_bytes(conn)
-                self.assertEqual(after, before)
-                self.assertEqual(storage.get_meta(conn, 'embedder_model'), 'old/model-sentinel')
+                assert after == before
+                assert storage.get_meta(conn, 'embedder_model') == 'old/model-sentinel'
             finally:
                 conn.close()
 
@@ -477,10 +469,7 @@ class ReembedOnlyTests(unittest.TestCase):
                 reembed.reembed_index(cfg)
             conn = storage.open_db(str(db))
             try:
-                self.assertEqual(
-                    storage.get_meta(conn, 'config_hash'), 'REG-SIG-SENTINEL',
-                    'global reembed must stamp registry_signature as config_hash',
-                )
+                assert storage.get_meta(conn, 'config_hash') == 'REG-SIG-SENTINEL', 'global reembed must stamp registry_signature as config_hash'
             finally:
                 conn.close()
 
@@ -507,10 +496,10 @@ class ReembedOnlyTests(unittest.TestCase):
                 out = reembed.reembed_index(cfg)
             bi.assert_called_once()
             core.assert_not_called()
-            self.assertEqual(out['chunk_count'], 99)
+            assert out['chunk_count'] == 99
 
 
-class RerankerImportPathTests(unittest.TestCase):
+class RerankerImportPathTests:
     """Reranker module path uses `daecore.<name>`, not bare `<name>`.
 
     `searcher.prepare_reranker` (and adjacent paths) once used bare
@@ -527,15 +516,15 @@ class RerankerImportPathTests(unittest.TestCase):
 
     def test_managed_reranker_exposes_factory(self):
         from daecore.inference import lora_reranker
-        self.assertTrue(hasattr(lora_reranker, 'make_reranker'))
-        self.assertTrue(hasattr(lora_reranker, 'LoraOnnxReranker'))
+        assert hasattr(lora_reranker, 'make_reranker')
+        assert hasattr(lora_reranker, 'LoraOnnxReranker')
 
     def test_managed_embedder_exposes_factory(self):
         from daecore.retrieval import embedders
         # `make_embedder` is the entry point that searcher / cli /
         # server all import. It MUST be on `daecore.retrieval.embedders` (not just on
         # bare `embedders`) for installed-package mode to work.
-        self.assertTrue(hasattr(embedders, 'make_embedder'))
+        assert hasattr(embedders, 'make_embedder')
 
     def test_searcher_imports_use_qualified_paths(self):
         """Read searcher.py source and require all internal-module
@@ -552,14 +541,11 @@ class RerankerImportPathTests(unittest.TestCase):
             'from storage import',
         )
         for pattern in bad_patterns:
-            self.assertNotIn(
-                pattern, src,
-                f'searcher.py imports {pattern!r} without the daecore. '
-                f'prefix; will break in installed-package mode',
-            )
+            assert pattern not in src, (f'searcher.py imports {pattern!r} without the daecore. '
+                f'prefix; will break in installed-package mode')
 
 
-class ManagedRerankerTokenizerTests(unittest.TestCase):
+class ManagedRerankerTokenizerTests:
     """Regression guard for the `transformers.AutoTokenizer` →
     `tokenizers.Tokenizer` swap.
 
@@ -578,13 +564,13 @@ class ManagedRerankerTokenizerTests(unittest.TestCase):
     def test_managed_reranker_does_not_import_transformers(self):
         from daecore.inference import lora_reranker
         src = Path(lora_reranker.__file__).read_text(encoding='utf-8')
-        self.assertNotIn('from transformers', src)
-        self.assertNotIn('import transformers', src)
-        self.assertIn('from tokenizers import Tokenizer', src)
+        assert 'from transformers' not in src
+        assert 'import transformers' not in src
+        assert 'from tokenizers import Tokenizer' in src
 
 
 
-class RefreshScopeLabelTests(unittest.TestCase):
+class RefreshScopeLabelTests:
     """The --all/global build labels the 'detecting relevant files' spinner
     'all workspaces'; the single-workspace build leaves it None so the spinner
     names the workspace dir (`scope_label or root.name`). Pins the threading
@@ -606,7 +592,7 @@ class RefreshScopeLabelTests(unittest.TestCase):
                     embed_for_admission=True, scope_label='all workspaces',
                 )
             auto.assert_called_once()
-            self.assertEqual(auto.call_args.kwargs.get('scope_label'), 'all workspaces')
+            assert auto.call_args.kwargs.get('scope_label') == 'all workspaces'
 
     def test_resolve_defaults_scope_label_to_none(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -616,7 +602,7 @@ class RefreshScopeLabelTests(unittest.TestCase):
                 workspace_resolution.resolve_workspace_config(
                     self._fake_entry(tmp), embedder_model='m', embed_for_admission=True,
                 )
-            self.assertIsNone(auto.call_args.kwargs.get('scope_label'))
+            assert auto.call_args.kwargs.get('scope_label') is None
 
     def test_retired_key_in_authority_is_not_autodetected(self):
         from daecore.config import ConfigError
@@ -639,11 +625,11 @@ class RefreshScopeLabelTests(unittest.TestCase):
                 workspace_resolution,
                 'autodetect_workspace_config',
                 side_effect=AssertionError('retired-key config must not fall back'),
-            ), self.assertRaisesRegex(ConfigError, 'delete live_reindex.enabled'):
+            ), pytest.raises(ConfigError, match='delete live_reindex.enabled'):
                 workspace_resolution.resolve_workspace_config(entry, embedder_model='m')
 
 
-class DiscoveredAdmissionBandTests(unittest.TestCase):
+class DiscoveredAdmissionBandTests:
     """An embedder without qualified Stage-3 bands is a configuration fault, not a retry."""
 
     def test_unqualified_embedder_is_not_relabelled_as_a_transient_retry(self):
@@ -653,11 +639,11 @@ class DiscoveredAdmissionBandTests(unittest.TestCase):
                 embedder_model='unqualified/embedder',
                 admission_report=types.SimpleNamespace(discovery_inventory=object()),
             )
-            with self.assertRaisesRegex(ValueError, 'no qualified Stage-3 admission bands'):
+            with pytest.raises(ValueError, match='no qualified Stage-3 admission bands'):
                 build_ingest._reconcile_discovered_admission(config, 'docs/a.md', present=True)
 
 
-class DiscoveryInventoryPublicationTests(unittest.TestCase):
+class DiscoveryInventoryPublicationTests:
     """A build may publish only the candidate snapshot admission evaluated."""
 
     def test_authoritative_build_refuses_a_missing_admission_receipt(self):
@@ -668,7 +654,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 discovery_snapshot_required=True,
             )
 
-            with self.assertRaises(discovery.DiscoveryInputsChangedError):
+            with pytest.raises(discovery.DiscoveryInputsChangedError):
                 discovery._validated_discovery_inventory(config)
 
     def test_late_candidate_after_admission_refuses_publication(self):
@@ -687,7 +673,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
 
             (docs / 'late.md').write_text('# Late arrival\n', encoding='utf-8')
 
-            with self.assertRaises(discovery.DiscoveryInputsChangedError):
+            with pytest.raises(discovery.DiscoveryInputsChangedError):
                 discovery._validated_discovery_inventory(config)
 
     def test_parser_consumes_the_same_frozen_bytes_as_admission(self):
@@ -709,12 +695,12 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 root,
                 embed_for_admission=True,
             )
-            self.assertIsNotNone(config)
+            assert config is not None
             snapshot_store = config.discovery_content_snapshot_store
-            self.assertIsNotNone(snapshot_store)
+            assert snapshot_store is not None
             snapshot_paths = snapshot_store.source_mapping(root)
-            self.assertTrue(snapshot_paths)
-            self.assertTrue(all(path.is_file() for path in snapshot_paths.values()))
+            assert snapshot_paths
+            assert all(path.is_file() for path in snapshot_paths.values())
 
             real_collect = build_ingest._collect_source_chunks
 
@@ -734,15 +720,15 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 {},
             )
             config = discovery._release_discovery_content_snapshot(config)
-            self.assertTrue(snapshot_store.closed)
+            assert snapshot_store.closed
             guide.write_text(original, encoding='utf-8')
 
             rendered = '\n'.join(chunk['content'] for chunk in chunks)
-            self.assertIn('Operator-authored procedure from snapshot A', rendered)
-            self.assertNotIn('Content B must never enter', rendered)
-            self.assertEqual(frontmatter.get('type'), 'decision')
-            self.assertIn('Operator-authored procedure from snapshot A', head)
-            with self.assertRaises(discovery.DiscoveryInputsChangedError):
+            assert 'Operator-authored procedure from snapshot A' in rendered
+            assert 'Content B must never enter' not in rendered
+            assert frontmatter.get('type') == 'decision'
+            assert 'Operator-authored procedure from snapshot A' in head
+            with pytest.raises(discovery.DiscoveryInputsChangedError):
                 build_ingest._collect_chunks(config)
             discovery._validated_discovery_inventory(config)
 
@@ -784,7 +770,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                     embedder_model=storage.EMBED_MODEL,
                     embed_for_admission=True,
                 )
-            self.assertIsNotNone(config)
+            assert config is not None
 
             real_collect = build_ingest._collect_source_chunks
 
@@ -802,8 +788,8 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             events.write_text(original, encoding='utf-8')
 
             rendered = '\n'.join(chunk['content'] for chunk in chunks)
-            self.assertIn('ORIGINAL_SNAPSHOT', rendered)
-            self.assertNotIn('TRANSIENT_BUILD_BYTES', rendered)
+            assert 'ORIGINAL_SNAPSHOT' in rendered
+            assert 'TRANSIENT_BUILD_BYTES' not in rendered
             discovery._validated_discovery_inventory(config)
 
     def test_late_glob_match_cannot_enter_frozen_source_plan(self):
@@ -817,7 +803,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 root,
                 embed_for_admission=True,
             )
-            self.assertIsNotNone(config)
+            assert config is not None
             real_collect = build_ingest._collect_source_chunks
 
             def add_late_during_collection(cfg, source):
@@ -836,7 +822,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             late.unlink()
             try:
                 rendered = '\n'.join(chunk['content'] for chunk in chunks)
-                self.assertNotIn('LATE_TRANSIENT_BYTES', rendered)
+                assert 'LATE_TRANSIENT_BYTES' not in rendered
                 discovery.validated_build_source_plan(config)
             finally:
                 discovery._release_discovery_content_snapshot(config)
@@ -854,8 +840,8 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 embed_for_admission=False,
             )
 
-            self.assertIsNotNone(config)
-            self.assertIsNone(config.discovery_content_snapshot_store)
+            assert config is not None
+            assert config.discovery_content_snapshot_store is None
 
     def test_declared_non_walker_source_is_snapshotted(self):
         from daecore.workspace.registry import WorkspaceEntry
@@ -886,7 +872,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 embedder_model=storage.EMBED_MODEL,
                 embed_for_admission=True,
             )
-            self.assertIsNotNone(config)
+            assert config is not None
             real_collect = build_ingest._collect_source_chunks
 
             def mutate_during_collection(cfg, source):
@@ -902,8 +888,8 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             note.write_text(original, encoding='utf-8')
             try:
                 rendered = '\n'.join(chunk['content'] for chunk in chunks)
-                self.assertIn('DECLARED_NON_WALKER_A', rendered)
-                self.assertNotIn('DECLARED_NON_WALKER_B', rendered)
+                assert 'DECLARED_NON_WALKER_A' in rendered
+                assert 'DECLARED_NON_WALKER_B' not in rendered
                 discovery.validated_build_source_plan(config)
             finally:
                 discovery._release_discovery_content_snapshot(config)
@@ -936,17 +922,14 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 embedder_model=storage.EMBED_MODEL,
                 embed_for_admission=True,
             )
-            self.assertIsNotNone(config)
+            assert config is not None
 
-            self.assertEqual(
-                len(config.discovery_content_snapshot_store.source_inventory),
-                1,
-            )
+            assert len(config.discovery_content_snapshot_store.source_inventory) == 1
             discovery.validated_build_source_plan(config)
             discovery._release_discovery_content_snapshot(config)
 
 
-class ConcurrentWriterSafetyTests(unittest.TestCase):
+class ConcurrentWriterSafetyTests:
     """The generational replacement for `_atomic_swap_index` (since
     deleted), which handled a rename-over-the-serving-file design: on
     Windows, a serving daemon holding the target open would block the rename,
@@ -979,15 +962,13 @@ class ConcurrentWriterSafetyTests(unittest.TestCase):
                 # The reader's already-open handle is unaffected: still its
                 # own generation's original row count, not truncated/replaced.
                 count = reader.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
-                self.assertEqual(
-                    count, 2, "the concurrent reader's open file must be untouched",
-                )
+                assert count == 2, "the concurrent reader's open file must be untouched"
             finally:
                 reader.close()
 
             resolved = gens.resolve_index_path(base)
-            self.assertEqual(resolved, gens.generation_path(base, 2))
-            self.assertTrue(gen1.exists(), 'the prior generation survives one build cycle')
+            assert resolved == gens.generation_path(base, 2)
+            assert gen1.exists(), 'the prior generation survives one build cycle'
 
     def test_new_generation_install_never_renames_or_deletes_the_prior_file(self):
         # Analog of test_swap_succeeds_without_touching_the_daemon: the happy
@@ -1003,14 +984,11 @@ class ConcurrentWriterSafetyTests(unittest.TestCase):
             _build_index_with_chunks(gen2, n=1)
             gens.commit_generation(base, gen2)
 
-            self.assertTrue(gen1.exists(), 'install must not delete the prior generation')
-            self.assertEqual(
-                gen1.read_bytes(), gen1_bytes_before,
-                'install must not rewrite the prior generation file',
-            )
+            assert gen1.exists(), 'install must not delete the prior generation'
+            assert gen1.read_bytes() == gen1_bytes_before, 'install must not rewrite the prior generation file'
 
 
-class EmbedProviderFilterTests(unittest.TestCase):
+class EmbedProviderFilterTests:
     """`embed_providers_for_model` — registry exclusions on the embed path."""
 
     def test_registered_model_keeps_qualified_cuda(self):
@@ -1020,17 +998,10 @@ class EmbedProviderFilterTests(unittest.TestCase):
             'daecore/embeddinggemma-300m-memory-ft-v2',
             ['CUDAExecutionProvider', 'CPUExecutionProvider'],
         )
-        self.assertEqual(filtered, ['CUDAExecutionProvider', 'CPUExecutionProvider'])
+        assert filtered == ['CUDAExecutionProvider', 'CPUExecutionProvider']
 
     def test_unspecced_model_keeps_cuda(self):
         from daecore.retrieval import embedders
 
         providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
-        self.assertEqual(
-            embedders.embed_providers_for_model('daecore/bge-base-lora', providers),
-            providers,
-        )
-
-
-if __name__ == '__main__':
-    unittest.main()
+        assert embedders.embed_providers_for_model('daecore/bge-base-lora', providers) == providers

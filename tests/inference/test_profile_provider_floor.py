@@ -15,10 +15,10 @@ from tests.inference.test_providers import _IsolatedHome
 
 class FailSafeFloorTests(_IsolatedHome):
     def test_unconfigured_home_serves_the_cpu_floor(self):
-        self.assertEqual(embedder_providers(), ["CPUExecutionProvider"])
-        self.assertEqual(query_path_providers(), ["CPUExecutionProvider"])
-        self.assertEqual(bulk_classifier_providers(), ["CPUExecutionProvider"])
-        self.assertEqual(rerank_providers(), [])
+        assert embedder_providers() == ["CPUExecutionProvider"]
+        assert query_path_providers() == ["CPUExecutionProvider"]
+        assert bulk_classifier_providers() == ["CPUExecutionProvider"]
+        assert rerank_providers() == []
 
     def test_corrupt_record_never_inherits_advertised_providers(self):
         state_path = execution_profile.state_path()
@@ -30,12 +30,12 @@ class FailSafeFloorTests(_IsolatedHome):
             "CUDAExecutionProvider", "WebGpuExecutionProvider", "CPUExecutionProvider",
         ]
         with mock.patch.dict(sys.modules, {"onnxruntime": runtime}):
-            self.assertEqual(embedder_providers(), ["CPUExecutionProvider"])
-            self.assertEqual(rerank_providers(), [])
+            assert embedder_providers() == ["CPUExecutionProvider"]
+            assert rerank_providers() == []
         runtime.get_available_providers.assert_not_called()
         active = execution_profile.active_profile()
-        self.assertEqual(active.provenance, "corrupt")
-        self.assertEqual(active.repair, "daecore update --accelerator auto")
+        assert active.provenance == "corrupt"
+        assert active.repair == "daecore update --accelerator auto"
 
     def test_unknown_recorded_profile_is_corrupt_and_serves_the_floor(self):
         self._activate("cpu.r3")
@@ -43,5 +43,5 @@ class FailSafeFloorTests(_IsolatedHome):
         payload["active_profile"] = "coreml.v9"
         execution_profile.state_path().write_text(json.dumps(payload), encoding="utf-8")
         execution_profile.invalidate_cache()
-        self.assertEqual(execution_profile.active_profile().provenance, "corrupt")
-        self.assertEqual(embedder_providers(), ["CPUExecutionProvider"])
+        assert execution_profile.active_profile().provenance == "corrupt"
+        assert embedder_providers() == ["CPUExecutionProvider"]

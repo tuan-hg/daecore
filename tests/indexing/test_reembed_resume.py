@@ -24,16 +24,13 @@ pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 @pytest.fixture
 def operation(tmp_path, monkeypatch):
     case = indexer_tests.ReembedOnlyTests()
-    case.setUp()
-    try:
+    with case.controlled_identity():
         base = tmp_path / 'index.db'
         texts = case._seed_real_index(base, dim=4, n=6, embedder_model='old/model')
         config = case._build_minimal_config(tmp_path, base)
         monkeypatch.setattr(freshness, '_reembed_content_drift', lambda _: None)
         monkeypatch.setattr(embedders, 'EMBED_BATCH_SIZE', 2)
         yield config, base, texts
-    finally:
-        case.doCleanups()
 
 
 def _vectors(path):

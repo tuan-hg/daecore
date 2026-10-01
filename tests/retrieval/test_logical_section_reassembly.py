@@ -1,8 +1,6 @@
 """group_logical_sections regroups `(part N/M)` fragments."""
 from __future__ import annotations
 
-import unittest
-
 from daecore.retrieval.build.source import group_logical_sections
 
 
@@ -10,7 +8,7 @@ def _c(source_path, section_path, content='x'):
     return {'source_path': source_path, 'section_path': section_path, 'content': content}
 
 
-class GroupLogicalSectionsTests(unittest.TestCase):
+class GroupLogicalSectionsTests:
     def test_multi_part_heading_reassembles_to_one_group(self):
         chunks = [
             _c('docs/a.md', '## Overview (part 1/3)', 'p1'),
@@ -18,13 +16,13 @@ class GroupLogicalSectionsTests(unittest.TestCase):
             _c('docs/a.md', '## Overview (part 3/3)', 'p3'),
         ]
         groups = group_logical_sections(chunks)
-        self.assertEqual(len(groups), 1)
-        self.assertEqual([c['content'] for c in groups[0]], ['p1', 'p2', 'p3'])
+        assert len(groups) == 1
+        assert ([c['content'] for c in groups[0]]) == ['p1', 'p2', 'p3']
 
     def test_single_part_section_is_its_own_group(self):
         chunks = [_c('docs/a.md', '## A'), _c('docs/a.md', '## B')]
         groups = group_logical_sections(chunks)
-        self.assertEqual(len(groups), 2)
+        assert len(groups) == 2
 
     def test_distinct_sections_not_merged_even_when_one_is_split(self):
         chunks = [
@@ -33,15 +31,15 @@ class GroupLogicalSectionsTests(unittest.TestCase):
             _c('docs/a.md', '## Body (part 2/2)', 'b2'),
         ]
         groups = group_logical_sections(chunks)
-        self.assertEqual(len(groups), 2)
-        self.assertEqual(len(groups[0]), 1)            # Intro alone
-        self.assertEqual([c['content'] for c in groups[1]], ['b1', 'b2'])
+        assert len(groups) == 2
+        assert len(groups[0]) == 1            # Intro alone
+        assert ([c['content'] for c in groups[1]]) == ['b1', 'b2']
 
     def test_no_heading_split_preamble_fragments_merge(self):
         chunks = [_c('docs/a.md', 'part 1/2', 'pre1'), _c('docs/a.md', 'part 2/2', 'pre2')]
         groups = group_logical_sections(chunks)
-        self.assertEqual(len(groups), 1)
-        self.assertEqual([c['content'] for c in groups[0]], ['pre1', 'pre2'])
+        assert len(groups) == 1
+        assert ([c['content'] for c in groups[0]]) == ['pre1', 'pre2']
 
     def test_none_section_chunks_stay_singletons(self):
         # dated_entries chunks emit no section_path — distinct bullets must NOT merge.
@@ -51,8 +49,8 @@ class GroupLogicalSectionsTests(unittest.TestCase):
             _c('docs/agents/logs/lessons.md', None, 'TRAP three'),
         ]
         groups = group_logical_sections(chunks)
-        self.assertEqual(len(groups), 3)
-        self.assertTrue(all(len(g) == 1 for g in groups))
+        assert len(groups) == 3
+        assert all(len(g) == 1 for g in groups)
 
     def test_same_heading_different_files_not_merged(self):
         chunks = [
@@ -60,12 +58,12 @@ class GroupLogicalSectionsTests(unittest.TestCase):
             _c('docs/b.md', '## Setup (part 1/2)', 'b1'),
         ]
         groups = group_logical_sections(chunks)
-        self.assertEqual(len(groups), 2)
+        assert len(groups) == 2
 
     def test_first_encounter_order_preserved(self):
         chunks = [_c('docs/a.md', '## Z'), _c('docs/a.md', '## A'), _c('docs/a.md', '## M')]
         groups = group_logical_sections(chunks)
-        self.assertEqual([g[0]['section_path'] for g in groups], ['## Z', '## A', '## M'])
+        assert ([g[0]['section_path'] for g in groups]) == ['## Z', '## A', '## M']
 
     def test_fragments_sorted_by_part_number_not_input_order(self):
         # Fed out of part order (part 3, 1, 2) — as `ORDER BY rowid` yields after
@@ -77,8 +75,8 @@ class GroupLogicalSectionsTests(unittest.TestCase):
             _c('docs/a.md', '## Overview (part 2/3)', 'p2'),
         ]
         groups = group_logical_sections(chunks)
-        self.assertEqual(len(groups), 1)
-        self.assertEqual([c['content'] for c in groups[0]], ['p1', 'p2', 'p3'])
+        assert len(groups) == 1
+        assert ([c['content'] for c in groups[0]]) == ['p1', 'p2', 'p3']
 
     def test_in_order_fragments_unchanged_by_sort(self):
         # Parser order already equals part order — the sort is a no-op (this is
@@ -89,7 +87,7 @@ class GroupLogicalSectionsTests(unittest.TestCase):
             _c('docs/a.md', '## Overview (part 3/3)', 'p3'),
         ]
         groups = group_logical_sections(chunks)
-        self.assertEqual([c['content'] for c in groups[0]], ['p1', 'p2', 'p3'])
+        assert ([c['content'] for c in groups[0]]) == ['p1', 'p2', 'p3']
 
     def test_bare_preamble_fragments_sorted_by_part_number(self):
         # No-heading split fragments (`part N/M`) fed reversed must also reorder.
@@ -98,12 +96,8 @@ class GroupLogicalSectionsTests(unittest.TestCase):
             _c('docs/a.md', 'part 1/2', 'pre1'),
         ]
         groups = group_logical_sections(chunks)
-        self.assertEqual(len(groups), 1)
-        self.assertEqual([c['content'] for c in groups[0]], ['pre1', 'pre2'])
+        assert len(groups) == 1
+        assert ([c['content'] for c in groups[0]]) == ['pre1', 'pre2']
 
     def test_empty_input(self):
-        self.assertEqual(group_logical_sections([]), [])
-
-
-if __name__ == '__main__':
-    unittest.main()
+        assert group_logical_sections([]) == []

@@ -33,8 +33,15 @@ from daecore.workspace.registry import (
     load_registry,
     register_workspace,
 )
-from tests._helpers.model_stubs import model_free_release_stack
 from tests.indexing.build.equivalence import assert_semantic_equivalent
+
+pytestmark = pytest.mark.usefixtures(
+    # Run every test in this module under the registered store+index write capability; index builds
+    # and store seeding reach guarded writers that refuse without an admitted operation.
+    'index_and_store_write_authority',
+    'isolated_daecore_home',
+    'model_free_release',
+)
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -55,18 +62,6 @@ _DIM = 768
 class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
-
-
-@pytest.fixture(autouse=True)
-def _model_io(monkeypatch):
-    with model_free_release_stack(monkeypatch=monkeypatch):
-        yield
-
-
-@pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    return tmp_path
 
 
 def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
@@ -1307,14 +1302,3 @@ def test_build_index_wrapper_records_duration(tmp_path):
     finally:
         conn.close()
     assert stored is not None
-
-
-import pytest  # noqa: E402
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    """Run every test in this module under the registered store+index
-    write capability; index builds and store seeding reach guarded
-    writers that refuse without an admitted operation."""
-    yield

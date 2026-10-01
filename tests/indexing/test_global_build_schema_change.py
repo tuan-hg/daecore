@@ -13,7 +13,6 @@ from daecore.retrieval import embedders
 from daecore.retrieval.build import facets, global_build
 from daecore.storage.index_generations import read_pointer
 from daecore.workspace.registry import load_registry, register_workspace
-from tests._helpers.model_stubs import model_free_release_stack
 from tests.indexing.test_global_build import (
     _DIM,
     _chunks_by_workspace,
@@ -22,22 +21,12 @@ from tests.indexing.test_global_build import (
     _sync_stanzas,
 )
 
-
-@pytest.fixture(autouse=True)
-def _model_io(monkeypatch):
-    with model_free_release_stack(monkeypatch=monkeypatch):
-        yield
-
-
-@pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    """Index builds reach guarded writers that refuse without an admitted operation."""
-    yield
+pytestmark = pytest.mark.usefixtures(
+    # Index builds reach guarded writers that refuse without an admitted operation.
+    'index_and_store_write_authority',
+    'isolated_daecore_home',
+    'model_free_release',
+)
 
 
 def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_scratch_with_its_revisions_kept(tmp_path):

@@ -1,7 +1,10 @@
 """Code outside a package imports only the modules that package publishes.
 
-A package switches its list on when it becomes one deep module; its
-interface then lives in ``__init__`` and every other module in it is private.
+A package switches its list on when its interface is settled. Config is one
+deep module: its interface lives in ``__init__`` and every other module in it
+is private. Retrieval publishes the modules other packages use; its tests and
+the eval harness may also reach the internals ``TEST_INTERNALS`` names, a list
+that only shrinks, since an entry nothing there reaches any more must leave it.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
 the package and the attributes read through them, calls of ``getattr``,
@@ -30,6 +33,7 @@ its tests only.
 from __future__ import annotations
 
 import ast
+import functools
 import importlib.util
 import re
 import textwrap
@@ -42,7 +46,66 @@ from tests.architecture import _census
 # Package -> the modules code outside it may import.
 PUBLIC_MODULES = {
     'daecore.config': frozenset({'daecore.config'}),
+    'daecore.retrieval': frozenset({
+        'daecore.retrieval',
+        'daecore.retrieval.build.discovery',
+        'daecore.retrieval.build.facets',
+        'daecore.retrieval.build.global_build',
+        'daecore.retrieval.build.identity',
+        'daecore.retrieval.build.source',
+        'daecore.retrieval.build.state',
+        'daecore.retrieval.build.vectors',
+        'daecore.retrieval.build.workspace_build',
+        'daecore.retrieval.candidate_cache',
+        'daecore.retrieval.capacity',
+        'daecore.retrieval.channel_fusion',
+        'daecore.retrieval.context_composer',
+        'daecore.retrieval.contracts',
+        'daecore.retrieval.delta',
+        'daecore.retrieval.dense',
+        'daecore.retrieval.embedders',
+        'daecore.retrieval.evidence',
+        'daecore.retrieval.freshness',
+        'daecore.retrieval.lexical',
+        'daecore.retrieval.prefix_selection',
+        'daecore.retrieval.presentation',
+        'daecore.retrieval.query_cache',
+        'daecore.retrieval.rebuild',
+        'daecore.retrieval.resource_posture',
+        'daecore.retrieval.searcher',
+        'daecore.retrieval.selection',
+        'daecore.retrieval.workspace_resolution',
+        'daecore.retrieval.workspace_withdrawal',
+    }),
 }
+# Package -> the internals its tests and the eval harness may also reach.
+TEST_INTERNALS = {
+    'daecore.retrieval': frozenset({
+        'daecore.retrieval.assurance_provider',
+        'daecore.retrieval.build',
+        'daecore.retrieval.build.cancellation',
+        'daecore.retrieval.build.candidate',
+        'daecore.retrieval.build.capture',
+        'daecore.retrieval.build.contract',
+        'daecore.retrieval.build.ingest',
+        'daecore.retrieval.build.inventory',
+        'daecore.retrieval.build.memory',
+        'daecore.retrieval.build.metrics',
+        'daecore.retrieval.build.pipeline',
+        'daecore.retrieval.build.publication',
+        'daecore.retrieval.build.reconcile',
+        'daecore.retrieval.build.reembed',
+        'daecore.retrieval.build.residency',
+        'daecore.retrieval.build.rows',
+        'daecore.retrieval.corpus_date',
+        'daecore.retrieval.facet_classifier',
+        'daecore.retrieval.ingest_governor',
+        'daecore.retrieval.projection',
+        'daecore.retrieval.resource_budget',
+        'daecore.retrieval.watch_specs',
+    }),
+}
+TEST_IMPORTERS = ('tests/', 'eval/')
 PLUGIN_MODULES = frozenset({'assurance', 'assurance_provider'})
 PLUGIN_IMPORTERS = ('src/daecore/assurance/', 'tests/assurance/')
 # A frozen copy of an older probe that runs inside the previous release, whose
@@ -75,7 +138,9 @@ def _refusal(rel: str, module: str) -> str | None:
     submodule = module[len(package) + 1:].split('.')[0]
     if submodule in PLUGIN_MODULES and rel.startswith(PLUGIN_IMPORTERS):
         return None
-    return f'{rel}: {module} is private to {package}; import from {package}'
+    if rel.startswith(TEST_IMPORTERS) and module in TEST_INTERNALS.get(package, frozenset()):
+        return None
+    return f'{rel}: {module} is private to {package}; import a module it publishes'
 
 
 def _literal(node: ast.AST | None) -> str | None:
@@ -461,19 +526,22 @@ def _string_reaches(rel: str, tree: ast.AST) -> list[str]:
     return modules
 
 
-def violations_in_source(rel: str, text: str) -> list[str]:
-    """Every private-module reach in one file's source."""
+def _modules_in_source(rel: str, text: str) -> list[str]:
+    """Every module one file's source reaches, in the order the scan finds them."""
     if rel in EXEMPT_FILES:
         return []
     tree = ast.parse(text)
     modules = _reached_modules(rel, tree)
     if rel not in DATA_STRING_FILES:
         modules.extend(_string_reaches(rel, tree))
+    # Dotted names also name attributes; only real modules count.
+    return [module for module in modules if _is_module(module)]
+
+
+def violations_in_source(rel: str, text: str) -> list[str]:
+    """Every private-module reach in one file's source."""
     found = []
-    for module in modules:
-        # Dotted names also name attributes; only real modules count.
-        if not _is_module(module):
-            continue
+    for module in _modules_in_source(rel, text):
         refusal = _refusal(rel, module)
         if refusal and refusal not in found:
             found.append(refusal)
@@ -502,12 +570,37 @@ def _checked_files() -> list[Path]:
     return files
 
 
-def test_outside_code_imports_only_published_modules():
-    problems = []
+@functools.cache
+def _repository_reaches() -> dict[str, tuple[str, ...]]:
+    """Every checked file's reached modules, scanned once for the whole module."""
+    reaches = {}
     for path in _checked_files():
         rel = path.relative_to(_census.REPO).as_posix()
-        problems.extend(violations_in_source(rel, path.read_text(encoding='utf-8')))
+        reaches[rel] = tuple(_modules_in_source(rel, path.read_text(encoding='utf-8')))
+    return reaches
+
+
+def test_outside_code_imports_only_published_modules():
+    problems = []
+    for rel, modules in _repository_reaches().items():
+        for module in modules:
+            refusal = _refusal(rel, module)
+            if refusal and refusal not in problems:
+                problems.append(refusal)
     assert problems == [], '\n'.join(problems)
+
+
+def test_listed_modules_exist_and_each_internal_is_still_reached():
+    """The lists name real modules, and an internal its tests and the eval harness no longer reach
+    leaves the list: it only shrinks."""
+    for published in PUBLIC_MODULES.values():
+        assert all(_is_module(module) for module in published), sorted(published)
+    reached = {module for rel, modules in _repository_reaches().items() if rel.startswith(TEST_IMPORTERS)
+               for module in modules}
+    for package, internals in TEST_INTERNALS.items():
+        assert not internals & PUBLIC_MODULES[package]
+        assert all(_is_module(module) for module in internals), sorted(internals)
+        assert internals <= reached, f'no longer reached, remove from the list: {sorted(internals - reached)}'
 
 
 @pytest.mark.parametrize(
@@ -570,6 +663,9 @@ def test_outside_code_imports_only_published_modules():
         ('tests/cli/test_example.py', "CODE = '''\n    from daecore.config import loader\n'''\n"),
         ('tests/architecture/test_baseline_renames.py', 'from daecore.config.loader import load_config\n'),
         ('src/daecore/daemon/example.py', 'from daecore.config.assurance import assurance_declarations\n'),
+        ('src/daecore/cli/example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
+        ('scripts/example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
+        ('tests/indexing/test_example.py', 'from daecore.retrieval.document_projection import document_for_file\n'),
     ],
 )
 def test_a_private_module_reach_is_refused(rel, source):
@@ -612,6 +708,10 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('src/daecore/assurance/example.py', 'from daecore.config.assurance_provider import X\n'),
         ('tests/assurance/test_example.py', 'from daecore.config.assurance import assurance_declarations\n'),
         ('tests/architecture/test_baseline_renames.py', "RENAMES = {'daecore.config.loader': ['x']}\n"),
+        ('src/daecore/cli/example.py', 'from daecore.retrieval.searcher import Searcher\n'),
+        ('tests/indexing/test_example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
+        ('eval/example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
+        ('src/daecore/retrieval/example.py', 'from daecore.retrieval.document_projection import document_for_file\n'),
     ],
 )
 def test_the_interface_and_plugins_stay_reachable(rel, source):

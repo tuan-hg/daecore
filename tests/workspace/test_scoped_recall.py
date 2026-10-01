@@ -29,13 +29,9 @@ from tests._authority_fixtures import docs_source_stanza, sync_authority_with_re
 from tests._config_factory import load_test_config as load_config
 from tests._helpers.model_stubs import model_free_release_stack
 
+pytestmark = pytest.mark.usefixtures('isolated_daecore_home')
+
 _INDEX_KEY = b"W" * 32
-
-
-@pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    return tmp_path
 
 
 def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
@@ -59,13 +55,9 @@ def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     (docs / doc_name).write_text(body, encoding="utf-8")
 
 
-
-
-
 # ---------------------------------------------------------------------------
 # workspaces= -> workspace_ids resolver
 # ---------------------------------------------------------------------------
-
 
 
 class TestResolveWorkspaceIds:
@@ -303,8 +295,6 @@ class TestWorkspaceEligibility:
             searcher.close()
 
 
-
-
 class TestNoProjectIdAxis:
     def test_searcher_recall_path_reads_no_project_id(self):
         # Boundary: the soft-scoping path must NEVER read the multi-CLIENT
@@ -329,8 +319,6 @@ class TestNoProjectIdAxis:
             code = "\n".join(code_lines)
             assert "project_id" not in code, f"{name} must not read project_id"
             assert "store.enc" not in code, f"{name} must not read store.enc"
-
-
 
 
 # ---------------------------------------------------------------------------

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import tempfile
 import time
-import unittest
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,13 +26,13 @@ from tests.indexing.test_indexer_delta import (
 )
 
 
-class WorkspaceAwareDeltaTests(unittest.TestCase):
+class WorkspaceAwareDeltaTests:
     """A per-file delta may affect only the owning workspace's rows."""
 
     _WS_A = "ws-alpha"
     _WS_B = "ws-beta"
 
-    def setUp(self) -> None:
+    def setup_method(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
         self.shared_index = self.root / "shared.db"
@@ -46,7 +45,7 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
         self.file_a.write_text(f"## Alpha A\n\n{BODY_A}\n")
         self.file_b.write_text(f"## Beta B\n\n{BODY_B}\n")
         self._seed_shared_index()
-    def tearDown(self) -> None:
+    def teardown_method(self) -> None:
         self._tmp.cleanup()
 
     def _cfg_for(self, repo: Path, workspace_id: str) -> Config:
@@ -109,7 +108,7 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        self.assertEqual(_chunk_count(self.shared_index), 2)
+        assert _chunk_count(self.shared_index) == 2
 
     def _ws_rows(self, workspace_id: str) -> list[tuple[str, str]]:
         conn = storage.open_db(str(self.shared_index))
@@ -126,7 +125,7 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
             conn.close()
     def test_modify_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
         b_before = self._ws_rows(self._WS_B)
-        self.assertEqual(len(b_before), 1)
+        assert len(b_before) == 1
         self.file_a.write_text(f"## Alpha A2\n\n{BODY_C}\n")
 
         with _stub_embedder():
@@ -135,16 +134,16 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
                 self.file_a,
             )
 
-        self.assertEqual(result["action"], "modified")
+        assert result["action"] == "modified"
         a_rows = self._ws_rows(self._WS_A)
-        self.assertEqual(len(a_rows), 1)
-        self.assertIn("Alpha A2", a_rows[0][1])
-        self.assertEqual(self._ws_rows(self._WS_B), b_before)
-        self.assertEqual(_chunk_count(self.shared_index), 2)
+        assert len(a_rows) == 1
+        assert "Alpha A2" in a_rows[0][1]
+        assert self._ws_rows(self._WS_B) == b_before
+        assert _chunk_count(self.shared_index) == 2
 
     def test_delete_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
         b_before = self._ws_rows(self._WS_B)
-        self.assertEqual(len(b_before), 1)
+        assert len(b_before) == 1
         self.file_a.unlink()
 
         with _stub_embedder():
@@ -153,10 +152,10 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
                 self.file_a,
             )
 
-        self.assertEqual(result["action"], "deleted")
-        self.assertEqual(self._ws_rows(self._WS_A), [])
-        self.assertEqual(self._ws_rows(self._WS_B), b_before)
-        self.assertEqual(_chunk_count(self.shared_index), 1)
+        assert result["action"] == "deleted"
+        assert self._ws_rows(self._WS_A) == []
+        assert self._ws_rows(self._WS_B) == b_before
+        assert _chunk_count(self.shared_index) == 1
 
 
 @pytest.fixture(autouse=True)

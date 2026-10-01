@@ -24,6 +24,11 @@ from daecore.workspace.registry import (
 )
 from tests.indexing.build.equivalence import assert_semantic_equivalent
 
+# Every build here runs under the projection-outbox capability (LIVE posture), the production
+# surface that both mutates the store and replaces index generations — the same posture that makes
+# the gate escalate.
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
+
 _DIM = 768
 _EXHAUSTED = MemorySnapshot(None, None, "none", None, None, "none")
 _MID = MemorySnapshot(8192.0, 4170.0, "nvidia-smi", 16000.0, 8000.0, "psutil")
@@ -35,14 +40,6 @@ _CPU_CONSTRAINED = MemorySnapshot(
 # EVERY non-offline mode's declared need (floor: 1536 MiB), so decide() descends
 # the whole ladder and rules offline-required / ram-escalation-offline.
 _RAM_STARVED = MemorySnapshot(49152.0, 40960.0, "test", 8192.0, 2500.0, "psutil")
-
-
-@pytest.fixture(autouse=True)
-def _authority(index_and_store_write_authority):
-    """Every build here runs under the projection-outbox capability (LIVE
-    posture), the production surface that both mutates the store and replaces
-    index generations — the same posture that makes the gate escalate."""
-    yield
 
 
 @pytest.fixture(autouse=True)

@@ -14,12 +14,7 @@ from tests.indexing.test_residency_build import (
     _StubEmbedder,
 )
 
-pytestmark = pytest.mark.usefixtures('controlled_embedder_assets')
-
-
-@pytest.fixture(autouse=True)
-def _authority(index_and_store_write_authority):
-    yield
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'controlled_embedder_assets')
 
 
 def _run_with_forced_admission_embed(cfg, monkeypatch, *, snapshot):

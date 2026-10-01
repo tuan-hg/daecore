@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import sys
 import threading
-import unittest
 from pathlib import Path
 
 import pytest
@@ -300,7 +299,7 @@ def test_returned_workspace_transition_retries_until_the_rebuild_is_accepted(wat
     assert rebuilds == ['ws-test']
 
 
-class NativeSyncEventShapeTests(unittest.TestCase):
+class NativeSyncEventShapeTests:
     """The built event must pass the reindex_events schema.
 
     The validator drops a non-conforming event silently by design, so the
@@ -332,10 +331,10 @@ class NativeSyncEventShapeTests(unittest.TestCase):
         issues = validate_event_record(
             'reindex_events', full, file='reindex_events.jsonl',
         )
-        self.assertEqual([issue.message for issue in issues], [])
+        assert ([issue.message for issue in issues]) == []
         # Substage telemetry rides the same event, content-free.
-        self.assertEqual(event['substages'], {'compare': 2.0, 'parse': 0.5, 'read': 1.25})
-        self.assertEqual(event['unchanged_replays'], 1)
+        assert event['substages'] == {'compare': 2.0, 'parse': 0.5, 'read': 1.25}
+        assert event['unchanged_replays'] == 1
 
     def test_watcher_queue_pause_and_native_lifecycle_events_are_schema_valid(self):
         from daecore.observability.semconv import validate_event_record
@@ -374,15 +373,15 @@ class NativeSyncEventShapeTests(unittest.TestCase):
             issues = validate_event_record(
                 'reindex_events', full, file='reindex_events.jsonl',
             )
-            self.assertEqual([issue.message for issue in issues], [], event)
+            assert ([issue.message for issue in issues]) == [], event
 
     @staticmethod
     def server_module():
         from daecore.server import watcher
         return watcher
 
-@unittest.skipUnless(sys.platform == 'win32', 'the notification mask is a Windows contract')
-class WindowsNotifyMaskTests(unittest.TestCase):
+@pytest.mark.skipif(sys.platform != 'win32', reason='the notification mask is a Windows contract')
+class WindowsNotifyMaskTests:
     def test_observer_mask_reports_edits_creations_and_renames_only(self):
         from watchdog.observers import winapi
 
@@ -397,7 +396,7 @@ class WindowsNotifyMaskTests(unittest.TestCase):
                 'FILE_NOTIFY_CHANGE_ATTRIBUTES',
                 'FILE_NOTIFY_CHANGE_SECURITY',
             ):
-                self.assertEqual(mask & getattr(winapi, name), 0, name)
+                assert mask & getattr(winapi, name) == 0, name
             for name in (
                 'FILE_NOTIFY_CHANGE_LAST_WRITE',
                 'FILE_NOTIFY_CHANGE_SIZE',
@@ -405,12 +404,9 @@ class WindowsNotifyMaskTests(unittest.TestCase):
                 'FILE_NOTIFY_CHANGE_DIR_NAME',
                 'FILE_NOTIFY_CHANGE_CREATION',
             ):
-                self.assertNotEqual(mask & getattr(winapi, name), 0, name)
+                assert mask & getattr(winapi, name) != 0, name
             # The directory read must consume the module global by name, or
             # narrowing it would leave the running observer on the old mask.
-            self.assertIn(
-                'WATCHDOG_FILE_NOTIFY_FLAGS',
-                winapi.read_directory_changes.__code__.co_names,
-            )
+            assert 'WATCHDOG_FILE_NOTIFY_FLAGS' in winapi.read_directory_changes.__code__.co_names
         finally:
             winapi.WATCHDOG_FILE_NOTIFY_FLAGS = original

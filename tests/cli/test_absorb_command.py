@@ -26,15 +26,7 @@ from daecore.storage.index_generations import index_exists
 from daecore.workspace.registry import load_registry
 from tests._helpers.model_stubs import model_free_release_stack
 
-pytestmark = pytest.mark.usefixtures('absorb_authority')
-
-
-
-@pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK", "1")
-    return tmp_path
+pytestmark = pytest.mark.usefixtures('isolated_daecore_home', 'absorb_authority')
 
 
 def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
