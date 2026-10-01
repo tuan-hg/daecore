@@ -324,55 +324,15 @@ def _build_workspace_rows_into(
     """
     conn = connections.open_db(str(target))
     try:
-        from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
-
         chunk_projection.init_schema(conn, embed_dim=effective_dim)
-        from datetime import UTC, datetime
-
-        from daecore.retrieval.projection import (
-            CorpusProjector,
-            project_sources,
-            read_previous_source_revisions,
-        )
-        from daecore.storage.schema import PROJECTION_VERSION
-
-        projection_epoch = time.time() if started_micro is None else started_micro
-        projection_time = datetime.fromtimestamp(
-            projection_epoch,
-            tz=UTC,
-        ).isoformat().replace('+00:00', 'Z')
-        for chunk in raw:
-            chunk['workspace_id'] = workspace_id
-        project_sources(
-            CorpusProjector(
-                projection_version=PROJECTION_VERSION,
-                updated_at=projection_time,
-                previous_revisions=read_previous_source_revisions(conn),
-            ),
+        documents = _project_workspace_corpus(
+            conn,
+            pcfg,
             raw,
-            pcfg.sources,
-            archive=pcfg.archive,
+            workspace_id=workspace_id,
+            parse_outcomes=parse_outcomes,
+            started_micro=started_micro,
         )
-        from daecore.retrieval.document_projection import document_for_file
-        from daecore.storage.schema import normalize_path
-
-        files: dict[tuple[str, str], list[dict]] = {}
-        for chunk in raw:
-            files.setdefault(
-                (str(chunk.get('source') or ''), normalize_path(str(chunk.get('source_path') or ''))),
-                [],
-            ).append(chunk)
-        documents = {}
-        for (source_name, source_path), file_chunks in files.items():
-            if source_path in documents:
-                continue  # the first source occurrence of a file owns its document
-            document = document_for_file(
-                workspace_id=workspace_id,
-                outcome=(parse_outcomes or {}).get((source_name, source_path)),
-                projected_chunks=file_chunks,
-            )
-            if document is not None:
-                documents[source_path] = document
         cache = freshness._read_existing_embeddings(
             conn, embedder_model=effective_embedder, embed_dim=effective_dim,
         )
@@ -384,24 +344,8 @@ def _build_workspace_rows_into(
         )
         plans = [plan] if plan is not None else []
 
-        def _dedupe_passages(projection):
-            seen: set[str] = set()
-            chunks: list[dict] = []
-            ids: list[str] = []
-            for chunk in projection.passages:
-                chunk_id_value = chunk_projection.resolve_chunk_id(
-                    chunk,
-                    workspace_id=workspace_id,
-                )
-                if chunk_id_value in seen:
-                    continue
-                seen.add(chunk_id_value)
-                chunks.append(chunk)
-                ids.append(chunk_id_value)
-            return chunks, ids
-
         initial_projection = geometry.project(raw)
-        ded_chunks, ded_ids = _dedupe_passages(initial_projection)
+        ded_chunks, ded_ids = _dedupe_passages(initial_projection, workspace_id)
 
         needs = [i for i, cid in enumerate(ded_ids) if cid not in cache]
         clf_total = sum(len(p['clf_idx']) for p in plans)
@@ -420,20 +364,12 @@ def _build_workspace_rows_into(
             'Ingesting sources', ingest_total, stream=sys.stderr,
         ) as ingest:
             if ingest_total > 0:
-                with _term_task('Loading models', stream=sys.stderr) as _t:
-                    detail = []
-                    if needs:
-                        embedder = embedders.make_embedder(
-                            providers=embedders.embedder_providers(), model_id=effective_embedder,
-                        )
-                        detail.append(effective_embedder)
-                    if clf_total and ws_classifier is not None:
-                        _force = getattr(ws_classifier, '_load', None)
-                        if callable(_force):
-                            _force()
-                        _cv = getattr(ws_classifier, 'version', None)
-                        detail.append(str(_cv) if _cv else 'comprehension')
-                    _t.stop(detail=' + '.join(detail) if detail else None)
+                embedder = _load_ingest_models(
+                    embed=bool(needs),
+                    classify=bool(clf_total),
+                    ws_classifier=ws_classifier,
+                    effective_embedder=effective_embedder,
+                )
 
             gov = ingest_governor._IngestRamGovernor(embedders.EMBED_BATCH_SIZE, note_fn=ingest.set_note)
             # Classify first, then embed — the same sequential segment order
@@ -448,38 +384,23 @@ def _build_workspace_rows_into(
             for p in plans:
                 facets._stamp_chunks_from_plan(p)
             final_projection = geometry.project(raw)
-            final_chunks, final_ids = _dedupe_passages(final_projection)
+            final_chunks, final_ids = _dedupe_passages(final_projection, workspace_id)
             if final_ids != ded_ids:
                 raise AssertionError("facet stamping changed passage identity")
             ded_chunks = final_chunks
             overflow_parents = final_projection.overflow_parents
 
-            perf_embed_s = 0.0
-            if needs:
-                # Longest-first for homogeneous adaptive batches; order-free
-                # (results keyed by chunk id). Mirrors the global core.
-                needs.sort(
-                    key=lambda j: len(ded_chunks[j].get('content') or ''),
-                    reverse=True,
-                )
-                done_embed_units = 0
-                pos = 0
-                # Same shared bar, same boundary as the global build: the
-                # classify segment's rate does not describe the embed segment.
-                ingest.rebaseline_eta()
-                t_embed = time.perf_counter()
-                while pos < len(needs):
-                    bs = gov.before_batch()
-                    window = needs[pos:pos + bs]
-                    wtexts = [ded_chunks[j]['content'] for j in window]
-                    for off, emb in enumerate(
-                        embedder.embed(wtexts, batch_size=bs, parallel=None)
-                    ):
-                        new_emb[ded_ids[window[off]]] = vector_encoding.pack_embedding(emb)
-                        done_embed_units += embed_progress_units.get(window[off], 1)
-                        ingest.update(classify_progress_total + done_embed_units)
-                    pos += len(window)
-                perf_embed_s = time.perf_counter() - t_embed
+            perf_embed_s = _embed_missing_vectors(
+                embedder,
+                gov,
+                ingest,
+                needs=needs,
+                ded_chunks=ded_chunks,
+                ded_ids=ded_ids,
+                new_emb=new_emb,
+                embed_progress_units=embed_progress_units,
+                classify_progress_total=classify_progress_total,
+            )
 
             now_epoch = (
                 int(time.time()) if started_epoch is None else started_epoch
@@ -487,9 +408,6 @@ def _build_workspace_rows_into(
             watermark_micro = (
                 time.time() if started_micro is None else started_micro
             )
-            from uuid import uuid4 as _uuid4
-
-            from daecore.config import effective_embedder_max_seq
             cur = conn.cursor()
             cur.execute('BEGIN')
             try:
@@ -502,128 +420,28 @@ def _build_workspace_rows_into(
                     tuple(build_ingest._ingestion_report_seed_entries(pcfg))
                     + tuple(ingestion_entries),
                 )
-                # CORPUS rows only. Memory records are projected into `chunks`
-                # carrying their ORIGIN workspace_id (memory/index_projection.py),
-                # so an unscoped `WHERE workspace_id = ?` would also delete the
-                # target workspace's origin-memory rows — and the scoped path does
-                # NOT re-project memory (the full refresh / outbox hook own that),
-                # which would silently drop them from the index. `memory_id IS NULL`
-                # is the corpus/memory discriminator (storage chunks schema).
-                old = cur.execute(
-                    'SELECT id, rowid, source FROM chunks '
-                    'WHERE workspace_id = ? AND memory_id IS NULL',
-                    (workspace_id,),
-                ).fetchall()
-                withdrawn_corpus_result_ids = sorted(
-                    {str(row['id']) for row in old} - set(ded_ids)
-                )
-                # Per-source prior counts (corpus rows about to be replaced),
-                # keyed by the stored source NAME — the granularity the
-                # data-loss guard below compares against current file matches.
-                prev_counts: dict[str, int] = {}
-                for r in old:
-                    prev_counts[r['source']] = prev_counts.get(r['source'], 0) + 1
-                # Fail-closed PER-SOURCE data-loss guard (finer-grained than the
-                # empty-result guard below). A declared source over non-markdown
-                # content can silently collapse to zero matches while the
-                # discovery lane keeps the WORKSPACE non-empty, so the
-                # empty-result guard's total-zero check never fires and
-                # this source's rows would be deleted below with no trace. Refuse
-                # (unless DAECORE_ALLOW_EMPTY_REBUILD) BEFORE any delete; raising
-                # here is caught by the enclosing except → conn.rollback().
-                discovery._guard_declared_source_data_loss(
-                    pcfg, prev_counts, workspace_id=workspace_id,
-                    allow_empty=allow_empty, other_chunk_count=len(ded_chunks),
-                )
-                # Fail-closed empty-result guard. A registered workspace
-                # whose source path/glob now resolves to zero files yields
-                # ded_chunks=[] WITHOUT an exception (expand_paths returns empty).
-                # Committing the delete below would silently wipe this
-                # workspace's corpus. Keyed off `old` so it is workspace-scoped:
-                # refuse only populated→empty; a legitimately-new empty
-                # workspace (old empty) still indexes to 0. Mirrors the global
-                # core's whole-index guard (~2606). Roll the (empty) tx back and
-                # raise before any delete.
-                if not ded_chunks and old and not allow_empty:
-                    conn.rollback()
-                    raise discovery.EmptyRebuildError(
-                        f"scoped re-index of workspace '{workspace_id}' produced "
-                        f"0 chunks but it currently has {len(old)} indexed corpus "
-                        "row(s) — refusing to wipe it. Check the workspace root "
-                        "for a moved/empty source or a glob that now matches "
-                        "nothing. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
-                    )
-                for r in old:
-                    cur.execute('DELETE FROM chunks WHERE id = ?', (r['id'],))
-
-                cur.execute(
-                    "DELETE FROM chunk_parents WHERE workspace_id = ?",
-                    (workspace_id,),
-                )
-                for parent in overflow_parents:
-                    chunk_projection.stage_chunk_parent(
-                        conn,
-                        chunk=parent,
-                        now_epoch=now_epoch,
-                    )
-
-                for c, cid in zip(ded_chunks, ded_ids, strict=True):
-                    emb = cache.get(cid) or new_emb[cid]
-                    chunk_projection.insert_chunk(
-                        conn, chunk=c, embedding=emb, now_epoch=now_epoch,
-                    )
-                from daecore.storage.documents import replace_workspace_documents
-
-                replace_workspace_documents(conn, workspace_id, documents.values())
-                profiles.set_meta(conn, 'embedder_model', effective_embedder)
-                from daecore.inference.model.registry import embed_model_fingerprint
-                profiles.set_meta(
+                withdrawn_corpus_result_ids = _replace_workspace_rows(
                     conn,
-                    'embedder_fingerprint',
-                    embed_model_fingerprint(effective_embedder),
+                    cur,
+                    pcfg,
+                    workspace_id=workspace_id,
+                    ded_chunks=ded_chunks,
+                    ded_ids=ded_ids,
+                    cache=cache,
+                    new_emb=new_emb,
+                    overflow_parents=overflow_parents,
+                    documents=documents,
+                    allow_empty=allow_empty,
+                    now_epoch=now_epoch,
                 )
-                profiles.set_meta(conn, 'embedder_dim', str(effective_dim))
-                profiles.set_meta(
-                    conn, 'embedder_max_seq',
-                    str(effective_embedder_max_seq(effective_embedder)),
-                )
-                profiles.set_meta(conn, 'indexed_at', str(now_epoch))
-                profiles.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
-                profiles.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
-                profiles.set_meta(conn, 'config_hash', config.registry_signature or '')
-                authority_geometry_hash = getattr(
-                    config, 'authority_geometry_hash', None,
-                )
-                if authority_geometry_hash:
-                    from daecore.config import AUTHORITY_GEOMETRY_HASH_META
-
-                    profiles.set_meta(
-                        conn,
-                        AUTHORITY_GEOMETRY_HASH_META,
-                        authority_geometry_hash,
-                    )
-                profiles.set_meta(
+                _write_workspace_index_meta(
                     conn,
-                    "chunking_contract_version",
-                    str(CHUNKING_CONTRACT_VERSION),
-                )
-                profiles.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
-                profiles.set_meta(
-                    conn,
-                    "passage_counter_sha256",
-                    geometry.counter.identity,
-                )
-                profiles.set_meta(
-                    conn,
-                    "passage_total_tokens",
-                    str(geometry.max_total_tokens),
-                )
-                from daecore.documents import RESOLVER_CONTRACT_VERSION
-
-                profiles.set_meta(
-                    conn,
-                    "resolver_contract_version",
-                    str(RESOLVER_CONTRACT_VERSION),
+                    config,
+                    effective_embedder=effective_embedder,
+                    effective_dim=effective_dim,
+                    now_epoch=now_epoch,
+                    watermark_micro=watermark_micro,
+                    geometry=geometry,
                 )
                 build_residency._record_ingest_perf(
                     conn, build_residency._ingest_perf_sig(effective_embedder, ws_classifier),
@@ -670,3 +488,306 @@ def _build_workspace_rows_into(
         }
     finally:
         conn.close()
+
+
+def _project_workspace_corpus(
+    conn,
+    pcfg,
+    raw: list[dict],
+    *,
+    workspace_id: str,
+    parse_outcomes,
+    started_micro: float | None,
+) -> dict:
+    """Project the workspace's parsed chunks as corpus rows; return each projected file's document by path."""
+    from datetime import UTC, datetime
+
+    from daecore.retrieval.projection import (
+        CorpusProjector,
+        project_sources,
+        read_previous_source_revisions,
+    )
+    from daecore.storage.schema import PROJECTION_VERSION
+
+    projection_epoch = time.time() if started_micro is None else started_micro
+    projection_time = datetime.fromtimestamp(
+        projection_epoch,
+        tz=UTC,
+    ).isoformat().replace('+00:00', 'Z')
+    for chunk in raw:
+        chunk['workspace_id'] = workspace_id
+    project_sources(
+        CorpusProjector(
+            projection_version=PROJECTION_VERSION,
+            updated_at=projection_time,
+            previous_revisions=read_previous_source_revisions(conn),
+        ),
+        raw,
+        pcfg.sources,
+        archive=pcfg.archive,
+    )
+    from daecore.retrieval.document_projection import document_for_file
+    from daecore.storage.schema import normalize_path
+
+    files: dict[tuple[str, str], list[dict]] = {}
+    for chunk in raw:
+        files.setdefault(
+            (str(chunk.get('source') or ''), normalize_path(str(chunk.get('source_path') or ''))),
+            [],
+        ).append(chunk)
+    documents = {}
+    for (source_name, source_path), file_chunks in files.items():
+        if source_path in documents:
+            continue  # the first source occurrence of a file owns its document
+        document = document_for_file(
+            workspace_id=workspace_id,
+            outcome=(parse_outcomes or {}).get((source_name, source_path)),
+            projected_chunks=file_chunks,
+        )
+        if document is not None:
+            documents[source_path] = document
+    return documents
+
+
+def _dedupe_passages(projection, workspace_id: str) -> tuple[list[dict], list[str]]:
+    """The projection's passages with repeated chunk ids dropped, first occurrence kept, and their ids."""
+    seen: set[str] = set()
+    chunks: list[dict] = []
+    ids: list[str] = []
+    for chunk in projection.passages:
+        chunk_id_value = chunk_projection.resolve_chunk_id(
+            chunk,
+            workspace_id=workspace_id,
+        )
+        if chunk_id_value in seen:
+            continue
+        seen.add(chunk_id_value)
+        chunks.append(chunk)
+        ids.append(chunk_id_value)
+    return chunks, ids
+
+
+def _load_ingest_models(*, embed: bool, classify: bool, ws_classifier, effective_embedder: str):
+    """Load the models the ingest needs under one progress line; return the embedder, or None."""
+    embedder = None
+    with _term_task('Loading models', stream=sys.stderr) as _t:
+        detail = []
+        if embed:
+            embedder = embedders.make_embedder(
+                providers=embedders.embedder_providers(), model_id=effective_embedder,
+            )
+            detail.append(effective_embedder)
+        if classify and ws_classifier is not None:
+            _force = getattr(ws_classifier, '_load', None)
+            if callable(_force):
+                _force()
+            _cv = getattr(ws_classifier, 'version', None)
+            detail.append(str(_cv) if _cv else 'comprehension')
+        _t.stop(detail=' + '.join(detail) if detail else None)
+    return embedder
+
+
+def _embed_missing_vectors(
+    embedder,
+    gov,
+    ingest,
+    *,
+    needs: list[int],
+    ded_chunks: list[dict],
+    ded_ids: list[str],
+    new_emb: dict[str, bytes],
+    embed_progress_units: dict[int, int],
+    classify_progress_total: int,
+) -> float:
+    """Embed the passages without a cached vector into ``new_emb``; return the seconds it took."""
+    perf_embed_s = 0.0
+    if needs:
+        # Longest-first for homogeneous adaptive batches; order-free
+        # (results keyed by chunk id). Mirrors the global core.
+        needs.sort(
+            key=lambda j: len(ded_chunks[j].get('content') or ''),
+            reverse=True,
+        )
+        done_embed_units = 0
+        pos = 0
+        # Same shared bar, same boundary as the global build: the
+        # classify segment's rate does not describe the embed segment.
+        ingest.rebaseline_eta()
+        t_embed = time.perf_counter()
+        while pos < len(needs):
+            bs = gov.before_batch()
+            window = needs[pos:pos + bs]
+            wtexts = [ded_chunks[j]['content'] for j in window]
+            for off, emb in enumerate(
+                embedder.embed(wtexts, batch_size=bs, parallel=None)
+            ):
+                new_emb[ded_ids[window[off]]] = vector_encoding.pack_embedding(emb)
+                done_embed_units += embed_progress_units.get(window[off], 1)
+                ingest.update(classify_progress_total + done_embed_units)
+            pos += len(window)
+        perf_embed_s = time.perf_counter() - t_embed
+    return perf_embed_s
+
+
+def _replace_workspace_rows(
+    conn,
+    cur,
+    pcfg,
+    *,
+    workspace_id: str,
+    ded_chunks: list[dict],
+    ded_ids: list[str],
+    cache: dict,
+    new_emb: dict[str, bytes],
+    overflow_parents: list[dict],
+    documents: dict,
+    allow_empty: bool,
+    now_epoch: int,
+) -> list[str]:
+    """Replace the workspace's corpus rows, overflow parents and documents inside the open transaction; return
+    the ids of the corpus results withdrawn.
+
+    CORPUS rows only. Memory records are projected into `chunks`
+    carrying their ORIGIN workspace_id (memory/index_projection.py),
+    so an unscoped `WHERE workspace_id = ?` would also delete the
+    target workspace's origin-memory rows — and the scoped path does
+    NOT re-project memory (the full refresh / outbox hook own that),
+    which would silently drop them from the index. `memory_id IS NULL`
+    is the corpus/memory discriminator (storage chunks schema).
+    """
+    old = cur.execute(
+        'SELECT id, rowid, source FROM chunks '
+        'WHERE workspace_id = ? AND memory_id IS NULL',
+        (workspace_id,),
+    ).fetchall()
+    withdrawn_corpus_result_ids = sorted(
+        {str(row['id']) for row in old} - set(ded_ids)
+    )
+    # Per-source prior counts (corpus rows about to be replaced),
+    # keyed by the stored source NAME — the granularity the
+    # data-loss guard below compares against current file matches.
+    prev_counts: dict[str, int] = {}
+    for r in old:
+        prev_counts[r['source']] = prev_counts.get(r['source'], 0) + 1
+    # Fail-closed PER-SOURCE data-loss guard (finer-grained than the
+    # empty-result guard below). A declared source over non-markdown
+    # content can silently collapse to zero matches while the
+    # discovery lane keeps the WORKSPACE non-empty, so the
+    # empty-result guard's total-zero check never fires and
+    # this source's rows would be deleted below with no trace. Refuse
+    # (unless DAECORE_ALLOW_EMPTY_REBUILD) BEFORE any delete; raising
+    # here is caught by the caller's except → conn.rollback().
+    discovery._guard_declared_source_data_loss(
+        pcfg, prev_counts, workspace_id=workspace_id,
+        allow_empty=allow_empty, other_chunk_count=len(ded_chunks),
+    )
+    # Fail-closed empty-result guard. A registered workspace
+    # whose source path/glob now resolves to zero files yields
+    # ded_chunks=[] WITHOUT an exception (expand_paths returns empty).
+    # Committing the delete below would silently wipe this
+    # workspace's corpus. Keyed off `old` so it is workspace-scoped:
+    # refuse only populated→empty; a legitimately-new empty
+    # workspace (old empty) still indexes to 0. Mirrors the global
+    # core's whole-index guard. Roll the (empty) tx back and
+    # raise before any delete.
+    if not ded_chunks and old and not allow_empty:
+        conn.rollback()
+        raise discovery.EmptyRebuildError(
+            f"scoped re-index of workspace '{workspace_id}' produced "
+            f"0 chunks but it currently has {len(old)} indexed corpus "
+            "row(s) — refusing to wipe it. Check the workspace root "
+            "for a moved/empty source or a glob that now matches "
+            "nothing. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
+        )
+    for r in old:
+        cur.execute('DELETE FROM chunks WHERE id = ?', (r['id'],))
+
+    cur.execute(
+        "DELETE FROM chunk_parents WHERE workspace_id = ?",
+        (workspace_id,),
+    )
+    for parent in overflow_parents:
+        chunk_projection.stage_chunk_parent(
+            conn,
+            chunk=parent,
+            now_epoch=now_epoch,
+        )
+
+    for c, cid in zip(ded_chunks, ded_ids, strict=True):
+        emb = cache.get(cid) or new_emb[cid]
+        chunk_projection.insert_chunk(
+            conn, chunk=c, embedding=emb, now_epoch=now_epoch,
+        )
+    from daecore.storage.documents import replace_workspace_documents
+
+    replace_workspace_documents(conn, workspace_id, documents.values())
+    return withdrawn_corpus_result_ids
+
+
+def _write_workspace_index_meta(
+    conn,
+    config: Config,
+    *,
+    effective_embedder: str,
+    effective_dim: int,
+    now_epoch: int,
+    watermark_micro: float,
+    geometry,
+) -> None:
+    """Stamp the index meta a scoped rebuild owns: the embedder identity, the freshness watermark, the config
+    and authority hashes, and the chunking, passage and resolver contracts."""
+    from uuid import uuid4 as _uuid4
+
+    from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+    from daecore.config import effective_embedder_max_seq
+
+    profiles.set_meta(conn, 'embedder_model', effective_embedder)
+    from daecore.inference.model.registry import embed_model_fingerprint
+    profiles.set_meta(
+        conn,
+        'embedder_fingerprint',
+        embed_model_fingerprint(effective_embedder),
+    )
+    profiles.set_meta(conn, 'embedder_dim', str(effective_dim))
+    profiles.set_meta(
+        conn, 'embedder_max_seq',
+        str(effective_embedder_max_seq(effective_embedder)),
+    )
+    profiles.set_meta(conn, 'indexed_at', str(now_epoch))
+    profiles.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
+    profiles.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+    profiles.set_meta(conn, 'config_hash', config.registry_signature or '')
+    authority_geometry_hash = getattr(
+        config, 'authority_geometry_hash', None,
+    )
+    if authority_geometry_hash:
+        from daecore.config import AUTHORITY_GEOMETRY_HASH_META
+
+        profiles.set_meta(
+            conn,
+            AUTHORITY_GEOMETRY_HASH_META,
+            authority_geometry_hash,
+        )
+    profiles.set_meta(
+        conn,
+        "chunking_contract_version",
+        str(CHUNKING_CONTRACT_VERSION),
+    )
+    profiles.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
+    profiles.set_meta(
+        conn,
+        "passage_counter_sha256",
+        geometry.counter.identity,
+    )
+    profiles.set_meta(
+        conn,
+        "passage_total_tokens",
+        str(geometry.max_total_tokens),
+    )
+    from daecore.documents import RESOLVER_CONTRACT_VERSION
+
+    profiles.set_meta(
+        conn,
+        "resolver_contract_version",
+        str(RESOLVER_CONTRACT_VERSION),
+    )
