@@ -8,6 +8,8 @@ historic false skips in native-import audit runs.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +39,66 @@ from tests._helpers.native_import import (
 )
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+SRC = Path(__file__).resolve().parents[2] / 'src'
+
+# Edits the provider catalog in a fresh interpreter before the import package
+# loads, then reports whether the package loaded and, if so, what discovery ran.
+_CATALOG_PROBE = """
+import dataclasses
+import sys
+from pathlib import Path
+
+import daecore.memory.native_providers as catalog
+
+providers = catalog.NATIVE_MEMORY_PROVIDERS
+catalog.NATIVE_MEMORY_PROVIDERS = {
+    'drop': providers[:-1],
+    'add': (*providers, dataclasses.replace(providers[-1], kind='another-agent')),
+    'reverse': providers[::-1],
+}[sys.argv[1]]
+try:
+    import daecore.memory.native_import as native_import
+except RuntimeError as exc:
+    print(f'refused: {exc}')
+else:
+    sources = native_import.discover_native_memory_sources(Path(sys.argv[2]))
+    print('ran: ' + ' '.join(source.kind for source in sources))
+"""
+
+
+@pytest.mark.parametrize(('change', 'outcome'), [
+    ('drop', 'refused: native-memory discovery must register exactly the catalog providers'),
+    ('add', 'refused: native-memory discovery must register exactly the catalog providers'),
+    ('reverse', f'ran: {SOURCE_CODEX} {SOURCE_CLAUDE}'),
+])
+def test_the_provider_catalog_drives_discovery(tmp_path, change, outcome):
+    """Discovery registers exactly the catalog's providers, checked when the
+    import package loads, and runs them in catalog order."""
+    fake_home = tmp_path / 'home'
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text('Session note.', encoding='utf-8')
+    env = {key: os.environ[key] for key in ('SystemRoot', 'PATH', 'TEMP', 'TMP') if key in os.environ}
+    env.update({
+        'PYTHONPATH': str(SRC),
+        'HOME': str(fake_home),
+        'USERPROFILE': str(fake_home),
+        'DAECORE_HOME': str(fake_home / '.daecore'),
+        'LOCALAPPDATA': str(tmp_path / 'local-app-data'),
+        'XDG_STATE_HOME': str(tmp_path / 'xdg-state'),
+    })
+
+    probe = subprocess.run(
+        [sys.executable, '-c', _CATALOG_PROBE, change, str(fake_home)],
+        capture_output=True, text=True, env=env, timeout=180,
+    )
+
+    assert probe.returncode == 0, probe.stderr
+    assert probe.stdout.strip() == outcome
 
 
 def test_supported_provider_catalog_is_closed_and_unique():

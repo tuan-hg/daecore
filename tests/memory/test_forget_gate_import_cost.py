@@ -7,8 +7,12 @@ due.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[2] / 'src'
 
 # The store is the module that must stay unloaded; NumPy is what it drags in.
 WATCHED = ('daecore.memory.store', 'numpy')
@@ -38,6 +42,7 @@ def _import_in_fresh_interpreter(module: str, attribute: str) -> tuple[str, str]
         ],
         capture_output=True,
         text=True,
+        env={**os.environ, 'PYTHONPATH': str(SRC)},
         timeout=180,
     )
     assert probe.returncode == 0, f'probe failed:\n{probe.stderr}'

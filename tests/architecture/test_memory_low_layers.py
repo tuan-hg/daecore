@@ -1,4 +1,4 @@
-"""Memory's lowest layers import only what their tables record.
+"""Memory's lowest layers import only the Daecore modules their tables record.
 
 Every other memory module builds on the record types and on consent, so their
 own imports are a contract. The records (the record and event types, their
@@ -9,20 +9,24 @@ to the tables below, and an entry no import needs any more must leave them.
 Imports count at module level, at call time and through string routes;
 typing-only imports do not, as in the loop checks.
 
-Importing a layer stays light: in a fresh interpreter it loads no memory
-module beyond the layer and its module-level imports, no package outside
-memory that its table does not record, and neither NumPy nor the native core
-that carries the SQLCipher driver.
+Importing a layer stays light: in a fresh interpreter running this source
+tree, it loads no memory module beyond the layer and its module-level imports,
+no package outside memory that its table does not record, and neither NumPy
+nor the native core that carries the SQLCipher driver. The tables hold Daecore
+modules only, so a third-party import is checked only by that load, and one
+made when a function runs is outside both checks.
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from tests.architecture import _import_graph
+from tests.architecture import _census, _import_graph
 
 LAYERS = {
     'records': 'daecore.memory.records',
@@ -138,22 +142,28 @@ import importlib
 import json
 import sys
 
+import daecore
+
 for name in sys.argv[1:]:
     importlib.import_module(name)
-print(json.dumps(sorted(sys.modules)))
+print(json.dumps({'source': daecore.__file__, 'loaded': sorted(sys.modules)}))
 """
 
 
 def _loaded_by(modules: list[str]) -> list[str]:
-    """Every module a fresh interpreter holds after importing ``modules``."""
+    """Every module a fresh interpreter holds after importing ``modules`` from this source tree."""
+    source = _census.REPO / 'src'
     probe = subprocess.run(
         [sys.executable, '-c', _PROBE, *modules],
         capture_output=True,
         text=True,
+        env={**os.environ, 'PYTHONPATH': str(source)},
         timeout=180,
     )
     assert probe.returncode == 0, f'probe failed:\n{probe.stderr}'
-    return json.loads(probe.stdout)
+    report = json.loads(probe.stdout)
+    assert Path(report['source']).is_relative_to(source), f'the probe imported {report["source"]}'
+    return report['loaded']
 
 
 @pytest.mark.parametrize('layer', sorted(LAYERS))

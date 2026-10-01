@@ -124,3 +124,8 @@ def _import_native_file(root: Path, monkeypatch, text: str):
         return report, store.list_records(include_inactive=True)
     finally:
         store.close()
+
+
+def _in_file_order(records) -> list:
+    """Imported records in the order their chunks stand in the source file."""
+    return sorted(records, key=lambda record: record.metadata['_daecore_chunk_index'])

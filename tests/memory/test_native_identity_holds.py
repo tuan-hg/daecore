@@ -26,7 +26,7 @@ from daecore.memory.native_import import (
     import_native_memory_sources,
 )
 from daecore.memory.store import MemoryStore
-from tests._helpers.native_import import _config, _grant_consent, _wire_home
+from tests._helpers.native_import import _config, _grant_consent, _in_file_order, _wire_home
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -88,10 +88,6 @@ def mirror(tmp_path, monkeypatch) -> _Mirror:
 
 def _ids_by_section(records) -> dict[str | None, str]:
     return {record.metadata.get('_daecore_parser_section_path'): record.id for record in records}
-
-
-def _in_file_order(records) -> list:
-    return sorted(records, key=lambda record: record.metadata['_daecore_chunk_index'])
 
 
 def test_a_renamed_heading_is_the_same_passage(mirror):

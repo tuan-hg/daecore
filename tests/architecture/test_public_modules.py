@@ -6,8 +6,9 @@ is private. Retrieval publishes the modules other packages use; its tests and
 the eval harness may also reach the internals ``TEST_INTERNALS`` names, a list
 that only shrinks, since an entry nothing there reaches any more must leave it.
 Memory publishes the modules other packages use and grants its tests nothing
-more; its native import is one deep module whose interface lives in its
-``__init__``.
+more. Its native import is listed on its own, one deep module whose interface
+lives in its ``__init__``: a package listed inside another keeps its parts
+private from the rest of that package too.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
 the package and the attributes read through them, calls of ``getattr``,
@@ -94,6 +95,7 @@ PUBLIC_MODULES = {
         'daecore.memory.search',
         'daecore.memory.store',
     }),
+    'daecore.memory.native_import': frozenset({'daecore.memory.native_import'}),
     'daecore.retrieval': frozenset({
         'daecore.retrieval',
         'daecore.retrieval.build.discovery',
@@ -169,26 +171,26 @@ DATA_STRING_FILES = frozenset({
 _STRING_TARGET = re.compile(r'daecore(?:\.\w+)+(?::\w+)?')
 
 
-def _package_of(module: str) -> str | None:
-    for package in PUBLIC_MODULES:
-        if module == package or module.startswith(package + '.'):
-            return package
-    return None
+def _packages_of(module: str) -> list[str]:
+    """Every listed package that holds ``module``, the outermost first."""
+    return sorted(
+        (package for package in PUBLIC_MODULES if module == package or module.startswith(package + '.')),
+        key=len,
+    )
 
 
 def _refusal(rel: str, module: str) -> str | None:
-    """Why ``rel`` may not import ``module``, or None when it may."""
-    package = _package_of(module)
-    if package is None or module in PUBLIC_MODULES[package]:
-        return None
-    if rel.startswith('src/' + package.replace('.', '/') + '/'):
-        return None
-    submodule = module[len(package) + 1:].split('.')[0]
-    if submodule in PLUGIN_MODULES and rel.startswith(PLUGIN_IMPORTERS):
-        return None
-    if rel.startswith(TEST_IMPORTERS) and module in TEST_INTERNALS.get(package, frozenset()):
-        return None
-    return f'{rel}: {module} is private to {package}; import a module it publishes'
+    """Why ``rel`` may not import ``module``, or None when every listed package holding it allows it."""
+    for package in _packages_of(module):
+        if module in PUBLIC_MODULES[package] or rel.startswith('src/' + package.replace('.', '/') + '/'):
+            continue
+        submodule = module[len(package) + 1:].split('.')[0]
+        if submodule in PLUGIN_MODULES and rel.startswith(PLUGIN_IMPORTERS):
+            continue
+        if rel.startswith(TEST_IMPORTERS) and module in TEST_INTERNALS.get(package, frozenset()):
+            continue
+        return f'{rel}: {module} is private to {package}; import a module it publishes'
+    return None
 
 
 def _literal(node: ast.AST | None) -> str | None:
@@ -718,6 +720,8 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         ('tests/memory/test_example.py',
          "monkeypatch.setattr('daecore.memory.canonical.mirror_evidence.observe_mirror_presence', f)\n"),
         ('src/daecore/sync/example.py', 'from daecore.memory.native_import import discovery\n'),
+        ('src/daecore/memory/example.py', 'from daecore.memory.native_import.mapping import body_signal\n'),
+        ('src/daecore/memory/example.py', 'def f():\n    from .native_import import discovery\n'),
         ('tests/transfer/test_example.py', 'from daecore.memory.assurance_provider import MemoryLifecycleProvider\n'),
     ],
 )
@@ -768,6 +772,7 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('tests/memory/test_example.py', 'from daecore.memory.native_import import import_native_memory_sources\n'),
         ('tests/memory/test_example.py', 'from daecore.memory.records import schema\n'),
         ('src/daecore/memory/native_import/example.py', 'from daecore.memory.native_import.mapping import body_signal\n'),
+        ('src/daecore/memory/example.py', 'from daecore.memory.native_import import import_native_memory_sources\n'),
         ('tests/assurance/test_example.py', 'from daecore.memory.assurance_provider import MemoryLifecycleProvider\n'),
     ],
 )

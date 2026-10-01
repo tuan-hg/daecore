@@ -11,7 +11,7 @@ from daecore.chunking.structural import MAX_SECTION_CHARS, TextPart
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
 from daecore.parsers.auto import parse_auto
 from daecore.parsers.builtin import _pack_paragraphs
-from tests._helpers.native_import import _import_native_file
+from tests._helpers.native_import import _import_native_file, _in_file_order
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -162,10 +162,12 @@ def test_head_stripping_never_leaves_a_file_with_zero_chunks(tmp_path, monkeypat
         tmp_path / 'tiny', monkeypatch,
         '---\ndescription: a tiny note\nretries: 3\n---\n# Notes\n\n## A\n\ntiny\n',
     )
-    assert {record.metadata.get('_daecore_parser_section_path'): record.content for record in tiny} == {
-        None: 'Notes — a tiny note\n\n---\ndescription: a tiny note\nretries: 3\n---\n# Notes',
-        '## A': 'Notes — a tiny note\n\n## A\n\ntiny',
-    }
+    assert [
+        (record.metadata.get('_daecore_parser_section_path'), record.content) for record in _in_file_order(tiny)
+    ] == [
+        (None, 'Notes — a tiny note\n\n---\ndescription: a tiny note\nretries: 3\n---\n# Notes'),
+        ('## A', 'Notes — a tiny note\n\n## A\n\ntiny'),
+    ]
 
     _, huge = _import_native_file(
         tmp_path / 'huge', monkeypatch, '# ' + 'T' * 200_000 + '\n\n## Body\n\nshort body line\n',
