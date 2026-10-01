@@ -240,7 +240,7 @@ def declared_wheel_payload(pyproject: dict) -> tuple[frozenset[str], tuple[str, 
     declared package prefixes. Package prefixes are kept separate because only
     Python modules may rely on them. Hatchling's ``packages`` key also ships
     data files that version control does not ignore, yet the release check
-    asks each data asset for its own ``artifacts`` or ``force-include``
+    asks each required data asset for its own ``artifacts`` or ``force-include``
     declaration, so every one is named; the release floor is what proves the
     built wheel carries it.
     """

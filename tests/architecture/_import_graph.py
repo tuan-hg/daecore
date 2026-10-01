@@ -17,6 +17,11 @@ relative target, a call that passes more than the name, or an importer passed
 on uncalled, aliases included) must be registered in ``DYNAMIC_IMPORT_SITES``
 with the route it serves, so a new string route cannot hide an edge.
 
+Importers are recognized by name: ``import_module`` or ``__import__`` called
+directly, as an attribute, or under any name an import gives it. An importer
+reached some other way (through ``getattr``, evaluated code, or the loader
+APIs) is outside what a reading of the source can see.
+
 Commands and code strings that another process runs (``-m daecore.cli``, a
 ``python -c`` probe) are recorded as cross-runtime references, not edges: they
 never load their target into the importing process.
@@ -32,8 +37,6 @@ from pathlib import Path
 from tests.architecture import _census
 
 _DYNAMIC_IMPORT_CALLS = frozenset({'import_module', '__import__'})
-# Modules a dynamic importer can be imported from under another name.
-_IMPORTER_MODULES = frozenset({'importlib', 'builtins'})
 
 # Dynamic import sites whose target is computed at run time, keyed by
 # (module, enclosing qualified name), with the route that supplies their
@@ -198,11 +201,12 @@ def _enclosing_packages(target: str, source: str, known) -> list[str]:
 
 
 def _importer_aliases(tree: ast.Module) -> frozenset[str]:
-    """Local names that call a dynamic importer, ``import_module as load`` and
-    ``from builtins import __import__ as load`` included."""
+    """Local names that call a dynamic importer: an importer imported under
+    another name counts whichever module it comes from (``importlib``,
+    ``builtins`` or the interpreter's own import machinery)."""
     names = set(_DYNAMIC_IMPORT_CALLS)
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in _IMPORTER_MODULES and not node.level:
+        if isinstance(node, ast.ImportFrom):
             names.update(
                 alias.asname for alias in node.names
                 if alias.name in _DYNAMIC_IMPORT_CALLS and alias.asname

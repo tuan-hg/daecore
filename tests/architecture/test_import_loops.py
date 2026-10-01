@@ -258,7 +258,8 @@ def test_string_routes_are_edges_and_stale_ones_fail(tmp_path, monkeypatch):
 @pytest.mark.parametrize('alias', [
     'from importlib import import_module as load',
     'from builtins import __import__ as load',
-], ids=['importlib', 'builtins'])
+    'from importlib._bootstrap import __import__ as load',
+], ids=['importlib', 'builtins', 'import-machinery'])
 def test_a_literal_import_through_an_aliased_importer_is_a_route(tmp_path, monkeypatch, alias):
     graph = _tree(tmp_path, monkeypatch, {
         '__init__.py': '', 'pkg/__init__.py': '', 'pkg/peer.py': '',
@@ -358,7 +359,10 @@ def test_decorators_and_default_values_load_when_the_def_runs(tmp_path, monkeypa
     ("def load():\n    return __import__('peer', globals(), None, (), 1)\n", 'load'),
     ("from builtins import __import__ as load\ndef load_peer():\n    return load('daecore', fromlist=['pkg'])\n",
      'load_peer'),
-], ids=['computed', 'aliased', 'passed-on', 'relative', 'fromlist', 'level', 'aliased-fromlist'])
+    ("from _frozen_importlib import __import__ as load\ndef load_peer():\n"
+     "    return load('daecore', fromlist=['pkg'])\n", 'load_peer'),
+], ids=['computed', 'aliased', 'passed-on', 'relative', 'fromlist', 'level', 'aliased-fromlist',
+        'machinery-fromlist'])
 def test_an_unregistered_dynamic_import_site_is_found(tmp_path, monkeypatch, body, site):
     graph = _tree(tmp_path, monkeypatch, {
         '__init__.py': '', 'pkg/__init__.py': '', 'pkg/peer.py': '', 'pkg/loader.py': body,
