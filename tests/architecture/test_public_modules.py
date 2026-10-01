@@ -183,6 +183,10 @@ def _unpacked(target: ast.AST, value: ast.AST):
             return
         pairs = [*zip(target.elts[:star], values[:star], strict=True),
                  *zip(target.elts[star + 1:], values[len(values) - after:], strict=True)]
+        captured = target.elts[star].value
+        if not isinstance(captured, ast.Name):
+            # The star captures a list, which a nested pattern then unpacks.
+            pairs.append((captured, ast.List(elts=values[star:len(values) - after], ctx=ast.Load())))
     for item, inner in pairs:
         yield from _unpacked(item, inner)
 
@@ -483,6 +487,9 @@ def test_outside_code_imports_only_published_modules():
         ('src/daecore/cli/example.py',
          "(load,), other = (importlib.import_module,), 1\nload('.loader', 'daecore.config')\n"),
         ('src/daecore/cli/example.py', "load, *other = importlib.import_module, 1\nload('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "*(load,), = (importlib.import_module,)\nload('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py',
+         "*[load, other], = (importlib.import_module, 1)\nload('.loader', 'daecore.config')\n"),
         ('tests/architecture/test_baseline_renames.py', "importlib.import_module('daecore.config.loader')\n"),
         ('src/daecore/cli/example.py', "pkgutil.resolve_name('daecore.config:loader')\n"),
         ('tests/config/test_example.py', "mock.patch('daecore.config.loader.load_config')\n"),
