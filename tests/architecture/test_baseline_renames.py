@@ -116,10 +116,10 @@ def test_a_renamed_package_pair_keeps_its_place_and_a_split_one_cannot_double(tm
     assert test_import_loops.write_baseline(split) == 1
 
 
-def test_merged_crossings_keep_every_consumer_and_one_row(tmp_path, monkeypatch):
+def test_merged_crossings_keep_every_consumer_and_one_seam(tmp_path, monkeypatch):
     path = _baseline(tmp_path, monkeypatch, test_private_crossings, {
-        'daecore.storage.a': {'_open': {'row': 'row 2', 'consumers': ['daecore.cli.x']}},
-        'daecore.storage.b': {'_open': {'row': 'row 2', 'consumers': ['daecore.server.y']}},
+        'daecore.storage.a': {'_open': {'seam': 'storage', 'consumers': ['daecore.cli.x']}},
+        'daecore.storage.b': {'_open': {'seam': 'storage', 'consumers': ['daecore.server.y']}},
     })
     renames = _map(tmp_path, modules={
         'daecore.storage.a': 'daecore.storage.database',
@@ -131,14 +131,14 @@ def test_merged_crossings_keep_every_consumer_and_one_row(tmp_path, monkeypatch)
 
     assert test_private_crossings.write_baseline(renames) == 0
     assert _read(path) == {'daecore.storage.database': {
-        '_open': {'row': 'row 2', 'consumers': ['daecore.cli.x', 'daecore.server.y']},
+        '_open': {'seam': 'storage', 'consumers': ['daecore.cli.x', 'daecore.server.y']},
     }}
 
 
-def test_merged_crossings_from_different_rows_are_refused(tmp_path, monkeypatch):
+def test_merged_crossings_from_different_seams_are_refused(tmp_path, monkeypatch):
     _baseline(tmp_path, monkeypatch, test_private_crossings, {
-        'daecore.storage.a': {'_open': {'row': 'row 2', 'consumers': ['daecore.cli.x']}},
-        'daecore.storage.b': {'_open': {'row': 'row 8', 'consumers': ['daecore.cli.x']}},
+        'daecore.storage.a': {'_open': {'seam': 'storage', 'consumers': ['daecore.cli.x']}},
+        'daecore.storage.b': {'_open': {'seam': 'memory', 'consumers': ['daecore.cli.x']}},
     })
     renames = _map(tmp_path, modules={
         'daecore.storage.a': 'daecore.storage.database',
@@ -154,7 +154,7 @@ def test_merged_crossings_from_different_rows_are_refused(tmp_path, monkeypatch)
 def test_a_split_consumer_may_keep_a_crossing_in_one_part(tmp_path, monkeypatch):
     _baseline(tmp_path, monkeypatch, test_private_crossings, {
         'daecore.retrieval.indexer': {
-            '_stale': {'row': 'row 4', 'consumers': ['daecore.server.watcher']},
+            '_stale': {'seam': 'retrieval', 'consumers': ['daecore.server.watcher']},
         },
     })
     renames = _map(tmp_path, modules={

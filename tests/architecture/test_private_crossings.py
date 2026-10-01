@@ -2,21 +2,22 @@
 
 For every source module, ``_baselines/private_crossings.json`` records the
 private names that modules in other top-level packages import or read as
-attributes, with those consumers and the planned change (``row N``, or
-``launch polish`` for the terminal package) that publishes or removes each
-crossing. Relative imports count; a private module imported by
-name is a module, not a crossing; constants count. Code strings that another
-process runs are not crossings (``_import_graph`` records them as cross-runtime
-references), which keeps the installed runtime's frozen probe spelling of
+attributes, with those consumers and the seam: the top-level package whose
+interface change publishes or removes each crossing. Relative imports count;
+a private module imported by name is a module, not a crossing; constants
+count. Code strings that another process runs are not crossings
+(``_import_graph`` records them as cross-runtime references), which keeps the
+installed runtime's frozen probe spelling of
 ``daecore.config._load_daemon_config`` out of this record.
 
 The ratchet: the census must equal the baseline. A new crossing or consumer
 fails; a crossing or consumer that went away must leave the baseline in the
-same change. A change is done when ``--row "row N"`` lists nothing. Regenerate with
+same change. A package's change is done when ``--seam PACKAGE`` lists nothing.
+Regenerate with
 
     python -m tests.architecture.test_private_crossings --write [--rename MAP]
 
-which refuses to grow the baseline and keeps each crossing's owner; entries a
+which refuses to grow the baseline and keeps each crossing's seam; entries a
 map merges must share one.
 """
 from __future__ import annotations
@@ -30,14 +31,14 @@ import pytest
 from tests.architecture import _census, _renames
 
 BASELINE_PATH = Path(__file__).parent / '_baselines' / 'private_crossings.json'
-OWNERS = frozenset({f'row {number}' for number in range(1, 11)} | {'launch polish'})
+SEAMS = frozenset(path.name for path in _census.SRC.iterdir() if (path / '__init__.py').is_file())
 _USAGE = (
     'usage: python -m tests.architecture.test_private_crossings '
-    '--write [--rename MAP] | --row "row N"'
+    '--write [--rename MAP] | --seam PACKAGE'
 )
 
 Baseline = dict[str, dict[str, dict[str, object]]]
-"""``{owner module: {private name: {"row": owner, "consumers": [modules]}}}``."""
+"""``{owner module: {private name: {"seam": package, "consumers": [modules]}}}``."""
 
 
 def _baseline() -> Baseline:
@@ -75,14 +76,14 @@ def test_private_crossings_match_the_baseline():
     )
 
 
-def test_every_crossing_has_an_owning_row():
+def test_every_crossing_names_its_seam():
     unowned = sorted(
-        f'{owner}.{name}: {recorded.get("row")!r}'
+        f'{owner}.{name}: {recorded.get("seam")!r}'
         for owner, names in _baseline().items()
         for name, recorded in names.items()
-        if recorded.get('row') not in OWNERS
+        if recorded.get('seam') not in SEAMS
     )
-    assert not unowned, f'crossings need an owning row among {sorted(OWNERS)}: {unowned}'
+    assert not unowned, f'crossings need a seam among {sorted(SEAMS)}: {unowned}'
 
 
 @pytest.mark.parametrize(('files', 'expected'), [
@@ -120,14 +121,14 @@ def test_crossings_resolve_relative_imports_and_skip_modules(tmp_path, monkeypat
     assert _census.private_crossings_by_owner() == expected
 
 
-def _rows(baseline: Baseline, renames: _renames.RenameMap) -> dict[tuple[str, str], set[str]]:
-    """The owners each crossing may carry after the map; a merge unites them."""
-    rows: dict[tuple[str, str], set[str]] = {}
+def _seams(baseline: Baseline, renames: _renames.RenameMap) -> dict[tuple[str, str], set[str]]:
+    """The seams each crossing may carry after the map; a merge unites them."""
+    seams: dict[tuple[str, str], set[str]] = {}
     for owner, names in baseline.items():
         for name, recorded in names.items():
             for spelling in renames.name(owner, name):
-                rows.setdefault(spelling, set()).add(recorded['row'])
-    return rows
+                seams.setdefault(spelling, set()).add(recorded['seam'])
+    return seams
 
 
 def write_baseline(renames: _renames.RenameMap = _renames.EMPTY) -> int:
@@ -159,23 +160,23 @@ def write_baseline(renames: _renames.RenameMap = _renames.EMPTY) -> int:
             file=sys.stderr,
         )
         return 1
-    rows = _rows(baseline, renames)
+    seams = _seams(baseline, renames)
     conflicts = sorted(
-        f'{owner}.{name}: {sorted(rows[owner, name])}'
+        f'{owner}.{name}: {sorted(seams[owner, name])}'
         for owner, names in current.items()
         for name in names
-        if len(rows[owner, name]) > 1
+        if len(seams[owner, name]) > 1
     )
     if conflicts:
         print(
-            'merged crossings carry different rows; give each one owner in the '
+            'merged crossings carry different seams; give each one seam in the '
             'baseline first:\n' + '\n'.join(conflicts),
             file=sys.stderr,
         )
         return 1
     written = {
         owner: {
-            name: {'row': next(iter(rows[owner, name])), 'consumers': consumers}
+            name: {'seam': next(iter(seams[owner, name])), 'consumers': consumers}
             for name, consumers in names.items()
         }
         for owner, names in current.items()
@@ -186,19 +187,19 @@ def write_baseline(renames: _renames.RenameMap = _renames.EMPTY) -> int:
     return 0
 
 
-def list_row(row: str) -> int:
+def list_seam(seam: str) -> int:
     remaining = sorted(
         f'{owner}.{name} <- {", ".join(entry["consumers"])}'
         for owner, names in _baseline().items()
         for name, entry in names.items()
-        if entry['row'] == row
+        if entry['seam'] == seam
     )
-    print('\n'.join(remaining) if remaining else f'{row}: no crossings remain')
+    print('\n'.join(remaining) if remaining else f'{seam}: no crossings remain')
     return 0
 
 
 if __name__ == '__main__':
     arguments = sys.argv[1:]
-    if len(arguments) == 2 and arguments[0] == '--row':
-        raise SystemExit(list_row(arguments[1]))
+    if len(arguments) == 2 and arguments[0] == '--seam':
+        raise SystemExit(list_seam(arguments[1]))
     raise SystemExit(write_baseline(_renames.writer_arguments(arguments, _USAGE)))

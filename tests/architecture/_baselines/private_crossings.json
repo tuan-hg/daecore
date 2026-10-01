@@ -1,13 +1,13 @@
 {
  "daecore.backup.core": {
   "_restore_rollback": {
-   "row": "row 10",
+   "seam": "daemon",
    "consumers": [
     "daecore.daemon.update_transaction"
    ]
   },
   "_snapshot_restore_targets": {
-   "row": "row 10",
+   "seam": "daemon",
    "consumers": [
     "daecore.daemon.update_transaction"
    ]
@@ -15,7 +15,7 @@
  },
  "daecore.daemon.update": {
   "_current_package_version": {
-   "row": "row 10",
+   "seam": "daemon",
    "consumers": [
     "daecore.cli.setup_commands"
    ]
@@ -23,13 +23,13 @@
  },
  "daecore.term": {
   "_consume_interrupt_receipt": {
-   "row": "launch polish",
+   "seam": "term",
    "consumers": [
     "daecore.cli.parser.entry"
    ]
   },
   "_fmt_secs": {
-   "row": "launch polish",
+   "seam": "term",
    "consumers": [
     "daecore.cli.daemon_commands.doctor",
     "daecore.cli.models_commands",
@@ -40,25 +40,25 @@
    ]
   },
   "_reset_interrupt_receipt": {
-   "row": "launch polish",
+   "seam": "term",
    "consumers": [
     "daecore.cli.parser.entry"
    ]
   },
   "_truncate": {
-   "row": "launch polish",
+   "seam": "term",
    "consumers": [
     "daecore.doctor.rendering"
    ]
   },
   "_visible_len": {
-   "row": "launch polish",
+   "seam": "term",
    "consumers": [
     "daecore.doctor.rendering"
    ]
   },
   "_wrap_text": {
-   "row": "launch polish",
+   "seam": "term",
    "consumers": [
     "daecore.doctor.rendering",
     "daecore.doctor.standard.render"
