@@ -257,6 +257,9 @@ packages = ["src/daecore"]
 # `daecore/data/admission_student.json` is the dependency-free selective
 # Stage-2 readout that admits only high-confidence knowledge; its adjacent
 # provenance manifest binds the exact model bytes to passing grouped evidence.
+# `daecore/data/rerank_calibration.json` is the reranker's relevance
+# calibration, and `daecore/templates/global-config.toml` the configuration
+# template whose ignore rules discovery applies by default.
 artifacts = [
     "src/daecore/setup/canonical_source_paths.json",
     "src/daecore/setup/templates/**",
@@ -265,6 +268,7 @@ artifacts = [
     "src/daecore/data/admission_student.json",
     "src/daecore/data/admission_student.provenance.json",
     "src/daecore/data/rerank_calibration.json",
+    "src/daecore/templates/global-config.toml",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]

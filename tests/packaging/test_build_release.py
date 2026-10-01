@@ -18,13 +18,20 @@ def test_release_builder_accepts_required_wheel_payload(build_release) -> None:
     assert build_release.require_runtime_payload('wheel', _runtime(build_release)) is None
 
 
-def test_release_builder_rejects_missing_setup_payload(build_release) -> None:
-    runtime = _runtime(build_release, drop='daecore/scripts/mcp_launcher.py')
+@pytest.mark.parametrize('missing', [
+    'daecore/scripts/mcp_launcher.py',
+    # Read at runtime: discovery's default ignore rules, and the relevance
+    # calibration whose absence would otherwise only degrade search.
+    'daecore/templates/global-config.toml',
+    'daecore/data/rerank_calibration.json',
+])
+def test_release_builder_rejects_a_missing_runtime_asset(build_release, missing) -> None:
+    runtime = _runtime(build_release, drop=missing)
 
     with pytest.raises(build_release.ReleaseError) as exc:
         build_release.require_runtime_payload('wheel', runtime)
 
-    assert 'daecore/scripts/mcp_launcher.py' in str(exc.value)
+    assert missing in str(exc.value)
 
 
 def test_release_builder_rejects_an_empty_payload(build_release) -> None:

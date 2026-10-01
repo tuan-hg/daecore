@@ -37,6 +37,8 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/data/admission_prototypes.jsonl': b'{"id": 1}\n',
     'daecore/data/admission_student.json': b'{"weights": []}\n',
     'daecore/data/admission_student.provenance.json': b'{"evidence": []}\n',
+    'daecore/data/rerank_calibration.json': b'{"calibrations": []}\n',
+    'daecore/templates/global-config.toml': b'[global]\n',
 }
 
 SDIST_METADATA: dict[str, bytes] = {
@@ -338,6 +340,8 @@ def test_removing_a_package_data_declaration_fails_the_build(build_release) -> N
                 'src/daecore/scripts/**',
                 'src/daecore/data/admission_prototypes.jsonl',
                 # admission_student.json / .provenance.json deliberately dropped
+                'src/daecore/data/rerank_calibration.json',
+                'src/daecore/templates/global-config.toml',
             ],
             'force-include': {'src/_daecore_entry.py': '_daecore_entry.py'},
         }}}}},
