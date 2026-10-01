@@ -575,7 +575,7 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
     def _fake_build(config, registry, *, precommit_validator=None, **kwargs):
         # The crux interlock: the build runs under an OFFLINE-postured operation
         # context — the exact signal the real kernel gates on to proceed in
-        # place (indexer `_residency_gate`) instead of re-raising the escalation
+        # place (build residency's `_residency_gate`) instead of re-raising the escalation
         # into an already-fenced build.
         from daecore.operations.context import current_operation_context
         from daecore.operations.contract import Posture

@@ -25,11 +25,12 @@ Schema version is bumped whenever the table layout changes. ``init_schema``
 creates only the current shape and refuses any populated non-current layout.
 Milestone-specific conversion code is not part of the steady-state runtime.
 
-The package facade is the complete import surface: submodules hold the
-implementation, and every name below is re-exported here. Cross-module calls
-on patchable seams (``set_meta``, ``open_db``) resolve through
-this package at call time so a patched or rebound package attribute is always
-honored.
+The package facade re-exports every name below; submodules hold the
+implementation. Code that imports a submodule directly, as the retrieval
+build modules do, reads its names on that owner at call time, so a test that
+means to reach such code patches the owner. Cross-module calls inside storage
+on patchable seams (``set_meta``, ``open_db``) resolve through this package at
+call time, so a patched or rebound package attribute is honored there.
 """
 from daecore.storage.chunk_projection import (  # noqa: F401
     _chunk_row_values,

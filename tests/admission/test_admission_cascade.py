@@ -1211,8 +1211,6 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
     assert {s.path for s in cfg.sources}, "fail-open admission must still yield sources"
 
 
-import pytest  # noqa: E402
-
 
 @pytest.fixture(autouse=True)
 def _ambient_operation_authority(index_and_store_write_authority):

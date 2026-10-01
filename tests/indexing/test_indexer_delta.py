@@ -635,7 +635,7 @@ class DeltaDurabilityTests:
         assert _chunk_count(self.cfg.index_path) == 2
 
     def teardown_method(self) -> None:
-        # See DeltaUpdateTests.tearDown: drop the build's collectable store
+        # See DeltaUpdateTests.teardown_method: drop the build's collectable store
         # handle before removing the tree (Windows unlink-while-open).
         import gc
         gc.collect()

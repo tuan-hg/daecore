@@ -30,6 +30,7 @@ from daecore.config import ArchiveConfig, Config, LiveReindexConfig, SourceConfi
 from daecore.retrieval import delta, freshness, workspace_resolution
 from daecore.retrieval.build import facets, global_build
 from daecore.retrieval.build import source as build_source
+from daecore.storage import connections
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -622,7 +623,7 @@ class UnchangedProjectionShortCircuitTests:
 
     def test_the_answer_never_takes_a_write_handle(self) -> None:
         with mock.patch.object(
-            storage, "open_db", side_effect=AssertionError("write handle"),
+            connections, "open_db", side_effect=AssertionError("write handle"),
         ):
             assert delta.unchanged_source_projection(self.cfg, self.f) is not None
 

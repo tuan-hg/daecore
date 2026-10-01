@@ -249,4 +249,5 @@ __all__ = [
     "group_logical_sections",
     "logical_section_key",
     "normalize_source_path",
+    "source_path_to_abs",
 ]
