@@ -218,6 +218,57 @@ def test_a_worker_started_before_a_start_error_remains_owned(tmp_path, monkeypat
     assert finished.is_set()
 
 
+def test_published_config_ignores_construction_lock_but_refuses_after_close(tmp_path):
+    config = _config(tmp_path)
+    with ServingContext(config) as serving, ThreadPoolExecutor(max_workers=1) as worker:
+        with serving._singleton_lock:
+            result = worker.submit(serving.config)
+            assert result.result(timeout=1.0) is config
+    with pytest.raises(ServingClosed):
+        serving.config()
+
+
+def test_concurrent_config_construction_publishes_one_result(monkeypatch, tmp_path):
+    from daecore import config
+
+    value = _config(tmp_path)
+    entered, release, second_waiting = threading.Event(), threading.Event(), threading.Event()
+    loads = []
+
+    def load():
+        loads.append(True)
+        entered.set()
+        assert release.wait(5.0)
+        return value
+
+    class ObservedLock:
+        def __init__(self):
+            self.lock = threading.RLock()
+
+        def __enter__(self):
+            if not self.lock.acquire(blocking=False):
+                second_waiting.set()
+                assert self.lock.acquire(timeout=5.0)
+            return self
+
+        def __exit__(self, *_exc):
+            self.lock.release()
+
+    monkeypatch.setattr(config, 'load_daemon_config', load)
+    with ServingContext() as serving, ThreadPoolExecutor(max_workers=2) as workers:
+        monkeypatch.setattr(serving, '_singleton_lock', ObservedLock())
+        first = workers.submit(serving.config)
+        try:
+            assert entered.wait(2.0)
+            second = workers.submit(serving.config)
+            assert second_waiting.wait(2.0), 'second reader did not reach construction'
+        finally:
+            release.set()
+        assert first.result(timeout=2.0) is value
+        assert second.result(timeout=2.0) is value
+        assert loads == [True]
+
+
 def test_health_observation_does_not_wait_for_config_construction(monkeypatch, tmp_path):
     from daecore import config
 

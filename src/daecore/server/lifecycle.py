@@ -409,6 +409,10 @@ class ServingContext:
 
 
     def config(self) -> Config:
+        self._ensure_open()
+        config = self._config
+        if config is not None:
+            return config
         with self._singleton_lock:
             self._ensure_open()
             if self._config is None:
