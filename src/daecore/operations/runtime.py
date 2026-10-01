@@ -167,12 +167,16 @@ def yield_operation_admission(
 ) -> Iterator[None]:
     """Let a child process acquire its own stronger registered posture.
 
-    Direct domain calls have no active CLI context and need no handoff.  Under
-    dispatch, the parent context is unusable for the entire child window and
-    must pass the ordinary durable barriers before it resumes.
+    Direct domain calls and active lease-free maintenance-safe contexts need
+    no handoff. A parent yielding a shared lease is unusable for the entire
+    child window and must pass the ordinary durable barriers before resuming.
     """
     current = current_operation_context()
-    if current is None:
+    if current is None or (
+        current.active
+        and current.descriptor.safe_during_maintenance
+        and not current.has_admission_lease
+    ):
         yield
         return
     current.suspend_admission_lease()

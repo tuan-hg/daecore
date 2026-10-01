@@ -139,15 +139,26 @@ def cmd_serve(args):
             else exit_codes.FAILED
         )
 
+    from dataclasses import replace
+
     from daecore.daemon.maintenance.automatic import (
+        AutomaticRecoveryState,
         attempt_automatic_maintenance_recovery,
     )
 
     # This process owns startup (or handoff to the recovered runtime) below.
     # Recovery must not spawn a competing daemon while this boot is waiting.
-    attempt_automatic_maintenance_recovery(restart_daemon=False)
+    recovery = attempt_automatic_maintenance_recovery(restart_daemon=False)
     durable_maintenance = maintenance_artifact_spawn_refusal()
     if durable_maintenance is not None:
+        if recovery.state is AutomaticRecoveryState.BLOCKED and recovery.reason:
+            durable_maintenance = replace(
+                durable_maintenance,
+                reason=(
+                    f"{durable_maintenance.reason}; "
+                    f"automatic recovery failed: {recovery.reason}"
+                ),
+            )
         render_daemon_spawn_refusal(durable_maintenance)
         return exit_codes.FAILED
 

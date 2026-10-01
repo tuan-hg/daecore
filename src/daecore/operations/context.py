@@ -61,6 +61,11 @@ class OperationContext:
         )
 
     @property
+    def has_admission_lease(self) -> bool:
+        """Whether an admission lease is bound to this context."""
+        return self._lease is not None
+
+    @property
     def admission_suspended(self) -> bool:
         """Whether this context yielded its shared lease to a child operation."""
         return self._active and self._admission_suspended

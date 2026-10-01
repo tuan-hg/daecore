@@ -346,10 +346,18 @@ def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
     from daecore.daemon.maintenance import automatic
 
     recovery_calls = []
+
+    def recover(*, restart_daemon):
+        recovery_calls.append(restart_daemon)
+        return automatic.AutomaticRecoveryResult(
+            automatic.AutomaticRecoveryState.LIVE_OWNER,
+            operation='uninstall',
+        )
+
     monkeypatch.setattr(
         automatic,
         "attempt_automatic_maintenance_recovery",
-        lambda *, restart_daemon: recovery_calls.append(restart_daemon),
+        recover,
     )
 
     maintenance = acquire_lifecycle_lease(
@@ -382,6 +390,55 @@ def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
     assert payload['mode'] == 'maintenance'
     assert payload['operation'] == 'uninstall'
     assert payload['retryable'] is True
+    assert recovery_calls == [False]
+
+
+def test_cmd_serve_preserves_the_automatic_recovery_failure(
+    isolated_control, tmp_path, monkeypatch, capsys,
+):
+    from daecore.cli import daemon_commands, exit_codes
+    from daecore.daemon.maintenance import automatic
+    from daecore.daemon.maintenance.intent import begin_maintenance_intent
+    from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal
+
+    reason = 'RuntimeError: pinned update result is missing'
+    recovery_calls = []
+
+    def recover(*, restart_daemon):
+        recovery_calls.append(restart_daemon)
+        return automatic.AutomaticRecoveryResult(
+            automatic.AutomaticRecoveryState.BLOCKED,
+            operation='uninstall',
+            reason=reason,
+        )
+
+    monkeypatch.setattr(automatic, 'attempt_automatic_maintenance_recovery', recover)
+    monkeypatch.setattr(
+        daemon_commands,
+        '_check_singleton',
+        lambda *_a, **_kw: pytest.fail('blocked recovery reached singleton inspection'),
+    )
+    maintenance = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation='uninstall')
+    assert maintenance.lease is not None
+    # The durable intent, not the live lease, is the barrier whose refusal carries the recovery's cause.
+    begin_maintenance_intent(lease=maintenance.lease)
+    try:
+        decision = maintenance_artifact_spawn_refusal()
+        assert decision is not None
+        rc = daemon_commands.cmd_serve(Namespace(
+            host='127.0.0.1', port=7424, pidfile=str(tmp_path / 'daemon.pid'),
+            allow_remote=False,
+        ))
+    finally:
+        maintenance.lease.release()
+
+    assert rc == exit_codes.FAILED
+    payload = json.loads(capsys.readouterr().err.strip())
+    assert payload['kind'] == 'daecore.lifecycle.maintenance'
+    assert payload['reason'] == f'{decision.reason}; automatic recovery failed: {reason}'
+    for field in ('active', 'mode', 'operation', 'retryable', 'owner_pid',
+                  'owner_start_identity', 'correlation_id'):
+        assert payload[field] == decision.as_dict()[field]
     assert recovery_calls == [False]
 
 

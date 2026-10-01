@@ -169,6 +169,58 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
     assert entered == [True]
 
 
+def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
+    isolated_control, tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from daecore.daemon import update_transaction as transaction
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.errors import OperationAuthorityError
+
+    payload = {
+        'id': 'b' * 32,
+        'candidate': str(tmp_path / 'candidate'),
+        'home': str(tmp_path),
+    }
+    monkeypatch.setattr(transaction, '_read_request', lambda *_a, **_kw: (payload, tmp_path))
+    entered = []
+
+    def child(argv, **kwargs):
+        assert argv[1:5] == ['-I', '-u', '-m', 'daecore.daemon.update_transaction']
+        assert '--defer-service-start' in argv
+        assert kwargs['cwd'] == str(tmp_path)
+        assert parent.active
+        parent.require(Authority.CONTROL_PLANE, Effect.MUTATE)
+        with pytest.raises(OperationAuthorityError):
+            parent.require(Authority.RUNTIME, Effect.REPLACE)
+        lease = acquire_operation_admission_lease(exclusive=True, timeout_sec=0.1)
+        assert lease is not None, 'candidate waited on the serve context'
+        lease.release()
+        entered.append(True)
+        transaction._write(tmp_path / 'result.json', {
+            'id': payload['id'],
+            'request_sha256': transaction._sha(payload),
+            'status': 'committed',
+            'detail': 'verified',
+            'daemon_restarted': False,
+        })
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(transaction.subprocess, 'run', child)
+    lock = update.acquire_update_lock(activation.update_lock_path())
+    assert lock is not None
+    try:
+        with operation_scope('daecore.cli.serve', initiator=Initiator.CLI) as parent:
+            outcome = transaction.dispatch(update_lock=lock, restart_service=False)
+            assert outcome.status == 'committed'
+            assert parent.active
+            assert not parent.has_admission_lease
+    finally:
+        lock.release()
+    assert entered == [True]
+
+
 def test_live_update_lock_admits_its_marked_child_through_the_disabled_gate(
     isolated_control: None,
 ) -> None:

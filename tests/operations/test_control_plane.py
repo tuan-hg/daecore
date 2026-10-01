@@ -670,6 +670,39 @@ def test_live_coordinator_is_inactive_while_child_owns_admission(
         assert parent.active is True
 
 
+@pytest.mark.parametrize('state', [
+    'closed', 'suspended', 'ordinary-lease-free', 'unfenced-offline', 'exclusive',
+])
+def test_child_handoff_refuses_invalid_parent_contexts(isolated_control, state):
+    from daecore.operations.runtime import yield_operation_admission
+
+    operation_type = (
+        'daecore.cli.serve' if state == 'closed'
+        else 'daecore.cli.store.restore' if state in {'unfenced-offline', 'exclusive'}
+        else 'daecore.cli.update'
+    )
+    with operation_scope(operation_type, initiator=Initiator.CLI) as parent:
+        if state == 'closed':
+            parent.close()
+        elif state == 'suspended':
+            parent.suspend_admission_lease()
+        elif state == 'ordinary-lease-free':
+            parent.release_admission_lease()
+        elif state == 'exclusive':
+            lease = acquire_operation_admission_lease(exclusive=True, timeout_sec=0.1)
+            assert lease is not None
+            parent.bind_admission_lease(lease)
+
+        message = (
+            'exclusive operation admission cannot be delegated'
+            if state == 'exclusive'
+            else 'no active admission lease to suspend'
+        )
+        with pytest.raises(OperationAuthorityError, match=message):
+            with yield_operation_admission():
+                pytest.fail('invalid parent reached the child window')
+
+
 def test_failed_child_and_failed_readmission_preserve_both_failures(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
