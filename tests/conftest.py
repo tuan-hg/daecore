@@ -310,6 +310,22 @@ def isolated_daecore_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A system home, memory home and platform state directory of the test's own, for code that
+    takes the control-plane locks and records."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
+    monkeypatch.setenv(
+        "DAECORE_MEMORY_HOME",
+        str(tmp_path / "memory-home" / "projects"),
+    )
+    if os.name == "nt":
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
+    else:
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+
+
+@pytest.fixture
 def model_free_release(monkeypatch):
     """Release identities with model I/O and inference replaced (see tests/_helpers/model_stubs)."""
     from tests._helpers.model_stubs import model_free_release_stack

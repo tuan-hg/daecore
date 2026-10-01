@@ -1706,7 +1706,7 @@ def _resolve_tool_timeout() -> float:
     is alive and about to answer.
 
     The daemon resolves its own timeout as ``env > config(mcp.tool_timeout_sec)
-    > default`` (``tool_runtime._resolve_timeout_seconds``). The relay cannot
+    > default`` (``tool_runtime.resolve_tool_timeout_seconds``). The relay cannot
     read the config -- it imports zero ``daecore`` -- so it must be TOLD the
     daemon's effective value. The daemon publishes it into the pidfile at bind
     time (``daemon_commands._write_pidfile_after_bind``); the relay reads it
@@ -2460,7 +2460,7 @@ def _authoring_hook(payload: object, host: str) -> dict:
     return {"hookSpecificOutput": output}
 
 
-def _stamp_authoring_meta(frame: dict) -> None:
+def stamp_authoring_meta(frame: dict) -> None:
     if frame.get("method") != "tools/call":
         return
     params = frame.get("params")
@@ -2511,7 +2511,7 @@ def _stamp_transport_meta(
     """
     if not _is_request(frame):
         return frame
-    _stamp_authoring_meta(frame)
+    stamp_authoring_meta(frame)
     if not cwd and not episode:
         return frame
     params = frame.get("params")
@@ -4256,7 +4256,7 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
     return 0
 
 
-def _spawn_daemon_process(
+def spawn_daemon_process(
     cmd: list[str],
     *,
     env: dict[str, str] | None,
@@ -4408,7 +4408,7 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
                 return False
             cmd = [*prefix, "serve", "--host", host, "--port", str(port)]
             boot_log = _open_daemon_boot_log(cmd)
-            accepted, process = _spawn_daemon_process(
+            accepted, process = spawn_daemon_process(
                 cmd,
                 env=dict(os.environ),
                 cwd=None,
@@ -4437,7 +4437,7 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
         _DAEMON_SPAWN_ELECTION.release()
 
 
-def _start_parent_watchdog() -> None:
+def start_parent_watchdog() -> None:
     """Exit when the spawning MCP host dies, even if the stdio pipe survives.
 
     stdin EOF is the normal shutdown signal, but on Windows the host<->relay
@@ -4508,7 +4508,7 @@ def _start_parent_watchdog() -> None:
         return
 
 
-def _force_utf8_stdio() -> None:
+def force_utf8_stdio() -> None:
     """Force UTF-8 on the host stdio pipes.
 
     A piped subprocess on Windows defaults stdio to the locale code page
@@ -4531,7 +4531,7 @@ def _force_utf8_stdio() -> None:
 
 def authoring_hook_main(host: str) -> None:
     """Small optional entrypoint used by setup's rollback-safe hook bootstrap."""
-    _force_utf8_stdio()
+    force_utf8_stdio()
     try:
         payload = json.loads(sys.stdin.read(1024 * 1024))
         output = _authoring_hook(payload, host)
@@ -4546,11 +4546,11 @@ def main() -> None:
     Refuses cleanly while an update is in progress (the host reconnects after),
     resolves + (best-effort) spawns the daemon, then runs the stdio<->HTTP pump.
     """
-    _force_utf8_stdio()
+    force_utf8_stdio()
     if len(sys.argv) == 3 and sys.argv[1] == "--authoring-hook":
         authoring_hook_main(sys.argv[2])
         return
-    _start_parent_watchdog()
+    start_parent_watchdog()
     lifecycle = _native_lifecycle_state()
     if lifecycle != "enabled":
         print(

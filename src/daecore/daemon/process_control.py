@@ -1057,7 +1057,7 @@ def spawn_detached(
         spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
 
     boot_log = relay.open_daemon_boot_log(cmd, home())
-    accepted, process = relay._spawn_daemon_process(
+    accepted, process = relay.spawn_daemon_process(
         cmd,
         env=spawn_env,
         cwd=os.getcwd(),

@@ -455,8 +455,8 @@ def _run_proxy_hard(
     telemetry = _RelayTelemetry(url)
 
     try:
-        relay._force_utf8_stdio()
-        relay._start_parent_watchdog()
+        relay.force_utf8_stdio()
+        relay.start_parent_watchdog()
         relay.start_readiness_reporter(
             host, port, spawn_timeout, label='daecore launcher',
         )

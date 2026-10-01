@@ -59,8 +59,8 @@ def _install(monkeypatch, recorder: _RelayRecorder) -> _RelayRecorder:
     inside the hand-off resolves the real module every call, so a stale
     seam would let the genuine ``run_relay`` block on stdin.
     """
-    monkeypatch.setattr(mcp_relay, "_force_utf8_stdio", recorder.force_utf8_stdio)
-    monkeypatch.setattr(mcp_relay, "_start_parent_watchdog", recorder.start_parent_watchdog)
+    monkeypatch.setattr(mcp_relay, "force_utf8_stdio", recorder.force_utf8_stdio)
+    monkeypatch.setattr(mcp_relay, "start_parent_watchdog", recorder.start_parent_watchdog)
     monkeypatch.setattr(
         mcp_relay,
         "start_readiness_reporter",

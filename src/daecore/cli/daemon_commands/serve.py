@@ -564,8 +564,8 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # the relay's unreachable path. Resolved via the SAME function the
             # tool runtime uses, so the two can never diverge.
             try:
-                from daecore.server.tool_runtime import _resolve_timeout_seconds
-                _tool_timeout = _resolve_timeout_seconds()
+                from daecore.server.tool_runtime import resolve_tool_timeout_seconds
+                _tool_timeout = resolve_tool_timeout_seconds()
             except Exception:  # noqa: BLE001 — pidfile must stay best-effort
                 _tool_timeout = None
             from daecore.daemon.pidfile import running_record, write_pidfile
@@ -982,9 +982,9 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         # did not start; that owner will either exit or restore the process.
         return False
     try:
-        from daecore.server.transport import _publish_pidfile_state_draining
+        from daecore.server.transport import publish_pidfile_state_draining
 
-        _publish_pidfile_state_draining()
+        publish_pidfile_state_draining()
     except Exception:  # noqa: BLE001 - advisory state must not block shutdown
         pass
     drained = controller.wait_for_drain()
@@ -996,9 +996,9 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         reopened = controller.reopen_after_failed_maintenance()
         if reopened:
             try:
-                from daecore.server.transport import _publish_pidfile_state_running
+                from daecore.server.transport import publish_pidfile_state_running
 
-                _publish_pidfile_state_running()
+                publish_pidfile_state_running()
             except Exception:  # noqa: BLE001 - diagnostic publication only
                 pass
         term.step(
@@ -1039,9 +1039,9 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         reopened = controller.reopen_after_failed_maintenance()
         if reopened:
             try:
-                from daecore.server.transport import _publish_pidfile_state_running
+                from daecore.server.transport import publish_pidfile_state_running
 
-                _publish_pidfile_state_running()
+                publish_pidfile_state_running()
             except Exception:  # noqa: BLE001 - diagnostic publication only
                 pass
         # Demand shutdown is not an emergency kill. Abort this attempt rather

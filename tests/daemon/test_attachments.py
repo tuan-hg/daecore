@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 
 import pytest
 
@@ -198,11 +197,33 @@ class FinalDetachTests:
         fired: list[str] = []
         registry.install_shutdown(fired.append)
         registry.mark_service_started()
-        time.sleep(0.3)
-        assert not fired
-        assert registry.snapshot()['shutdown_pending'] is False
+
+        assert self._evaluate(registry) is None
+        clock.now += 1.0
+        assert self._evaluate(registry) is None
         snap = registry.snapshot()
         assert snap['keep_running'] is True
+        assert snap['grace_remaining_sec'] is None
+        assert snap['shutdown_pending'] is False
+        assert not fired
+
+        control, control_clock = _registry(keep_running=False, grace_sec=0.05)
+        control_fired: list[str] = []
+        control_done = threading.Event()
+
+        def shutdown_control(reason: str) -> None:
+            control_fired.append(reason)
+            control_done.set()
+
+        control.install_shutdown(shutdown_control)
+        control.mark_service_started()
+        assert self._evaluate(control) == pytest.approx(0.05)
+        control_clock.now += 1.0
+        assert self._evaluate(control) <= 0
+        control.mark_service_started()  # Wake the evaluator after advancing its clock.
+        assert control_done.wait(timeout=5.0), 'nonresident control never shut down'
+        assert control_fired == ['final-detach']
+        assert control.snapshot()['shutdown_pending'] is True
 
     def test_keep_running_is_enforced_by_the_lifetime_decision(self):
         registry, _clock = _registry(keep_running=True)
@@ -381,7 +402,7 @@ def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_p
         lambda: _Quiescence(),
     )
     monkeypatch.setattr(
-        'daecore.server.transport._publish_pidfile_state_draining',
+        'daecore.server.transport.publish_pidfile_state_draining',
         lambda: events.append('publish-draining'),
     )
     monkeypatch.setattr(
@@ -453,10 +474,10 @@ def test_final_detach_reopens_and_retries_when_durable_work_is_active(
         lambda: _Quiescence(),
     )
     monkeypatch.setattr(
-        'daecore.server.transport._publish_pidfile_state_draining', lambda: None,
+        'daecore.server.transport.publish_pidfile_state_draining', lambda: None,
     )
     monkeypatch.setattr(
-        'daecore.server.transport._publish_pidfile_state_running',
+        'daecore.server.transport.publish_pidfile_state_running',
         lambda: events.append('publish-running'),
     )
     monkeypatch.setattr(
@@ -499,10 +520,10 @@ def test_final_detach_reopens_instead_of_killing_a_forced_request(
 
     monkeypatch.setattr('daecore.daemon.drain.get_controller', lambda: _Controller())
     monkeypatch.setattr(
-        'daecore.server.transport._publish_pidfile_state_draining', lambda: None,
+        'daecore.server.transport.publish_pidfile_state_draining', lambda: None,
     )
     monkeypatch.setattr(
-        'daecore.server.transport._publish_pidfile_state_running',
+        'daecore.server.transport.publish_pidfile_state_running',
         lambda: events.append('publish-running'),
     )
     monkeypatch.setattr(

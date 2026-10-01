@@ -332,8 +332,8 @@ class ProxyWiringTests:
         def fake_run_relay(**kwargs):
             captured.update(kwargs)
 
-        monkeypatch.setattr(mcp_relay, '_force_utf8_stdio', lambda: None)
-        monkeypatch.setattr(mcp_relay, '_start_parent_watchdog', lambda: None)
+        monkeypatch.setattr(mcp_relay, 'force_utf8_stdio', lambda: None)
+        monkeypatch.setattr(mcp_relay, 'start_parent_watchdog', lambda: None)
         monkeypatch.setattr(
             mcp_relay, '_wait_daemon_ready',
             lambda host, port, timeout_sec: {'phase': 'ready'},
@@ -349,8 +349,8 @@ class ProxyWiringTests:
     def test_relay_crash_records_the_failure_and_exits_two(
         self, telemetry_home, monkeypatch,
     ):
-        monkeypatch.setattr(mcp_relay, '_force_utf8_stdio', lambda: None)
-        monkeypatch.setattr(mcp_relay, '_start_parent_watchdog', lambda: None)
+        monkeypatch.setattr(mcp_relay, 'force_utf8_stdio', lambda: None)
+        monkeypatch.setattr(mcp_relay, 'start_parent_watchdog', lambda: None)
         monkeypatch.setattr(
             mcp_relay, '_wait_daemon_ready',
             lambda host, port, timeout_sec: {'phase': 'ready'},

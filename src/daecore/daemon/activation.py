@@ -2171,11 +2171,11 @@ def run_update_transition(
             if refusal:
                 return ActivationOutcome('refused-state', refusal)
             if current is not None and current.exists():
-                from daecore.daemon.drain import _is_downgrade
+                from daecore.daemon.version_policy import is_downgrade
                 version = _current_runtime_version(resolved, current)
                 if version is None:
                     return ActivationOutcome('refused-state', 'active package identity is unreadable')
-                if _is_downgrade(request.candidate_version, version):
+                if is_downgrade(request.candidate_version, version):
                     return ActivationOutcome('refused-downgrade', f'the active runtime is {version}; candidate {request.candidate_version} is older')
 
             def validate(candidate):
@@ -2709,7 +2709,7 @@ class PairActivationSession:
                 )
             old_runtime = runtime_mod.current_target()
             if old_runtime is not None and old_runtime.exists():
-                from daecore.daemon.drain import _is_downgrade
+                from daecore.daemon.version_policy import is_downgrade
 
                 current_version = _current_runtime_version(
                     self.seams, old_runtime,
@@ -2720,7 +2720,7 @@ class PairActivationSession:
                         "identity; run `daecore doctor` before completing the "
                         "profile transition"
                     )
-                if _is_downgrade(
+                if is_downgrade(
                     self.plan.candidate_version, current_version,
                 ):
                     raise DowngradeRefusedError(

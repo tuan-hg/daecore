@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import contextlib
-import os
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -54,20 +52,6 @@ from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.storage.schema import SCHEMA_VERSION
 
 _RESTORE_OPERATION = "daecore.cli.store.restore"
-
-
-@pytest.fixture
-def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
-    monkeypatch.setenv(
-        "DAECORE_MEMORY_HOME",
-        str(tmp_path / "memory-home" / "projects"),
-    )
-    if os.name == "nt":
-        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
-    else:
-        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
 def _lease(operation: str = _RESTORE_OPERATION):

@@ -537,7 +537,7 @@ def test_async_readiness_wait_does_not_consume_the_sdk_thread_pool(monkeypatch):
         return health
 
     monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', {'recall'})
-    monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 30.0)
+    monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30.0)
     monkeypatch.setattr(tool_runtime, '_wait_content_path_ready_async', _wait)
 
     assert anyio.run(_scenario) == 'health'
@@ -566,7 +566,7 @@ def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch)
         return await middleware(ctx, _next)
 
     monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', {'recall'})
-    monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 30.0)
+    monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30.0)
     monkeypatch.setattr(tool_runtime, '_wait_content_path_ready_async', _ready)
     monkeypatch.setattr(
         tool_runtime,
@@ -743,7 +743,7 @@ class ReadinessGateTests:
         """An ordinary cold start needs no client retry: the pre-slot
         ``_wait_content_path_ready`` parks; the settled check then admits."""
         warm.blocking = True
-        monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 12.0)
+        monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 12.0)
         _require_models(monkeypatch)
         coordinator = serving_context().readiness
         coordinator.begin()
@@ -761,7 +761,7 @@ class ReadinessGateTests:
         warm.blocking = True
         # 10.1 s deadline minus the 10 s execution reserve leaves ~0.1 s of
         # readiness wait, so the bounded budget is observable in a unit test.
-        monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 10.1)
+        monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 10.1)
         monkeypatch.setattr(serving_context(), 'cold_component', lambda: 'recall-path')
         _require_models(monkeypatch)
         serving_context().readiness.begin()
@@ -837,6 +837,7 @@ def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
 def test_late_finish_duration_starts_when_the_tool_body_starts(
     monkeypatch, tmp_path,
 ):
+    from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
 
     from daecore.operations import runtime as operations_runtime
@@ -845,6 +846,7 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.08')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
     release = threading.Event()
+    body_started = threading.Event()
     observed: dict[str, float] = {}
     clock = [10.0]
     operation_scope = operations_runtime.operation_scope
@@ -855,35 +857,51 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
             clock[0] += 1.0
             yield
 
+    class StartedExecutor(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            future = super().submit(fn, *args, **kwargs)
+            assert body_started.wait(timeout=2.0), 'tool body never started'
+            return future
+
     monkeypatch.setattr(operations_runtime, 'operation_scope', delayed_admission)
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
+    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', StartedExecutor)
 
     def _wait(_timeout_sec: float) -> None:
-        time.sleep(0.03)
+        clock[0] += 0.03
 
     def _body() -> str:
         observed['body_started'] = time.perf_counter()
-        release.wait(timeout=2.0)
+        body_started.set()
+        assert release.wait(timeout=2.0), 'tool body was never released'
         return 'done'
 
     def _capture_release(future, _tool, _client, started_at, **_kwargs):
+        clock[0] += 2.0
         release.set()
-        future.result(timeout=2.0)
-        observed['reported_start'] = started_at[0]
-        hard_exit_cancel = _kwargs.get('hard_exit_cancel')
-        if hard_exit_cancel is not None:
-            hard_exit_cancel.set()
-        tool_runtime._release_worker_slot()
+        try:
+            future.result(timeout=2.0)
+            observed['reported_start'] = started_at[0]
+        finally:
+            hard_exit_cancel = _kwargs.get('hard_exit_cancel')
+            if hard_exit_cancel is not None:
+                hard_exit_cancel.set()
+            tool_runtime._release_worker_slot()
 
     monkeypatch.setattr(tool_runtime, '_wait_content_path_ready', _wait)
     monkeypatch.setattr(tool_runtime, '_release_slot_when_done', _capture_release)
 
-    with pytest.raises(tool_runtime.MCPError):
-        tool_runtime.run_mcp_tool(
-            'health', None, _body, content_readiness=True,
-        )
+    try:
+        with pytest.raises(tool_runtime.MCPError) as exc_info:
+            tool_runtime.run_mcp_tool(
+                'health', None, _body, content_readiness=True,
+            )
+    finally:
+        release.set()
 
-    assert observed['reported_start'] == observed['body_started'] == 11.0
+    assert exc_info.value.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
+    assert observed['reported_start'] == observed['body_started']
+    assert observed['body_started'] == pytest.approx(11.03)
 
 
 def test_breach_protected_model_free_read_does_not_wait_for_readiness(

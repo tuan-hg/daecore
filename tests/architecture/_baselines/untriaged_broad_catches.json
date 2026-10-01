@@ -36,8 +36,7 @@
   "_drain_and_exit: except Exception as exc": 1
  },
  "src/daecore/cli/daemon_commands/services.py": {
-  "_start_assurance_monitor_loop._loop: except Exception as exc": 3,
-  "_start_assurance_monitor_loop: except Exception": 1
+  "_start_assurance_monitor_loop._loop: except Exception as exc": 3
  },
  "src/daecore/cli/parser/entry.py": {
   "_write_crash_log: except Exception": 1
@@ -238,7 +237,6 @@
   "_emit_tool_timeout_hard_exit_event: except Exception": 1,
   "_release_slot_when_done._settle: except BaseException": 1,
   "_resolve_timeout_hard_exit_seconds: except Exception": 1,
-  "_resolve_timeout_seconds: except Exception": 2,
   "content_error: except Exception": 1,
   "mcp_tool_guard._decorate._wrapped: except Exception": 1
  },

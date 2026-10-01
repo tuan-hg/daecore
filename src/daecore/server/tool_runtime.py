@@ -177,13 +177,13 @@ class ToolRequestMiddleware:
 
         arguments = params.get('arguments')
         if isinstance(arguments, Mapping) and '__daecore_authoring' in arguments:
-            from daecore.relay import _stamp_authoring_meta
+            from daecore.relay import stamp_authoring_meta
 
             # A stable relay deliberately survives runtime updates. Its old
             # process may still forward the hook envelope as an argument;
             # normalize it here before the unchanged public schema guard.
             frame = {'method': 'tools/call', 'params': {**params, 'arguments': dict(arguments)}}
-            _stamp_authoring_meta(frame)
+            stamp_authoring_meta(frame)
             params = ctx.params = frame['params']
             ctx.meta = params.get('_meta')
             arguments = params['arguments']
@@ -193,7 +193,7 @@ class ToolRequestMiddleware:
             _refuse_unknown_arguments(tool_name, arguments, ctx)
 
         started = time.perf_counter()
-        timeout_sec = _resolve_timeout_seconds()
+        timeout_sec = resolve_tool_timeout_seconds()
         if tool_name in _CONTENT_READINESS_TOOLS:
             await _wait_content_path_ready_async(timeout_sec)
         token = _TOOL_REQUEST.set((started, timeout_sec))
@@ -752,7 +752,7 @@ def run_mcp_tool(
     """
     _enforce_public_tool_rate_limit(tool_name, ctx)
     prewait = _TOOL_REQUEST.get()
-    timeout_sec = prewait[1] if prewait is not None else _resolve_timeout_seconds()
+    timeout_sec = prewait[1] if prewait is not None else resolve_tool_timeout_seconds()
     deadline_started = prewait[0] if prewait is not None else time.perf_counter()
     if content_readiness and prewait is None:
         # Recall-class only: park on the readiness completion event BEFORE
@@ -959,12 +959,12 @@ def _operation_refusal_error(exc) -> MCPError:
     )
 
 
-def _resolve_timeout_seconds() -> float:
+def resolve_tool_timeout_seconds() -> float:
     """Resolve timeout with env > config > default precedence."""
     if 'DAECORE_MCP_TOOL_TIMEOUT_SEC' in os.environ:
         try:
             return max(0.0, float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')))
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - a malformed override falls back to the default
             return float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
 
     try:
@@ -975,7 +975,7 @@ def _resolve_timeout_seconds() -> float:
         cfg_timeout = getattr(mcp_section, 'tool_timeout_sec', None)
         if cfg_timeout is not None:
             return max(0.0, float(cfg_timeout))
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - no readable served config: the default applies
         pass
     return float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
 
@@ -1365,5 +1365,6 @@ __all__ = [
     'check_content_access',
     'content_error',
     'mcp_tool_guard',
+    'resolve_tool_timeout_seconds',
     'run_mcp_tool',
 ]

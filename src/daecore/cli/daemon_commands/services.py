@@ -409,15 +409,6 @@ def _start_assurance_monitor_loop(
         failure_base=_MANAGED_CHECKPOINT_FAILURE_BASE_SECONDS,
         failure_cap=_MANAGED_CHECKPOINT_FAILURE_CAP_SECONDS,
     )
-    try:
-        from daecore import server as _server
-
-        _server._assurance_monitor = monitor
-        _server._assurance_repair_engine = repair_engine
-        _server._canonical_checkpoint_engine = checkpoint_engine
-    except Exception:  # noqa: BLE001 untriaged
-        pass
-
     def _loop() -> None:
         from daecore.daemon.maintenance.quiescence import background_mutation_unit
 

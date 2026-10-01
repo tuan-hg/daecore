@@ -30,8 +30,6 @@ import threading
 import time
 from enum import Enum
 
-from packaging.version import InvalidVersion, Version
-
 DEFAULT_FORCE_CLOSE_TIMEOUT_SEC: float = 30.0
 """Force-close deadline: how long the drain loop waits for in-flight requests
 to complete before flipping to FORCED.  30 s mirrors uvicorn's default
@@ -239,25 +237,10 @@ def reset_controller_for_tests() -> None:
         _global_controller = None
 
 
-def _is_downgrade(target: str, current: str) -> bool:
-    """Return True when `target` is a strictly older version than `current`.
-
-    Release candidates and local release identities follow PEP 440. A malformed
-    identity fails closed as a refusal: an unparseable caller must never gain
-    permission to drain a known running daemon. Equal versions are not a
-    downgrade.
-    """
-    try:
-        return Version(target) < Version(current)
-    except InvalidVersion:
-        return True
-
-
 __all__ = [
     'DEFAULT_FORCE_CLOSE_TIMEOUT_SEC',
     'DrainController',
     'DrainState',
     'get_controller',
     'reset_controller_for_tests',
-    '_is_downgrade',
 ]

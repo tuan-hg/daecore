@@ -47,7 +47,7 @@ def test_draining_lands_in_the_bound_override_pidfile(
     monkeypatch.setattr('daecore.paths.home', lambda: default_home)
 
     transport.set_pidfile_path(override)
-    transport._publish_pidfile_state_draining()
+    transport.publish_pidfile_state_draining()
 
     doc = json.loads(override.read_text())
     assert doc['state'] == 'draining'
@@ -68,7 +68,7 @@ def test_unbound_path_falls_back_to_the_default_home(
     pidfile_mod.write_pidfile(pidfile_path, _record(pid=os.getpid()))
     monkeypatch.setattr('daecore.paths.home', lambda: default_home)
 
-    transport._publish_pidfile_state_draining()
+    transport.publish_pidfile_state_draining()
 
     assert json.loads(pidfile_path.read_text())['state'] == 'draining'
 
@@ -82,7 +82,7 @@ def test_missing_pidfile_is_left_unpublished(
     default_home.mkdir()
     monkeypatch.setattr('daecore.paths.home', lambda: default_home)
 
-    transport._publish_pidfile_state_draining()
+    transport.publish_pidfile_state_draining()
 
     assert not (default_home / 'daemon.pid').exists()
 def test_releasing_the_binding_restores_default_pidfile_publication(tmp_path, monkeypatch):
@@ -93,6 +93,6 @@ def test_releasing_the_binding_restores_default_pidfile_publication(tmp_path, mo
         pidfile_mod.write_pidfile(path, _record(pid=os.getpid()))
     transport.set_pidfile_path(override)
     transport.set_pidfile_path(None)
-    transport._publish_pidfile_state_draining()
+    transport.publish_pidfile_state_draining()
     assert json.loads(default.read_text(encoding='utf-8'))['state'] == 'draining'
     assert json.loads(override.read_text(encoding='utf-8'))['state'] == 'running'

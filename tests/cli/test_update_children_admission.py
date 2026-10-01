@@ -63,20 +63,6 @@ _DISABLED_UPDATE_CHILD_PROBE = textwrap.dedent(
 )
 
 
-@pytest.fixture
-def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'system-home'))
-    monkeypatch.setenv(
-        'DAECORE_MEMORY_HOME',
-        str(tmp_path / 'memory-home' / 'projects'),
-    )
-    if os.name == 'nt':
-        monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
-    else:
-        monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
-        monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'xdg-state'))
-
-
 def _run_child_probe() -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env['PYTHONPATH'] = _SRC + os.pathsep + env.get('PYTHONPATH', '')

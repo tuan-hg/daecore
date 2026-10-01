@@ -13,14 +13,6 @@
    ]
   }
  },
- "daecore.daemon.drain": {
-  "_is_downgrade": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.server.transport"
-   ]
-  }
- },
  "daecore.daemon.update": {
   "_current_package_version": {
    "row": "row 10",
@@ -89,74 +81,6 @@
    "row": "row 7",
    "consumers": [
     "daecore.cli.memory_commands.reclassify"
-   ]
-  }
- },
- "daecore.relay": {
-  "_force_utf8_stdio": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.scripts.mcp_launcher"
-   ]
-  },
-  "_spawn_daemon_process": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.daemon.process_control"
-   ]
-  },
-  "_stamp_authoring_meta": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.server.tool_runtime"
-   ]
-  },
-  "_start_parent_watchdog": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.scripts.mcp_launcher"
-   ]
-  }
- },
- "daecore.server": {
-  "_assurance_monitor": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.cli.daemon_commands.services"
-   ]
-  },
-  "_assurance_repair_engine": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.cli.daemon_commands.services"
-   ]
-  },
-  "_canonical_checkpoint_engine": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.cli.daemon_commands.services"
-   ]
-  }
- },
- "daecore.server.tool_runtime": {
-  "_resolve_timeout_seconds": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.cli.daemon_commands.serve"
-   ]
-  }
- },
- "daecore.server.transport": {
-  "_publish_pidfile_state_draining": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.cli.daemon_commands.serve"
-   ]
-  },
-  "_publish_pidfile_state_running": {
-   "row": "row 5",
-   "consumers": [
-    "daecore.cli.daemon_commands.serve"
    ]
   }
  },

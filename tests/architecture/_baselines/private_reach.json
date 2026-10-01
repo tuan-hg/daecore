@@ -220,8 +220,7 @@
   "_registry"
  ],
  "daecore.daemon.drain": [
-  "_global_controller",
-  "_is_downgrade"
+  "_global_controller"
  ],
  "daecore.daemon.identity": [
   "_fingerprint",
@@ -502,7 +501,6 @@
   "_RelayState",
   "_attachment_credentials",
   "_daecore_serve_commands",
-  "_force_utf8_stdio",
   "_forward_request",
   "_maybe_spawn_daemon",
   "_native_lifecycle_disabled",
@@ -514,9 +512,7 @@
   "_post_jsonrpc",
   "_recover_unreachable_daemon",
   "_settle_retry",
-  "_spawn_daemon_process",
   "_spawn_turn",
-  "_start_parent_watchdog",
   "_update_in_progress",
   "_wait_daemon_ready",
   "_windowless_prefix",
@@ -754,7 +750,6 @@
   "_hard_exit",
   "_release_slot_when_done",
   "_release_worker_slot",
-  "_resolve_timeout_seconds",
   "_result_outcome",
   "_schedule_timeout_hard_exit",
   "_wait_content_path_ready",
@@ -781,8 +776,6 @@
   "_host_artifact_stamp",
   "_host_sandboxes_cached",
   "_load_last_index_duration_ms",
-  "_publish_pidfile_state_draining",
-  "_publish_pidfile_state_running",
   "_read_last_index_duration_ms",
   "_reassert_execution_profile",
   "_run_boot_housekeeping"

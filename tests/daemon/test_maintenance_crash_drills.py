@@ -115,20 +115,6 @@ _CRASH_OWNER = textwrap.dedent(
 )
 
 
-@pytest.fixture
-def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
-    monkeypatch.setenv(
-        "DAECORE_MEMORY_HOME",
-        str(tmp_path / "memory-home" / "projects"),
-    )
-    if os.name == "nt":
-        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
-    else:
-        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
-
-
 def _kill_owner(phase: str, ready: Path) -> None:
     env = os.environ.copy()
     source_root = str(Path(__file__).resolve().parents[2] / "src")

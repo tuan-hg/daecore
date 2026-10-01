@@ -55,7 +55,7 @@ def armed(monkeypatch):
         })},
     )
     monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', set())
-    monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 30)
+    monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30)
 
 
 def _invoke(ctx, call_next):

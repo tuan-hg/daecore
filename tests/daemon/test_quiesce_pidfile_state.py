@@ -11,9 +11,6 @@ self-contained.
 """
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
 
 from daecore.daemon.drain import DrainController
@@ -26,20 +23,6 @@ from daecore.server import transport as transport_module
 from daecore.server.transport import quiesce_for_maintenance
 
 _OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
-
-
-@pytest.fixture
-def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
-    monkeypatch.setenv(
-        "DAECORE_MEMORY_HOME",
-        str(tmp_path / "memory-home" / "projects"),
-    )
-    if os.name == "nt":
-        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
-    else:
-        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
 def _intent():
@@ -65,12 +48,12 @@ def published(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     record: list[str] = []
     monkeypatch.setattr(
         transport_module,
-        "_publish_pidfile_state_draining",
+        "publish_pidfile_state_draining",
         lambda: record.append("draining"),
     )
     monkeypatch.setattr(
         transport_module,
-        "_publish_pidfile_state_running",
+        "publish_pidfile_state_running",
         lambda: record.append("running"),
     )
     return record

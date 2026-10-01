@@ -161,7 +161,7 @@ class SpawnDetachedTests:
             boot_log.close()
             return True, None
 
-        monkeypatch.setattr(relay, "_spawn_daemon_process", broker)
+        monkeypatch.setattr(relay, "spawn_daemon_process", broker)
 
         assert control.spawn_detached(HOST, PORT) is None
         assert captured["cmd"][-5:] == ["serve", "--host", HOST, "--port", "7424"]

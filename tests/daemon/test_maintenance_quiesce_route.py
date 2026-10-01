@@ -1,11 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import threading
-from pathlib import Path
-
-import pytest
 
 from daecore.daemon.drain import DrainController, DrainState
 from daecore.daemon.maintenance.intent import (
@@ -25,20 +21,6 @@ from daecore.server.transport import (
 from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 
 _OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
-
-
-@pytest.fixture
-def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
-    monkeypatch.setenv(
-        "DAECORE_MEMORY_HOME",
-        str(tmp_path / "memory-home" / "projects"),
-    )
-    if os.name == "nt":
-        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
-    else:
-        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
 def _intent():

@@ -334,12 +334,12 @@ def _attachment_registry():
         return None
 
 
-def _publish_pidfile_state_draining() -> None:
+def publish_pidfile_state_draining() -> None:
     """Advertise the drain in the pidfile without losing identity fields."""
     _publish_pidfile_state('draining')
 
 
-def _publish_pidfile_state_running() -> None:
+def publish_pidfile_state_running() -> None:
     """Restore the running pidfile state after a cancelled provisional drain."""
     _publish_pidfile_state('running')
 
@@ -710,14 +710,14 @@ def _quiesce_for_maintenance_unlocked(
     if triggered:
         # Same advisory publication as /admin/replace: the pidfile must not
         # keep saying 'running' while the drain gate refuses every request.
-        _publish_pidfile_state_draining()
+        publish_pidfile_state_draining()
     final = drain.wait_for_drain(
         timeout_sec=timeout_sec,
         cancel_event=_maintenance_quiesce_cancel,
     )
     if final is not DrainState.DRAINED:
         if triggered and drain.reopen_after_failed_maintenance():
-            _publish_pidfile_state_running()
+            publish_pidfile_state_running()
         return ({
             'quiesced': False,
             'drain_state': final.value,
@@ -754,7 +754,7 @@ def _quiesce_for_maintenance_unlocked(
         )
         quiescence.reopen_after_failed_maintenance()
         if triggered and drain.reopen_after_failed_maintenance():
-            _publish_pidfile_state_running()
+            publish_pidfile_state_running()
         return body, 409
     return body, 200
 
@@ -843,7 +843,7 @@ def _reopen_after_failed_maintenance_unlocked(
         }, 409)
     quiescence.reopen_after_failed_maintenance()
     if drain.reopen_after_failed_maintenance():
-        _publish_pidfile_state_running()
+        publish_pidfile_state_running()
     return ({
         'reopened': True,
         'operation': intent.operation,
@@ -883,10 +883,8 @@ def wrap_http_app(app):
     from starlette.responses import JSONResponse
     from starlette.routing import Route
 
-    from daecore.daemon.drain import (
-        _is_downgrade,
-        get_controller,
-    )
+    from daecore.daemon.drain import get_controller
+    from daecore.daemon.version_policy import is_downgrade
     from daecore.operations.errors import OperationRefusedError
 
     maintenance_cache = _MaintenanceAdmissionCache(
@@ -1070,7 +1068,7 @@ def wrap_http_app(app):
                     'error': 'target_version must be a string',
                 }, 400)
             current = _daecore_version_inline()
-            if target_version and _is_downgrade(target_version, current):
+            if target_version and is_downgrade(target_version, current):
                 return ({
                     'error': 'downgrade refused',
                     'current': current,
@@ -1078,7 +1076,7 @@ def wrap_http_app(app):
                 }, 409)
             triggered = controller.request_drain()
             if triggered:
-                _publish_pidfile_state_draining()
+                publish_pidfile_state_draining()
             final = controller.wait_for_drain(
                 timeout_sec=controller.force_close_timeout_sec,
             )

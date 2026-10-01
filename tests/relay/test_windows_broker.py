@@ -72,7 +72,7 @@ def test_job_hosted_spawn_uses_the_wmi_broker(monkeypatch, tmp_path):
         ),
     )
 
-    accepted, process = relay._spawn_daemon_process(
+    accepted, process = relay.spawn_daemon_process(
         ["daemon", "serve"],
         env={"DAECORE_HOME": str(tmp_path)},
         cwd=str(tmp_path),
@@ -102,7 +102,7 @@ def test_job_broker_preparation_failure_is_a_clean_spawn_refusal(
         lambda *_a, **_k: (_ for _ in ()).throw(OSError("home is unavailable")),
     )
 
-    accepted, process = relay._spawn_daemon_process(
+    accepted, process = relay.spawn_daemon_process(
         ["daemon", "serve"], env={}, cwd=None, boot_log=handle,
     )
 

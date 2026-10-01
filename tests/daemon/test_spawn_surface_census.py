@@ -129,7 +129,7 @@ def test_process_spawn_site_census_is_exact() -> None:
         'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
         'src/daecore/eval/shadow_replay/fixture_store.py::RealDaemonFixtureStore.ensure_initialized',
         'src/daecore/relay.py::_run_daemon_spawn_broker',
-        'src/daecore/relay.py::_spawn_daemon_process',
+        'src/daecore/relay.py::spawn_daemon_process',
     }
 
 
@@ -138,7 +138,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'src/daecore/daemon/process_control.py',
         'spawn_detached',
         'daemon_spawn_refusal(',
-        '_spawn_daemon_process(',
+        'spawn_daemon_process(',
     )
     relay_spawn = _function_source(
         'src/daecore/relay.py', '_maybe_spawn_daemon',
@@ -154,12 +154,12 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     )
     assert '_spawn_turn(' in relay_spawn
     assert relay_spawn.index('_spawn_turn(') < relay_spawn.index(
-        '_spawn_daemon_process(',
+        'spawn_daemon_process(',
     )
     # The helper is not a new admission surface. Exactly those two guarded
     # callers may reach it; the WMI broker only transfers their sealed argv
     # and the spawned `serve` process repeats the full startup gate below.
-    assert _qualified_named_call_sites('_spawn_daemon_process') == {
+    assert _qualified_named_call_sites('spawn_daemon_process') == {
         'src/daecore/daemon/process_control.py::spawn_detached',
         'src/daecore/relay.py::_maybe_spawn_daemon',
     }

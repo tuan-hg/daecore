@@ -14,7 +14,7 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
     clock = [100.0]
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
     monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', {'recall'})
-    monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 30)
+    monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30)
     monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **kw: fn())
     # This measures the request clock around a controlled handler; registered
     # mutation tests exercise the durable coordinator itself.

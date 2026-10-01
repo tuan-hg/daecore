@@ -104,8 +104,8 @@ def test_main_starts_the_pump_without_waiting_for_readiness(relay, monkeypatch):
     release = threading.Event()
     pumped = threading.Event()
     pump_kwargs = {}
-    monkeypatch.setattr(relay, "_force_utf8_stdio", lambda: None)
-    monkeypatch.setattr(relay, "_start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
     monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
@@ -153,8 +153,8 @@ def test_diagnostic_thread_start_failure_does_not_kill_the_pump(relay, monkeypat
         def start(self):
             raise RuntimeError("thread unavailable")
 
-    monkeypatch.setattr(relay, "_force_utf8_stdio", lambda: None)
-    monkeypatch.setattr(relay, "_start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
     monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
@@ -219,14 +219,14 @@ def test_parent_watchdog_thread_failure_is_best_effort(relay, monkeypatch):
     monkeypatch.setattr(relay.os, "getppid", lambda: 123)
     monkeypatch.setattr(relay.threading, "Thread", _Thread)
 
-    relay._start_parent_watchdog()
+    relay.start_parent_watchdog()
 
 
 def test_main_demand_starts_a_missing_local_daemon(relay, monkeypatch):
     spawned = []
     pumped = []
-    monkeypatch.setattr(relay, "_force_utf8_stdio", lambda: None)
-    monkeypatch.setattr(relay, "_start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
     monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
@@ -373,7 +373,7 @@ def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch):
     monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
     monkeypatch.setattr(
         relay,
-        "_spawn_daemon_process",
+        "spawn_daemon_process",
         lambda *_a, **_k: (spawned.append(True) or True, object()),
     )
     monkeypatch.setattr(
@@ -414,7 +414,7 @@ def test_spawn_retries_the_next_distinct_candidate_after_child_exit(
         return True, Process(2 if cmd[0] == "broken" else None)
 
     waits = iter((False, True))
-    monkeypatch.setattr(relay, "_spawn_daemon_process", spawn)
+    monkeypatch.setattr(relay, "spawn_daemon_process", spawn)
     monkeypatch.setattr(
         relay,
         "_wait_local_daemon_identity",
@@ -443,7 +443,7 @@ def test_spawn_does_not_retry_while_the_first_child_is_still_running(
     process = type("Process", (), {"poll": lambda self: None})()
     monkeypatch.setattr(
         relay,
-        "_spawn_daemon_process",
+        "spawn_daemon_process",
         lambda cmd, **_kwargs: (spawned.append(cmd) or True, process),
     )
     monkeypatch.setattr(
@@ -486,7 +486,7 @@ def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch):
         daemon_ready.set()
         return True, object()
 
-    monkeypatch.setattr(relay, "_spawn_daemon_process", _spawn)
+    monkeypatch.setattr(relay, "spawn_daemon_process", _spawn)
     monkeypatch.setattr(
         relay,
         "_wait_local_daemon_identity",
@@ -496,15 +496,34 @@ def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch):
     def _call_spawn():
         results.append(relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=2.0))
 
+    second_waiting = threading.Event()
+    election = relay._DAEMON_SPAWN_ELECTION
+
+    class ObservedElection:
+        def acquire(self, *, timeout):
+            if election.acquire(blocking=False):
+                return True
+            second_waiting.set()
+            return election.acquire(timeout=timeout)
+
+        def release(self):
+            election.release()
+
+    monkeypatch.setattr(relay, '_DAEMON_SPAWN_ELECTION', ObservedElection())
     first = threading.Thread(target=_call_spawn)
     second = threading.Thread(target=_call_spawn)
     first.start()
-    assert first_spawn_entered.wait(timeout=1.0)
-    second.start()
-    time.sleep(0.05)
-    release_first_spawn.set()
-    first.join(timeout=2.0)
-    second.join(timeout=2.0)
+    try:
+        assert first_spawn_entered.wait(timeout=1.0)
+        second.start()
+        assert second_waiting.wait(timeout=1.0), 'contender never reached the held election'
+        assert spawned == [True]
+        assert not daemon_ready.is_set()
+    finally:
+        release_first_spawn.set()
+        first.join(timeout=2.0)
+        if second.ident is not None:
+            second.join(timeout=2.0)
 
     assert not first.is_alive() and not second.is_alive()
     assert results == [True, True]

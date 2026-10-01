@@ -34,8 +34,8 @@ def test_repo_root_launcher_delegates_to_the_packaged_entry(monkeypatch):
 
 def _observe_proxy(monkeypatch, calls: list) -> None:
     """Record the relay hand-off instead of pumping stdio."""
-    monkeypatch.setattr(mcp_relay, "_force_utf8_stdio", lambda: None)
-    monkeypatch.setattr(mcp_relay, "_start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(mcp_relay, "force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(mcp_relay, "start_parent_watchdog", lambda: None)
     monkeypatch.setattr(mcp_relay, "start_readiness_reporter", lambda *_a, **_k: object())
     monkeypatch.setattr(
         mcp_relay, "run_relay", lambda **kwargs: calls.append(("proxy", kwargs["url"])),
@@ -43,7 +43,7 @@ def _observe_proxy(monkeypatch, calls: list) -> None:
 
 
 def _refuse_proxy(monkeypatch, reason: str) -> None:
-    monkeypatch.setattr(mcp_relay, "_force_utf8_stdio", lambda: pytest.fail(reason))
+    monkeypatch.setattr(mcp_relay, "force_utf8_stdio", lambda: pytest.fail(reason))
     monkeypatch.setattr(mcp_relay, "run_relay", lambda **_kwargs: pytest.fail(reason))
 
 

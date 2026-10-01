@@ -10,23 +10,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.daemon.drain import (  # noqa: E402
+from daecore.daemon.drain import (
     DEFAULT_FORCE_CLOSE_TIMEOUT_SEC,
     DrainController,
     DrainState,
-    _is_downgrade,
     get_controller,
     reset_controller_for_tests,
 )
@@ -127,7 +119,7 @@ class DrainGateTests:
         assert c.is_accepting_requests() is True
 
     def test_admission_is_registered_before_a_concurrent_drain_can_finish(self):
-        """A request is either counted or refused; no check/register gap exists."""
+        """An admitted request holds the drain until that request finishes."""
         c = DrainController(force_close_timeout_sec=1.0, poll_interval_sec=0.001)
         assert c.try_admit_request() is True
         assert c.active_request_count == 1
@@ -135,20 +127,28 @@ class DrainGateTests:
         assert c.request_drain() is True
         assert c.try_admit_request() is False
 
+        waiter_observed_request = threading.Event()
         released = threading.Event()
 
+        class WaitObserver:
+            def is_set(self) -> bool:
+                waiter_observed_request.set()
+                return False
+
         def finish_request() -> None:
-            time.sleep(0.02)
-            c.finish_request()
-            released.set()
+            if waiter_observed_request.wait(timeout=1.0):
+                c.finish_request()
+                released.set()
 
         worker = threading.Thread(target=finish_request)
         worker.start()
         try:
-            assert c.wait_for_drain() is DrainState.DRAINED
+            assert c.wait_for_drain(cancel_event=WaitObserver()) is DrainState.DRAINED
         finally:
-            worker.join(timeout=1.0)
+            worker.join(timeout=2.0)
 
+        assert not worker.is_alive()
+        assert waiter_observed_request.is_set()
         assert released.is_set()
         assert c.active_request_count == 0
 
@@ -198,29 +198,6 @@ class ReplaceEndpointDrainTests:
         assert server_daemon._build_health_snapshot()["runtime_fingerprint"] == "runtime-current"
 
 
-class DowngradeRefusedTests:
-    def test_older_target_is_downgrade(self):
-        assert _is_downgrade('0.0.9', '0.1.0') is True
-        assert _is_downgrade('0.1.0', '0.2.0') is True
-        assert _is_downgrade('1.0.0', '2.0.0') is True
-
-    def test_same_version_is_not_downgrade(self):
-        assert _is_downgrade('0.1.0', '0.1.0') is False
-
-    def test_newer_target_is_not_downgrade(self):
-        assert _is_downgrade('0.2.0', '0.1.0') is False
-        assert _is_downgrade('1.0.0', '0.9.9') is False
-
-    def test_prerelease_suffix_handled(self):
-        assert _is_downgrade('1.0.0rc1', '1.0.0rc2') is True
-        assert _is_downgrade('1.0.0rc2', '1.0.0rc1') is False
-        assert _is_downgrade('1.0.0rc2', '1.0.0') is True
-        assert _is_downgrade('1.0.0', '1.0.0rc2') is False
-
-    def test_malformed_target_fails_closed(self):
-        assert _is_downgrade('not-a-version', '1.0.0') is True
-
-
 _DAEMON_VERSION = '1.2.3'
 
 
@@ -253,7 +230,7 @@ def _build_replace_app(monkeypatch, events: list):
     install_registry(AttachmentRegistry()).install_attach_token('token')
     monkeypatch.setattr(
         transport,
-        '_publish_pidfile_state_draining',
+        'publish_pidfile_state_draining',
         lambda: events.append('pidfile-draining'),
     )
     return transport.wrap_http_app(inner)
@@ -315,7 +292,7 @@ def _post_replace(app, body: bytes) -> tuple[int, dict]:
 
 
 class ReplaceEndpointVersionGateTests:
-    """The live route, not just `_is_downgrade`.
+    """The live route, not just `is_downgrade`.
 
     The refusal's whole value is that it lands BEFORE `request_drain`, so a
     rejected candidate leaves the daemon serving. Only the endpoint can prove

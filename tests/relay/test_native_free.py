@@ -18,12 +18,8 @@ import sys
 
 import pytest
 
-from tests.relay._support import RELAY_FILE, SRC
+from tests.relay._support import RELAY_FILE
 from tests.relay._support import load_relay as _load_relay
-
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
 
 # --------------------------------------------------------------------------- #
 # THE critical test: native-free subprocess assertion.
@@ -121,7 +117,7 @@ def test_relay_user_disabled_exits_before_probe_or_proxy(monkeypatch, tmp_path):
     home.mkdir()
     (home / "disabled").write_text("{}", encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.setattr(relay, "_force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(
         relay,
         "_resolve_daemon_url",
@@ -146,7 +142,7 @@ def test_relay_project_disabled_exits_before_probe_or_proxy(
     monkeypatch.chdir(project)
     monkeypatch.setenv("DAECORE_HOME", str(home))
     relay = _load_relay()
-    monkeypatch.setattr(relay, "_force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(
         relay,
         "_resolve_daemon_url",
