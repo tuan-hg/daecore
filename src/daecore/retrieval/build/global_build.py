@@ -260,38 +260,8 @@ def _build_global_index_leased(
     src_path = Path(config.index_path)
     serving, _pointer_repair_required = _resolve_rebuild_source(src_path)
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
-
-    # Residency gate — BEFORE any workspace resolution so the admission Stage-3
-    # embedder can never load ahead of a decision that would forbid it. COLD when
-    # no populated index serves this root yet, else FULL; both escalate the same
-    # way (decide() branches only DELTA out of escalation eligibility).
-    build_class = (
-        residency.BuildClass.COLD
-        if cold or not _existing_index_is_populated(str(serving))
-        else residency.BuildClass.FULL
-    )
-    embedder_providers = embedders.embed_providers_for_model(
-        getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
-    )
-    residency_decision = build_residency._residency_gate(
-        config,
-        build_class,
-        embedder_providers=embedder_providers,
-    )
-    classifier_providers = (
-        ["CPUExecutionProvider"]
-        if residency_decision.mode
-        is residency.ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER
-        else None
-    )
-    embed_lease = embedders._BuildEmbedderLease(
-        model_id=config.embedder_model,
-        providers=embedder_providers,
-        cpu_batch_cap=(
-            residency.CPU_EMBEDDER_CONSTRAINED_BATCH
-            if residency_decision.rule == residency.CPU_CONSTRAINED_RULE
-            else None
-        ),
+    residency_decision, classifier_providers, embed_lease = _plan_build_residency(
+        config, serving, cold=cold,
     )
     # The prior best throughput under this build's stack, read BEFORE the build
     # overwrites it — a fresh candidate always folds best==last, so a healthy run
@@ -300,219 +270,37 @@ def _build_global_index_leased(
 
     resolved_workspace_configs: dict[str, Config] = {}
     try:
-        from daecore.retrieval.build.candidate import assess_candidate
         from daecore.retrieval.build.capture import start_hint_capture
-        from daecore.retrieval.build.identity import (
-            BuildIdentityError,
-            passage_geometry_for_config,
-            resolved_config_sha256_from_configs,
-            select_build_classifier,
-            semantic_contract_for_build,
-            source_revision_from_configs,
-            stage_embedder_bundle,
-        )
         from daecore.retrieval.build.metrics import BuildMetrics
-        from daecore.retrieval.build.pipeline import (
-            PreparedWorkspace,
-            run_candidate_pipeline,
-        )
+        from daecore.retrieval.build.pipeline import run_candidate_pipeline
 
         build_metrics = BuildMetrics()
         admit_started = time.perf_counter()
-        prepared: list[PreparedWorkspace] = []
-        skipped: list[str] = []
-        disabled_entries = registry.disabled_workspaces()
-        if disabled_entries:
-            term.step(
-                'skip',
-                'disabled workspaces excluded',
-                detail=(
-                    f"{len(disabled_entries)} workspace(s) stay out of this "
-                    "build: "
-                    + ", ".join(e.display_name for e in disabled_entries)
-                    + "; re-enable with `daecore enable <workspace>`"
-                ),
-                stream=sys.stderr,
-            )
-            if not registry.enabled_workspaces():
-                # A registry whose every workspace is disabled must not
-                # publish: the zero-membership build below would replace the
-                # served generation with an empty one. (A registry with zero
-                # REGISTERED workspaces keeps its existing semantics — the
-                # empty-install paths pin them.)
-                raise discovery.EmptyRebuildError(
-                    "every registered workspace is disabled — refusing to "
-                    "publish an empty index. Re-enable one with "
-                    "`daecore enable <workspace>`."
-                )
-        unavailable = {}
-        if config.authority_geometry_hash is not None:
-            from daecore.workspace.availability import prepare_refresh
-
-            registry, unavailable = prepare_refresh(registry, persist=persist_workspace_availability)
-        for entry in registry.enabled_workspaces():
-            if entry.workspace_id in unavailable:
-                continue
-            if (workspace_config_overrides is not None
-                    and entry.workspace_id in workspace_config_overrides
-                    and workspace_config_overrides[entry.workspace_id] is None):
-                unavailable[entry.workspace_id] = 'unavailable when sources were approved'
-                continue
-            pcfg = (
-                workspace_config_overrides.get(entry.workspace_id)
-                if workspace_config_overrides is not None
-                else None
-            )
-            if pcfg is None:
-                # --cold re-derives EVERYTHING from scratch, admission
-                # verdicts included: the flag's contract is a trust-nothing
-                # rebuild, so it must not read the decision cache even though
-                # re-scoring identical content is expensive (Stage-3 runs
-                # deliberate batch-1 CPU forwards for determinism).
-                pcfg = workspace_resolution.resolve_workspace_config(
-                    entry,
-                    embedder_model=config.embedder_model,
-                    embed_for_admission=True,
-                    scope_label='all workspaces',
-                    reuse_admission_decisions=not cold,
-                    embed_lease=embed_lease,
-                )
-            if pcfg is None:
-                skipped.append(entry.workspace_id)
-                continue
-            # Register for the finally-release IMMEDIATELY: the identity check,
-            # snapshot admission, and source-plan freeze below can all raise
-            # while pcfg's discovery_content_snapshot_store is already live —
-            # an unregistered raise would leak its transient on-disk copies on
-            # every retried build. Re-registered after each transform so the
-            # release always sees the current store.
-            resolved_workspace_configs[entry.workspace_id] = pcfg
-            configured_workspace_id = str(pcfg.workspace_id or "")
-            if configured_workspace_id and configured_workspace_id != entry.workspace_id:
-                raise ValueError(
-                    "workspace config identity does not match its registry entry"
-                )
-            if not configured_workspace_id:
-                pcfg = dataclasses.replace(
-                    pcfg,
-                    workspace_id=entry.workspace_id,
-                )
-                resolved_workspace_configs[entry.workspace_id] = pcfg
-            discovery._require_complete_discovery_snapshot(pcfg)
-            if pcfg.discovery_content_snapshot_store is None:
-                from daecore.admission.discovery import DiscoveryContentSnapshotStore
-
-                pcfg = dataclasses.replace(
-                    pcfg,
-                    discovery_content_snapshot_store=DiscoveryContentSnapshotStore(),
-                )
-                resolved_workspace_configs[entry.workspace_id] = pcfg
-            pcfg = discovery._freeze_build_source_plan(pcfg)
-            resolved_workspace_configs[entry.workspace_id] = pcfg
-            expected_preimages = (
-                workspace_source_preimages.get(entry.workspace_id)
-                if workspace_source_preimages is not None
-                else None
-            )
-            discovery._validate_source_preimages(expected_preimages)
-            prepared.append(PreparedWorkspace(
-                entry=entry,
-                config=pcfg,
-                classifier=facets._load_ingest_classifier(
-                    pcfg, providers=classifier_providers,
-                ),
-            ))
-        # Admission uses a deterministic CPU-only session shared across the
-        # workspace loop. Drop it before any dense-provider session can be
-        # constructed by the pipeline.
-        embed_lease.release_admission()
-        if skipped and not allow_empty:
-            raise discovery.EmptyRebuildError(
-                "registered workspace(s) could not be resolved completely; "
-                "refusing to publish an index that would remove their content: "
-                f"{skipped}. Restore the workspace roots or set "
-                "DAECORE_ALLOW_EMPTY_REBUILD=1 to authorize destructive removal."
-            )
-        if skipped:
-            term.step(
-                'warn',
-                'registered workspaces skipped',
-                detail=(
-                    f'{len(skipped)} missing or unbuildable workspace(s): {skipped}'
-                ),
-                stream=sys.stderr,
-            )
-        if unavailable:
-            term.step('skip', 'unavailable workspace roots excluded',
-                      detail='; '.join(f'{key} ({registry.get(key).root_path}): {reason}' for key, reason in unavailable.items()),
-                      stream=sys.stderr)
-
+        registry, prepared, skipped, unavailable = _prepare_workspaces(
+            config,
+            registry,
+            cold=cold,
+            allow_empty=allow_empty,
+            persist_workspace_availability=persist_workspace_availability,
+            workspace_config_overrides=workspace_config_overrides,
+            workspace_source_preimages=workspace_source_preimages,
+            embed_lease=embed_lease,
+            classifier_providers=classifier_providers,
+            resolved_workspace_configs=resolved_workspace_configs,
+        )
         build_metrics.add_stage("admit", time.perf_counter() - admit_started)
         admit_started = time.perf_counter()
-
-        # Stage exact bundle bytes before sealing the contract without paying
-        # inference-session construction. The pipeline constructs the model
-        # lazily only when a corpus or memory vector is actually missing.
-        embedder_bundle = stage_embedder_bundle(config.embedder_model) if prepared else None
-        geometry = (
-            passage_geometry_for_config(
-                config,
-                embedder_bundle_path=embedder_bundle,
-            )
-            if prepared
-            else None
-        )
-        classifier = select_build_classifier(item.classifier for item in prepared)
-        source_revision = source_revision_from_configs(
-            item.config for item in prepared
-        )
-        def _current_semantic_contract():
-            return semantic_contract_for_build(
-                config,
-                resolved_config_sha256=resolved_config_sha256_from_configs(
-                    item.config for item in prepared
-                ),
-                classifier=classifier,
-                encrypted_index=True,
-                embedder_bundle_path=embedder_bundle,
-                passage_counter_sha256=(
-                    geometry.counter.identity if geometry is not None else "0" * 64
-                ),
-                passage_total_tokens=(geometry.max_total_tokens if geometry is not None else 1),
-            )
-
-        contract = _current_semantic_contract()
-        # Both build-local sessions are created from `config.embedder_model`
-        # before the contract exists. Assert the sealed dense contract retains
-        # that model identity.
-        assert contract.embedder_model == embed_lease.model_id
+        sealed = _seal_build_contract(config, prepared, embed_lease)
         build_metrics.add_stage("admit", time.perf_counter() - admit_started)
 
-        assessment = None
-
-        def _probe(candidate: Path) -> bool:
-            nonlocal assessment
-            assessment = assess_candidate(
-                candidate,
-                expected_contract=contract,
-                expected_source_revision=source_revision,
-                encryption_key=target_encryption_key,
-            )
-            return assessment.resumable
-
-        with build_metrics.measure("verify"):
-            if cold:
-                quarantined = gens.quarantine_next_generation_candidate(src_path)
-                acquisition = gens.CandidateAdoption(
-                    target=gens.begin_generation(src_path),
-                    adopted=False,
-                    quarantined=quarantined,
-                )
-            else:
-                acquisition = gens.adopt_or_begin_generation(
-                    src_path,
-                    adopt_probe=_probe,
-                )
+        acquisition, assessment = _acquire_candidate(
+            src_path,
+            cold=cold,
+            contract=sealed.contract,
+            source_revision=sealed.source_revision,
+            target_encryption_key=target_encryption_key,
+            build_metrics=build_metrics,
+        )
         target = acquisition.target
         build_metrics.candidate_adopted = acquisition.adopted
         build_metrics.quarantined_files = len(acquisition.quarantined)
@@ -521,31 +309,13 @@ def _build_global_index_leased(
         )
 
         def _empty_rebuild_guard(chunk_count: int) -> None:
-            if (
-                chunk_count == 0
-                and _existing_index_is_populated(str(serving))
-                and not allow_empty
-            ):
-                # Root exclusions authorize only their own corpus withdrawal.
-                # A healthy workspace becoming empty, or losing memory rows,
-                # still triggers the original destructive-publication guard.
-                if unavailable:
-                    prior = connections.open_db_readonly(str(serving), allow_wal=True)
-                    try:
-                        owners = prior.execute(
-                            'SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks'
-                        ).fetchall()
-                    finally:
-                        prior.close()
-                    if all(not memory and owner in unavailable for owner, memory in owners):
-                        return
-                _discard_generation(target)
-                raise discovery.EmptyRebuildError(
-                    "global rebuild produced 0 chunks across all registered "
-                    "workspaces but the existing index is non-empty — refusing to "
-                    "wipe it. Check the registered workspace roots for "
-                    "moved/empty repos. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
-                )
+            _refuse_empty_publication(
+                chunk_count,
+                serving=serving,
+                allow_empty=allow_empty,
+                unavailable=unavailable,
+                target=target,
+            )
 
         # File-system hints are captured from here — after the candidate target
         # is owned — so events observed during the build are available as replay
@@ -557,8 +327,8 @@ def _build_global_index_leased(
                 workspaces=tuple(prepared),
                 candidate_path=target,
                 serving_path=serving if serving.exists() else None,
-                contract=contract,
-                source_revision=source_revision,
+                contract=sealed.contract,
+                source_revision=sealed.source_revision,
                 compatibility=compatibility,
                 finalized_candidate=bool(
                     acquisition.adopted and assessment and assessment.finalized
@@ -569,10 +339,10 @@ def _build_global_index_leased(
                 finalize=False,
                 target_encryption_key=target_encryption_key,
                 embedder=embed_lease,
-                classifier=classifier,
+                classifier=sealed.classifier,
                 metrics=build_metrics,
                 decision=residency_decision,
-                geometry=geometry,
+                geometry=sealed.geometry,
                 reuse_inference_artifacts=not cold,
                 yield_to_manual_priority=yield_to_manual_priority,
             )
@@ -614,29 +384,14 @@ def _build_global_index_leased(
             )
 
             with build_metrics.measure("verify"):
-                if workspace_source_preimages is not None:
-                    for preimages in workspace_source_preimages.values():
-                        discovery._validate_source_preimages(preimages)
-                drift_notes: list[str] = []
-                for entry in registry.enabled_workspaces():
-                    pcfg = resolved_workspace_configs.get(entry.workspace_id)
-                    if pcfg is not None:
-                        drift_notes += freshness._publication_drift_notes(
-                            pcfg,
-                            inventory=discovery._workspace_discovery_eligible(pcfg),
-                        )
-                freshness._report_publication_drift(drift_notes)
-                if precommit_validator is not None:
-                    precommit_validator(target)
-                if _current_semantic_contract().sha256 != contract.sha256:
-                    raise BuildIdentityError(
-                        "build semantic inputs changed after candidate admission; "
-                        "retry the refresh against one stable artifact set"
-                    )
-                config_withheld = discovery._config_revision_gate(
-                    list(resolved_workspace_configs.values()),
-                    root_config=config,
-                    registry=registry,
+                config_withheld = _verify_before_commit(
+                    config,
+                    registry,
+                    target,
+                    sealed,
+                    resolved_workspace_configs=resolved_workspace_configs,
+                    workspace_source_preimages=workspace_source_preimages,
+                    precommit_validator=precommit_validator,
                 )
                 if config_withheld is not None:
                     # The candidate stays on disk exactly like a pre-flip
@@ -646,46 +401,16 @@ def _build_global_index_leased(
                     result['publication_incomplete'] = config_withheld
                     return result
             with build_metrics.measure("commit"):
-                if generation_activator is None:
-                    pointer = gens.commit_generation(
-                        src_path,
-                        target,
-                        encryption_key=target_encryption_key,
-                    )  # quick_check + atomic pointer flip
-                else:
-                    pointer = generation_activator(
-                        src_path,
-                        target,
-                        target_encryption_key,
-                        expected_source_rebuild_nonce=(
-                            _served_rebuild_nonce(src_path)
-                        ),
-                    )
+                pointer = _activate_generation(
+                    src_path,
+                    target,
+                    generation_activator=generation_activator,
+                    target_encryption_key=target_encryption_key,
+                )
             from daecore.testing.crashpoints import crashpoint
 
             crashpoint('post-flip-before-reconcile')
-            try:
-                from daecore.retrieval.build.state import (
-                    clear_finalized_build_receipt,
-                )
-
-                published = connections.open_db(
-                    target,
-                    encryption_key=target_encryption_key,
-                )
-                try:
-                    clear_finalized_build_receipt(published)
-                    published.commit()
-                    published.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                finally:
-                    published.close()
-            except Exception as exc:  # noqa: BLE001 - compact receipt is inert
-                term.step(
-                    'warn',
-                    'build receipt cleanup deferred',
-                    detail=str(exc),
-                    stream=sys.stderr,
-                )
+            _drop_finalized_build_receipt(target, target_encryption_key)
 
             # Publication is not finished at the flip. Still under this build's
             # generation lease, and with the same capture session covering the
@@ -722,7 +447,7 @@ def _build_global_index_leased(
         ):
             build_residency._maybe_write_residency_profile(
                 config,
-                classifier,
+                sealed.classifier,
                 measured=result.get('ingest_perf_last') or {},
                 prior_perf=prior_ingest_perf,
             )
@@ -743,6 +468,438 @@ def _build_global_index_leased(
         embed_lease.release()
         for pcfg in resolved_workspace_configs.values():
             discovery._release_discovery_content_snapshot(pcfg)
+
+
+def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
+    """The residency decision, the classifier's providers under it, and the build's embedder lease.
+
+    The residency gate runs BEFORE any workspace resolution so the admission Stage-3
+    embedder can never load ahead of a decision that would forbid it. COLD when
+    no populated index serves this root yet, else FULL; both escalate the same
+    way (decide() branches only DELTA out of escalation eligibility).
+    """
+    build_class = (
+        residency.BuildClass.COLD
+        if cold or not _existing_index_is_populated(str(serving))
+        else residency.BuildClass.FULL
+    )
+    embedder_providers = embedders.embed_providers_for_model(
+        getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
+    )
+    residency_decision = build_residency._residency_gate(
+        config,
+        build_class,
+        embedder_providers=embedder_providers,
+    )
+    classifier_providers = (
+        ["CPUExecutionProvider"]
+        if residency_decision.mode
+        is residency.ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER
+        else None
+    )
+    embed_lease = embedders._BuildEmbedderLease(
+        model_id=config.embedder_model,
+        providers=embedder_providers,
+        cpu_batch_cap=(
+            residency.CPU_EMBEDDER_CONSTRAINED_BATCH
+            if residency_decision.rule == residency.CPU_CONSTRAINED_RULE
+            else None
+        ),
+    )
+    return residency_decision, classifier_providers, embed_lease
+
+
+def _prepare_workspaces(
+    config: Config,
+    registry,
+    *,
+    cold: bool,
+    allow_empty: bool,
+    persist_workspace_availability: bool,
+    workspace_config_overrides: dict[str, Config | None] | None,
+    workspace_source_preimages: dict[str, tuple[tuple[Path, str], ...]] | None,
+    embed_lease,
+    classifier_providers,
+    resolved_workspace_configs: dict[str, Config],
+):
+    """Resolve, admit and freeze every enabled workspace for the build.
+
+    Returns the registry (availability may replace it), the prepared workspaces, the workspaces skipped, and
+    the unavailable ones with their reasons. Each resolved config is registered in
+    ``resolved_workspace_configs`` as soon as it exists, so the caller's release sees every snapshot store
+    even when preparation raises midway.
+    """
+    from daecore.retrieval.build.pipeline import PreparedWorkspace
+
+    prepared: list[PreparedWorkspace] = []
+    skipped: list[str] = []
+    disabled_entries = registry.disabled_workspaces()
+    if disabled_entries:
+        term.step(
+            'skip',
+            'disabled workspaces excluded',
+            detail=(
+                f"{len(disabled_entries)} workspace(s) stay out of this "
+                "build: "
+                + ", ".join(e.display_name for e in disabled_entries)
+                + "; re-enable with `daecore enable <workspace>`"
+            ),
+            stream=sys.stderr,
+        )
+        if not registry.enabled_workspaces():
+            # A registry whose every workspace is disabled must not
+            # publish: the zero-membership build below would replace the
+            # served generation with an empty one. (A registry with zero
+            # REGISTERED workspaces keeps its existing semantics — the
+            # empty-install paths pin them.)
+            raise discovery.EmptyRebuildError(
+                "every registered workspace is disabled — refusing to "
+                "publish an empty index. Re-enable one with "
+                "`daecore enable <workspace>`."
+            )
+    unavailable = {}
+    if config.authority_geometry_hash is not None:
+        from daecore.workspace.availability import prepare_refresh
+
+        registry, unavailable = prepare_refresh(registry, persist=persist_workspace_availability)
+    for entry in registry.enabled_workspaces():
+        if entry.workspace_id in unavailable:
+            continue
+        if (workspace_config_overrides is not None
+                and entry.workspace_id in workspace_config_overrides
+                and workspace_config_overrides[entry.workspace_id] is None):
+            unavailable[entry.workspace_id] = 'unavailable when sources were approved'
+            continue
+        pcfg = (
+            workspace_config_overrides.get(entry.workspace_id)
+            if workspace_config_overrides is not None
+            else None
+        )
+        if pcfg is None:
+            # --cold re-derives EVERYTHING from scratch, admission
+            # verdicts included: the flag's contract is a trust-nothing
+            # rebuild, so it must not read the decision cache even though
+            # re-scoring identical content is expensive (Stage-3 runs
+            # deliberate batch-1 CPU forwards for determinism).
+            pcfg = workspace_resolution.resolve_workspace_config(
+                entry,
+                embedder_model=config.embedder_model,
+                embed_for_admission=True,
+                scope_label='all workspaces',
+                reuse_admission_decisions=not cold,
+                embed_lease=embed_lease,
+            )
+        if pcfg is None:
+            skipped.append(entry.workspace_id)
+            continue
+        # Register for the finally-release IMMEDIATELY: the identity check,
+        # snapshot admission, and source-plan freeze below can all raise
+        # while pcfg's discovery_content_snapshot_store is already live —
+        # an unregistered raise would leak its transient on-disk copies on
+        # every retried build. Re-registered after each transform so the
+        # release always sees the current store.
+        resolved_workspace_configs[entry.workspace_id] = pcfg
+        configured_workspace_id = str(pcfg.workspace_id or "")
+        if configured_workspace_id and configured_workspace_id != entry.workspace_id:
+            raise ValueError(
+                "workspace config identity does not match its registry entry"
+            )
+        if not configured_workspace_id:
+            pcfg = dataclasses.replace(
+                pcfg,
+                workspace_id=entry.workspace_id,
+            )
+            resolved_workspace_configs[entry.workspace_id] = pcfg
+        discovery._require_complete_discovery_snapshot(pcfg)
+        if pcfg.discovery_content_snapshot_store is None:
+            from daecore.admission.discovery import DiscoveryContentSnapshotStore
+
+            pcfg = dataclasses.replace(
+                pcfg,
+                discovery_content_snapshot_store=DiscoveryContentSnapshotStore(),
+            )
+            resolved_workspace_configs[entry.workspace_id] = pcfg
+        pcfg = discovery._freeze_build_source_plan(pcfg)
+        resolved_workspace_configs[entry.workspace_id] = pcfg
+        expected_preimages = (
+            workspace_source_preimages.get(entry.workspace_id)
+            if workspace_source_preimages is not None
+            else None
+        )
+        discovery._validate_source_preimages(expected_preimages)
+        prepared.append(PreparedWorkspace(
+            entry=entry,
+            config=pcfg,
+            classifier=facets._load_ingest_classifier(
+                pcfg, providers=classifier_providers,
+            ),
+        ))
+    # Admission uses a deterministic CPU-only session shared across the
+    # workspace loop. Drop it before any dense-provider session can be
+    # constructed by the pipeline.
+    embed_lease.release_admission()
+    if skipped and not allow_empty:
+        raise discovery.EmptyRebuildError(
+            "registered workspace(s) could not be resolved completely; "
+            "refusing to publish an index that would remove their content: "
+            f"{skipped}. Restore the workspace roots or set "
+            "DAECORE_ALLOW_EMPTY_REBUILD=1 to authorize destructive removal."
+        )
+    if skipped:
+        term.step(
+            'warn',
+            'registered workspaces skipped',
+            detail=(
+                f'{len(skipped)} missing or unbuildable workspace(s): {skipped}'
+            ),
+            stream=sys.stderr,
+        )
+    if unavailable:
+        term.step('skip', 'unavailable workspace roots excluded',
+                  detail='; '.join(f'{key} ({registry.get(key).root_path}): {reason}' for key, reason in unavailable.items()),
+                  stream=sys.stderr)
+    return registry, prepared, skipped, unavailable
+
+
+@dataclasses.dataclass(frozen=True)
+class _SealedContract:
+    """What the candidate is built against, and how to recompute the contract before the flip."""
+
+    geometry: object
+    classifier: object
+    source_revision: object
+    contract: object
+    current: Callable[[], object]
+
+
+def _seal_build_contract(config: Config, prepared, embed_lease) -> _SealedContract:
+    """Stage the embedder bundle and seal the semantic contract the candidate is built against."""
+    from daecore.retrieval.build.identity import (
+        passage_geometry_for_config,
+        resolved_config_sha256_from_configs,
+        select_build_classifier,
+        semantic_contract_for_build,
+        source_revision_from_configs,
+        stage_embedder_bundle,
+    )
+
+    # Stage exact bundle bytes before sealing the contract without paying
+    # inference-session construction. The pipeline constructs the model
+    # lazily only when a corpus or memory vector is actually missing.
+    embedder_bundle = stage_embedder_bundle(config.embedder_model) if prepared else None
+    geometry = (
+        passage_geometry_for_config(
+            config,
+            embedder_bundle_path=embedder_bundle,
+        )
+        if prepared
+        else None
+    )
+    classifier = select_build_classifier(item.classifier for item in prepared)
+    source_revision = source_revision_from_configs(
+        item.config for item in prepared
+    )
+    def _current_semantic_contract():
+        return semantic_contract_for_build(
+            config,
+            resolved_config_sha256=resolved_config_sha256_from_configs(
+                item.config for item in prepared
+            ),
+            classifier=classifier,
+            encrypted_index=True,
+            embedder_bundle_path=embedder_bundle,
+            passage_counter_sha256=(
+                geometry.counter.identity if geometry is not None else "0" * 64
+            ),
+            passage_total_tokens=(geometry.max_total_tokens if geometry is not None else 1),
+        )
+
+    contract = _current_semantic_contract()
+    # Both build-local sessions are created from `config.embedder_model`
+    # before the contract exists. Assert the sealed dense contract retains
+    # that model identity.
+    assert contract.embedder_model == embed_lease.model_id
+    return _SealedContract(
+        geometry=geometry,
+        classifier=classifier,
+        source_revision=source_revision,
+        contract=contract,
+        current=_current_semantic_contract,
+    )
+
+
+def _acquire_candidate(
+    src_path: Path,
+    *,
+    cold: bool,
+    contract,
+    source_revision,
+    target_encryption_key: bytes | None,
+    build_metrics,
+):
+    """Adopt a resumable candidate generation or begin a fresh one; cold mode quarantines the candidate.
+
+    Returns the acquisition and, when a candidate was probed, its assessment.
+    """
+    from daecore.retrieval.build.candidate import assess_candidate
+    from daecore.storage import index_generations as gens
+
+    assessment = None
+
+    def _probe(candidate: Path) -> bool:
+        nonlocal assessment
+        assessment = assess_candidate(
+            candidate,
+            expected_contract=contract,
+            expected_source_revision=source_revision,
+            encryption_key=target_encryption_key,
+        )
+        return assessment.resumable
+
+    with build_metrics.measure("verify"):
+        if cold:
+            quarantined = gens.quarantine_next_generation_candidate(src_path)
+            acquisition = gens.CandidateAdoption(
+                target=gens.begin_generation(src_path),
+                adopted=False,
+                quarantined=quarantined,
+            )
+        else:
+            acquisition = gens.adopt_or_begin_generation(
+                src_path,
+                adopt_probe=_probe,
+            )
+    return acquisition, assessment
+
+
+def _refuse_empty_publication(
+    chunk_count: int,
+    *,
+    serving: Path,
+    allow_empty: bool,
+    unavailable: dict,
+    target: Path,
+) -> None:
+    """Refuse to publish an empty candidate over a populated index, discarding the candidate."""
+    if (
+        chunk_count == 0
+        and _existing_index_is_populated(str(serving))
+        and not allow_empty
+    ):
+        # Root exclusions authorize only their own corpus withdrawal.
+        # A healthy workspace becoming empty, or losing memory rows,
+        # still triggers the original destructive-publication guard.
+        if unavailable:
+            prior = connections.open_db_readonly(str(serving), allow_wal=True)
+            try:
+                owners = prior.execute(
+                    'SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks'
+                ).fetchall()
+            finally:
+                prior.close()
+            if all(not memory and owner in unavailable for owner, memory in owners):
+                return
+        _discard_generation(target)
+        raise discovery.EmptyRebuildError(
+            "global rebuild produced 0 chunks across all registered "
+            "workspaces but the existing index is non-empty — refusing to "
+            "wipe it. Check the registered workspace roots for "
+            "moved/empty repos. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
+        )
+
+
+def _verify_before_commit(
+    config: Config,
+    registry,
+    target: Path,
+    sealed: _SealedContract,
+    *,
+    resolved_workspace_configs: dict[str, Config],
+    workspace_source_preimages: dict[str, tuple[tuple[Path, str], ...]] | None,
+    precommit_validator: Callable[[Path], None] | None,
+) -> str | None:
+    """Recheck the candidate's inputs just before the flip.
+
+    Returns the reason the configuration revision withholds publication, or None when the flip may go ahead.
+    """
+    from daecore.retrieval.build.identity import BuildIdentityError
+
+    if workspace_source_preimages is not None:
+        for preimages in workspace_source_preimages.values():
+            discovery._validate_source_preimages(preimages)
+    drift_notes: list[str] = []
+    for entry in registry.enabled_workspaces():
+        pcfg = resolved_workspace_configs.get(entry.workspace_id)
+        if pcfg is not None:
+            drift_notes += freshness._publication_drift_notes(
+                pcfg,
+                inventory=discovery._workspace_discovery_eligible(pcfg),
+            )
+    freshness._report_publication_drift(drift_notes)
+    if precommit_validator is not None:
+        precommit_validator(target)
+    if sealed.current().sha256 != sealed.contract.sha256:
+        raise BuildIdentityError(
+            "build semantic inputs changed after candidate admission; "
+            "retry the refresh against one stable artifact set"
+        )
+    return discovery._config_revision_gate(
+        list(resolved_workspace_configs.values()),
+        root_config=config,
+        registry=registry,
+    )
+
+
+def _activate_generation(
+    src_path: Path,
+    target: Path,
+    *,
+    generation_activator: Callable[..., object] | None,
+    target_encryption_key: bytes | None,
+):
+    """Flip the pointer to the candidate, through the caller's activator when one is given."""
+    from daecore.storage import index_generations as gens
+
+    if generation_activator is None:
+        return gens.commit_generation(
+            src_path,
+            target,
+            encryption_key=target_encryption_key,
+        )  # quick_check + atomic pointer flip
+    return generation_activator(
+        src_path,
+        target,
+        target_encryption_key,
+        expected_source_rebuild_nonce=(
+            _served_rebuild_nonce(src_path)
+        ),
+    )
+
+
+def _drop_finalized_build_receipt(target: Path, target_encryption_key: bytes | None) -> None:
+    """Clear the finalized build receipt from the published generation; a failure only defers it."""
+    try:
+        from daecore.retrieval.build.state import (
+            clear_finalized_build_receipt,
+        )
+
+        published = connections.open_db(
+            target,
+            encryption_key=target_encryption_key,
+        )
+        try:
+            clear_finalized_build_receipt(published)
+            published.commit()
+            published.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            published.close()
+    except Exception as exc:  # noqa: BLE001 - compact receipt is inert
+        term.step(
+            'warn',
+            'build receipt cleanup deferred',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
 
 
 def _record_last_index_duration(db_path: str, duration_ms: float) -> None:
