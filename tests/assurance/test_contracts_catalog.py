@@ -201,6 +201,15 @@ def test_builtin_catalog_covers_the_live_runtime_census() -> None:
     assert tuple(catalog.public_areas) == tuple(_contracts()["AssuranceArea"])
 
 
+def test_the_census_declares_the_tables_each_store_schema_expects() -> None:
+    from daecore.assurance.census import META_TABLES, STORE_TABLES
+    from daecore.storage.encrypted_meta_schema import EXPECTED_ENCRYPTED_META_TABLES
+    from daecore.storage.encrypted_schema import EXPECTED_ENCRYPTED_TABLES
+
+    assert STORE_TABLES == EXPECTED_ENCRYPTED_TABLES
+    assert META_TABLES == EXPECTED_ENCRYPTED_META_TABLES
+
+
 def test_census_rejects_a_new_unregistered_surface() -> None:
     from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.catalog import CatalogCoverageError

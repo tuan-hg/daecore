@@ -4,6 +4,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+# The tables each encrypted store holds. The census declares them so that
+# taking it imports neither store's schema; a test keeps both equal to the
+# tables the schemas expect.
+STORE_TABLES = frozenset({
+    "canonical_citations", "daecore_meta", "durable_reference_index", "event_activity", "events",
+    "mirror_reconcile_state", "mutation_invocation_references", "mutation_invocations", "projection_outbox",
+    "query_occurrences", "query_result_links", "record_holds", "record_queries", "records", "records_fts",
+    "records_fts_config", "records_fts_data", "records_fts_docsize", "records_fts_idx", "response_writes",
+    "runtime_state", "stamp_ledger",
+})
+META_TABLES = frozenset({
+    "assurance_breach_state", "assurance_findings", "assurance_heartbeat_journal", "assurance_ledger",
+    "assurance_monitor_state", "assurance_recovery_policy", "assurance_recovery_state", "assurance_repairs",
+    "assurance_scans", "assurance_schedule_state", "checkpoints", "daecore_meta", "merkle_roots",
+})
+
 
 class CensusKind(str, Enum):
     CLI = "cli"
@@ -51,8 +67,6 @@ def collect_runtime_census(
         MCP_ENTRYPOINT_OPERATION_TYPES,
         OPERATION_REGISTRY,
     )
-    from daecore.storage.encrypted_meta_schema import EXPECTED_ENCRYPTED_META_TABLES
-    from daecore.storage.encrypted_schema import EXPECTED_ENCRYPTED_TABLES
     from daecore.storage.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
 
     if provider_ids is None or recipe_ids is None:
@@ -72,11 +86,11 @@ def collect_runtime_census(
     items.extend(CensusItem(CensusKind.OPERATION, f"operation:{name}") for name in OPERATION_REGISTRY)
     items.extend(
         CensusItem(CensusKind.AUTHORITY, f"authority:store:{name}")
-        for name in EXPECTED_ENCRYPTED_TABLES
+        for name in STORE_TABLES
     )
     items.extend(
         CensusItem(CensusKind.AUTHORITY, f"authority:meta:{name}")
-        for name in EXPECTED_ENCRYPTED_META_TABLES
+        for name in META_TABLES
     )
     model_ids = set(ALLOWED_EMBEDDER_MODELS) | set(ALLOWED_RERANKER_MODELS) | set(EMBED_MODEL_SPECS)
     items.extend(CensusItem(CensusKind.MODEL, f"model:{name}") for name in model_ids)
@@ -85,4 +99,11 @@ def collect_runtime_census(
     return RuntimeCensus(tuple(sorted(items, key=lambda item: item.ref)))
 
 
-__all__ = ["CensusItem", "CensusKind", "RuntimeCensus", "collect_runtime_census"]
+__all__ = [
+    "META_TABLES",
+    "STORE_TABLES",
+    "CensusItem",
+    "CensusKind",
+    "RuntimeCensus",
+    "collect_runtime_census",
+]
