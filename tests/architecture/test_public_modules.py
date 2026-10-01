@@ -5,8 +5,8 @@ interface then lives in ``__init__`` and every other module in it is private.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
 the package and the attributes read through them, calls of ``getattr``,
-``import_module`` and ``__import__``, import statements inside code strings,
-and dotted string targets such as patch paths.
+``import_module`` and ``__import__``, import statements inside code strings
+(nested ones included), and dotted string targets such as patch paths.
 
 A call counts when it names one of those functions as an attribute
 (``importlib.import_module``), through ``getattr``, or by a name that means the
@@ -14,10 +14,14 @@ function in that file: the builtin while the file never rebinds it, a star
 import's own name, or a name the file binds exactly once to the function (by
 import, assignment including literal unpacking with nested or starred targets,
 annotated assignment or assignment expression), chains included. Its arguments
-bind as Python binds them, literal ``*`` and ``**`` unpacking expanded with
-later keys winning, signed integer levels folded, and relative names resolved
-as Python resolves them. Values computed at run time, names bound more than
-once, and anything else that needs evaluation are beyond a static check.
+bind as Python binds them: literal ``*`` and ``**`` unpacking expands, a
+fromlist's included, with later keys winning; signed integer levels fold; and
+relative names resolve as Python resolves them, ``__import__``'s against a
+literal globals mapping when the call passes one. A code string runs with the
+file's globals, so its relative imports resolve against the file. A dotted
+string counts unless a later key of the same literal mapping replaces it.
+Values computed at run time, names bound more than once, and anything else
+that needs evaluation are beyond a static check.
 
 Each package's ``assurance`` and ``assurance_provider`` modules are plug-ins
 the assurance package loads by name, so they stay public to that package and
@@ -292,6 +296,35 @@ def _anchor(rel: str, node: ast.AST | None) -> str | None:
     return _literal(node)
 
 
+def _is_none(node: ast.AST | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _import_anchor(rel: str, node: ast.AST | None) -> str | None:
+    """The package ``__import__`` resolves a relative name against, from its globals argument.
+
+    A literal mapping gives it as importlib computes it: ``__package__`` unless None, else
+    ``__name__``, whole when the mapping sets ``__path__`` and without its last part otherwise; an
+    unknown entry or ``__spec__`` leaves it unknown. No globals means Python refuses the relative
+    import. Any other expression is taken as the file's own globals.
+    """
+    if node is None or _is_none(node):
+        return None
+    if not isinstance(node, ast.Dict):
+        return _package_name(rel)
+    entries, unknown = _mapping(node)
+    package = entries.get('__package__')
+    if package is not None and not _is_none(package):
+        return _literal(package)
+    spec = entries.get('__spec__')
+    if unknown or (spec is not None and not _is_none(spec)):
+        return None
+    name = _literal(entries.get('__name__'))
+    if name is None:
+        return None
+    return name if '__path__' in entries else name.rpartition('.')[0]
+
+
 def _resolved(name: str, package: str | None) -> str | None:
     try:
         return importlib.util.resolve_name(name, package)
@@ -365,29 +398,63 @@ def _reached_modules(rel: str, tree: ast.AST) -> list[str]:
                 modules.append(target)
         else:
             level = _integer(bound.get('level'))
-            if level is not None and level > 0:
-                # A positive level is relative to the importing module's package; the name may be empty.
-                target = _resolved('.' * level + target, _package_name(rel))
+            if level is not None and level < 0:
+                continue
+            if level:
+                # A positive level is relative to the globals' package, and the name may be empty. Python
+                # refuses a level that climbs past the top-level package, so such a call reaches nothing.
+                anchor = _import_anchor(rel, bound.get('globals'))
+                if not anchor or level > anchor.count('.') + 1:
+                    continue
+                target = _resolved('.' * level + target, anchor)
             if not target:
                 continue
             modules.append(target)
             fromlist = bound.get('fromlist')
-            if isinstance(fromlist, ast.List | ast.Tuple):
-                modules.extend(f'{target}.{item}' for item in map(_literal, fromlist.elts) if item)
+            if isinstance(fromlist, ast.List | ast.Tuple | ast.Set):
+                items, _ = _positional(fromlist.elts)
+                modules.extend(f'{target}.{item}' for item in map(_literal, items) if item)
     return modules
+
+
+def _replaced_values(tree: ast.AST) -> set[int]:
+    """Every node inside a literal mapping's value that a later literal key replaces, across nested
+    ``**`` mappings: Python discards that value, so its strings name nothing. An unknown entry may or
+    may not replace a key, so the values before it stay."""
+    replaced: set[int] = set()
+
+    def merge(mapping: ast.Dict, live: dict[str, ast.AST]) -> None:
+        for key, value in zip(mapping.keys, mapping.values, strict=True):
+            if key is None and isinstance(value, ast.Dict):
+                merge(value, live)
+            elif key is not None and _literal(key) is not None:
+                earlier = live.get(_literal(key))
+                if earlier is not None:
+                    replaced.update(id(node) for node in ast.walk(earlier))
+                live[_literal(key)] = value
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            merge(node, {})
+    return replaced
 
 
 def _string_reaches(rel: str, tree: ast.AST) -> list[str]:
     modules: list[str] = []
+    replaced = _replaced_values(tree)
     for node in ast.walk(tree):
-        value = _literal(node)
+        value = None if id(node) in replaced else _literal(node)
         if value is None:
             continue
-        if 'import' in value and 'daecore' in value:
+        if 'import' in value:
+            # A code string runs with the file's globals, and one inside it is read in turn.
             try:
-                modules.extend(_reached_modules(rel, ast.parse(textwrap.dedent(value))))
-            except SyntaxError:
-                pass
+                code = ast.parse(textwrap.dedent(value))
+            except (SyntaxError, ValueError):
+                code = None
+            if code is not None:
+                modules.extend(_reached_modules(rel, code))
+                modules.extend(_string_reaches(rel, code))
         for match in _STRING_TARGET.finditer(value):
             parts = match.group(0).replace(':', '.').split('.')
             modules.extend('.'.join(parts[:depth]) for depth in range(2, len(parts) + 1))
@@ -478,6 +545,12 @@ def test_outside_code_imports_only_published_modules():
         ('src/daecore/cli/example.py',
          "from importlib import import_module as load\ncall = load\ncall('.loader', 'daecore.config')\n"),
         ('src/daecore/cli/example.py', "__import__('config.loader', globals(), locals(), ['*'], +2)\n"),
+        ('src/daecore/cli/example.py', "__import__('loader', {'__package__': 'daecore.config'}, None, ['*'], 1)\n"),
+        ('src/daecore/cli/example.py', "__import__('loader', {'__name__': 'daecore.config.example'}, None, [], 1)\n"),
+        ('src/daecore/cli/example.py', "__import__('daecore.config', fromlist=[*('loader',)])\n"),
+        ('src/daecore/cli/example.py', "__import__('daecore.config', fromlist=(*['loader'],))\n"),
+        ('src/daecore/cli/example.py', 'exec("from ..config import loader")\n'),
+        ('src/daecore/cli/example.py', 'exec("exec(\'from daecore.config import loader\')")\n'),
         ('src/daecore/cli/example.py',
          "from importlib import import_module\nload, other = import_module, 1\nload('.loader', 'daecore.config')\n"),
         ('src/daecore/cli/example.py', "load: object = importlib.import_module\nload('.loader', 'daecore.config')\n"),
@@ -517,6 +590,16 @@ def test_a_private_module_reach_is_refused(rel, source):
         # The last `name` wins: the interface.
         ('src/daecore/cli/example.py',
          "importlib.import_module(**{'name': '.loader', 'name': 'daecore.config', 'package': 'daecore.config'})\n"),
+        # The later `name` replaces the private one, which Python discards, nested mappings included.
+        ('src/daecore/cli/example.py',
+         "importlib.import_module(**{'name': 'daecore.config.loader', 'name': 'daecore.config'})\n"),
+        ('src/daecore/cli/example.py',
+         "importlib.import_module(**{**{'name': 'daecore.config.loader'}, 'name': 'daecore.config'})\n"),
+        # The literal globals' package anchors the name: `daecore.cli.config.loader` is no module.
+        ('src/daecore/cli/example.py', "__import__('config.loader', {'__package__': 'daecore.cli.sub'}, None, [], 2)\n"),
+        # Python refuses a relative import without globals, and a level past the top-level package.
+        ('src/daecore/cli/example.py', "__import__('config.loader', None, None, [], 2)\n"),
+        ('src/daecore/cli/example.py', "__import__('loader', globals(), level=9223372036854775808)\n"),
         # The nested unknown mapping may replace `name`, so the call's target is unknown.
         ('src/daecore/cli/example.py',
          "importlib.import_module(**{'name': '.loader', 'package': 'daecore.config', **{**overrides}})\n"),
