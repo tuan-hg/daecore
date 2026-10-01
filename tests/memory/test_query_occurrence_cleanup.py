@@ -210,9 +210,9 @@ def test_reading_an_existing_orphan_never_performs_cleanup(tmp_path) -> None:
 
 @pytest.mark.parametrize('mutation', ['mirror_removal', 'erasure'])
 def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation, monkeypatch) -> None:
-    from daecore.memory import native_import
+    from daecore.memory import consent as memory_consent
 
-    monkeypatch.setattr(native_import, 'consent_state', lambda: {
+    monkeypatch.setattr(memory_consent, 'consent_state', lambda: {
         'imported:codex': {'enabled': True, 'lifecycle': 'current', 'source_id': source_id_fixture()},
     })
     store = MemoryStore(tmp_path)

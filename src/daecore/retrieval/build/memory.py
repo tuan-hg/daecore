@@ -139,7 +139,7 @@ def project_memory_records(
 
     conn.execute("BEGIN")
     try:
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
 
         consent = consent_state()
         _delete_projected_memory_rows(conn, batch_size=delete_batch_size)

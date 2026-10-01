@@ -257,7 +257,7 @@ def test_link_attachment_refuses_only_visible_annotation_changes(world, imported
     if imported:
         from types import SimpleNamespace
 
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
         from daecore.sync.consent import grant_install_sources
 
         grant_install_sources([SimpleNamespace(

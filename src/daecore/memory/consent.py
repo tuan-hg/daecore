@@ -1,4 +1,5 @@
-"""Native-import consent state and its serialized writer boundary."""
+"""Native-memory consent: the ledger and its serialized writer, recall eligibility,
+the per-source transition guard, and the consent lifecycle vocabulary."""
 from __future__ import annotations
 
 import json
@@ -10,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from daecore.memory.native_providers import validate_provider_identity
 from daecore.paths import home
 from daecore.time_utils import parse_time
 
@@ -17,6 +19,19 @@ if TYPE_CHECKING:
     from daecore.memory.native_import import (
         NativeMemorySource,
     )
+
+
+CONSENT_FILENAME = 'external_imports.json'
+# Native-source consent describes the sources this installation can read on
+# this machine. Nothing else writes it: continuity transfer converts another
+# device's native memory into owned memory and leaves this ledger untouched.
+CONSENT_SCHEMA_VERSION = 3
+
+# The lifecycle a consent entry records.
+LIFECYCLE_CURRENT = 'current'
+LIFECYCLE_PENDING = 'pending'
+LIFECYCLE_DISCONNECTING = 'disconnecting'
+LIFECYCLE_DISCONNECTED = 'disconnected'
 
 
 class NativeConsentError(RuntimeError):
@@ -53,23 +68,22 @@ _CONSENT_REQUIRED_ENTRY_KEYS = frozenset({
     'workspace_id',
 })
 _CONSENT_LIFECYCLES = frozenset({
-    'current',
-    'disconnected',
-    'disconnecting',
-    'pending',
+    LIFECYCLE_CURRENT,
+    LIFECYCLE_DISCONNECTED,
+    LIFECYCLE_DISCONNECTING,
+    LIFECYCLE_PENDING,
 })
 _CONSENT_WRITE_LOCK = threading.RLock()
 _CONSENT_LOCK_TIMEOUT_SECONDS = 5.0
 
 
-def _utc_now() -> str:
+def utc_timestamp() -> str:
     return datetime.now(tz=UTC).isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
 def consent_state() -> dict[str, dict[str, Any]]:
     """Return consent entries; a present but unreadable ledger fails closed."""
-    import daecore.memory.native_import as _pkg
-    path = _consent_path()
+    path = consent_path()
     try:
         raw = path.read_text(encoding='utf-8')
     except FileNotFoundError:
@@ -94,11 +108,11 @@ def consent_state() -> dict[str, dict[str, Any]]:
             f'native-memory consent at {path} has an unsupported schema'
         )
     stored_schema = data['schema_version']
-    if stored_schema != _pkg.CONSENT_SCHEMA_VERSION:
+    if stored_schema != CONSENT_SCHEMA_VERSION:
         raise NativeConsentError(
             f'native-memory consent at {path} has unsupported schema '
             f'{stored_schema}; '
-            f'this Daecore expects {_pkg.CONSENT_SCHEMA_VERSION}'
+            f'this Daecore expects {CONSENT_SCHEMA_VERSION}'
         )
     return _validate_consent_entries(data.get('sources'), subject=str(path))
 
@@ -131,7 +145,6 @@ def _validate_consent_entries(
 
 
 def _validate_consent_entry(entry: object, *, subject: str) -> str:
-    import daecore.memory.native_import as _pkg
     from daecore.source_identity import is_native_source_id
 
     if not isinstance(entry, dict):
@@ -157,7 +170,7 @@ def _validate_consent_entry(entry: object, *, subject: str) -> str:
     source_id = entry.get('source_id')
     lifecycle = entry.get('lifecycle')
     try:
-        provider = _pkg.validate_provider_identity(kind, key)
+        provider = validate_provider_identity(kind, key)
         if not is_native_source_id(source_id):
             raise ValueError('source identity is not a valid locally minted identity')
     except ValueError as exc:
@@ -280,7 +293,7 @@ def record_import_complete(
         raise ValueError('native import completion sources must share one consent key')
     if type(imported_count) is not int or imported_count < 0:
         raise ValueError('native import completion count must be a non-negative integer')
-    with _consent_write_guard():
+    with consent_write_guard():
         entries = consent_state()
         entry = entries.get(source.consent_key)
         if not entry:
@@ -291,7 +304,7 @@ def record_import_complete(
             or entry.get('lifecycle') in {'disconnecting', 'disconnected'}
         ):
             return False
-        entry['last_indexed_at'] = _utc_now()
+        entry['last_indexed_at'] = utc_timestamp()
         entry['updated_at'] = entry['last_indexed_at']
         # One watcher route cannot complete a pending whole-source replay.
         if complete_source_set or entry.get('lifecycle') != 'pending':
@@ -327,12 +340,11 @@ def record_import_complete(
         if source.workspace_id is not None:
             entry['workspace_id'] = source.workspace_id
         entries[source.consent_key] = entry
-        _save_consent_entries(entries)
+        save_consent_entries(entries)
         return True
 
 
-def _save_consent_entries(entries: dict[str, dict[str, Any]]) -> None:
-    import daecore.memory.native_import as _pkg
+def save_consent_entries(entries: dict[str, dict[str, Any]]) -> None:
     from daecore._atomic_file import atomic_write_bytes
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
@@ -357,10 +369,10 @@ def _save_consent_entries(entries: dict[str, dict[str, Any]]) -> None:
             )
         refs.add(source_ref)
 
-    path = _consent_path()
+    path = consent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        'schema_version': _pkg.CONSENT_SCHEMA_VERSION,
+        'schema_version': CONSENT_SCHEMA_VERSION,
         'sources': sorted(entries.values(), key=lambda item: str(item.get('consent_key', ''))),
     }
     encoded = (json.dumps(payload, indent=2, sort_keys=True) + '\n').encode('utf-8')
@@ -375,14 +387,14 @@ def _save_consent_entries(entries: dict[str, dict[str, Any]]) -> None:
 
 
 @contextmanager
-def _consent_write_guard():
+def consent_write_guard():
     """Serialize consent read/modify/write across threads and processes."""
-    with _state_write_guard(_consent_path(), _CONSENT_WRITE_LOCK):
+    with state_write_guard(consent_path(), _CONSENT_WRITE_LOCK):
         yield
 
 
 @contextmanager
-def _state_write_guard(path: Path, thread_lock: threading.RLock):
+def state_write_guard(path: Path, thread_lock: threading.RLock):
     """Serialize one native-import sidecar across threads and processes."""
     from daecore.held_lock import acquire_held_lock
 
@@ -401,6 +413,127 @@ def _state_write_guard(path: Path, thread_lock: threading.RLock):
             yield
 
 
-def _consent_path() -> Path:
-    import daecore.memory.native_import as _pkg
-    return home() / _pkg.CONSENT_FILENAME
+def consent_path() -> Path:
+    return home() / CONSENT_FILENAME
+
+
+class SourceConsentError(ValueError):
+    """A connect or disconnect plan cannot be formed or applied."""
+
+
+_SOURCE_TRANSITION_LOCKS_GUARD = threading.Lock()
+_SOURCE_TRANSITION_LOCKS: dict[str, threading.RLock] = {}
+_SOURCE_TRANSITION_LOCAL = threading.local()
+
+
+def _consent_entry_is_eligible(entry: dict[str, Any] | None) -> bool:
+    return (
+        entry is not None and entry.get('enabled') is True
+        and entry.get('lifecycle') not in {LIFECYCLE_DISCONNECTING, LIFECYCLE_DISCONNECTED}
+    )
+
+
+def eligible_consent_keys(state: dict[str, dict[str, Any]]) -> tuple[str, ...]:
+    """Resolve a consent snapshot once for a native population query."""
+    return tuple(key for key, entry in state.items() if _consent_entry_is_eligible(entry))
+
+
+def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | None = None) -> bool:
+    """Recall eligibility for one imported record follows current consent."""
+    from daecore.memory.records.coordinates import Origin
+
+    if getattr(record, 'origin', None) is not Origin.IMPORTED:
+        return True
+    metadata = getattr(record, 'metadata', None) or {}
+    consent_key = metadata.get('_daecore_source_consent_key')
+    if not isinstance(consent_key, str) or not consent_key:
+        return False
+    entry = (state if state is not None else consent_state()).get(consent_key)
+    return (
+        _consent_entry_is_eligible(entry)
+        and metadata.get('_daecore_source_id') == entry['source_id']
+    )
+
+
+def filter_consent_eligible_records(records: list[Any]) -> list[Any]:
+    """Filter one record population with at most one consent-ledger read."""
+    from daecore.memory.records.coordinates import Origin
+
+    if not any(getattr(record, 'origin', None) is Origin.IMPORTED for record in records):
+        return records
+    state = consent_state()
+    return [
+        record
+        for record in records
+        if imported_record_is_eligible(record, state)
+    ]
+
+
+@contextmanager
+def source_transition_guard(source_id: str):
+    """Serialize one source transition, including nested importer calls."""
+
+    depths = getattr(_SOURCE_TRANSITION_LOCAL, 'depths', None)
+    if depths is None:
+        depths = {}
+        _SOURCE_TRANSITION_LOCAL.depths = depths
+    depth = int(depths.get(source_id, 0))
+    if depth:
+        depths[source_id] = depth + 1
+        try:
+            yield
+        finally:
+            depths[source_id] -= 1
+        return
+
+    lock_path = home() / 'native-source-transitions' / f'{source_id}.state'
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise SourceConsentError(
+            f'native source {source_id} is busy or unavailable: {exc}'
+        ) from exc
+    with _SOURCE_TRANSITION_LOCKS_GUARD:
+        thread_lock = _SOURCE_TRANSITION_LOCKS.setdefault(
+            source_id,
+            threading.RLock(),
+        )
+    entered = False
+    try:
+        with state_write_guard(lock_path, thread_lock):
+            entered = True
+            depths[source_id] = 1
+            try:
+                yield
+            finally:
+                depths.pop(source_id, None)
+    except (OSError, TimeoutError) as exc:
+        if entered:
+            raise
+        raise SourceConsentError(
+            f'native source {source_id} is busy or unavailable: {exc}'
+        ) from exc
+
+
+__all__ = [
+    'CONSENT_FILENAME',
+    'CONSENT_SCHEMA_VERSION',
+    'LIFECYCLE_CURRENT',
+    'LIFECYCLE_DISCONNECTED',
+    'LIFECYCLE_DISCONNECTING',
+    'LIFECYCLE_PENDING',
+    'NativeConsentError',
+    'SourceConsentError',
+    'consent_path',
+    'consent_state',
+    'consent_write_guard',
+    'eligible_consent_keys',
+    'filter_consent_eligible_records',
+    'has_consent',
+    'imported_record_is_eligible',
+    'record_import_complete',
+    'save_consent_entries',
+    'source_transition_guard',
+    'state_write_guard',
+    'utc_timestamp',
+]

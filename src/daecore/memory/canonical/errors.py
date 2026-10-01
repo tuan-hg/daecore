@@ -1,7 +1,16 @@
-"""Stable errors and lock defaults for the canonical memory store."""
+"""Stable errors, lock defaults and the projection retry budget for the canonical memory store."""
 
 DEFAULT_LOCK_TIMEOUT_SECONDS = 5.0
 DEFAULT_LOCK_RETRY_INTERVAL_SECONDS = 0.05
+
+MAX_PROJECTION_ATTEMPTS = 5
+"""Retry budget per obligation before the drainer stops re-attempting it.
+
+A record whose content deterministically breaks projection would otherwise be
+retried every poll cycle forever. At the cap the drainer skips the row; it
+stays visible to diagnostics (doctor / health read the outbox uncapped), and
+the record itself remains canonical in the store.
+"""
 
 
 class MemoryStoreWriteError(RuntimeError):
@@ -34,6 +43,7 @@ class MemoryStoreLockTimeout(MemoryStoreWriteError, TimeoutError):
 __all__ = [
     "DEFAULT_LOCK_RETRY_INTERVAL_SECONDS",
     "DEFAULT_LOCK_TIMEOUT_SECONDS",
+    "MAX_PROJECTION_ATTEMPTS",
     "MemoryStoreIntegrityError",
     "MemoryStoreReadError",
     "MemoryQueryChanged",

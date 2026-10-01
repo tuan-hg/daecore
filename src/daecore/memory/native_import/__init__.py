@@ -29,12 +29,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from daecore.memory.consent import (  # noqa: F401
-    NativeConsentError,
-    consent_state,
-    has_consent,
-    record_import_complete,
-)
+from daecore.memory import consent as _consent
+from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_import.discovery import (  # noqa: F401
     consented_native_memory_routes,
     discover_native_memory_sources,
@@ -48,30 +44,9 @@ from daecore.memory.native_import.reconcile import (
     _new_reconciliation,
     _reconcile_native_records,
 )
-from daecore.memory.native_providers import (  # noqa: F401
-    NATIVE_MEMORY_PROVIDERS,
-    SOURCE_CLAUDE,
-    SOURCE_CODEX,
-    NativeMemoryProvider,
-    UnsupportedNativeProviderError,
-    provider_for_consent_key,
-    provider_for_kind,
-    validate_provider_identity,
-)
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 from daecore.paths import home
 
-CONSENT_FILENAME = 'external_imports.json'
-# Native-source consent describes the sources this installation can read on
-# this machine. Nothing else writes it: continuity transfer converts another
-# device's native memory into owned memory and leaves this ledger untouched.
-CONSENT_SCHEMA_VERSION = 3
-# Source-FILE intake ceiling. A separate policy from the per-record content
-# ceiling, bounded by it: admitting a file larger than one record could hold
-# would guarantee refused chunks. Section parsing can still amplify an admitted
-# file past the record ceiling (the title is prepended to every chunk), so
-# every normalized chunk is validated independently.
-MAX_NATIVE_MEMORY_BYTES = 200 * 1024
 DEFAULT_MIRROR_EPOCH_SEPARATION = timedelta(seconds=10)
 
 # Default for `import_native_memory_sources(classifier=...)`: resolve via
@@ -231,7 +206,7 @@ def remove_native_mirror(
     """
 
     cfg = _memory_store_config(config_or_root)
-    consent = consent_state().get(consent_key)
+    consent = _consent.consent_state().get(consent_key)
     if consent is None:
         if record_ids:
             raise ValueError(
@@ -335,16 +310,16 @@ def import_native_memory_sources(
             sources_selected=len(grouped_sources),
             files_seen=sum(len(source.files) for source in sources),
         )
-        from daecore.sync.consent import _source_transition_guard
+        from daecore.memory.consent import source_transition_guard
 
         for consent_key, source_group in grouped_sources.items():
-            selected = consent_state().get(consent_key)
+            selected = _consent.consent_state().get(consent_key)
             if not selected or selected.get('enabled') is not True:
                 report.errors.append(f'{consent_key}: native source is not connected')
                 continue
             source_id = selected['source_id']
-            with _source_transition_guard(source_id):
-                current_consent = consent_state().get(consent_key)
+            with source_transition_guard(source_id):
+                current_consent = _consent.consent_state().get(consent_key)
                 if (not current_consent or current_consent.get('enabled') is not True
                         or current_consent['source_id'] != source_id):
                     report.errors.append(
@@ -432,7 +407,7 @@ def import_native_memory_sources(
                         or not prior_receipt.get('last_indexed_at')
                         or type(prior_receipt.get('imported_count')) is not int
                     ):
-                        record_import_complete(
+                        _consent.record_import_complete(
                             source_group,
                             imported_count=imported_count,
                             complete_source_set=complete_source_set,
@@ -456,33 +431,18 @@ def _memory_store_config(config_or_root: Any) -> Any:
 
 
 __all__ = [
-    'CONSENT_FILENAME',
-    'CONSENT_SCHEMA_VERSION',
-    'MAX_NATIVE_MEMORY_BYTES',
-    'NativeConsentError',
     'NativeImportReport',
     'NativeMemoryChunk',
     'NativeMemoryFile',
-    'NativeMemoryProvider',
     'NativeMemorySource',
     'NativeReconciliation',
-    'NATIVE_MEMORY_PROVIDERS',
-    'SOURCE_CLAUDE',
-    'SOURCE_CODEX',
-    'consent_state',
     'consented_native_memory_routes',
     'discover_native_memory_sources',
-    'has_consent',
     'import_native_memory_sources',
     'is_importable_native_memory_file',
     'native_mirror_record_ids',
     'remove_native_mirror',
-    'provider_for_consent_key',
-    'provider_for_kind',
-    'record_import_complete',
     'refresh_consented_native_memory_sources',
     'refresh_native_memory_source',
     'select_consented_native_memory_sources',
-    'UnsupportedNativeProviderError',
-    'validate_provider_identity',
 ]

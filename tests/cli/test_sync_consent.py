@@ -10,13 +10,14 @@ from unittest.mock import patch
 
 import pytest
 
-from daecore.memory.native_import import (
+from daecore.memory import consent as memory_consent
+from daecore.memory.consent import (
     NativeConsentError,
+    SourceConsentError,
     consent_state,
     record_import_complete,
 )
 from daecore.sync.consent import (
-    SourceConsentError,
     apply_connect,
     apply_disconnect,
     grant_install_sources,
@@ -181,7 +182,6 @@ def test_source_transition_lock_failure_is_a_domain_refusal(
 ):
     from contextlib import contextmanager
 
-    import daecore.sync.consent as consent_module
 
     _wire_home(tmp_path, monkeypatch)
 
@@ -191,13 +191,13 @@ def test_source_transition_lock_failure_is_a_domain_refusal(
         yield  # pragma: no cover
 
     monkeypatch.setattr(
-        'daecore.memory.consent._state_write_guard',
+        'daecore.memory.consent.state_write_guard',
         unavailable_guard,
     )
 
     with (
         pytest.raises(SourceConsentError, match='busy or unavailable'),
-        consent_module._source_transition_guard('src_test'),
+        memory_consent.source_transition_guard('src_test'),
     ):
         pass
 
@@ -206,7 +206,6 @@ def test_source_transition_lock_directory_failure_is_a_domain_refusal(
     tmp_path,
     monkeypatch,
 ):
-    import daecore.sync.consent as consent_module
 
     home = _wire_home(tmp_path, monkeypatch)
     home.mkdir(parents=True)
@@ -214,7 +213,7 @@ def test_source_transition_lock_directory_failure_is_a_domain_refusal(
 
     with (
         pytest.raises(SourceConsentError, match='busy or unavailable'),
-        consent_module._source_transition_guard('src_test'),
+        memory_consent.source_transition_guard('src_test'),
     ):
         pass
 
@@ -405,8 +404,7 @@ def test_disconnect_waits_for_an_inflight_source_transition_then_revalidates(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.memory.native_import import record_import_complete
-    from daecore.sync.consent import _source_transition_guard
+    from daecore.memory.consent import record_import_complete, source_transition_guard
 
     _wire_home(tmp_path, monkeypatch)
     source = _source(tmp_path)
@@ -420,7 +418,7 @@ def test_disconnect_waits_for_an_inflight_source_transition_then_revalidates(
     disconnect_started = threading.Event()
 
     def advance_source():
-        with _source_transition_guard(plan.source_id):
+        with source_transition_guard(plan.source_id):
             transition_entered.set()
             assert release_transition.wait(timeout=5)
             assert record_import_complete([source], imported_count=1) is True
@@ -453,7 +451,7 @@ def test_different_native_sources_do_not_share_one_process_lock(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.sync.consent import _source_transition_guard
+    from daecore.memory.consent import source_transition_guard
 
     _wire_home(tmp_path, monkeypatch)
     first_entered = threading.Event()
@@ -461,7 +459,7 @@ def test_different_native_sources_do_not_share_one_process_lock(
     release = threading.Event()
 
     def hold(source_id, entered):
-        with _source_transition_guard(source_id):
+        with source_transition_guard(source_id):
             entered.set()
             assert release.wait(timeout=5)
 
@@ -503,12 +501,13 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
     monkeypatch,
 ):
     from daecore.daemon.sync_policy import SyncPolicy
+    from daecore.memory.consent import LIFECYCLE_PENDING
     from daecore.sync.discovery import (
         NativeDiscoveryError,
         discovery_path,
         persist_native_discovery,
     )
-    from daecore.sync.snapshot import LIFECYCLE_INVALID, LIFECYCLE_PENDING, _collect_records
+    from daecore.sync.snapshot import LIFECYCLE_INVALID, _collect_records
     from daecore.workspace.identity import mint_workspace_source_ref
 
     _wire_home(tmp_path, monkeypatch)

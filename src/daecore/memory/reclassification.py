@@ -54,7 +54,7 @@ def classifier_transition_payload(
     }
 
 
-def _owed_classifier_transition(config) -> ClassifierTransitionPlan | None:
+def owed_classifier_transition(config) -> ClassifierTransitionPlan | None:
     """Return the classifier obligation detected by the reconcile authority."""
     from daecore.reconcile import (
         RECONCILE_RULES,
@@ -118,12 +118,12 @@ def _memory_stamp_debt(config) -> int:
         store.close()
 
 
-def _preview_classifier_transition(config, plan: ClassifierTransitionPlan) -> dict:
+def preview_classifier_transition(config, plan: ClassifierTransitionPlan) -> dict:
     """Read the complete owed scope without locks, models, or mutation."""
     from daecore.memory.canonical.backend import RecordPopulationPreview
     from daecore.memory.facet_restamp import needs_facet_restamp
 
-    store = _existing_transition_store(config, recovery_ro=True)
+    store = existing_transition_store(config, recovery_ro=True)
     try:
         population = store.backend.preview_record_population() if store is not None else RecordPopulationPreview((), 0, 0)
     finally:
@@ -148,7 +148,7 @@ def _preview_classifier_transition(config, plan: ClassifierTransitionPlan) -> di
     )
 
 
-def _existing_transition_store(config, *, recovery_ro: bool = False):
+def existing_transition_store(config, *, recovery_ro: bool = False):
     """A corpus-only transition never creates a phantom memory authority."""
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
@@ -545,7 +545,7 @@ def execute_classifier_transition(
     )
 
     def _run(*, fence) -> ClassifierTransitionStatus:
-        store = _existing_transition_store(config)
+        store = existing_transition_store(config)
         try:
             lock_path = resolve_memory_store_location(config).store_dir / 'reclassify.lock'
             flow.stage(
@@ -709,7 +709,7 @@ def _execute_classifier_transition_locked(
     # is waiting, or a new write can change the owed scope. Re-read at the
     # mutation boundary: an already-completed retry is a cheap success, while a
     # different obligation must be planned again under its own journal id.
-    current_transition = _owed_classifier_transition(config)
+    current_transition = owed_classifier_transition(config)
     if current_transition is None:
         flow.stage(
             'verify',
@@ -1043,7 +1043,7 @@ def _execute_classifier_transition_locked(
     return ClassifierTransitionStatus.COMPLETED
 
 
-class _RecoveryFlow:
+class RecoveryFlow:
     """Silent flow adapter for the package-owned recovery coordinator."""
 
     def stage(self, *_args, **_kwargs) -> None:
@@ -1057,7 +1057,7 @@ def recover_classifier_transition(config, journal_id: str, *, fence) -> None:
     """Finish the exact classifier obligation named by an adopted journal."""
     import io
 
-    transition = _owed_classifier_transition(config)
+    transition = owed_classifier_transition(config)
     if transition is None:
         return
     if transition.journal_id != journal_id:
@@ -1065,18 +1065,22 @@ def recover_classifier_transition(config, journal_id: str, *, fence) -> None:
             "classifier recovery journal does not match the current obligation"
         )
     status = execute_classifier_transition(
-        config, transition, flow=_RecoveryFlow(), fence=fence, stream=io.StringIO(),
+        config, transition, flow=RecoveryFlow(), fence=fence, stream=io.StringIO(),
     )
     if status is not ClassifierTransitionStatus.COMPLETED:
         raise RuntimeError("classifier recovery did not complete")
-    if _owed_classifier_transition(config) is not None:
+    if owed_classifier_transition(config) is not None:
         raise RuntimeError("classifier recovery left an outstanding obligation")
 
 
 __all__ = [
     'ClassifierTransitionPlan',
     'ClassifierTransitionStatus',
+    'RecoveryFlow',
     'classifier_transition_payload',
     'execute_classifier_transition',
+    'existing_transition_store',
+    'owed_classifier_transition',
+    'preview_classifier_transition',
     'recover_classifier_transition',
 ]

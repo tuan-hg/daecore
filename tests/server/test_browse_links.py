@@ -358,7 +358,7 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
 
 
 def test_stats_include_local_annotation_links_on_consented_imported_memories(served):
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.sync.consent import grant_install_sources
 
     source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,

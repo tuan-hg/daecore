@@ -181,9 +181,9 @@ def test_a_mirror_is_a_disclosed_gap_not_its_current_body_stamped_as_past(backen
     date the path was first imported, which asserts a past this store never
     kept. The evidence is omitted and the omission is named.
     """
-    from daecore.memory import native_import
+    from daecore.memory import consent as memory_consent
 
-    monkeypatch.setattr(native_import, 'consent_state',
+    monkeypatch.setattr(memory_consent, 'consent_state',
                         lambda: {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}})
     mirror = make_record('mirrored guidance as it reads today', created_at=T0,
                          origin='imported', origin_subtype='codex',
@@ -199,7 +199,7 @@ def test_a_mirror_is_a_disclosed_gap_not_its_current_body_stamped_as_past(backen
 
 
 def test_a_coalesced_unreadable_memory_and_mirror_has_one_gap(backend, monkeypatch):
-    monkeypatch.setattr('daecore.memory.native_import.consent_state',
+    monkeypatch.setattr('daecore.memory.consent.consent_state',
                         lambda: {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}})
     owned = make_record('unreadable owned passage', created_at=T0)
     mirror = make_record('mirrored passage', created_at=T0, origin='imported',

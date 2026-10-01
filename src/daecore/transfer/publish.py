@@ -112,7 +112,7 @@ def destination_emptiness_refusal(config: Any) -> TransferRefusal | None:
     are the destination's own authority and are honoured during publication.
     """
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-    from daecore.memory.native_import import NativeConsentError, consent_state
+    from daecore.memory.consent import NativeConsentError, consent_state
     from daecore.memory.store import (
         EcsRequiredButUnavailableError,
         MemoryStore,

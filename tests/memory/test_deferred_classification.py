@@ -9,10 +9,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
-from daecore.memory.canonical.errors import MemoryStoreLockTimeout
+from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS, MemoryStoreLockTimeout
 from daecore.memory.correction import supersede_record
 from daecore.memory.deferred_classification import ClassificationDeferred, classify_obligation
-from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS, OutboxDrainer
+from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.remember import ClassificationState, RememberDisposition
 from daecore.memory.records.schema import MemoryEventType, has_complete_facet_stamp
@@ -515,7 +515,7 @@ def test_a_stage_that_spends_its_budget_leaves_the_record_visible_to_reclassify(
     attempts never completes, so nothing else would clear the anchor and the
     permanently unstamped record would be invisible to reconciliation.
     """
-    from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
+    from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
 
     store.backend.set_meta('classifier_version', 'a-pinned-classifier')
     record = store.remember('a free-form note that never gets scored').record

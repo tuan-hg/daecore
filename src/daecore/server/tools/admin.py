@@ -33,7 +33,7 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
     import time
 
     from daecore import storage
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids, indexed_memory_selection
     from daecore.storage.citation_reading import lasting_stale_citations
     from daecore.workspace.registry import load_registry_cached

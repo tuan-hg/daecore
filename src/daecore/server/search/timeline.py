@@ -144,8 +144,8 @@ def _corpus_page(searcher, selection, query, words, mode, lower, upper, after, d
 
 def _memory_page(reader, consent, query, words, mode, lower, upper, after, direction):
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    from daecore.memory.consent import imported_record_is_eligible
     from daecore.memory.policy import canonical_selection_sql
-    from daecore.sync.consent import imported_record_is_eligible
 
     conn = reader._connection()
     order = 'ASC' if direction == 'oldest_first' else 'DESC'

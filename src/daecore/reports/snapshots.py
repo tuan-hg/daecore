@@ -448,8 +448,8 @@ def build_memory_snapshot(
     activity_days: int = 30,
 ) -> dict[str, Any]:
     """Build content-free continuity arithmetic in one store snapshot."""
+    from daecore.memory.consent import filter_consent_eligible_records
     from daecore.observability.query_log import summarize_retrieval_activity
-    from daecore.sync.consent import filter_consent_eligible_records
     from daecore.time_utils import utc_now
 
     now = utc_now()

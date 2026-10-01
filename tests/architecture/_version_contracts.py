@@ -368,7 +368,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_native_import.py', rows={
-            'src/daecore/memory/native_import/__init__.py:CONSENT_SCHEMA_VERSION':
+            'src/daecore/memory/consent.py:CONSENT_SCHEMA_VERSION':
                 'memory.native-import-consent',
         },
     ),

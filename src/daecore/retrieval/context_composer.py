@@ -183,7 +183,7 @@ def prepare_memory_context(
         from daecore.memory.records.coordinates import Origin
 
         if record.origin is Origin.IMPORTED and consent is None:
-            from daecore.memory.native_import import consent_state
+            from daecore.memory.consent import consent_state
 
             consent = consent_state()
         return consent

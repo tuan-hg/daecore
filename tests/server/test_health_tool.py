@@ -269,8 +269,7 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
 
     from daecore.documents import outline_document
     from daecore.memory import index_projection
-    from daecore.memory.consent import record_import_complete
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state, record_import_complete
     from daecore.memory.records.citations import CitationInput
     from daecore.storage.documents import (
         IndexedDocument,

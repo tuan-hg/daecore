@@ -34,7 +34,7 @@ def access_binding(policy) -> list:
     none of that, so they do not retire a cursor. Callers compare the resolved
     workspace selection separately.
     """
-    from daecore.sync.consent import eligible_consent_keys
+    from daecore.memory.consent import eligible_consent_keys
 
     registry = policy.get('registry') or {}
     consent = policy.get('consent') or {}

@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from daecore import storage
+from daecore.memory import consent as memory_consent
 from daecore.memory.records.coordinates import Attention, Origin
 from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
 from daecore.retrieval.build.memory import _projectable, project_memory_records
@@ -111,7 +112,7 @@ def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeyp
     source_root.mkdir()
     source = ni.NativeMemorySource('codex', source_root, (), 'imported:codex')
     grant_install_sources([source])
-    source_id = ni.consent_state()['imported:codex']['source_id']
+    source_id = memory_consent.consent_state()['imported:codex']['source_id']
     imported = make_record('Imported [guide](guide.md) content.', origin=Origin.IMPORTED,
                            metadata={'_daecore_source_id': source_id})
     if posture == 'disabled':
@@ -119,7 +120,7 @@ def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeyp
     elif posture == 'missing':
         from daecore.paths import home
 
-        (home() / ni.CONSENT_FILENAME).unlink()
+        (home() / memory_consent.CONSENT_FILENAME).unlink()
     elif posture == 'different_identity':
         imported.metadata['_daecore_source_id'] = 'src_' + 'f' * 32
     # A resumed candidate must lose a previously published, now-excluded row.
@@ -128,7 +129,7 @@ def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeyp
     candidate_db.commit()
     owned = _record('Owned memory remains projectable.', Attention.DORMANT)
     reads, embedded = [], []
-    read_consent = ni.consent_state
+    read_consent = memory_consent.consent_state
 
     def observed_consent():
         reads.append(True)
@@ -139,7 +140,7 @@ def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeyp
             embedded.extend(texts)
             return super().embed(texts, **kwargs)
 
-    monkeypatch.setattr(ni, 'consent_state', observed_consent)
+    monkeypatch.setattr(memory_consent, 'consent_state', observed_consent)
     result = project_memory_records(
         candidate_db, serving=None, record_batches=[[owned], [imported]],
         embedder=Embedder(), embed_batch_size=8, now_epoch=2,
@@ -152,8 +153,8 @@ def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeyp
 
 
 def test_rebuild_with_unreadable_consent_clears_stale_projection(candidate_db):
+    from daecore.memory.consent import CONSENT_FILENAME, NativeConsentError
     from daecore.memory.index_projection import record_to_chunk
-    from daecore.memory.native_import import CONSENT_FILENAME, NativeConsentError
     from daecore.paths import home
 
     record = make_record('Imported content.', origin=Origin.IMPORTED)

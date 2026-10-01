@@ -132,7 +132,7 @@ def test_a_note_is_its_own_versioned_statement_with_its_own_citations(store) -> 
 def test_existing_larger_note_sets_remain_editable_until_reduced_below_four(store, tmp_path, monkeypatch, imported):
     from types import SimpleNamespace
 
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.memory.records.coordinates import Origin
     from tests._helpers.annotations import make_annotated_event
     from tests._helpers.native_import import _grant_consent, _wire_home

@@ -64,7 +64,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
     monkeypatch.setattr('daecore.memory.store.MemoryStore', lambda _config, **_kwargs: store)
     monkeypatch.setattr(
         memory,
-        '_owed_classifier_transition',
+        'owed_classifier_transition',
         lambda _config: memory.ClassifierTransitionPlan(
             current_version='old',
             target_version='new',
@@ -139,7 +139,7 @@ def test_recovery_refuses_an_obligation_that_reappears_before_return(
     transition = memory.ClassifierTransitionPlan("old", "new", "classifier-test")
     obligations = iter((transition, transition))
     store = SimpleNamespace(memory_dir=tmp_path, close=lambda: None)
-    monkeypatch.setattr(memory, "_owed_classifier_transition", lambda _cfg: next(obligations))
+    monkeypatch.setattr(memory, "owed_classifier_transition", lambda _cfg: next(obligations))
     monkeypatch.setattr(
         memory,
         "_execute_classifier_transition_locked",

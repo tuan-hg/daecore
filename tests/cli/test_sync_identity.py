@@ -127,7 +127,7 @@ def test_snapshot_keeps_healthy_rows_when_two_persisted_refs_collide(
         lambda: SimpleNamespace(workspaces=()),
     )
     monkeypatch.setattr(
-        'daecore.memory.native_import.consent_state',
+        'daecore.memory.consent.consent_state',
         lambda: {},
     )
     monkeypatch.setattr(snapshot, 'read_native_discovery', lambda: rows)

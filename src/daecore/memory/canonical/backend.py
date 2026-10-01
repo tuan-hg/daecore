@@ -49,6 +49,7 @@ from typing import Any
 from daecore.evidence_identity import EvidenceKind
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import (
+    MAX_PROJECTION_ATTEMPTS,
     MemoryStoreIntegrityError,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
@@ -792,8 +793,6 @@ class SqlcipherBackend:
         Use an independent reusable reader so saturated recall readers cannot
         make diagnostics report an otherwise healthy store as unavailable.
         """
-        from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
-
         with self._health_lock, self._health_readers.acquire() as reader:
             conn = reader._connection()
             conn.execute('BEGIN')
@@ -2526,8 +2525,6 @@ class SqlcipherBackend:
                 # A classification stage that spent its whole budget retires
                 # into the plain publication it stood in for, so the record
                 # reaches the index unstamped instead of never.
-                from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
-
                 retired = conn.execute(
                     'SELECT record_id FROM projection_outbox '
                     "WHERE seq = ? AND op = 'classify' AND attempts >= ?",
@@ -2570,8 +2567,6 @@ class SqlcipherBackend:
         oldest-first order, so a bounded read cannot starve the most recent
         write.
         """
-        from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
-
         items = self.pending_projection(
             limit=limit,
             max_attempts=MAX_PROJECTION_ATTEMPTS,

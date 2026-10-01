@@ -14,7 +14,7 @@ def canonical_selection_sql(consent: dict, *, current: bool = False, database: s
     """
     import json
 
-    from daecore.sync.consent import eligible_consent_keys
+    from daecore.memory.consent import eligible_consent_keys
 
     if database not in ('main', 'canonical_memory'):
         raise ValueError('unknown canonical memory database')
@@ -39,7 +39,7 @@ def canonical_selection_sql(consent: dict, *, current: bool = False, database: s
 
 def consented_source_ids(consent: dict) -> tuple[str, ...]:
     """Local document scopes, separate from the provider keys used to grant consent."""
-    from daecore.sync.consent import eligible_consent_keys
+    from daecore.memory.consent import eligible_consent_keys
 
     return tuple(consent[key]['source_id'] for key in eligible_consent_keys(consent))
 
@@ -55,7 +55,7 @@ def record_is_consented(record: MemoryRecord, consent: dict) -> bool:
     always, imported memory while its source stays consented. The Python
     counterpart of :func:`canonical_selection_sql`'s consent clause; holds
     are the store's to apply."""
-    from daecore.sync.consent import imported_record_is_eligible
+    from daecore.memory.consent import imported_record_is_eligible
 
     return imported_record_is_eligible(record, consent)
 
@@ -91,7 +91,7 @@ def memory_context_filter_reason(
     """
     if not record.is_current:
         return 'retired_revision'
-    from daecore.sync.consent import imported_record_is_eligible
+    from daecore.memory.consent import imported_record_is_eligible
 
     if not imported_record_is_eligible(record, consent):
         return 'source_consent_revoked'

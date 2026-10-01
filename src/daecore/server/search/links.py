@@ -106,7 +106,7 @@ def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
     request whose workspace does not resolve sees no workspace's documents, and
     is told so, while memory stays walkable. Raises ValueError for a workspace
     name that does not exist."""
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.server.notices import tool_notice
     from daecore.server.scoping import _load_registry_or_none, resolve_workspace_selection
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE

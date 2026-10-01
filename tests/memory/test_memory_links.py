@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from daecore import storage
+from daecore.memory import consent as memory_consent
 from daecore.memory import index_projection
 from daecore.memory.records.coordinates import Origin
 from daecore.retrieval.build.memory import clear_projected_memory_rows, project_memory_records
@@ -167,7 +168,7 @@ def test_a_full_build_records_the_same_links_as_a_live_save(tmp_path, index, ori
         source_root.mkdir()
         source = ni.NativeMemorySource('codex', source_root, (), 'imported:codex')
         grant_install_sources([source])
-        record.metadata['_daecore_source_id'] = ni.consent_state()[source.consent_key]['source_id']
+        record.metadata['_daecore_source_id'] = memory_consent.consent_state()[source.consent_key]['source_id']
     stale = make_record('Gone from the store: see `docs/old.md`.')
     _project(index, stale)
     _project(index, record)

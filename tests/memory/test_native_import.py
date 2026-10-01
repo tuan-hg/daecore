@@ -14,14 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory import consent as memory_consent
+from daecore.memory.consent import consent_state
 from daecore.memory.native_import import (
-    NATIVE_MEMORY_PROVIDERS,
-    SOURCE_CLAUDE,
-    SOURCE_CODEX,
-    consent_state,
     discover_native_memory_sources,
     import_native_memory_sources,
 )
+from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS, SOURCE_CLAUDE, SOURCE_CODEX
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.origin_rights import SOURCE_WRITTEN_AT_KEY
 from daecore.memory.records.schema import MEMORY_SCHEMA_VERSION
@@ -44,15 +43,14 @@ def test_provider_catalog_is_the_complete_discovery_driver(tmp_path, monkeypatch
     from daecore.memory.native_import import discovery as intake
     calls: list[tuple[str, Path, Path | None, bool]] = []
 
-    def provider(name):
-        return SimpleNamespace(
-            discover=lambda root, *, project_root, include_empty, registry: (
-                calls.append((name, root, project_root, include_empty)) or []
-            )
+    def discover(name):
+        return lambda root, *, project_root, include_empty, registry: (
+            calls.append((name, root, project_root, include_empty)) or []
         )
 
-    providers = (provider('first'), provider('second'), provider('third'))
+    providers = tuple(SimpleNamespace(kind=name) for name in ('first', 'second', 'third'))
     monkeypatch.setattr(intake, 'NATIVE_MEMORY_PROVIDERS', providers)
+    monkeypatch.setattr(intake, '_DISCOVERY', {p.kind: (discover(p.kind), None) for p in providers})
 
     assert intake.discover_native_memory_sources(
         tmp_path,
@@ -63,7 +61,7 @@ def test_provider_catalog_is_the_complete_discovery_driver(tmp_path, monkeypatch
 
 
 def test_supported_provider_catalog_is_closed_and_unique():
-    from daecore.memory.native_import import provider_for_kind
+    from daecore.memory.native_providers import provider_for_kind
 
     assert tuple(provider.kind for provider in NATIVE_MEMORY_PROVIDERS) == (
         SOURCE_CLAUDE,
@@ -649,7 +647,7 @@ def test_absorbed_parent_refuses_to_merge_existing_claude_sources(
     )
 
     with pytest.raises(
-        ni.NativeConsentError,
+        memory_consent.NativeConsentError,
         match='will not merge their stored identities',
     ):
         ni.discover_native_memory_sources(fake_home)
@@ -1043,7 +1041,7 @@ def test_catch_up_never_grants_new_consent_and_keeps_global_reconciliation(
     selected = _select_consented_sources(fake_home)
     report = ni.import_native_memory_sources(cfg, selected)
 
-    state = ni.consent_state()
+    state = memory_consent.consent_state()
     assert state[consented_key]['enabled'] is True
     assert local_key not in state
     assert foreign_new_key not in state
@@ -1126,7 +1124,7 @@ def test_consent_write_guard_acquires_its_owner_lock(tmp_path, monkeypatch):
     recorder = RecordingLock()
     monkeypatch.setattr(consent, '_CONSENT_WRITE_LOCK', recorder)
 
-    with consent._consent_write_guard():
+    with consent.consent_write_guard():
         pass
 
     assert recorder.entered == 1, 'guard did not serialize on the package lock'
@@ -1203,13 +1201,9 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     never saw. The annotation moves to the stale-archive key (auditable, no live reader)
     while the authorship chain — bound to record identity, not body —
     carries forward."""
-    from daecore.memory.correction import (
-        AUTHORS_KEY,
-        annotate_record,
-        edit_annotation,
-        withdraw_annotation,
-    )
+    from daecore.memory.correction import annotate_record, edit_annotation, withdraw_annotation
     from daecore.memory.records.annotations import AnnotationError, active_annotations
+    from daecore.memory.records.authorship import AUTHORS_KEY
     from daecore.memory.records.schema import ANNOTATIONS_STALE_KEY
 
     fake_home = _wire_home(monkeypatch, tmp_path)

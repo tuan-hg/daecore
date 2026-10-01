@@ -141,8 +141,8 @@ class SqlcipherBackendTests(unittest.TestCase):
         from dataclasses import replace
         from unittest.mock import patch
 
+        from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
         from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
-        from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
 
         backend = self._backend()
         try:

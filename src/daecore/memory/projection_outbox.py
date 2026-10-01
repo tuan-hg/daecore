@@ -11,14 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-MAX_PROJECTION_ATTEMPTS = 5
-"""Retry budget per obligation before the drainer stops re-attempting it.
-
-A record whose content deterministically breaks projection would otherwise be
-retried every poll cycle forever. At the cap the drainer skips the row; it
-stays visible to diagnostics (doctor / health read the outbox uncapped), and
-the record itself remains canonical in the store.
-"""
+from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
 
 _DATABASE_RETRY_SECONDS = 30.0
 """Delay for database faults requiring recovery; brief lock contention polls sooner."""
@@ -635,7 +628,6 @@ class OutboxDrainer:
 
 __all__ = [
     'IndexQueryWithdrawalJournal',
-    'MAX_PROJECTION_ATTEMPTS',
     'OutboxDrainer',
     'ProjectionBacklog',
     'ProjectionDeferred',

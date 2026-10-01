@@ -12,6 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from daecore.daemon.sync_policy import SyncPolicy, SyncPolicyError, read_sync_policy
+from daecore.memory.consent import (
+    LIFECYCLE_CURRENT,
+    LIFECYCLE_DISCONNECTED,
+    LIFECYCLE_DISCONNECTING,
+    LIFECYCLE_PENDING,
+)
 from daecore.memory.native_providers import provider_for_kind
 from daecore.sync.discovery import (
     DiscoveredNativeSource,
@@ -24,13 +30,9 @@ from daecore.workspace.identity import (
     short_suffix,
 )
 
-LIFECYCLE_CURRENT = 'current'
 LIFECYCLE_AVAILABLE = 'available'
-LIFECYCLE_PENDING = 'pending'
 LIFECYCLE_STALE = 'stale'
 LIFECYCLE_UNAVAILABLE = 'unavailable'
-LIFECYCLE_DISCONNECTING = 'disconnecting'
-LIFECYCLE_DISCONNECTED = 'disconnected'
 LIFECYCLE_INVALID = 'invalid'
 LIFECYCLE_UNKNOWN = 'unknown'
 _ACTIONABLE_LIFECYCLES = frozenset({
@@ -247,7 +249,7 @@ def _collect_records(
     daemon_alive: bool,
     watcher: dict[str, Any],
 ) -> tuple[SourceRecord, ...]:
-    from daecore.memory.native_import import NativeConsentError, consent_state
+    from daecore.memory.consent import NativeConsentError, consent_state
     from daecore.workspace.registry import load_registry
 
     try:

@@ -35,6 +35,12 @@ from daecore.storage.documents import (
 _DIGEST_PREFIX = 'sha256:'
 _HEX = frozenset('0123456789abcdef')
 MAX_CACHED_FILES = 8
+# Source-FILE intake ceiling. A separate policy from the per-record content
+# ceiling, bounded by it: admitting a file larger than one record could hold
+# would guarantee refused chunks. Section parsing can still amplify an admitted
+# file past the record ceiling (the title is prepended to every chunk), so
+# every normalized chunk is validated independently.
+MAX_NATIVE_MEMORY_BYTES = 200 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,9 +82,7 @@ def _host_bytes(record: Any) -> bytes | None:
     A citation reads this under the canonical writer lock, and a larger file
     cannot hold the bytes a record was imported from.
     """
-    from daecore.memory.native_import import MAX_NATIVE_MEMORY_BYTES
-
-    source = (record.metadata or {}).get(SOURCE_PATH_KEY)
+    source =(record.metadata or {}).get(SOURCE_PATH_KEY)
     if not isinstance(source, str) or not source:
         return None
     try:
@@ -198,6 +202,7 @@ class MirroredDocumentPass:
 
 
 __all__ = [
+    'MAX_NATIVE_MEMORY_BYTES',
     'MirroredDocumentPass',
     'MirroredFile',
     'MirroredFiles',

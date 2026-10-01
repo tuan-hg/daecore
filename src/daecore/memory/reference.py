@@ -35,7 +35,7 @@ def _candidates(
 ) -> list[str]:
     """Return up to ``_MATCH_LIMIT`` stored references starting with ``prefix``."""
     if table == 'records' and selection is None:
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
         from daecore.memory.policy import canonical_selection_sql
 
         eligible, parameters = canonical_selection_sql(consent_state())

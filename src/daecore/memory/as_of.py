@@ -124,8 +124,7 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
     Results outside the period move to a content-free unranked sidecar.
     """
     from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
-    from daecore.memory.native_import import consent_state
-    from daecore.sync.consent import imported_record_is_eligible
+    from daecore.memory.consent import consent_state, imported_record_is_eligible
 
     now = now or utc_now()
     memory_ids_by_slot = []

@@ -94,12 +94,11 @@ def _check_replacement(factory, store, *, citations, source, reason_citations, r
     this correction is about to retire: they still read current here, so the
     commit's rule is applied to them now rather than after the mint.
     """
-    from daecore.memory.records.citations import (
-        CitationError,
-        refuse_retired_targets,
+    from daecore.memory.citation_resolution import (
         resolve_citation_entries,
         resolve_reason_citation_entries,
     )
+    from daecore.memory.records.citations import CitationError, refuse_retired_targets
     try:
         with store._locked():
             now = utc_now()
@@ -173,13 +172,12 @@ def supersede_memory(
         prepare_memory_action,
     )
     from daecore.memory.correction import (
-        AUTHORS_KEY,
         CorrectionError,
-        author_chain,
         build_author_entry,
         is_source_anchored,
         supersede_record,
     )
+    from daecore.memory.records.authorship import AUTHORS_KEY, author_chain
     from daecore.memory.records.citations import CitationError
 
     packet = functools.partial(correction_packet, 'supersede_memory')
@@ -422,13 +420,12 @@ def merge_memories(
         prepare_memory_action,
     )
     from daecore.memory.correction import (
-        AUTHORS_KEY,
         CorrectionError,
-        author_chain,
         build_author_entry,
         is_source_anchored,
         merge_records,
     )
+    from daecore.memory.records.authorship import AUTHORS_KEY, author_chain
     from daecore.memory.records.citations import CitationError
 
     packet = functools.partial(correction_packet, 'merge_memories')

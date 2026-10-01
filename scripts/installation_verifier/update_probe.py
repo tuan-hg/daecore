@@ -72,7 +72,7 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore.memory.facet_restamp import needs_facet_restamp
     from daecore.memory.index_projection import _projection_matches
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
-    from daecore.memory.reclassification import _existing_transition_store
+    from daecore.memory.reclassification import existing_transition_store
     from daecore.paths import home
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.storage.citation_reading import read_citation_status_keys
@@ -89,7 +89,7 @@ def _snapshot(*, probe_models, verify_vectors):
 
     config = load_config()
     dimensions = storage.infer_embed_dim(config.embedder_model)
-    store = _existing_transition_store(config, recovery_ro=True)
+    store = existing_transition_store(config, recovery_ro=True)
     try:
         records = [] if store is None else store.list_records(include_inactive=True)
         events = [] if store is None else store.list_events()

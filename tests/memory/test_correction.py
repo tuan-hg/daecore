@@ -5,19 +5,19 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory import MemoryEventType
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     CorrectionError,
     annotate_record,
-    author_chain,
     correction_summary,
     merge_records,
     revert_correction,
     supersede_record,
 )
 from daecore.memory.records.annotations import active_annotations
+from daecore.memory.records.authorship import author_chain
 from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.schema import MemoryEventType
 from daecore.memory.search import score_memory
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
@@ -326,7 +326,7 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
     from pathlib import Path
     from types import SimpleNamespace
 
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.sync.consent import grant_install_sources
 
     grant_install_sources([SimpleNamespace(

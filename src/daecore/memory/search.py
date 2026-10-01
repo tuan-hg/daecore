@@ -66,7 +66,7 @@ def score_memory(
     # so a query can find an older revision and resolve its successor chain.
     if not include_retired and not record.is_current:
         return None
-    from daecore.sync.consent import imported_record_is_eligible
+    from daecore.memory.consent import imported_record_is_eligible
 
     if not imported_record_is_eligible(record, consent):
         return None
@@ -103,7 +103,7 @@ def search_memory(
     """
     at = now or utc_now()
     hits: list[MemorySearchHit] = []
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.memory.records.coordinates import Origin
 
     records = store.list_records(include_inactive=include_retired)

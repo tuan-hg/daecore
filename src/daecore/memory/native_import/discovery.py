@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
+from daecore.memory import consent as _consent
+from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_providers import (
     NATIVE_MEMORY_PROVIDERS,
     SOURCE_CLAUDE,
@@ -37,7 +40,7 @@ def discover_native_memory_sources(
     root = home_dir or Path.home()
     sources: list[NativeMemorySource] = []
     for provider in NATIVE_MEMORY_PROVIDERS:
-        sources.extend(provider.discover(
+        sources.extend(_DISCOVERY[provider.kind][0](
             root,
             project_root=project_root,
             include_empty=include_empty,
@@ -94,7 +97,7 @@ def select_consented_native_memory_sources(
         source_paths = entry.get('source_paths')
         source_segments = entry.get('source_segments')
         if not isinstance(source_segments, dict):
-            raise _pkg.NativeConsentError(
+            raise _consent.NativeConsentError(
                 f'native source {consent_key!r} has no segment identity map'
             )
         kind = str(entry.get('kind') or '')
@@ -140,14 +143,14 @@ def consented_native_memory_routes() -> list[NativeMemorySource]:
     import daecore.memory.native_import as _pkg
 
     routes: list[NativeMemorySource] = []
-    for consent_key, entry in sorted(_pkg.consent_state().items()):
+    for consent_key, entry in sorted(_consent.consent_state().items()):
         if entry.get('enabled') is not True:
             continue
         kind = str(entry.get('kind') or '')
         source_paths = entry.get('source_paths')
         source_segments = entry.get('source_segments')
         if not isinstance(source_segments, dict):
-            raise _pkg.NativeConsentError(
+            raise _consent.NativeConsentError(
                 f'native source {consent_key!r} has no segment identity map'
             )
         if not isinstance(source_paths, list) or not source_paths:
@@ -382,7 +385,7 @@ def _scan_importable_files(
             complete = False
             blocked_files.append(resolved)
             continue
-        if stat.st_size > _pkg.MAX_NATIVE_MEMORY_BYTES:
+        if stat.st_size > MAX_NATIVE_MEMORY_BYTES:
             complete = False
             blocked_files.append(resolved)
             continue
@@ -396,7 +399,7 @@ def _scan_importable_files(
 
 
 def _map_native_file(kind: str, filename: str) -> tuple[str, str] | None:
-    return provider_for_kind(kind).classify_file(filename)
+    return _DISCOVERY[provider_for_kind(kind).kind][1](filename)
 
 
 def _encode_claude_project_dir(project_root: Path) -> str:
@@ -529,10 +532,9 @@ def _claude_workspace_consent_keys(
     and require an explicit disconnect/reconnect instead of minting a third
     identity or choosing one arbitrarily.
     """
-    import daecore.memory.native_import as _pkg
 
     candidates: dict[str, list[tuple[str, str, dict[str, str], bool]]] = {}
-    for consent_key, entry in _pkg.consent_state().items():
+    for consent_key, entry in _consent.consent_state().items():
         if str(entry.get('kind') or '') != SOURCE_CLAUDE:
             continue
         workspace_id = entry.get('workspace_id')
@@ -558,7 +560,7 @@ def _claude_workspace_consent_keys(
             workspace_id = resolved[0]
         raw_segments = entry.get('source_segments')
         if not isinstance(raw_segments, dict):
-            raise _pkg.NativeConsentError(
+            raise _consent.NativeConsentError(
                 f'native source {consent_key!r} has no segment identity map'
             )
         candidates.setdefault(workspace_id, []).append((
@@ -576,7 +578,7 @@ def _claude_workspace_consent_keys(
         active = [row for row in rows if row[3]]
         if len(active) > 1:
             refs = ', '.join(sorted({source_ref for _, source_ref, _, _ in active}))
-            raise _pkg.NativeConsentError(
+            raise _consent.NativeConsentError(
                 f'workspace {workspace_id!r} now contains multiple connected '
                 f'Claude sources ({refs}); Daecore will not merge their stored '
                 'identities. Disconnect all of them, run `daecore sync`, then '
@@ -596,9 +598,8 @@ def _reject_segment_collisions(sources: list[NativeMemorySource]) -> None:
         path = str(source.path)
         prior = owners.get(key)
         if prior is not None and prior != path:
-            import daecore.memory.native_import as _pkg
 
-            raise _pkg.NativeConsentError(
+            raise _consent.NativeConsentError(
                 f'native source {source.consent_key!r} maps both {prior!r} and '
                 f'{path!r} to segment {source.segment_key!r}; disconnect and '
                 'reconnect that source before syncing'
@@ -642,3 +643,70 @@ def _is_within(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+class _Discoverer(Protocol):
+    def __call__(
+        self,
+        root: Path,
+        *,
+        project_root: Path | None,
+        include_empty: bool,
+        registry: object | None,
+    ) -> list[NativeMemorySource]: ...
+
+
+_FileClassifier = Callable[[str], tuple[str, str] | None]
+
+
+def _discover_claude(
+    root: Path,
+    *,
+    project_root: Path | None,
+    include_empty: bool,
+    registry: object | None = None,
+) -> list[NativeMemorySource]:
+    return _discover_claude_sources(
+        root,
+        project_root=project_root,
+        include_empty=include_empty,
+        registry=registry,
+    )
+
+
+def _discover_codex(
+    root: Path,
+    *,
+    project_root: Path | None,
+    include_empty: bool,
+    registry: object | None = None,
+) -> list[NativeMemorySource]:
+    del project_root, registry
+    source = _discover_codex_source(root, include_empty=include_empty)
+    return [] if source is None else [source]
+
+
+def _classify_claude_file(filename: str) -> tuple[str, str] | None:
+    for prefix in ('feedback', 'user', 'reference', 'project'):
+        if filename.startswith(f'{prefix}_') and filename.endswith('.md'):
+            return prefix, 'constraint' if prefix != 'project' else 'observation'
+    return None
+
+
+def _classify_codex_file(filename: str) -> tuple[str, str] | None:
+    if filename == 'memory_summary.md':
+        return 'memory_summary', 'constraint'
+    if filename == 'raw_memories.md':
+        return 'raw_memories', 'observation'
+    return None
+
+
+# Each catalog provider's discovery: where its storage is found and which of
+# its files are memory. It registers exactly the providers the catalog lists.
+_DISCOVERY: dict[str, tuple[_Discoverer, _FileClassifier]] = {
+    SOURCE_CLAUDE: (_discover_claude, _classify_claude_file),
+    SOURCE_CODEX: (_discover_codex, _classify_codex_file),
+}
+if set(_DISCOVERY) != {provider.kind for provider in NATIVE_MEMORY_PROVIDERS}:
+    raise RuntimeError('native-memory discovery must register exactly the catalog providers')
+

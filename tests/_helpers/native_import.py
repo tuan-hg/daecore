@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+from daecore.memory import consent as memory_consent
 from daecore.memory.native_import import NativeReconciliation
 
 _RECONCILIATION_BASE = datetime(2030, 1, 1, tzinfo=UTC)
@@ -65,26 +66,25 @@ def _select_consented_sources(home_dir):
     )
     return ni.select_consented_native_memory_sources(
         discovered,
-        state=ni.consent_state(),
+        state=memory_consent.consent_state(),
         include_all_consent=True,
     )
 
 
 def _revoke_consent(source) -> None:
-    from daecore.memory import native_import as ni
     from daecore.memory.consent import (
-        _consent_write_guard,
-        _save_consent_entries,
-        _utc_now,
+        consent_write_guard,
+        save_consent_entries,
+        utc_timestamp,
     )
 
-    with _consent_write_guard():
-        entries = ni.consent_state()
+    with consent_write_guard():
+        entries = memory_consent.consent_state()
         entry = dict(entries[source.consent_key])
         entry['enabled'] = False
         entry['lifecycle'] = 'disconnected'
-        entry['updated_at'] = _utc_now()
+        entry['updated_at'] = utc_timestamp()
         entry['disconnected_at'] = entry['updated_at']
         entry['imported_count'] = 0
         entries[source.consent_key] = entry
-        _save_consent_entries(entries)
+        save_consent_entries(entries)

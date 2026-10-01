@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from daecore.chunking.structural import validate_header_length
 from daecore.evidence_identity import EvidenceKind, derive
-from daecore.memory.consent import _utc_now
+from daecore.memory.consent import utc_timestamp
+from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.records.coordinates import (
     ContentType,
     Origin,
@@ -82,11 +83,10 @@ def _import_file(
     source_id: str,
     reproject_unchanged: bool,
 ) -> tuple[set[str], bool]:
-    import daecore.memory.native_import as _pkg
     t_read = time.perf_counter()
     raw = item.path.read_bytes()
     written_at = _source_written_at(item)
-    if len(raw) > _pkg.MAX_NATIVE_MEMORY_BYTES:
+    if len(raw) > MAX_NATIVE_MEMORY_BYTES:
         report.skipped_oversize += 1
         return set(), False
     if b'\0' in raw:
@@ -366,7 +366,7 @@ def _import_chunk(
         'type': item.memory_type,
         '_daecore_provenance': source.provenance,
         '_daecore_source_path': source_path,
-        IMPORTED_AT_KEY: _utc_now(),
+        IMPORTED_AT_KEY: utc_timestamp(),
         SOURCE_WRITTEN_AT_KEY: written_at,
         '_daecore_imported_prefix': item.prefix,
         '_daecore_content_hash': content_hash,
@@ -680,7 +680,7 @@ def _save_native_record(
 
 def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord, *, source_words: Callable[[], tuple[str, ...]]) -> None:
     """Carry current authorship and keep notes tied to the text they describe."""
-    from daecore.memory.correction import AUTHORS_KEY
+    from daecore.memory.records.authorship import AUTHORS_KEY
 
     metadata = record.metadata
     authors = deepcopy((prior.metadata or {}).get(AUTHORS_KEY))

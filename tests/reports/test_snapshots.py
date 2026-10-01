@@ -334,7 +334,7 @@ def test_memory_snapshot_counts_only_its_published_facts_in_one_pass(
     )
     monkeypatch.setattr('daecore.time_utils.utc_now', lambda: now)
     monkeypatch.setattr(
-        'daecore.sync.consent.filter_consent_eligible_records',
+        'daecore.memory.consent.filter_consent_eligible_records',
         lambda _records: [active, dormant, retired],
     )
     monkeypatch.setattr(

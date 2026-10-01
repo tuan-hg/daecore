@@ -97,7 +97,7 @@ def test_verify_rechecks_that_classifier_transition_remains_terminal(
         _request(),
     )
     monkeypatch.setattr(
-        "daecore.memory.reclassification._owed_classifier_transition",
+        "daecore.memory.reclassification.owed_classifier_transition",
         lambda _config: SimpleNamespace(journal_id="new-obligation"),
     )
 

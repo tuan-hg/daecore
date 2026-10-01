@@ -23,11 +23,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from daecore.memory.correction import (
-    AUTHORS_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_MERGE_MARKER,
     SAC_REPLACEMENT_MARKER,
 )
+from daecore.memory.records.authorship import AUTHORS_KEY
 from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.records.continuity_provenance import (
     CONTINUITY_PROVENANCE_KEY,
@@ -750,7 +750,7 @@ def inspect_evidence(
 
 
 def _require_source_consent(record) -> None:
-    from daecore.sync.consent import imported_record_is_eligible
+    from daecore.memory.consent import imported_record_is_eligible
 
     if not imported_record_is_eligible(record):
         raise StaleEvidenceReference(

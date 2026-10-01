@@ -398,10 +398,8 @@ class Engine:
             )
             extra: list[MemoryEvent] = []
             if citations:
-                from daecore.memory.records.citations import (
-                    apply_citation_delta,
-                    resolve_citation_entries,
-                )
+                from daecore.memory.citation_resolution import resolve_citation_entries
+                from daecore.memory.records.citations import apply_citation_delta
 
                 entries = resolve_citation_entries(
                     citations, source_record=target, store=self._store,
@@ -705,10 +703,8 @@ class Engine:
             )
             citation_events: list[MemoryEvent] = []
             if citations:
-                from daecore.memory.records.citations import (
-                    apply_citation_delta,
-                    resolve_citation_entries,
-                )
+                from daecore.memory.citation_resolution import resolve_citation_entries
+                from daecore.memory.records.citations import apply_citation_delta
 
                 entries = resolve_citation_entries(
                     citations, source_record=record, store=self._store,
@@ -919,7 +915,7 @@ class Engine:
         withdrawn_ids = set(withdrawn_source_ids or ())
         seen_withdrawn_ids: set[str] = set()
         from daecore.evidence_identity import EvidenceKind, parse_canonical
-        from daecore.sync.consent import imported_record_is_eligible
+        from daecore.memory.consent import imported_record_is_eligible
 
         with self._store._locked(timeout_seconds=0.25):
             consent = None
@@ -961,7 +957,7 @@ class Engine:
                         continue
                     if evidence_kind is EvidenceKind.IMPORTED:
                         if consent is None:
-                            from daecore.memory.native_import import consent_state
+                            from daecore.memory.consent import consent_state
 
                             consent = consent_state()
                         if not imported_record_is_eligible(record, consent):
@@ -1132,6 +1128,7 @@ class Engine:
             require_kind,
             resolve,
         )
+        from daecore.memory.citation_resolution import resolve_citation_entries
         from daecore.memory.records.citations import (
             CitationError,
             CitationRevisionConflict,
@@ -1139,7 +1136,6 @@ class Engine:
             apply_citation_delta,
             citation_deltas_from,
             citations_revision_for,
-            resolve_citation_entries,
         )
 
         with self._store._locked():

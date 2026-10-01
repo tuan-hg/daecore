@@ -523,7 +523,7 @@ def _make_timeline_recall_tool():
     ) -> TimelinePacket:
         import dataclasses
 
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
         from daecore.server.scoping import _load_registry_or_none
         from daecore.server.search.timeline import PageError, timeline_page
 
@@ -608,7 +608,7 @@ def _make_recent_context_tool():
     ) -> ActivityPacket:
         import dataclasses
 
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
         from daecore.server.scoping import CorpusWorkspaceSelection, _load_registry_or_none
         from daecore.server.search.pagination import PageError
         from daecore.server.search.recent_context import ActivityChanged, recent_context_snapshot

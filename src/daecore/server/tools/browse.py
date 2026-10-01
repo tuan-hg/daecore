@@ -35,7 +35,7 @@ def _read_context(workspaces, ctx):
     """Resolve the request's workspace selection and the policy snapshot it binds to."""
     import dataclasses
 
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.server.scoping import _load_registry_or_none
     from daecore.server.search.browse import BrowseError
 

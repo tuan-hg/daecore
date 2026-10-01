@@ -103,7 +103,8 @@ def test_schema_retry_succeeds_after_the_index_is_rebuilt(
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_record_error_that_quotes_schema_text_still_spends_a_retry(tmp_path) -> None:
-    from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS, OutboxDrainer
+    from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
+    from daecore.memory.projection_outbox import OutboxDrainer
 
     backend = _backend(tmp_path)
     record = _record()
@@ -132,6 +133,7 @@ def test_native_contention_retries_after_release_without_aging_record(
     tmp_path, monkeypatch, blocker,
 ):
     from daecore.memory import projection_outbox as outbox
+    from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
 
     backend = _backend(tmp_path)
     record = _record()
@@ -162,7 +164,7 @@ def test_native_contention_retries_after_release_without_aging_record(
                     raise
 
             drainer = outbox.OutboxDrainer(backend, project=project, remove=lambda _id: None)
-            for _ in range(outbox.MAX_PROJECTION_ATTEMPTS + 1):
+            for _ in range(MAX_PROJECTION_ATTEMPTS + 1):
                 assert drainer.drain_once() == 0
                 count = len(attempts)
                 assert drainer.drain_once() == 0

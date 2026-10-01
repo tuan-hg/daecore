@@ -14,10 +14,10 @@ import pytest
 from daecore.cli.memory_commands.reclassify import (
     cmd_reclassify as run_classifier_transition,
 )
-from daecore.memory import TierMode
 from daecore.memory.reclassification import (
     ClassifierTransitionPlan,
 )
+from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.schema import memory_id
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_state import set_exact_record_state
@@ -566,7 +566,7 @@ def test_current_anchor_plus_incomplete_record_is_journaled_stamp_debt(
     finally:
         store.close()
 
-    transition = reclassification._owed_classifier_transition(_config(args))
+    transition = reclassification.owed_classifier_transition(_config(args))
 
     assert transition is not None
     assert transition.reason == 'memory_stamp_debt'
@@ -580,7 +580,7 @@ def test_current_anchor_plus_incomplete_record_is_journaled_stamp_debt(
     _install_classifier(monkeypatch)
     assert run_classifier_transition(args) == 0
     assert _read_record(args, record_id).classifier_version == _Classifier.version
-    assert reclassification._owed_classifier_transition(_config(args)) is None
+    assert reclassification.owed_classifier_transition(_config(args)) is None
 
 
 @pytest.mark.parametrize('defect', ['unattributed', 'missing_parent', 'metadata'])
@@ -745,7 +745,7 @@ def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(
 
     monkeypatch.setattr(classifier, 'classify_batch', record_inputs)
     monkeypatch.setattr('daecore.inference.classifier.load_default', lambda: classifier)
-    assert reclassification._owed_classifier_transition(config) is not None
+    assert reclassification.owed_classifier_transition(config) is not None
     assert run_classifier_transition(args) == 0
     assert classified == ['abcdefghijk']
     conn = storage.open_db_readonly(config.index_path)
@@ -759,7 +759,7 @@ def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(
         assert _vector_bytes(conn) == vectors
     finally:
         conn.close()
-    assert reclassification._owed_classifier_transition(config) is None
+    assert reclassification.owed_classifier_transition(config) is None
 
 
 def test_dry_run_store_failure_stays_inside_the_contracted_json_boundary(
@@ -774,12 +774,12 @@ def test_dry_run_store_failure_stays_inside_the_contracted_json_boundary(
     transition = ClassifierTransitionPlan(None, 'classifier-next', 'journal-test')
     monkeypatch.setattr(
         reclassification,
-        '_owed_classifier_transition',
+        'owed_classifier_transition',
         lambda _config: transition,
     )
     monkeypatch.setattr(
         reclassification,
-        '_preview_classifier_transition',
+        'preview_classifier_transition',
         lambda *_args: (_ for _ in ()).throw(
             StoreNotProvisionedError('store is not provisioned')
         ),
@@ -872,7 +872,7 @@ def test_classifier_obligation_reads_each_fingerprint_source_once(monkeypatch) -
     monkeypatch.setattr(reconcile, 'stored_fingerprints_for', _stored)
     monkeypatch.setattr(reconcile, 'package_fingerprints', _packaged)
 
-    transition = reclassification._owed_classifier_transition(object())
+    transition = reclassification.owed_classifier_transition(object())
 
     assert transition is not None
     assert transition.current_version == 'classifier-old'
@@ -907,7 +907,7 @@ def test_backup_failure_changes_no_memory_and_leaves_the_transition_owed(
     assert run_classifier_transition(args) == 1
 
     assert _read_record(args, record_id).to_dict() == before
-    assert reclassification._owed_classifier_transition(_config(args)) is not None
+    assert reclassification.owed_classifier_transition(_config(args)) is not None
     rendered = capsys.readouterr()
     assert 'backup creation failed' in rendered.err
     assert 'no facet stamps changed' in rendered.err
@@ -988,10 +988,10 @@ def test_anchor_failure_remains_owed_and_an_idempotent_retry_converges(
 
     assert run_classifier_transition(args) == 1
     assert _read_record(args, record_id).classifier_version == _Classifier.version
-    assert reclassification._owed_classifier_transition(_config(args)) is not None
+    assert reclassification.owed_classifier_transition(_config(args)) is not None
 
     assert run_classifier_transition(args) == 0
-    assert reclassification._owed_classifier_transition(_config(args)) is None
+    assert reclassification.owed_classifier_transition(_config(args)) is None
 
 
 @pytest.mark.parametrize('boundary', [
@@ -1019,7 +1019,7 @@ def test_process_death_recovers_the_original_obligation_across_population_and_an
         conn.commit()
     finally:
         conn.close()
-    original = reclassification._owed_classifier_transition(config)
+    original = reclassification.owed_classifier_transition(config)
     before = _read_chunk(args, chunk_id)
     script = '''
 import sys
@@ -1055,7 +1055,7 @@ sys.exit(run_classifier_transition(args))
     assert crashed.returncode == 97, crashed.stdout + crashed.stderr
     assert read_maintenance_status().recovery_required
     assert read_maintenance_manifest().operation_journal_id == original.journal_id
-    remaining = reclassification._owed_classifier_transition(config)
+    remaining = reclassification.owed_classifier_transition(config)
     if boundary == 'classifier-index-anchored':
         assert remaining.current_version is None
         assert remaining.journal_id == original.journal_id
@@ -1063,7 +1063,7 @@ sys.exit(run_classifier_transition(args))
     recovered = subprocess.run([sys.executable, '-c', script, 'recover'], env=environment, cwd=repository, capture_output=True, text=True, timeout=30)
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     assert not read_maintenance_status().active
-    assert reclassification._owed_classifier_transition(config) is None
+    assert reclassification.owed_classifier_transition(config) is None
     record = _read_record(args, record_id)
     assert record.classifier_version == _Classifier.version
     assert record.declared_types == ['decision']
@@ -1116,7 +1116,7 @@ def test_locked_transition_is_a_noop_when_another_writer_already_converged(
     )
     monkeypatch.setattr(
         reclassification,
-        '_owed_classifier_transition',
+        'owed_classifier_transition',
         lambda _config: None,
     )
 
@@ -1153,7 +1153,7 @@ def test_locked_transition_refuses_a_changed_obligation_before_cutover(
     )
     monkeypatch.setattr(
         reclassification,
-        '_owed_classifier_transition',
+        'owed_classifier_transition',
         lambda _config: current,
     )
 

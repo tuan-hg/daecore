@@ -5,9 +5,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory import Attention, MemoryTier
 from daecore.memory.correction import annotate_record
-from daecore.memory.records.lifecycle import LONG_DORMANCY, TierMode
+from daecore.memory.records.lifecycle import LONG_DORMANCY, Attention, MemoryTier, TierMode
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from daecore.memory.store import MemoryStore
 from tests._helpers.records import make_record

@@ -8,9 +8,8 @@ from unittest import mock
 
 import pytest
 
-from daecore.memory import Attention, MemoryEventType
-from daecore.memory.records.lifecycle import SHORT_DORMANCY, TierMode
-from daecore.memory.records.schema import memory_id
+from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention, TierMode
+from daecore.memory.records.schema import MemoryEventType, memory_id
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')

@@ -406,7 +406,7 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
     from types import SimpleNamespace
 
     from daecore.evidence_identity import EvidenceKind, derive
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.memory.records.citations import (
         CitationTarget,
         DocumentTarget,
@@ -537,7 +537,7 @@ def test_a_citer_the_reader_may_not_see_gives_no_incoming_connection(served, tmp
     import dataclasses
     from types import SimpleNamespace
 
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.memory.records.citations import (
         CitationTarget,
         build_citation_entry,

@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.native_import import (
-    SOURCE_CODEX,
     NativeImportReport,
     NativeMemoryChunk,
     NativeMemoryFile,
@@ -18,6 +17,7 @@ from daecore.memory.native_import.mapping import (
     _import_chunk,
     assign_native_identities,
 )
+from daecore.memory.native_providers import SOURCE_CODEX
 from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')

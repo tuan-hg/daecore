@@ -172,11 +172,8 @@ def _resolve_native_memory_plan(
 ) -> NativeMemoryPlan:
     """Discover and select native-memory sources without writing consent/data."""
     try:
-        from daecore.memory.native_import import (
-            consent_state,
-            discover_native_memory_sources,
-            has_consent,
-        )
+        from daecore.memory.consent import consent_state, has_consent
+        from daecore.memory.native_import import discover_native_memory_sources
     except Exception as exc:  # noqa: BLE001 untriaged
         return NativeMemoryPlan(
             error=f'native import unavailable ({exc})',

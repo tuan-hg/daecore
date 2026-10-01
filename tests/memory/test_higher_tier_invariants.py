@@ -137,12 +137,10 @@ class MemoryTierContractTests(unittest.TestCase):
         # The two ceilings are separate policies that happen to coincide: a
         # source file may be admitted only if one of its chunks could still be
         # stored. Fusing them into one symbol hides that dependency.
-        from daecore.memory import native_import
+        from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
         from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
 
-        self.assertLessEqual(
-            native_import.MAX_NATIVE_MEMORY_BYTES, MAX_MEMORY_CONTENT_BYTES,
-        )
+        self.assertLessEqual(MAX_NATIVE_MEMORY_BYTES, MAX_MEMORY_CONTENT_BYTES)
 
     def test_non_string_content_is_refused_not_stringified(self) -> None:
         from daecore.memory.records.schema import validate_memory_content

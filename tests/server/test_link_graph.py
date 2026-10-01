@@ -11,6 +11,7 @@ import pytest
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
+from daecore.memory.consent import consent_state
 from daecore.memory.correction import (
     annotate_record,
     edit_annotation,
@@ -18,7 +19,6 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.native_import import (
-    consent_state,
     discover_native_memory_sources,
     import_native_memory_sources,
 )

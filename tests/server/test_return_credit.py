@@ -257,14 +257,14 @@ def test_failure_rolls_back_history_and_lifecycle_together(store, monkeypatch):
 def test_imported_return_uses_consent_without_requiring_a_corpus_index(
     store, tmp_path, monkeypatch, enabled
 ):
-    from daecore.memory import native_import
+    from daecore.memory import consent as memory_consent
     from daecore.memory.records.coordinates import Origin
     from tests._helpers.records import make_created_event, make_record
 
     record = make_record("imported evidence is not a corpus occurrence", origin=Origin.IMPORTED)
     store.backend.commit_record_events([record], [make_created_event(record.id)])
     monkeypatch.setattr(
-        native_import,
+        memory_consent,
         "consent_state",
         lambda: {
             "imported:codex": {

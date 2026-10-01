@@ -39,9 +39,9 @@ from daecore.documents import (
     resolve_link,
 )
 from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
-from daecore.memory.correction import standing_correction_id
 from daecore.memory.index_projection import current_memory_link_page, link_revisions
 from daecore.memory.policy import record_is_consented
+from daecore.memory.records.authorship import standing_correction_id
 from daecore.memory.records.citations import cites_document, record_citations
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.records.schema import MemoryRecord

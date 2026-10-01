@@ -136,12 +136,12 @@ def _target_records(
                 f"memory record {target_id!r} was not found.",
             )
         records.append(target)
+    from daecore.memory.consent import imported_record_is_eligible
     from daecore.memory.records.coordinates import Origin
-    from daecore.sync.consent import imported_record_is_eligible
 
     consent = None
     if any(target.origin is Origin.IMPORTED for target in records):
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
 
         consent = consent_state()
     for target in records:

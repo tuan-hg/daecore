@@ -1,4 +1,4 @@
-"""One durable outcome for a recognized repeat of a memory mutation.
+"""Memory mutations as recognized requests: reserved, committed in one transaction, replayed when repeated.
 
 An identical call (same tool, arguments, agent and workspace) within one hour
 of the first attempt is a retry: it returns that attempt's committed outcome
@@ -214,7 +214,7 @@ class MutationInvocation:
             raise
 
     def _disclose(self, row):
-        from daecore.sync.consent import imported_record_is_eligible
+        from daecore.memory.consent import imported_record_is_eligible
 
         available = row['result_json'] is not None
         for ref in self.connection.execute(
@@ -276,7 +276,7 @@ class MutationInvocation:
 
     def complete(self, packet: dict, record_ids):
         """Save an already validated, body-free successful outcome atomically."""
-        from daecore.sync.consent import imported_record_is_eligible
+        from daecore.memory.consent import imported_record_is_eligible
 
         if not packet['ok'] or packet['tool'] != self.operation:
             raise ValueError('only this invocation\'s successful outcome may commit')

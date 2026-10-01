@@ -8,9 +8,9 @@ import pytest
 from daecore.cli import exit_codes
 from daecore.cli.sync_commands import cmd_sync
 from daecore.daemon.sync_policy import SyncPolicy
+from daecore.memory.consent import LIFECYCLE_CURRENT
 from daecore.sync.snapshot import (
     LIFECYCLE_AVAILABLE,
-    LIFECYCLE_CURRENT,
     LIFECYCLE_UNAVAILABLE,
     LIFECYCLE_UNKNOWN,
     SourceRecord,
@@ -185,7 +185,7 @@ def test_status_does_not_scan_or_advertise_removed_consent_commands(
             return_value=SimpleNamespace(workspaces=()),
         ),
         patch(
-            'daecore.memory.native_import.consent_state',
+            'daecore.memory.consent.consent_state',
             return_value={'imported:codex': {
                 'enabled': False, 'kind': 'codex', 'lifecycle': 'disconnected',
                 'source_id': 'src_' + '1' * 32, 'source_ref': 'codex', 'consent_key': 'imported:codex',

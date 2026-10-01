@@ -468,9 +468,9 @@ def plan_current(config, *, verify_stamps: bool = False) -> tuple[ReconcileRule,
         )
     )
     if verify_stamps and not planned:
-        from daecore.memory.reclassification import _owed_classifier_transition
+        from daecore.memory.reclassification import owed_classifier_transition
 
-        if _owed_classifier_transition(config) is not None:
+        if owed_classifier_transition(config) is not None:
             return tuple(rule for rule in RECONCILE_RULES if rule.name == 'classifier')
     return planned
 

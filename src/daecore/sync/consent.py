@@ -8,24 +8,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.native_providers import provider_for_kind
-from daecore.sync.identity import consent_identity_fields
-from daecore.sync.snapshot import (
+from daecore.memory.consent import (
     LIFECYCLE_CURRENT,
     LIFECYCLE_DISCONNECTED,
     LIFECYCLE_DISCONNECTING,
     LIFECYCLE_PENDING,
+    SourceConsentError,
+    source_transition_guard,
 )
-
-
-class SourceConsentError(ValueError):
-    """A connect or disconnect plan cannot be formed or applied."""
+from daecore.memory.native_providers import provider_for_kind
+from daecore.sync.identity import consent_identity_fields
 
 
 @dataclass(frozen=True)
@@ -74,58 +70,6 @@ class ConsentOutcome:
     lifecycle: str
     detail: str
     errors: list[str] = field(default_factory=list)
-
-
-_SOURCE_TRANSITION_LOCKS_GUARD = threading.Lock()
-_SOURCE_TRANSITION_LOCKS: dict[str, threading.RLock] = {}
-_SOURCE_TRANSITION_LOCAL = threading.local()
-
-
-def _consent_entry_is_eligible(entry: dict[str, Any] | None) -> bool:
-    return (
-        entry is not None and entry.get('enabled') is True
-        and entry.get('lifecycle') not in {LIFECYCLE_DISCONNECTING, LIFECYCLE_DISCONNECTED}
-    )
-
-
-def eligible_consent_keys(state: dict[str, dict[str, Any]]) -> tuple[str, ...]:
-    """Resolve a consent snapshot once for a native population query."""
-    return tuple(key for key, entry in state.items() if _consent_entry_is_eligible(entry))
-
-
-def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | None = None) -> bool:
-    """Recall eligibility for one imported record follows current consent."""
-    from daecore.memory.records.coordinates import Origin
-
-    if getattr(record, 'origin', None) is not Origin.IMPORTED:
-        return True
-    metadata = getattr(record, 'metadata', None) or {}
-    consent_key = metadata.get('_daecore_source_consent_key')
-    if not isinstance(consent_key, str) or not consent_key:
-        return False
-    from daecore.memory.native_import import consent_state
-
-    entry = (state if state is not None else consent_state()).get(consent_key)
-    return (
-        _consent_entry_is_eligible(entry)
-        and metadata.get('_daecore_source_id') == entry['source_id']
-    )
-
-
-def filter_consent_eligible_records(records: list[Any]) -> list[Any]:
-    """Filter one record population with at most one consent-ledger read."""
-    from daecore.memory.records.coordinates import Origin
-
-    if not any(getattr(record, 'origin', None) is Origin.IMPORTED for record in records):
-        return records
-    from daecore.memory.native_import import consent_state
-
-    state = consent_state()
-    return [
-        record
-        for record in records
-        if imported_record_is_eligible(record, state)
-    ]
 
 
 def plan_connect(source_ref: str) -> ConnectPlan:
@@ -241,7 +185,7 @@ def _revalidate_disconnect(plan: DisconnectPlan) -> DisconnectPlan:
 
 def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
     """Grant consent if needed, then perform the first or unfinished mirror."""
-    with _source_transition_guard(plan.source_id):
+    with source_transition_guard(plan.source_id):
         plan, sources = _revalidate_connect(plan)
         if plan.already_current:
             return ConsentOutcome(
@@ -306,7 +250,7 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
 
 def apply_disconnect(plan: DisconnectPlan) -> ConsentOutcome:
     """Revoke eligibility first, then remove only Daecore's mirror."""
-    with _source_transition_guard(plan.source_id):
+    with source_transition_guard(plan.source_id):
         plan = _revalidate_disconnect(plan)
         if plan.already_disconnected:
             return ConsentOutcome(
@@ -357,10 +301,10 @@ def apply_disconnect(plan: DisconnectPlan) -> ConsentOutcome:
 def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = None) -> None:
     """Persist first-time installation consent as one atomic pending transition."""
     from daecore.memory.consent import (
-        _consent_write_guard,
-        _save_consent_entries,
+        consent_state,
+        consent_write_guard,
+        save_consent_entries,
     )
-    from daecore.memory.native_import import consent_state
 
     labels = names or {}
     grouped: dict[str, list[Any]] = {}
@@ -368,7 +312,7 @@ def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = 
         grouped.setdefault(source.consent_key, []).append(source)
     if not grouped:
         return
-    with _consent_write_guard():
+    with consent_write_guard():
         entries = consent_state()
         plans: list[ConnectPlan] = []
         from daecore.sync.discovery import read_native_discovery
@@ -418,7 +362,7 @@ def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = 
                 enabled=True,
                 lifecycle=LIFECYCLE_PENDING,
             )
-        _save_consent_entries(entries)
+        save_consent_entries(entries)
 
 
 def _resolve_native(
@@ -428,7 +372,7 @@ def _resolve_native(
     read_mirror_count: bool,
 ) -> dict[str, Any]:
     _reject_non_ref(source_ref)
-    from daecore.memory.native_import import NativeConsentError, consent_state
+    from daecore.memory.consent import NativeConsentError, consent_state
     from daecore.sync.discovery import NativeDiscoveryError, read_native_discovery
     from daecore.workspace.registry import load_registry
 
@@ -573,11 +517,8 @@ def _resolve_native(
 
 
 def _live_sources(resolved: dict[str, Any]) -> list[Any]:
-    from daecore.memory.native_import import (
-        NativeConsentError,
-        NativeMemorySource,
-        refresh_native_memory_source,
-    )
+    from daecore.memory.consent import NativeConsentError
+    from daecore.memory.native_import import NativeMemorySource, refresh_native_memory_source
 
     try:
         persisted_segments = dict(resolved['segments'])
@@ -647,17 +588,17 @@ def _write_consent(
     imported_count: int | None = None,
 ) -> str:
     from daecore.memory.consent import (
-        _consent_write_guard,
-        _save_consent_entries,
+        NativeConsentError,
+        consent_write_guard,
+        save_consent_entries,
     )
-    from daecore.memory.native_import import NativeConsentError
-    from daecore.memory.native_import import consent_state as _consent_state
+    from daecore.memory.consent import consent_state as _consent_state
     from daecore.sync.discovery import NativeDiscoveryError, read_native_discovery
 
     consent_state = _consent_state
 
     try:
-        with _consent_write_guard():
+        with consent_write_guard():
             entries = consent_state()
             previous = dict(entries.get(plan.consent_key) or {})
             if _entry_revision(previous or None) != expected_revision:
@@ -687,7 +628,7 @@ def _write_consent(
                 imported_count=imported_count,
             )
             entries[plan.consent_key] = entry
-            _save_consent_entries(entries)
+            save_consent_entries(entries)
             return _entry_revision(entry)
     except SourceConsentError:
         raise
@@ -705,7 +646,7 @@ def _next_consent_entry(
     lifecycle: str,
     imported_count: int | None = None,
 ) -> dict[str, Any]:
-    from daecore.memory.consent import _utc_now
+    from daecore.memory.consent import utc_timestamp
 
     identity = consent_identity_fields(
         kind=plan.kind,
@@ -714,7 +655,7 @@ def _next_consent_entry(
         workspace_id=plan.workspace_id,
         existing={**previous, 'source_id': plan.source_id, 'source_ref': plan.source_ref},
     )
-    now = _utc_now()
+    now = utc_timestamp()
     entry = {
         **previous,
         **identity,
@@ -802,62 +743,13 @@ def _entry_revision(entry: dict[str, Any] | None) -> str:
 
 
 def _consent_entry(consent_key: str) -> dict[str, Any]:
-    from daecore.memory.native_import import NativeConsentError, consent_state
+    from daecore.memory.consent import NativeConsentError, consent_state
 
     try:
         return dict(consent_state().get(consent_key) or {})
     except (NativeConsentError, OSError) as exc:
         raise SourceConsentError(
             f'native consent state could not be confirmed: {exc}'
-        ) from exc
-
-
-@contextmanager
-def _source_transition_guard(source_id: str):
-    """Serialize one source transition, including nested importer calls."""
-
-    from daecore.memory.consent import _state_write_guard
-    from daecore.paths import home
-
-    depths = getattr(_SOURCE_TRANSITION_LOCAL, 'depths', None)
-    if depths is None:
-        depths = {}
-        _SOURCE_TRANSITION_LOCAL.depths = depths
-    depth = int(depths.get(source_id, 0))
-    if depth:
-        depths[source_id] = depth + 1
-        try:
-            yield
-        finally:
-            depths[source_id] -= 1
-        return
-
-    lock_path = home() / 'native-source-transitions' / f'{source_id}.state'
-    try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise SourceConsentError(
-            f'native source {source_id} is busy or unavailable: {exc}'
-        ) from exc
-    with _SOURCE_TRANSITION_LOCKS_GUARD:
-        thread_lock = _SOURCE_TRANSITION_LOCKS.setdefault(
-            source_id,
-            threading.RLock(),
-        )
-    entered = False
-    try:
-        with _state_write_guard(lock_path, thread_lock):
-            entered = True
-            depths[source_id] = 1
-            try:
-                yield
-            finally:
-                depths.pop(source_id, None)
-    except (OSError, TimeoutError) as exc:
-        if entered:
-            raise
-        raise SourceConsentError(
-            f'native source {source_id} is busy or unavailable: {exc}'
         ) from exc
 
 
@@ -874,12 +766,9 @@ __all__ = [
     'ConnectPlan',
     'ConsentOutcome',
     'DisconnectPlan',
-    'SourceConsentError',
     'apply_connect',
     'apply_disconnect',
-    'filter_consent_eligible_records',
     'grant_install_sources',
-    'imported_record_is_eligible',
     'plan_connect',
     'plan_disconnect',
 ]

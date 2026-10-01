@@ -25,10 +25,10 @@ def cmd_reclassify(args) -> int:
     from daecore.cli import exit_codes, machine
     from daecore.cli.common import _load_config
     from daecore.memory.reclassification import (
-        _owed_classifier_transition,
-        _preview_classifier_transition,
         classifier_transition_payload,
         execute_classifier_transition,
+        owed_classifier_transition,
+        preview_classifier_transition,
     )
 
     json_mode = bool(getattr(args, 'json', False))
@@ -36,7 +36,7 @@ def cmd_reclassify(args) -> int:
     stream = sys.stderr if json_mode else sys.stdout
     try:
         config = _load_config(args)
-        transition = _owed_classifier_transition(config)
+        transition = owed_classifier_transition(config)
     except KeyboardInterrupt:
         message = 'classifier transition preflight was interrupted; nothing was changed'
         term.aborted(message, stream=sys.stderr)
@@ -72,7 +72,7 @@ def cmd_reclassify(args) -> int:
 
     if dry_run:
         try:
-            preview = _preview_classifier_transition(config, transition)
+            preview = preview_classifier_transition(config, transition)
         except KeyboardInterrupt:
             message = 'classifier transition preview was interrupted; nothing was changed'
             term.aborted(message, stream=sys.stderr)

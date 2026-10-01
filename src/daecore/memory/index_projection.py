@@ -233,7 +233,7 @@ def project_record(
     if not record.is_current:
         remove_record(conn, record.id)
         return 0
-    from daecore.sync.consent import imported_record_is_eligible
+    from daecore.memory.consent import imported_record_is_eligible
 
     if not imported_record_is_eligible(record, consent):
         remove_record(conn, record.id)
@@ -263,8 +263,8 @@ def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) ->
 
     Returns False when the record is skipped.
     """
+    from daecore.memory.consent import imported_record_is_eligible
     from daecore.storage.documents import links_changed, links_key
-    from daecore.sync.consent import imported_record_is_eligible
 
     if not record.is_current or not imported_record_is_eligible(record, consent):
         return False
@@ -352,13 +352,12 @@ def converge_projection(
     unchanged embedding identity and content.
     """
     from daecore.inference.model.registry import embed_model_fingerprint
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state, imported_record_is_eligible
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, OutboxDrainer
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Authority, Effect
     from daecore.retrieval.freshness import embed_compat_mismatch
     from daecore.storage.index_generations import generation_lease, index_exists
-    from daecore.sync.consent import imported_record_is_eligible
 
     if current_operation_context() is not fence.operation_context:
         raise RuntimeError('projection convergence requires its active containing fence')

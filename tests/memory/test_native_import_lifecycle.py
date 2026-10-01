@@ -9,19 +9,21 @@ from pathlib import Path
 
 import pytest
 
+from daecore.memory import consent as memory_consent
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
-from daecore.memory.native_import import (
+from daecore.memory.consent import (
     CONSENT_SCHEMA_VERSION,
-    SOURCE_CLAUDE,
-    SOURCE_CODEX,
     NativeConsentError,
     consent_state,
-    discover_native_memory_sources,
     has_consent,
+)
+from daecore.memory.native_import import (
+    discover_native_memory_sources,
     import_native_memory_sources,
     native_mirror_record_ids,
     remove_native_mirror,
 )
+from daecore.memory.native_providers import SOURCE_CLAUDE, SOURCE_CODEX
 from daecore.memory.store import MemoryStore
 from tests._helpers.native_import import (
     _claude_project_dir_name,
@@ -468,7 +470,6 @@ def test_corrupt_consent_never_deletes_an_imported_projection(
 def test_memory_search_reads_consent_once_for_the_whole_imported_population(
     tmp_path, monkeypatch,
 ):
-    from daecore.memory import native_import as ni
     from daecore.memory.search import search_memory
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -483,7 +484,7 @@ def test_memory_search_reads_consent_once_for_the_whole_imported_population(
     _grant_consent(source)
     cfg = _config(tmp_path)
     import_native_memory_sources(cfg, [source], classifier=None)
-    real_consent_state = ni.consent_state
+    real_consent_state = memory_consent.consent_state
     reads = 0
 
     def counted_consent_state():
@@ -491,7 +492,7 @@ def test_memory_search_reads_consent_once_for_the_whole_imported_population(
         reads += 1
         return real_consent_state()
 
-    monkeypatch.setattr(ni, 'consent_state', counted_consent_state)
+    monkeypatch.setattr(memory_consent, 'consent_state', counted_consent_state)
     store = MemoryStore(cfg)
     try:
         assert search_memory(store, 'shared query token', limit=None)
@@ -506,7 +507,6 @@ def test_memory_evaluation_reuses_one_consent_snapshot_for_its_hits(
     monkeypatch,
 ):
     from daecore.eval.memory import evaluate_memory_cases
-    from daecore.memory import native_import as ni
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -520,7 +520,7 @@ def test_memory_evaluation_reuses_one_consent_snapshot_for_its_hits(
     _grant_consent(source)
     cfg = _config(tmp_path)
     import_native_memory_sources(cfg, [source], classifier=None)
-    real_consent_state = ni.consent_state
+    real_consent_state = memory_consent.consent_state
     reads = 0
 
     def counted_consent_state():
@@ -528,7 +528,7 @@ def test_memory_evaluation_reuses_one_consent_snapshot_for_its_hits(
         reads += 1
         return real_consent_state()
 
-    monkeypatch.setattr(ni, 'consent_state', counted_consent_state)
+    monkeypatch.setattr(memory_consent, 'consent_state', counted_consent_state)
     store = MemoryStore(cfg)
     try:
         expected = store.list_records()[0]
@@ -555,6 +555,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         prepare_memory_action,
     )
     from daecore.memory.as_of import resolve_selected_as_of
+    from daecore.memory.consent import filter_consent_eligible_records
     from daecore.memory.correction import CorrectionError, annotate_record
     from daecore.memory.evidence_inspection import (
         StaleEvidenceReference,
@@ -563,7 +564,6 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
     from daecore.memory.search import MemorySearchHit, search_memory
     from daecore.retrieval.context_composer import prepare_memory_context
     from daecore.server.search.timeline import _memory_page
-    from daecore.sync.consent import filter_consent_eligible_records
     from daecore.time_utils import utc_now
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -613,7 +613,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
             )
         with pytest.raises(StaleEvidenceReference, match='disconnected native source'):
             inspect_evidence(record.id, store=store)
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
         with store.backend.query_snapshot() as reader:
             assert _memory_page(reader, consent_state(), 'revoked', ['revoked'], 'all',
                                 None, None, None, 'oldest_first') == ([], False)
@@ -893,7 +893,7 @@ def test_confirm_detected_never_reconnects_a_disconnected_source(
     selected = _select_consented_sources(fake_home)
 
     assert selected == [], 'a disconnected source must stay disconnected'
-    state = ni.consent_state()
+    state = memory_consent.consent_state()
     for source in claude:
         assert state[source.consent_key]['enabled'] is False
     contents = {r.content for r in MemoryStore(_config(tmp_path)).list_records()}
@@ -902,7 +902,6 @@ def test_confirm_detected_never_reconnects_a_disconnected_source(
 
 def test_sync_never_consents_a_genuinely_new_source(tmp_path, monkeypatch):
     """Catch-up never grants consent; new sources stay unconsented."""
-    from daecore.memory import native_import as ni
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     cfg = _config(tmp_path)
@@ -912,12 +911,12 @@ def test_sync_never_consents_a_genuinely_new_source(tmp_path, monkeypatch):
               / _claude_project_dir_name(root) / 'memory')
     memory.mkdir(parents=True)
     (memory / 'feedback_rules.md').write_text('beta rule.', encoding='utf-8')
-    assert not ni.consent_state(), 'ledger starts empty'
+    assert not memory_consent.consent_state(), 'ledger starts empty'
 
     selected = _select_consented_sources(fake_home)
 
     assert selected == []
-    assert not ni.consent_state()
+    assert not memory_consent.consent_state()
     contents = {r.content for r in MemoryStore(cfg).list_records()}
     assert not any('beta rule' in c for c in contents)
 

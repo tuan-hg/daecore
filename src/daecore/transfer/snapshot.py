@@ -424,7 +424,7 @@ def capture_source_snapshot(
     back rather than converted, so a move never re-owns forgotten text.
     """
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-    from daecore.memory.native_import import NativeConsentError, consent_state
+    from daecore.memory.consent import NativeConsentError, consent_state
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.schema_versions import MEMORY_SCHEMA_VERSION
     from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION

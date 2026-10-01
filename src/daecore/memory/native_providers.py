@@ -2,39 +2,19 @@
 
 The catalog is the extension boundary. Common discovery, consent, status, and
 sync code iterate :data:`NATIVE_MEMORY_PROVIDERS`; provider-specific storage
-knowledge stays behind each descriptor. Supporting another agent means adding
-its detector, file classifier, and one catalog entry. Unknown agents are never
-guessed from arbitrary directories.
+knowledge stays with the import package, which registers each provider's
+discovery against this one list. Supporting another agent means one catalog
+entry here and its discovery there. Unknown agents are never guessed from
+arbitrary directories.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
 
 from daecore.workspace.identity import qualified_name, short_suffix
 
 SOURCE_CLAUDE = 'claude-code'
 SOURCE_CODEX = 'codex'
-
-if TYPE_CHECKING:
-    from daecore.memory.native_import import NativeMemorySource
-
-
-class _Discoverer(Protocol):
-    def __call__(
-        self,
-        root: Path,
-        *,
-        project_root: Path | None,
-        include_empty: bool,
-        registry: object | None,
-    ) -> list[NativeMemorySource]: ...
-
-
-_FileClassifier = Callable[[str], tuple[str, str] | None]
-
 
 class UnsupportedNativeProviderError(ValueError):
     """A persisted or requested native source has no supported provider."""
@@ -49,8 +29,6 @@ class NativeMemoryProvider:
     display_name: str
     consent_key_base: str
     workspace_scoped: bool
-    discover: _Discoverer
-    classify_file: _FileClassifier
 
     def owns_consent_key(self, consent_key: str) -> bool:
         if self.workspace_scoped:
@@ -110,52 +88,6 @@ class NativeMemoryProvider:
         return f'{self.family}:unregistered@{source_suffix}'
 
 
-def _discover_claude(
-    root: Path,
-    *,
-    project_root: Path | None,
-    include_empty: bool,
-    registry: object | None = None,
-) -> list[NativeMemorySource]:
-    from daecore.memory.native_import.discovery import _discover_claude_sources
-
-    return _discover_claude_sources(
-        root,
-        project_root=project_root,
-        include_empty=include_empty,
-        registry=registry,
-    )
-
-
-def _discover_codex(
-    root: Path,
-    *,
-    project_root: Path | None,
-    include_empty: bool,
-    registry: object | None = None,
-) -> list[NativeMemorySource]:
-    del project_root, registry
-    from daecore.memory.native_import.discovery import _discover_codex_source
-
-    source = _discover_codex_source(root, include_empty=include_empty)
-    return [] if source is None else [source]
-
-
-def _classify_claude_file(filename: str) -> tuple[str, str] | None:
-    for prefix in ('feedback', 'user', 'reference', 'project'):
-        if filename.startswith(f'{prefix}_') and filename.endswith('.md'):
-            return prefix, 'constraint' if prefix != 'project' else 'observation'
-    return None
-
-
-def _classify_codex_file(filename: str) -> tuple[str, str] | None:
-    if filename == 'memory_summary.md':
-        return 'memory_summary', 'constraint'
-    if filename == 'raw_memories.md':
-        return 'raw_memories', 'observation'
-    return None
-
-
 # This is the complete supported-provider surface. Common product paths must
 # iterate it rather than growing their own provider conditionals.
 NATIVE_MEMORY_PROVIDERS: tuple[NativeMemoryProvider, ...] = (
@@ -165,8 +97,6 @@ NATIVE_MEMORY_PROVIDERS: tuple[NativeMemoryProvider, ...] = (
         display_name='Claude Code',
         consent_key_base=f'imported:{SOURCE_CLAUDE}',
         workspace_scoped=True,
-        discover=_discover_claude,
-        classify_file=_classify_claude_file,
     ),
     NativeMemoryProvider(
         kind=SOURCE_CODEX,
@@ -174,8 +104,6 @@ NATIVE_MEMORY_PROVIDERS: tuple[NativeMemoryProvider, ...] = (
         display_name='Codex',
         consent_key_base=f'imported:{SOURCE_CODEX}',
         workspace_scoped=False,
-        discover=_discover_codex,
-        classify_file=_classify_codex_file,
     ),
 )
 

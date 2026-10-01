@@ -82,7 +82,7 @@ def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
             'daecore.memory.native_import.select_consented_native_memory_sources',
             return_value=list(native),
         ),
-        patch('daecore.memory.native_import.consent_state', return_value=consent),
+        patch('daecore.memory.consent.consent_state', return_value=consent),
         patch('daecore.cli.sync_catchup.persist_native_discovery'),
     ):
         yield registry
@@ -401,7 +401,7 @@ def test_status_is_read_only(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     with (
         patch('daecore.workspace.registry.load_registry', return_value=SimpleNamespace(workspaces=())),
-        patch('daecore.memory.native_import.consent_state', return_value={}),
+        patch('daecore.memory.consent.consent_state', return_value={}),
         patch('daecore.sync.discovery.read_native_discovery', return_value=()),
         patch('daecore.daemon.status.build_snapshot', return_value={'alive': False}),
         patch('daecore.sync.discovery.persist_native_discovery') as persist,
@@ -443,7 +443,7 @@ def test_unknown_source_connect_fails_without_writing(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     with (
         patch('daecore.workspace.registry.load_registry', return_value=SimpleNamespace(workspaces=())),
-        patch('daecore.memory.native_import.consent_state', return_value={}),
+        patch('daecore.memory.consent.consent_state', return_value={}),
         patch('daecore.sync.discovery.read_native_discovery', return_value=()),
         patch('daecore.sync.consent._write_consent') as write_consent,
     ):

@@ -91,7 +91,7 @@ def test_fractional_creation_times_keep_publication_order_verifiable(homes) -> N
 def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes) -> None:
     import copy
 
-    from daecore.memory.native_import import CONSENT_FILENAME
+    from daecore.memory.consent import CONSENT_FILENAME
     from daecore.memory.records.continuity_provenance import (
         CONTINUITY_PROVENANCE_KEY,
         CONTINUITY_TRANSFER_SUBTYPE,

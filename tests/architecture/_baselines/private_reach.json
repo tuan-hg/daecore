@@ -415,12 +415,6 @@
  "daecore.memory.canonical.erasure_ledger": [
   "_resolve_master_key"
  ],
- "daecore.memory.consent": [
-  "_consent_write_guard",
-  "_save_consent_entries",
-  "_state_write_guard",
-  "_utc_now"
- ],
  "daecore.memory.engine": [
   "_get_write_classifier",
   "_write_classifier",
@@ -450,8 +444,6 @@
   "_anchor_classifier_version",
   "_corpus_reclassify_scope",
   "_execute_classifier_transition_locked",
-  "_owed_classifier_transition",
-  "_preview_classifier_transition",
   "_resolve_corpus_reclassify_configs",
   "_restamp_corpus_chunks"
  ],
@@ -857,7 +849,6 @@
   "_mirror_record_ids",
   "_next_consent_entry",
   "_reject_non_ref",
-  "_source_transition_guard",
   "_write_consent"
  ],
  "daecore.sync.snapshot": [

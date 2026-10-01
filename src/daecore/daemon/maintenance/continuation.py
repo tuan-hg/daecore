@@ -85,13 +85,13 @@ class _ClassifierContinuationAdapter:
         from daecore.daemon.maintenance.verification import (
             operation_evidence_sha256,
         )
-        from daecore.memory.reclassification import _owed_classifier_transition
+        from daecore.memory.reclassification import owed_classifier_transition
         from daecore.operations.recovery import (
             OperationRecoveryError,
             OperationRecoveryVerification,
         )
 
-        if _owed_classifier_transition(config) is not None:
+        if owed_classifier_transition(config) is not None:
             raise OperationRecoveryError(
                 'classifier transition remains owed after recovery'
             )

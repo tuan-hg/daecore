@@ -406,11 +406,8 @@ def _off_result(args) -> SyncResult:
 
 
 def _connect_result(args) -> SyncResult:
-    from daecore.sync.consent import (
-        SourceConsentError,
-        apply_connect,
-        plan_connect,
-    )
+    from daecore.memory.consent import SourceConsentError
+    from daecore.sync.consent import apply_connect, plan_connect
 
     source_ref = str(args.source_ref or '')
     try:
@@ -508,11 +505,8 @@ def _connect_result(args) -> SyncResult:
 
 
 def _disconnect_result(args) -> SyncResult:
-    from daecore.sync.consent import (
-        SourceConsentError,
-        apply_disconnect,
-        plan_disconnect,
-    )
+    from daecore.memory.consent import SourceConsentError
+    from daecore.sync.consent import apply_disconnect, plan_disconnect
 
     source_ref = str(args.source_ref or '')
     try:

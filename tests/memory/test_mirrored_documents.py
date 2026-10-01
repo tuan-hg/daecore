@@ -214,7 +214,7 @@ def test_a_resynced_file_rebuilds_its_document_from_the_new_bytes(tmp_path, monk
 
 
 def test_a_host_file_is_never_read_past_the_largest_file_the_importer_mirrors(tmp_path, monkeypatch):
-    from daecore.memory.native_import import MAX_NATIVE_MEMORY_BYTES
+    from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 
     _home, cfg, note = _import(tmp_path, monkeypatch)
     [record, _second] = _records(cfg)

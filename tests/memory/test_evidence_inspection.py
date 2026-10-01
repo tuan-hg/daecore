@@ -299,7 +299,7 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
 
 
 def test_mirrored_record_exposes_no_daecore_lineage(tmp_path, monkeypatch):
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.sync.consent import grant_install_sources
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))

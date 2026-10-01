@@ -448,13 +448,13 @@ def _converge_data(config, fence) -> dict:
             rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
         elif command == ("memory", "reclassify"):
             _progress_stage("Updating memory and document classifications")
-            transition = restamp._owed_classifier_transition(config)
+            transition = restamp.owed_classifier_transition(config)
             if transition is None:
                 raise RuntimeError("classifier drift has no applicable transition")
             flow_context = (
                 term.ChildFlow(stream=sys.stdout)
                 if sys.stdout.isatty() and term.use_color(sys.stdout) and term.use_unicode(sys.stdout)
-                else contextlib.nullcontext(restamp._RecoveryFlow())
+                else contextlib.nullcontext(restamp.RecoveryFlow())
             )
             with flow_context as flow:
                 result = restamp.execute_classifier_transition(
@@ -469,7 +469,7 @@ def _converge_data(config, fence) -> dict:
                 raise RuntimeError("classifier transition did not complete")
         else:
             raise RuntimeError(f"update has no owned implementation for migration {command}")
-    store = restamp._existing_transition_store(config)
+    store = restamp.existing_transition_store(config)
     try:
         if (
             not index_exists(config.index_path)

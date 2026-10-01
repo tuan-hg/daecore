@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, parse_lookup
-from daecore.memory.correction import standing_correction_id
 from daecore.memory.policy import record_is_consented
+from daecore.memory.records.authorship import standing_correction_id
 from daecore.memory.records.citations import record_citations
 from daecore.storage.citation_reading import CitationReading, IndexCitationView
 from daecore.storage.documents import IndexLinkView

@@ -470,7 +470,7 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
 
 
 def test_the_destination_keeps_its_own_native_sources_and_consent(homes, capsys) -> None:
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.memory.records.schema import memory_id
 
     seeded = homes.seed_source()
@@ -590,7 +590,8 @@ def test_the_same_source_state_always_produces_the_same_manifest(homes) -> None:
 def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None:
     """Source files do not move; a citation to one stays a typed dead reference."""
     from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
-    from daecore.memory.records.citations import CitationError, resolve_citation_target
+    from daecore.memory.citation_resolution import resolve_citation_target
+    from daecore.memory.records.citations import CitationError
     from daecore.memory.records.schema import ANNOTATIONS_KEY, memory_id
 
     corpus_ref = 'corp_' + 'ab' * 32
@@ -1207,7 +1208,7 @@ def test_absorbing_natives_keeps_the_owned_records_authorship_chain(homes) -> No
     take either action, so a native record never brings one. The record it
     folds onto keeps its own exactly, alongside the notes that arrive.
     """
-    from daecore.memory.correction import AUTHORS_KEY
+    from daecore.memory.records.authorship import AUTHORS_KEY
     from daecore.memory.records.schema import ANNOTATIONS_KEY, memory_id
 
     seeded = homes.seed_source()
@@ -1520,7 +1521,7 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
     from daecore import storage
     from daecore.config import load_config
     from daecore.memory import index_projection
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.memory.records.citations import CitationInput
     from daecore.memory.store import MemoryStore
     from daecore.server.search.link_walks import ContinuationCache, WalkRequest

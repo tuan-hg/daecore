@@ -68,18 +68,6 @@
   "memory/index_projection.py",
   "memory/reclassification.py"
  ],
- "memory->sync": [
-  "memory/action_preflight.py",
-  "memory/as_of.py",
-  "memory/canonical/retry_outcomes.py",
-  "memory/correction.py",
-  "memory/engine.py",
-  "memory/evidence_inspection.py",
-  "memory/index_projection.py",
-  "memory/native_import/__init__.py",
-  "memory/policy.py",
-  "memory/search.py"
- ],
  "operations->backup": [
   "operations/recovery.py"
  ],

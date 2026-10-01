@@ -190,7 +190,7 @@ def test_unreadable_activity_is_bounded_and_advances_to_older_records(recent, mo
 
 @pytest.mark.parametrize('disconnected', [True, False], ids=['disabled-source', 'different-source-identity'])
 def test_ineligible_imports_do_not_starve_the_bounded_read(recent, disconnected):
-    from daecore.sync.consent import imported_record_is_eligible
+    from daecore.memory.consent import imported_record_is_eligible
 
     _, backend, policy, snapshot = recent
     imported = [_record(f'import {i}', BASE + timedelta(minutes=i), origin='imported', origin_subtype='codex')

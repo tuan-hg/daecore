@@ -1,0 +1,223 @@
+"""Resolving cited ids to current evidence.
+
+A citation names an owned or imported memory, a mirrored note passage, or an
+indexed source passage; resolution finds what each id names now and refuses a
+whole list when any target is missing, stale or ineligible.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, parse_lookup
+from daecore.memory.records.citations import (
+    CitationError,
+    CitationInput,
+    CitationTarget,
+    DocumentTarget,
+    build_citation_entry,
+    build_note_citation_entry,
+    build_reason_citation_entry,
+    record_binding,
+)
+
+
+def _mirrored_target(record: Any, files: Any) -> CitationTarget:
+    """A mirrored record as a citation target: its passage within its note file."""
+    from daecore.memory.records.origin_rights import mirrored_header_length
+    mirrored = files.of(record)
+    if mirrored is None:
+        raise CitationError(
+            'citation_lookup_failed',
+            f'{record.id} comes from a note file that is unreadable or changed since its last sync; '
+            'retry after the next sync',
+            retryable=True,
+        )
+    return CitationTarget(
+        id=record.id,
+        content=record.content,
+        document=DocumentTarget(
+            scope=mirrored.scope,
+            path=mirrored.path,
+            outline=mirrored.outline,
+            input_digest=mirrored.digest,
+            near=record.content[mirrored_header_length(record):],
+        ),
+    )
+
+
+def _consent_snapshot():
+    """One lazily-read consent ledger shared by a whole citation list.
+
+    Resolution runs under the canonical writer lock, so re-reading the ledger
+    per target would both hold that lock through repeated disk reads and let
+    a consent change mid-list admit some targets under the old policy and
+    refuse the rest under the new one.
+    """
+    cached: list[dict] = []
+
+    def read() -> dict:
+        if not cached:
+            from daecore.memory.consent import consent_state
+
+            cached.append(consent_state())
+        return cached[0]
+
+    return read
+
+
+def resolve_citation_target(
+    reference: str,
+    *,
+    store: Any,
+    corpus_resolver: Any | None,
+    consent: Any = None,
+    mirrored_files: Any = None,
+) -> CitationTarget:
+    """Resolve a cited id to its current target.
+
+    Memory targets come from the canonical store and must be current and
+    eligible; a mirrored record is placed in its note file, read now. Corpus
+    passages and indexed documents come from the caller's read-only index
+    resolver, which returns ``None`` when nothing current carries the id and
+    otherwise the document to place the citation in: ``id``, ``content``,
+    ``scope``, ``path``, ``outline``, ``input_digest``, ``near`` and ``entry``.
+    """
+    parsed = parse_lookup(reference)
+    if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
+        from daecore.memory.policy import memory_context_filter_reason
+        from daecore.memory.reference import resolve_record_reference
+
+        try:
+            canonical = resolve_record_reference(
+                store, parsed.text, expected=parsed.kind, operation='citation',
+            )
+        except EvidenceIdentityError as exc:
+            raise CitationError('citation_target_unavailable', str(exc)) from exc
+        record = store.get(canonical)
+        if record is None or not record.is_current:
+            raise CitationError(
+                'citation_target_unavailable',
+                f'{canonical} is not a current memory and cannot be cited',
+            )
+        if not record.is_owned and memory_context_filter_reason(record, consent=(consent or _consent_snapshot())()):
+            raise CitationError(
+                'citation_target_unavailable',
+                f'{canonical} belongs to a disconnected source and cannot be cited',
+            )
+        if not record.is_owned:
+            from daecore.memory.mirrored_documents import MirroredFiles
+
+            return _mirrored_target(record, mirrored_files if mirrored_files is not None else MirroredFiles())
+        return CitationTarget(id=record.id, content=record.content, binding=record_binding(record))
+    if corpus_resolver is None:
+        raise CitationError(
+            'citation_target_unavailable',
+            f'{parsed.text} cannot be cited: no serving source index is available',
+        )
+    resolved = corpus_resolver(parsed.text)
+    if resolved is None:
+        raise CitationError(
+            'citation_target_unavailable',
+            f'{parsed.text} is not a current source occurrence and cannot be cited',
+        )
+    return CitationTarget(
+        id=str(resolved['id']),
+        content=str(resolved['content']),
+        document=DocumentTarget(
+            scope=str(resolved['scope']),
+            path=str(resolved['path']),
+            outline=resolved['outline'],
+            input_digest=str(resolved['input_digest']),
+            near=resolved.get('near'),
+            entry=resolved.get('entry'),
+        ),
+    )
+
+
+def _resolve_entries(
+    inputs: tuple[CitationInput, ...],
+    build: Any,
+    *,
+    store: Any,
+    corpus_resolver: Any | None,
+) -> list[dict[str, Any]]:
+    from daecore.memory.mirrored_documents import MirroredFiles
+
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    consent = _consent_snapshot()
+    mirrored_files = MirroredFiles()
+    for item in inputs:
+        target = resolve_citation_target(
+            item.target_id, store=store, corpus_resolver=corpus_resolver, consent=consent, mirrored_files=mirrored_files,
+        )
+        entry = build(target=target, source_quote=item.source_quote, target_quote=item.target_quote)
+        if entry['edge_id'] in seen:
+            continue
+        seen.add(entry['edge_id'])
+        entries.append(entry)
+    return entries
+
+
+def resolve_citation_entries(
+    inputs: tuple[CitationInput, ...],
+    *,
+    source_record: Any,
+    store: Any,
+    corpus_resolver: Any | None,
+    now: Any,
+) -> list[dict[str, Any]]:
+    """Resolve every requested body citation against current evidence, or refuse all."""
+    return _resolve_entries(
+        inputs,
+        lambda **quotes: build_citation_entry(source_record=source_record, now=now, **quotes),
+        store=store, corpus_resolver=corpus_resolver,
+    )
+
+
+def resolve_reason_citation_entries(
+    inputs: tuple[CitationInput, ...],
+    *,
+    correction_id: str,
+    reason: str,
+    store: Any,
+    corpus_resolver: Any | None,
+    now: Any,
+) -> list[dict[str, Any]]:
+    """Resolve every citation a correction reason makes, or refuse all."""
+    return _resolve_entries(
+        inputs,
+        lambda **quotes: build_reason_citation_entry(
+            correction_id=correction_id, reason=reason, now=now, **quotes,
+        ),
+        store=store, corpus_resolver=corpus_resolver,
+    )
+
+
+def resolve_note_citation_entries(
+    inputs: tuple[CitationInput, ...],
+    *,
+    annotation_event_id: str,
+    revision: str,
+    content: str,
+    store: Any,
+    corpus_resolver: Any | None,
+    now: Any,
+) -> list[dict[str, Any]]:
+    """Resolve every citation a note version makes, or refuse all."""
+    return _resolve_entries(
+        inputs,
+        lambda **quotes: build_note_citation_entry(
+            annotation_event_id=annotation_event_id, revision=revision, content=content,
+            now=now, **quotes,
+        ),
+        store=store, corpus_resolver=corpus_resolver,
+    )
+
+
+__all__ = [
+    'resolve_citation_entries',
+    'resolve_citation_target',
+    'resolve_note_citation_entries',
+    'resolve_reason_citation_entries',
+]

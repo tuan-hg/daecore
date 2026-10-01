@@ -1083,7 +1083,7 @@ class SemanticSearcher:
             MemoryStoreIntegrityError,
             MemoryStoreReadError,
         )
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
         from daecore.memory.policy import memory_context_filter_reason
         from daecore.storage.encrypted import EncryptedDbUnavailable
         from daecore.storage.read_pool import ReadPoolUnavailable

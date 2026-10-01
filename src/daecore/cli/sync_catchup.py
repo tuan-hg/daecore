@@ -118,7 +118,7 @@ def _catch_up_native() -> list[LaneResult]:
             entry.workspace_id: entry.display_name
             for entry in (registry.workspaces if registry is not None else ())
         }
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
 
         consent = consent_state()
 

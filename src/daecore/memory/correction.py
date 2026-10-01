@@ -23,12 +23,17 @@ superseded". SAC emits ``SUPERSEDED`` with a revert snapshot.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import datetime
 from functools import cache
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, mint
+from daecore.memory.citation_resolution import (
+    resolve_citation_entries,
+    resolve_note_citation_entries,
+    resolve_reason_citation_entries,
+)
 from daecore.memory.records.annotations import (
     AnnotationError,
     active_annotations,
@@ -36,14 +41,12 @@ from daecore.memory.records.annotations import (
     citation_bindings,
     stale_annotations,
 )
+from daecore.memory.records.authorship import AUTHORS_KEY, author_chain
 from daecore.memory.records.citations import (
     apply_citation_delta,
     correction_exclusive_citations,
     rebind_note_citation_entries,
     refuse_retired_targets,
-    resolve_citation_entries,
-    resolve_note_citation_entries,
-    resolve_reason_citation_entries,
 )
 from daecore.memory.records.origin_rights import correction_rights
 from daecore.memory.records.schema import (
@@ -60,11 +63,6 @@ from daecore.memory.records.schema import (
 )
 from daecore.memory.records.schema import annotation_revision as annotation_revision_of
 
-# Authorship chain lives in metadata: no current reader filters on it.
-# — revert keys off `correction_id`, authority is trivial — so a first-class
-# column would be blast-radius with no consumer. Promote to a column if a future
-# reader needs to query by author.
-AUTHORS_KEY = 'authors'
 _AUTHORS_CAP = 32  # bound a long correction lineage so it can't bloat a record
 
 # Marker stamped on a replacement record authored by a correction-with-replacement.
@@ -211,18 +209,6 @@ def build_author_entry(
     if correction_id:
         entry['correction_id'] = correction_id
     return entry
-
-
-def author_chain(record: MemoryRecord) -> list[dict[str, Any]]:
-    return list((record.metadata or {}).get(AUTHORS_KEY) or [])
-
-
-def standing_correction_id(metadata: Mapping[str, Any]) -> str | None:
-    """The last correction still retiring a record; a later revert clears it."""
-    for entry in reversed(metadata.get(AUTHORS_KEY) or ()):
-        if entry.get('action') in ('superseded', 'reverted'):
-            return entry.get('correction_id') if entry['action'] == 'superseded' else None
-    return None
 
 
 def append_author(record: MemoryRecord, entry: dict[str, Any]) -> None:
@@ -1078,7 +1064,7 @@ def _annotation_target(get_record: Callable[[str], MemoryRecord | None], target_
     target = get_record(target_id)
     if target is None:
         raise CorrectionError(f'annotate target {target_id!r} not found')
-    from daecore.sync.consent import imported_record_is_eligible
+    from daecore.memory.consent import imported_record_is_eligible
 
     if not imported_record_is_eligible(target):
         raise CorrectionError(

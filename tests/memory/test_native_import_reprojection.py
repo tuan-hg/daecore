@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from daecore import storage
+from daecore.memory import consent as memory_consent
 from daecore.memory import native_import as ni
 from daecore.memory.correction import annotate_record
 from daecore.memory.index_projection import project_record, remove_record
@@ -39,7 +40,7 @@ def mirror(tmp_path, monkeypatch):
     persist_native_discovery(sources, complete_scan=True)
     cfg = _config(tmp_path)
     monkeypatch.setattr('daecore.config.load_config', lambda: cfg)
-    entry = next(iter(ni.consent_state().values()))
+    entry = next(iter(memory_consent.consent_state().values()))
     with closing(MemoryStore(cfg)) as store, closing(storage.open_db(tmp_path / 'index.db')) as index:
         storage.init_schema(index, embed_dim=8)
 
@@ -139,11 +140,11 @@ def test_reconnect_restores_unchanged_imports_through_outbox(mirror, monkeypatch
 def test_interrupted_first_import_requeues_without_rewriting(mirror, monkeypatch):
     enqueued, reads = _observe_replay(mirror, monkeypatch)
     with monkeypatch.context() as failed:
-        failed.setattr(ni, 'record_import_complete', Mock(side_effect=OSError('receipt interrupted')))
+        failed.setattr(memory_consent, 'record_import_complete', Mock(side_effect=OSError('receipt interrupted')))
         with pytest.raises(OSError, match='receipt interrupted'):
             mirror.sync()
     assert enqueued == [], 'new imports already publish through their canonical write'
-    assert ni.consent_state()[mirror.key]['lifecycle'] == 'pending'
+    assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'pending'
     assert mirror.drainer.drain_once() == 2
     before = _canonical(mirror)
     reads.clear()
@@ -154,7 +155,7 @@ def test_interrupted_first_import_requeues_without_rewriting(mirror, monkeypatch
     assert len(reads) == 3, 'two source eligibility reads and one receipt read, never per chunk'
     classifier.classify.assert_not_called()
     assert _canonical(mirror) == before
-    assert ni.consent_state()[mirror.key]['lifecycle'] == 'current'
+    assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'current'
 
 
 def test_partial_pending_replay_retains_sibling_work_until_full_scan(mirror, monkeypatch):
@@ -163,14 +164,14 @@ def test_partial_pending_replay_retains_sibling_work_until_full_scan(mirror, mon
     _start_pending_reconnect(mirror, monkeypatch)
     partial = mirror.sync([mirror.sources[0]], complete_source_set=False)
     assert partial.skipped_unchanged == 1 and not partial.errors
-    assert ni.consent_state()[mirror.key]['lifecycle'] == 'pending'
+    assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'pending'
     assert not sc.plan_connect(mirror.source_ref).already_current
     assert mirror.drainer.drain_once() == 1
     assert mirror.index.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0] == 1
     # Even install's unchanged-receipt optimization must close completed work.
     full = mirror.sync(touch_unchanged=False)
     assert full.skipped_unchanged == 2 and not full.errors
-    assert ni.consent_state()[mirror.key]['lifecycle'] == 'current'
+    assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'current'
     assert mirror.drainer.drain_once() == 2
     assert mirror.index.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0] == 2
     assert _canonical(mirror) == before
@@ -183,7 +184,7 @@ def test_current_partial_sync_neither_enqueues_nor_rewrites(mirror, monkeypatch)
     report = mirror.sync([mirror.sources[0]], complete_source_set=False)
     assert report.skipped_unchanged == 1 and not report.errors
     assert enqueued == [] and len(reads) == 3
-    assert ni.consent_state()[mirror.key]['lifecycle'] == 'current'
+    assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'current'
     assert not mirror.store.backend.pending_projection()
     assert _canonical(mirror) == before
 
@@ -196,12 +197,12 @@ def test_enqueue_failure_keeps_pending_intent_for_retry(mirror, monkeypatch):
         failed.setattr(mirror.store.backend, 'enqueue_projection', Mock(side_effect=OSError('queue unavailable')))
         report = mirror.sync()
     assert len(report.errors) == 2 and all('queue unavailable' in error for error in report.errors)
-    assert ni.consent_state()[mirror.key]['lifecycle'] == 'pending'
+    assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'pending'
     assert not mirror.store.backend.pending_projection()
     assert _canonical(mirror) == before
     monkeypatch.setattr(sc, '_import_sources', lambda sources: mirror.sync(sources))
     assert sc.apply_connect(sc.plan_connect(mirror.source_ref)).reconciled
-    assert ni.consent_state()[mirror.key]['lifecycle'] == 'current'
+    assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'current'
     assert mirror.drainer.drain_once() == 2
 
 
@@ -224,7 +225,7 @@ def test_pending_reconnect_restores_only_retained_missing_records(mirror, monkey
     assert not report.errors
     assert report.records_pending_removal == (0 if positive_removal else 1)
     assert report.records_withdrawn == (1 if positive_removal else 0)
-    assert ni.consent_state()[mirror.key]['lifecycle'] == 'current'
+    assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'current'
     assert mirror.drainer.drain_once() == 2
     indexed = {row[0] for row in mirror.index.execute(
         'SELECT memory_id FROM chunks WHERE memory_id IS NOT NULL')}

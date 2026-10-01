@@ -1862,11 +1862,11 @@ class WatcherService:
         """
 
         try:
-            from daecore.memory.consent import _consent_path
+            from daecore.memory.consent import consent_path
             from daecore.memory.native_import import consented_native_memory_routes
 
             del config
-            identity = _stat_identity(_consent_path())
+            identity = _stat_identity(consent_path())
             if identity is not None:
                 with self._routing_memo_lock:
                     memo = self._native_routes_memo
@@ -2322,8 +2322,8 @@ class WatcherService:
             return False
         full_discovery_completed = False
         try:
+            from daecore.memory.consent import consent_state
             from daecore.memory.native_import import (
-                consent_state,
                 discover_native_memory_sources,
                 refresh_consented_native_memory_sources,
                 select_consented_native_memory_sources,

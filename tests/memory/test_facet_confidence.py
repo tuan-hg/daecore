@@ -5,7 +5,7 @@ import types
 
 import pytest
 
-from daecore.memory import TierMode
+from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.schema import MemoryRecord, derive_facet_confidence
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref

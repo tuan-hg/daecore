@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.memory import TierMode
 from daecore.memory.canonical.record_holds import VALIDATOR_IDENTITY
+from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.schema import (
     MEMORY_RECORD_VALIDATOR_REVISION,
     MEMORY_SCHEMA_VERSION,

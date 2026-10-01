@@ -273,6 +273,13 @@ assurance     assurance ─→ operations  (durable health contracts, ledger,
                                         cleanup shares the producer's locks)
 
 domain        memory ─→ assurance, inference, operations, storage, workspace
+                        (inside memory each layer imports only the ones
+                        below it: records/, the record and event types with
+                        their lifecycle, coordinates and validation; consent,
+                        native_providers and policy; canonical/, the SQL
+                        store with its locks, errors and durable ledgers;
+                        the operations on memory; native_import/, one deep
+                        module behind a single interface)
 
 retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                            observability, operations (resource posture

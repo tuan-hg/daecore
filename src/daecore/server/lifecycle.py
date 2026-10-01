@@ -636,7 +636,7 @@ class ServingContext:
     def _sync_record_index(self, record) -> None:
         """Keep current memory projected for query-time filtering."""
 
-        from daecore.sync.consent import imported_record_is_eligible
+        from daecore.memory.consent import imported_record_is_eligible
 
         if not record.is_current or not imported_record_is_eligible(record):
             self._remove_record_from_index(record.id)

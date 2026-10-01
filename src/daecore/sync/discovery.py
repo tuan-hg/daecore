@@ -125,9 +125,9 @@ def persist_native_discovery(
 ) -> tuple[DiscoveredNativeSource, ...]:
     """Publish one serialized discovery update under configuration authority."""
     from daecore.memory.consent import (
-        _consent_write_guard,
-        _state_write_guard,
         consent_state,
+        consent_write_guard,
+        state_write_guard,
     )
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
@@ -158,7 +158,7 @@ def persist_native_discovery(
         # Consent is the identity authority once granted. Serialize the
         # discovery/consent handoff so concurrent first writers cannot mint
         # different identities for one source. Neither lock covers the scan.
-        with _consent_write_guard(), _state_write_guard(path, _DISCOVERY_WRITE_LOCK):
+        with consent_write_guard(), state_write_guard(path, _DISCOVERY_WRITE_LOCK):
             return _persist_native_discovery_locked(
                 source_rows,
                 complete_scan=complete_scan,

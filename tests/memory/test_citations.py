@@ -462,7 +462,7 @@ def test_a_stale_token_conflicts_before_any_target_is_resolved(tmp_path) -> None
 
 
 def test_owned_citations_do_not_read_native_source_consent(tmp_path, monkeypatch) -> None:
-    from daecore.memory import native_import
+    from daecore.memory import consent as memory_consent
 
     store = MemoryStore(_config(tmp_path))
     target = store.remember('Inspection records are retained for three years.').record
@@ -470,7 +470,7 @@ def test_owned_citations_do_not_read_native_source_consent(tmp_path, monkeypatch
     def unavailable_consent():
         raise AssertionError('owned evidence has no native-source consent dependency')
 
-    monkeypatch.setattr(native_import, 'consent_state', unavailable_consent)
+    monkeypatch.setattr(memory_consent, 'consent_state', unavailable_consent)
     record = store.remember(
         'Preserve the inspection records.', citations=(CitationInput(target.id),),
     ).record

@@ -31,7 +31,7 @@ def _call(tool, **kwargs) -> dict:
 @pytest.fixture
 def population(tmp_path):
     """A frozen eligible population enumerated independently of the tools."""
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
     from daecore.sync.consent import grant_install_sources
 
     server, _ = configured_server(_BASIC_TOML)

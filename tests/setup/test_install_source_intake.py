@@ -44,7 +44,7 @@ def test_failed_workspace_preflight_blocks_native_consent(
     native_source,
     monkeypatch,
 ):
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
 
     (install_project / "daecore.toml").write_text("unsupported repository policy")
     monkeypatch.setattr(
@@ -178,7 +178,7 @@ def test_source_picker_freezes_only_the_selection_and_cancellation_stops_prepara
     import sys
     from types import SimpleNamespace
 
-    from daecore.memory.native_import import consent_state
+    from daecore.memory.consent import consent_state
 
     captured = {}
 

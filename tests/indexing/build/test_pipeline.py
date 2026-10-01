@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 
 from daecore import storage
-from daecore.memory import TierMode
 from daecore.memory import store as memory_store
 from daecore.memory.index_projection import record_to_chunk
+from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.schema import MemoryRecord, memory_id
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build import pipeline

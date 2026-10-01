@@ -359,7 +359,7 @@ class TransferHomes:
 
     def seed_destination_disconnected_consent(self) -> None:
         """Write one real current-schema revoked source without creating a mirror."""
-        from daecore.memory.consent import _save_consent_entries
+        from daecore.memory.consent import save_consent_entries
         from daecore.sync.consent import _next_consent_entry, plan_connect
         from daecore.sync.discovery import persist_native_discovery
 
@@ -383,7 +383,7 @@ class TransferHomes:
                 lifecycle='disconnected',
                 imported_count=0,
             )
-            _save_consent_entries({plan.consent_key: entry})
+            save_consent_entries({plan.consent_key: entry})
 
     def destination_record_ids(
         self,
@@ -429,7 +429,7 @@ class TransferHomes:
         """
         from daecore.config import load_config
         from daecore.evidence_identity import EvidenceKind, derive
-        from daecore.memory.native_import import consent_state
+        from daecore.memory.consent import consent_state
         from daecore.memory.records.coordinates import Origin
         from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
         from daecore.memory.store import MemoryStore
@@ -1059,7 +1059,7 @@ class TransferHomes:
                 store.close()
 
     def set_source_family_lifecycle(self, lifecycle: str) -> None:
-        from daecore.memory.native_import import CONSENT_FILENAME
+        from daecore.memory.consent import CONSENT_FILENAME
 
         path = self.source / CONSENT_FILENAME
         document = json.loads(path.read_text(encoding='utf-8'))
@@ -1412,13 +1412,13 @@ class TransferHomes:
 
     def ledger_bytes(self, home: Path) -> bytes | None:
         """The native-source consent file exactly as it sits on disk."""
-        from daecore.memory.native_import import CONSENT_FILENAME
+        from daecore.memory.consent import CONSENT_FILENAME
 
         path = home / CONSENT_FILENAME
         return path.read_bytes() if path.is_file() else None
 
     def read_ledger(self, home: Path) -> dict[str, dict[str, Any]]:
-        from daecore.memory.native_import import CONSENT_FILENAME
+        from daecore.memory.consent import CONSENT_FILENAME
 
         path = home / CONSENT_FILENAME
         if not path.is_file():
