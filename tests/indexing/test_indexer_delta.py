@@ -29,6 +29,7 @@ from daecore import storage
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
+from daecore.storage import profiles
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 
 _EMBED_DIM = 768
@@ -581,13 +582,13 @@ class DeltaUpdateTests(unittest.TestCase):
     def test_rollback_on_exception_leaves_db_unchanged(self) -> None:
         """Exception inside the BEGIN block triggers rollback; DB stays intact.
 
-        `storage.set_meta` runs in `delta_update_for_file` after all DELETE/INSERT
+        `profiles.set_meta` runs in `delta_update_for_file` after all DELETE/INSERT
         operations but before `conn.commit()`.  Raising there exercises its
         `except: conn.rollback()` branch.  The chunk count must
         be identical to the pre-call value.
         """
         call_count = [0]
-        original_set_meta = storage.set_meta
+        original_set_meta = profiles.set_meta
 
         def _raising_set_meta(conn, key, value):
             call_count[0] += 1
@@ -603,7 +604,7 @@ class DeltaUpdateTests(unittest.TestCase):
         )
         before = _chunk_count(self.cfg.index_path)
 
-        with patch.object(storage, 'set_meta', side_effect=_raising_set_meta):
+        with patch.object(profiles, 'set_meta', side_effect=_raising_set_meta):
             with _stub_embedder():
                 with self.assertRaises(RuntimeError):
                     delta.delta_update_for_file(self.cfg, self.f)

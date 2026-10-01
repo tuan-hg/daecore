@@ -6,13 +6,21 @@ import sys
 import time
 from pathlib import Path
 
-from daecore import envconf, storage
+from daecore import envconf
 from daecore.config import Config
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
 from daecore.retrieval.build import discovery, facets, global_build
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
+from daecore.storage import (
+    chunk_projection,
+    connections,
+    ingestion_reports,
+    model_policy,
+    profiles,
+    vector_encoding,
+)
 from daecore.term import Progress
 from daecore.term import task as _term_task
 
@@ -98,10 +106,10 @@ def build_workspace_index(
 
     config = discovery._pin_build_authority_revision(config, registry)
     effective_embedder = config.embedder_model
-    effective_dim = storage.infer_embed_dim(effective_embedder)
-    probe = storage.open_db(str(serving))
+    effective_dim = model_policy.infer_embed_dim(effective_embedder)
+    probe = connections.open_db(str(serving))
     try:
-        idx_model = storage.get_meta(probe, 'embedder_model')
+        idx_model = profiles.get_meta(probe, 'embedder_model')
     finally:
         probe.close()
     if idx_model and idx_model != effective_embedder:
@@ -178,7 +186,7 @@ def build_workspace_index(
 
             gens.refuse_next_generation_candidate(src_path)
             target = gens.begin_generation(src_path)
-            storage.snapshot_index_copy(serving, target)
+            connections.snapshot_index_copy(serving, target)
         except BaseException:
             pcfg = discovery._release_discovery_content_snapshot(pcfg)
             raise
@@ -252,10 +260,10 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
     ):
         return True
     try:
-        probe = storage.open_db(str(serving))
+        probe = connections.open_db(str(serving))
         try:
-            indexed_model = storage.get_meta(probe, 'embedder_model')
-            indexed_embedding_semantics = storage.get_meta(
+            indexed_model = profiles.get_meta(probe, 'embedder_model')
+            indexed_embedding_semantics = profiles.get_meta(
                 probe,
                 'embedding_semantic_sha256',
             )
@@ -286,10 +294,10 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
         return True
     expected_geometry_meta = freshness._build_contract_meta_values(expected_geometry)
     try:
-        probe = storage.open_db(str(serving))
+        probe = connections.open_db(str(serving))
         try:
             return any(
-                storage.get_meta(probe, key) != value
+                profiles.get_meta(probe, key) != value
                 for key, value in expected_geometry_meta.items()
             )
         finally:
@@ -314,11 +322,11 @@ def _build_workspace_rows_into(
     ``parse_outcomes`` maps each parsed file, by source name and path, to its
     parse outcome, so each projected file gets its document.
     """
-    conn = storage.open_db(str(target))
+    conn = connections.open_db(str(target))
     try:
         from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
 
-        storage.init_schema(conn, embed_dim=effective_dim)
+        chunk_projection.init_schema(conn, embed_dim=effective_dim)
         from datetime import UTC, datetime
 
         from daecore.retrieval.projection import (
@@ -381,7 +389,7 @@ def _build_workspace_rows_into(
             chunks: list[dict] = []
             ids: list[str] = []
             for chunk in projection.passages:
-                chunk_id_value = storage.resolve_chunk_id(
+                chunk_id_value = chunk_projection.resolve_chunk_id(
                     chunk,
                     workspace_id=workspace_id,
                 )
@@ -467,7 +475,7 @@ def _build_workspace_rows_into(
                     for off, emb in enumerate(
                         embedder.embed(wtexts, batch_size=bs, parallel=None)
                     ):
-                        new_emb[ded_ids[window[off]]] = storage.pack_embedding(emb)
+                        new_emb[ded_ids[window[off]]] = vector_encoding.pack_embedding(emb)
                         done_embed_units += embed_progress_units.get(window[off], 1)
                         ingest.update(classify_progress_total + done_embed_units)
                     pos += len(window)
@@ -485,11 +493,11 @@ def _build_workspace_rows_into(
             cur = conn.cursor()
             cur.execute('BEGIN')
             try:
-                storage.begin_ingestion_report(
+                ingestion_reports.begin_ingestion_report(
                     conn,
                     **build_ingest._ingestion_report_header(pcfg),
                 )
-                storage.upsert_ingestion_entries(
+                ingestion_reports.upsert_ingestion_entries(
                     conn,
                     tuple(build_ingest._ingestion_report_seed_entries(pcfg))
                     + tuple(ingestion_entries),
@@ -553,7 +561,7 @@ def _build_workspace_rows_into(
                     (workspace_id,),
                 )
                 for parent in overflow_parents:
-                    storage.stage_chunk_parent(
+                    chunk_projection.stage_chunk_parent(
                         conn,
                         chunk=parent,
                         now_epoch=now_epoch,
@@ -561,58 +569,58 @@ def _build_workspace_rows_into(
 
                 for c, cid in zip(ded_chunks, ded_ids, strict=True):
                     emb = cache.get(cid) or new_emb[cid]
-                    storage.insert_chunk(
+                    chunk_projection.insert_chunk(
                         conn, chunk=c, embedding=emb, now_epoch=now_epoch,
                     )
                 from daecore.storage.documents import replace_workspace_documents
 
                 replace_workspace_documents(conn, workspace_id, documents.values())
-                storage.set_meta(conn, 'embedder_model', effective_embedder)
+                profiles.set_meta(conn, 'embedder_model', effective_embedder)
                 from daecore.inference.model.registry import embed_model_fingerprint
-                storage.set_meta(
+                profiles.set_meta(
                     conn,
                     'embedder_fingerprint',
                     embed_model_fingerprint(effective_embedder),
                 )
-                storage.set_meta(conn, 'embedder_dim', str(effective_dim))
-                storage.set_meta(
+                profiles.set_meta(conn, 'embedder_dim', str(effective_dim))
+                profiles.set_meta(
                     conn, 'embedder_max_seq',
                     str(effective_embedder_max_seq(effective_embedder)),
                 )
-                storage.set_meta(conn, 'indexed_at', str(now_epoch))
-                storage.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
-                storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
-                storage.set_meta(conn, 'config_hash', config.registry_signature or '')
+                profiles.set_meta(conn, 'indexed_at', str(now_epoch))
+                profiles.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
+                profiles.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+                profiles.set_meta(conn, 'config_hash', config.registry_signature or '')
                 authority_geometry_hash = getattr(
                     config, 'authority_geometry_hash', None,
                 )
                 if authority_geometry_hash:
                     from daecore.config import AUTHORITY_GEOMETRY_HASH_META
 
-                    storage.set_meta(
+                    profiles.set_meta(
                         conn,
                         AUTHORITY_GEOMETRY_HASH_META,
                         authority_geometry_hash,
                     )
-                storage.set_meta(
+                profiles.set_meta(
                     conn,
                     "chunking_contract_version",
                     str(CHUNKING_CONTRACT_VERSION),
                 )
-                storage.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
-                storage.set_meta(
+                profiles.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
+                profiles.set_meta(
                     conn,
                     "passage_counter_sha256",
                     geometry.counter.identity,
                 )
-                storage.set_meta(
+                profiles.set_meta(
                     conn,
                     "passage_total_tokens",
                     str(geometry.max_total_tokens),
                 )
                 from daecore.documents import RESOLVER_CONTRACT_VERSION
 
-                storage.set_meta(
+                profiles.set_meta(
                     conn,
                     "resolver_contract_version",
                     str(RESOLVER_CONTRACT_VERSION),
@@ -632,7 +640,7 @@ def _build_workspace_rows_into(
                     config=pcfg,
                 )
 
-                storage.finalize_ingestion_report(conn, workspace_id)
+                ingestion_reports.finalize_ingestion_report(conn, workspace_id)
 
                 from daecore.memory.projection_outbox import (
                     enqueue_query_result_withdrawals,
@@ -654,7 +662,7 @@ def _build_workspace_rows_into(
             if embedder is not None:
                 del embedder
         return {
-            'chunk_count': storage.get_chunk_count(conn),
+            'chunk_count': profiles.get_chunk_count(conn),
             'workspace': workspace_id,
             'embedded': len(needs),
             'cached': len(ded_ids) - len(needs),

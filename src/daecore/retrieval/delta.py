@@ -8,7 +8,6 @@ import sys
 import time
 from pathlib import Path
 
-from daecore import storage
 from daecore.config import Config
 from daecore.parsers import expand_paths
 from daecore.retrieval import embedders, freshness
@@ -19,6 +18,13 @@ from daecore.retrieval.workspace_resolution import (
     _sources_from_admission_report,
     _workspace_manifest_payload,
     _ws_source_manifest_key,
+)
+from daecore.storage import (
+    chunk_projection,
+    connections,
+    ingestion_reports,
+    profiles,
+    vector_encoding,
 )
 from daecore.term import task as _term_task
 
@@ -250,7 +256,7 @@ def delta_update_for_file(
             ),
         }
 
-    conn = storage.open_db(db_path)
+    conn = connections.open_db(db_path)
     try:
         if geometry is None:
             from daecore.retrieval.build.identity import passage_geometry_for_config
@@ -258,13 +264,13 @@ def delta_update_for_file(
             geometry = passage_geometry_for_config(config)
         mismatched_contracts = freshness._build_contract_meta_mismatches(conn, geometry)
         if mismatched_contracts:
-            raise storage.PassageGeometryMismatchError(
+            raise profiles.PassageGeometryMismatchError(
                 "index passage geometry or document rules do not match this "
                 f"runtime ({mismatched_contracts}); run `daecore refresh --all`"
             )
         compat_fault = freshness.embed_compat_mismatch(conn)
         if compat_fault:
-            raise storage.EmbeddingCompatibilityMismatchError(compat_fault)
+            raise profiles.EmbeddingCompatibilityMismatchError(compat_fault)
         # Scope the existing-row lookup by workspace when this is a global-index
         # delta. A bare `WHERE source_path = ?` would match a SIBLING workspace's
         # same-relative-path rows. The `AND workspace_id = ?` clause is added ONLY
@@ -302,7 +308,7 @@ def delta_update_for_file(
                 (str(workspace_id or ''), source_path_str),
             ).fetchone()
             if discovered_admission is not None:
-                raise storage.IngestionReportIntegrityError(
+                raise ingestion_reports.IngestionReportIntegrityError(
                     "a discovery-owned deletion requires fresh admission "
                     "evidence; run a full refresh"
                 )
@@ -396,7 +402,7 @@ def delta_update_for_file(
             )
 
         new_ids = [
-            storage.resolve_chunk_id(chunk, workspace_id=workspace_id)
+            chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id)
             for chunk in parsed_chunks
         ]
         new_id_set = set(new_ids)
@@ -420,7 +426,7 @@ def delta_update_for_file(
         if to_insert:
             texts = [c['content'] for c in to_insert]
             insert_ids = [
-                storage.resolve_chunk_id(c, workspace_id=workspace_id)
+                chunk_projection.resolve_chunk_id(c, workspace_id=workspace_id)
                 for c in to_insert
             ]
             # strict: ids and embeddings derive from the same to_insert list; a
@@ -434,25 +440,25 @@ def delta_update_for_file(
                 ),
                 strict=True,
             ):
-                new_embeddings[cid] = storage.pack_embedding(emb)
+                new_embeddings[cid] = vector_encoding.pack_embedding(emb)
 
         # Single transaction: apply all deletes + inserts atomically.
         cur = conn.cursor()
         cur.execute('BEGIN')
         try:
             report_workspace_id = str(workspace_id or '')
-            previous_report = storage.verify_ingestion_report_summary(
+            previous_report = ingestion_reports.verify_ingestion_report_summary(
                 conn,
                 report_workspace_id,
             )
             if refresh_discovered_admission:
-                storage.refresh_ingestion_report_header(
+                ingestion_reports.refresh_ingestion_report_header(
                     conn,
                     previous_report_sha256=previous_report.report_sha256,
                     **build_ingest._ingestion_report_header(config),
                 )
             if file_is_projected:
-                storage.upsert_ingestion_entries(
+                ingestion_reports.upsert_ingestion_entries(
                     conn,
                     [
                         *readmission_entries,
@@ -469,15 +475,15 @@ def delta_update_for_file(
                 # A present discovery-owned file can cease to be admissible.
                 # Persist its fresh reject/walker evidence, remove the prior
                 # parser/admit relationship, and project it as zero chunks.
-                storage.upsert_ingestion_entries(conn, readmission_entries)
-                storage.delete_ingestion_entries_for_path(
+                ingestion_reports.upsert_ingestion_entries(conn, readmission_entries)
+                ingestion_reports.delete_ingestion_entries_for_path(
                     conn,
                     workspace_id=report_workspace_id,
                     source_path=source_path_str,
                     admitted_only=True,
                 )
             else:
-                storage.delete_ingestion_entries_for_path(
+                ingestion_reports.delete_ingestion_entries_for_path(
                     conn,
                     workspace_id=report_workspace_id,
                     source_path=source_path_str,
@@ -493,15 +499,15 @@ def delta_update_for_file(
                     (parent_id,),
                 )
             for parent in overflow_parents:
-                storage.stage_chunk_parent(
+                chunk_projection.stage_chunk_parent(
                     conn,
                     chunk=parent,
                     now_epoch=now_epoch,
                 )
             for chunk in to_insert:
-                cid = storage.resolve_chunk_id(chunk, workspace_id=workspace_id)
+                cid = chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id)
                 emb = new_embeddings[cid]
-                storage.insert_chunk(
+                chunk_projection.insert_chunk(
                     conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
                 )
             from daecore.storage import documents as indexed_documents
@@ -526,14 +532,14 @@ def delta_update_for_file(
             # watermarks bump, so the index is never marked fresh while stale.
             if unchanged_facet_ids:
                 stamped_by_id = {
-                    storage.resolve_chunk_id(c, workspace_id=workspace_id): c
+                    chunk_projection.resolve_chunk_id(c, workspace_id=workspace_id): c
                     for c in parsed_chunks
                 }
                 for cid in unchanged_facet_ids:
                     c = stamped_by_id.get(cid)
                     if c is None:
                         continue
-                    storage.refresh_chunk_projection(
+                    chunk_projection.refresh_chunk_projection(
                         conn,
                         cid,
                         chunk=c,
@@ -563,11 +569,11 @@ def delta_update_for_file(
             # batch to succeed.
             if bump_watermark:
                 from uuid import uuid4 as _uuid4
-                storage.set_meta(conn, 'indexed_at', str(now_epoch))
-                storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-                storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+                profiles.set_meta(conn, 'indexed_at', str(now_epoch))
+                profiles.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+                profiles.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
             if refresh_discovered_admission:
-                storage.set_meta(
+                profiles.set_meta(
                     conn,
                     _ws_source_manifest_key(report_workspace_id),
                     json.dumps(_workspace_manifest_payload(
@@ -575,7 +581,7 @@ def delta_update_for_file(
                         config.admission_report,
                     )),
                 )
-                storage.set_meta(
+                profiles.set_meta(
                     conn,
                     discovery.ws_discovery_inventory_key(report_workspace_id),
                     json.dumps(
@@ -584,7 +590,7 @@ def delta_update_for_file(
                         separators=(',', ':'),
                     ),
                 )
-            storage.finalize_ingestion_report(
+            ingestion_reports.finalize_ingestion_report(
                 conn,
                 report_workspace_id,
                 changed_paths=(source_path_str,),
@@ -619,7 +625,7 @@ def delta_update_for_file(
         # `inserted_ids` / `deleted_ids` let the SSE consumer animate the
         # affected chunks without refetching and diffing the whole index.
         inserted_ids = [
-            storage.resolve_chunk_id(c, workspace_id=workspace_id)
+            chunk_projection.resolve_chunk_id(c, workspace_id=workspace_id)
             for c in to_insert
         ]
         deleted_ids = list(to_delete)
@@ -630,7 +636,7 @@ def delta_update_for_file(
             'inserted': len(to_insert),
             'deleted': len(to_delete),
             'unchanged': len(unchanged),
-            'chunk_count': storage.get_chunk_count(conn),
+            'chunk_count': profiles.get_chunk_count(conn),
             'inserted_ids': inserted_ids,
             'deleted_ids': deleted_ids,
             'parse_outcome': (
@@ -692,7 +698,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
         db_path = resolve_index_path(Path(config.index_path))
         if not db_path.exists():
             return None
-        conn = storage.open_db_readonly(str(db_path), allow_wal=True)
+        conn = connections.open_db_readonly(str(db_path), allow_wal=True)
     except Exception:  # noqa: BLE001 - an unreadable index is the delta's to report
         return None
     try:
@@ -718,7 +724,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
                 "AND source_path = ?",
                 (source_path,),
             ).fetchone()[0]
-        chunk_count = storage.get_chunk_count(conn)
+        chunk_count = profiles.get_chunk_count(conn)
     except Exception:  # noqa: BLE001 - fall through to the delta
         return None
     finally:
@@ -818,16 +824,16 @@ def _bump_index_watermark(config: Config) -> None:
         # retired, so a raw gate here would always early-return and the
         # freshness watermark would never advance.
         return
-    conn = storage.open_db(db_path)
+    conn = connections.open_db(db_path)
     try:
         from uuid import uuid4 as _uuid4
         now_epoch = int(time.time())
         cur = conn.cursor()
         cur.execute('BEGIN')
         try:
-            storage.set_meta(conn, 'indexed_at', str(now_epoch))
-            storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-            storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+            profiles.set_meta(conn, 'indexed_at', str(now_epoch))
+            profiles.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+            profiles.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
             conn.commit()
         except Exception:
             conn.rollback()

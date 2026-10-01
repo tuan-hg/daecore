@@ -10,12 +10,13 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from daecore import storage, term
+from daecore import term
 from daecore.config import Config
 from daecore.parsers import expand_paths
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
+from daecore.storage import chunk_projection, connections, model_policy, profiles
 
 
 def _publication_drift_notes(
@@ -63,8 +64,8 @@ def _report_publication_drift(notes: list[str]) -> None:
 def indexed_at_threshold(conn) -> float | None:
     """Return the most precise indexed-at timestamp available."""
 
-    indexed_at_micro = storage.get_meta(conn, 'indexed_at_micro')
-    indexed_at = storage.get_meta(conn, 'indexed_at')
+    indexed_at_micro = profiles.get_meta(conn, 'indexed_at_micro')
+    indexed_at = profiles.get_meta(conn, 'indexed_at')
     for raw in (indexed_at_micro, indexed_at):
         if not raw:
             continue
@@ -106,9 +107,9 @@ def index_is_stale(config: Config) -> bool:
     # because the file stays locked.
     conn = None
     try:
-        conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
+        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
         index_epoch = indexed_at_threshold(conn)
-        stored_config_hash = storage.get_meta(conn, 'config_hash')
+        stored_config_hash = profiles.get_meta(conn, 'config_hash')
     except Exception:  # noqa: BLE001 - an unreadable index is stale; the rebuild reports why
         return True
     finally:
@@ -259,7 +260,7 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     # branches are skipped. Unknown is not empty: an empty set would call
     # every current file new and re-parse the whole workspace.
     t_compare = time.perf_counter()
-    conn = storage.open_db(str(config.index_path))
+    conn = connections.open_db(str(config.index_path))
     indexed: set[str] | None
     degraded: list[str] = []
     try:
@@ -441,13 +442,13 @@ def _reembed_content_drift_reason(config: Config) -> str | None:
         }
     )
     try:
-        conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
+        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
     except Exception as exc:  # noqa: BLE001 untriaged
         return f"the served index cannot be read ({exc})"
     try:
         from daecore.schema_versions import INDEX_SCHEMA_VERSION
 
-        version = storage.get_meta(conn, "schema_version")
+        version = profiles.get_meta(conn, "schema_version")
         if version != str(INDEX_SCHEMA_VERSION):
             return f"the served index uses index schema {version}, not {INDEX_SCHEMA_VERSION}"
         threshold = indexed_at_threshold(conn)
@@ -528,9 +529,9 @@ def _build_contract_meta_values(geometry) -> dict[str, str]:
 def _build_contract_meta_mismatches(conn, geometry) -> dict[str, tuple[str | None, str]]:
     expected = _build_contract_meta_values(geometry)
     return {
-        key: (storage.get_meta(conn, key), value)
+        key: (profiles.get_meta(conn, key), value)
         for key, value in expected.items()
-        if storage.get_meta(conn, key) != value
+        if profiles.get_meta(conn, key) != value
     }
 
 
@@ -543,10 +544,10 @@ def embed_compat_mismatch(conn) -> str | None:
     query/corpus pairing; it does not permit mixing corpus realizations inside
     one generation.
     """
-    stored = storage.get_meta(conn, "embed_compat_contract")
-    stored_provider = storage.get_meta(conn, "corpus_embed_provider")
-    stored_corpus = storage.get_meta(conn, "corpus_embed_realization")
-    stored_query = storage.get_meta(conn, "query_embed_realization")
+    stored = profiles.get_meta(conn, "embed_compat_contract")
+    stored_provider = profiles.get_meta(conn, "corpus_embed_provider")
+    stored_corpus = profiles.get_meta(conn, "corpus_embed_realization")
+    stored_query = profiles.get_meta(conn, "query_embed_realization")
     if not all((stored, stored_provider, stored_corpus, stored_query)):
         return (
             "index has no complete embedding execution identity; live updates "
@@ -593,13 +594,13 @@ def _reembed_layout_drift(db_path: str) -> str | None:
     """Return why vector-only reuse cannot trust the stored structural layout."""
 
     try:
-        conn = storage.open_db(db_path)
+        conn = connections.open_db(db_path)
         try:
-            stored_model = storage.get_meta(conn, "embedder_model")
-            stored_dim = storage.get_meta(conn, "embedder_dim")
+            stored_model = profiles.get_meta(conn, "embedder_model")
+            stored_dim = profiles.get_meta(conn, "embedder_dim")
             if not stored_model or stored_dim is None:
                 return "the existing index has no complete embedder layout identity"
-            storage.verify_schema(
+            profiles.verify_schema(
                 conn,
                 embed_dim=int(stored_dim),
                 embedder_model=stored_model,
@@ -616,7 +617,7 @@ def _reembed_layout_drift(db_path: str) -> str | None:
 
 def _reembed_geometry_drift(db_path: str, geometry) -> str | None:
     try:
-        conn = storage.open_db(db_path)
+        conn = connections.open_db(db_path)
         try:
             mismatches = _build_contract_meta_mismatches(conn, geometry)
         finally:
@@ -653,13 +654,13 @@ def _read_existing_embeddings(
     Config is threaded through (rare).
     """
     from daecore.config import effective_embedder_max_seq
-    eff_model = embedder_model or storage.EMBED_MODEL
-    eff_dim = embed_dim if embed_dim is not None else storage.EMBED_DIM
+    eff_model = embedder_model or model_policy.EMBED_MODEL
+    eff_dim = embed_dim if embed_dim is not None else model_policy.EMBED_DIM
     eff_max_seq = effective_embedder_max_seq(eff_model)
     try:
-        old_model = storage.get_meta(conn, 'embedder_model')
-        old_dim = storage.get_meta(conn, 'embedder_dim')
-        old_max_seq = storage.get_meta(conn, 'embedder_max_seq')
+        old_model = profiles.get_meta(conn, 'embedder_model')
+        old_dim = profiles.get_meta(conn, 'embedder_dim')
+        old_max_seq = profiles.get_meta(conn, 'embedder_max_seq')
     except Exception:  # noqa: BLE001 untriaged
         return {}
     if (
@@ -740,8 +741,8 @@ def read_existing_facets(
     out: dict[str, object] = {}
     for r in hydrate_text_rows(conn, rows):
         stamp = FacetStamps(
-            content_types=tuple(storage.decode_content_types(r['content_types'])),
-            posteriors=storage.decode_posteriors(r['facet_posteriors']),
+            content_types=tuple(chunk_projection.decode_content_types(r['content_types'])),
+            posteriors=chunk_projection.decode_posteriors(r['facet_posteriors']),
             classifier_version=r['classifier_version'],
             tau_version=r['tau_version'],
         )
@@ -749,7 +750,7 @@ def read_existing_facets(
         # Overflow storage ids bind logical atom identity. Facet planning runs
         # on canonical units before passage projection, so retain the legacy
         # content key as a cache alias for that pre-projection boundary.
-        out[storage.chunk_id(
+        out[chunk_projection.chunk_id(
             r['content'],
             r['source_path'] or '',
             r['section_path'],

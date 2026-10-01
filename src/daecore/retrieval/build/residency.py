@@ -5,11 +5,12 @@ import json
 import time
 from pathlib import Path
 
-from daecore import envconf, storage
+from daecore import envconf
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
 from daecore.retrieval import embedders
+from daecore.storage import connections, model_policy, profiles
 
 # Per-chunk ingest throughput telemetry (`daecore_meta.ingest_perf`), read by
 # the doctor's `ingest-perf` check to catch silent throughput regressions
@@ -52,7 +53,7 @@ def _record_ingest_perf(
         if not (rec_embed or rec_cls):
             return
         try:
-            prev = json.loads(storage.get_meta(conn, INGEST_PERF_META) or '{}')
+            prev = json.loads(profiles.get_meta(conn, INGEST_PERF_META) or '{}')
         except ValueError:
             prev = {}
         if not isinstance(prev, dict) or prev.get('sig') != sig:
@@ -68,7 +69,7 @@ def _record_ingest_perf(
                 min(best.get('classify_ms', classify_ms), classify_ms), 2,
             )
         prev.update(last=last, best=best, ts=int(time.time()))
-        storage.set_meta(conn, INGEST_PERF_META, json.dumps(prev))
+        profiles.set_meta(conn, INGEST_PERF_META, json.dumps(prev))
     except Exception:  # noqa: BLE001 — telemetry must never break an ingest
         pass
 
@@ -188,7 +189,7 @@ def _residency_gate(config: Config, build_class, *, embedder_providers=None):
         getattr(config, 'embedder_model', None),
     )
     providers = embedder_providers or embedders.embed_providers_for_model(
-        getattr(config, 'embedder_model', None) or storage.EMBED_MODEL,
+        getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
     )
     decision = residency.decide(
         build_class,
@@ -218,9 +219,9 @@ def _read_ingest_perf_record(index_path) -> dict | None:
         path = Path(index_path)
         if not path.exists():
             return None
-        conn = storage.open_db(str(path))
+        conn = connections.open_db(str(path))
         try:
-            raw = storage.get_meta(conn, INGEST_PERF_META)
+            raw = profiles.get_meta(conn, INGEST_PERF_META)
         finally:
             conn.close()
         if not raw:

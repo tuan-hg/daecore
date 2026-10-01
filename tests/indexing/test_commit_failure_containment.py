@@ -38,6 +38,7 @@ from daecore.retrieval import freshness
 from daecore.retrieval.build import discovery, global_build, reembed, workspace_build
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.storage import index_generations as gens
+from daecore.storage import model_policy
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -174,7 +175,7 @@ def _workspace_harness(tmp_path, monkeypatch):
     monkeypatch.setattr(
         workspace_build, 'workspace_refresh_requires_global', lambda *_a, **_k: False,
     )
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _m: 768)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _m: 768)
     monkeypatch.setattr(build_ingest, '_collect_chunks', lambda _cfg, **_kwargs: [])
     monkeypatch.setattr(
         workspace_build, '_build_workspace_rows_into', lambda *_a, **_k: {'chunk_count': 1},

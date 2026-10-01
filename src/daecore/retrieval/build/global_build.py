@@ -7,13 +7,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from daecore import envconf, storage, term
+from daecore import envconf, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.retrieval import embedders, freshness, workspace_resolution
 from daecore.retrieval.build import discovery, facets
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
+from daecore.storage import connections, model_policy, profiles
 
 LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
 
@@ -77,12 +78,12 @@ def _journal_full_build_query_withdrawals(
         enqueue_query_result_withdrawals,
     )
 
-    target_conn = storage.open_db(target, encryption_key=encryption_key)
+    target_conn = connections.open_db(target, encryption_key=encryption_key)
     serving_conn = None
     try:
         serving_path = Path(serving)
         if serving_path.exists():
-            serving_conn = storage.open_db_readonly(
+            serving_conn = connections.open_db_readonly(
                 serving_path,
                 encryption_key=encryption_key,
                 allow_wal=True,
@@ -195,9 +196,9 @@ def _served_rebuild_nonce(index_path: str | Path) -> str | None:
     main file, so a pre-WAL read here would hand that check a stale token and
     fail a healthy transition as a source that changed underneath it.
     """
-    connection = storage.open_db_readonly(index_path, allow_wal=True)
+    connection = connections.open_db_readonly(index_path, allow_wal=True)
     try:
-        return storage.get_meta(connection, 'rebuild_nonce')
+        return profiles.get_meta(connection, 'rebuild_nonce')
     finally:
         connection.close()
 
@@ -270,7 +271,7 @@ def _build_global_index_leased(
         else residency.BuildClass.FULL
     )
     embedder_providers = embedders.embed_providers_for_model(
-        getattr(config, 'embedder_model', None) or storage.EMBED_MODEL,
+        getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
     )
     residency_decision = build_residency._residency_gate(
         config,
@@ -529,7 +530,7 @@ def _build_global_index_leased(
                 # A healthy workspace becoming empty, or losing memory rows,
                 # still triggers the original destructive-publication guard.
                 if unavailable:
-                    prior = storage.open_db_readonly(str(serving), allow_wal=True)
+                    prior = connections.open_db_readonly(str(serving), allow_wal=True)
                     try:
                         owners = prior.execute(
                             'SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks'
@@ -668,7 +669,7 @@ def _build_global_index_leased(
                     clear_finalized_build_receipt,
                 )
 
-                published = storage.open_db(
+                published = connections.open_db(
                     target,
                     encryption_key=target_encryption_key,
                 )
@@ -748,9 +749,9 @@ def _record_last_index_duration(db_path: str, duration_ms: float) -> None:
     """Persist the last successful full-index duration as index metadata."""
 
     try:
-        conn = storage.open_db(db_path)
+        conn = connections.open_db(db_path)
         try:
-            storage.set_meta(conn, LAST_INDEX_DURATION_MS_META, f'{duration_ms:.3f}')
+            profiles.set_meta(conn, LAST_INDEX_DURATION_MS_META, f'{duration_ms:.3f}')
             conn.commit()
         finally:
             conn.close()
@@ -790,7 +791,7 @@ def _existing_index_is_populated(db_path: str) -> bool:
         # count as populated either.
         return False
     try:
-        ro_conn = storage.open_db_readonly(db_path, allow_wal=True, metadata_only=True)
+        ro_conn = connections.open_db_readonly(db_path, allow_wal=True, metadata_only=True)
         try:
             row = ro_conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"

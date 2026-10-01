@@ -5,9 +5,10 @@ from __future__ import annotations
 import sys
 import time
 
-from daecore import envconf, storage, term
+from daecore import envconf, term
 from daecore.inference.providers import embedder_providers
 from daecore.observability import profile_io as _profile_io
+from daecore.storage import model_policy
 
 
 def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
@@ -37,7 +38,7 @@ def _embedder_seq_len(model_id: str | None) -> int:
     single source of truth (`config.effective_embedder_max_seq`), which
     reads the model spec's `max_seq_len` or falls back to DENSE_SEQUENCE_BUDGET."""
     from daecore.config import effective_embedder_max_seq
-    return effective_embedder_max_seq(model_id or storage.EMBED_MODEL)
+    return effective_embedder_max_seq(model_id or model_policy.EMBED_MODEL)
 
 
 # One demotion notice per process: the filter runs on every embedder
@@ -112,10 +113,10 @@ def make_embedder(
         t = time.perf_counter()
         providers = embedder_providers()
         _emit_embed_init('provider_resolve', (time.perf_counter() - t) * 1000)
-    effective = model_id or storage.EMBED_MODEL
+    effective = model_id or model_policy.EMBED_MODEL
     t = time.perf_counter()
     # Release-model check before any download.
-    storage.check_model_allowed(effective, storage.ALLOWED_EMBEDDER_MODELS, 'embedder')
+    model_policy.check_model_allowed(effective, model_policy.ALLOWED_EMBEDDER_MODELS, 'embedder')
     _emit_embed_init('allow_list_check', (time.perf_counter() - t) * 1000)
     # Registry exclusions apply to explicit provider lists too: an explicit
     # CUDA request for a graph with no CUDA realization is the same broken

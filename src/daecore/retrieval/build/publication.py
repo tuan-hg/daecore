@@ -6,11 +6,12 @@ import dataclasses
 import sys
 from pathlib import Path
 
-from daecore import envconf, storage, term
+from daecore import envconf, term
 from daecore.config import Config
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import ingest as build_ingest
+from daecore.storage import connections, profiles
 
 
 def _memory_store_watermark(config: Config) -> dict:
@@ -189,7 +190,7 @@ def _reconcile_candidate_before_flip(
             admission_state=admission_state,
         )
 
-    conn = storage.open_db(target, encryption_key=target_encryption_key)
+    conn = connections.open_db(target, encryption_key=target_encryption_key)
     try:
         outcome = reconcile_before_flip(
             conn,
@@ -212,7 +213,7 @@ def _reconcile_candidate_before_flip(
         finalize_build_state(conn)
         conn.commit()
         conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-        result['chunk_count'] = storage.get_chunk_count(conn)
+        result['chunk_count'] = profiles.get_chunk_count(conn)
         return outcome
     finally:
         conn.close()
@@ -304,7 +305,7 @@ def _complete_publication_after_flip(
     )
 
     try:
-        conn = storage.open_db(served, encryption_key=target_encryption_key)
+        conn = connections.open_db(served, encryption_key=target_encryption_key)
         try:
             outcome = reconcile_after_flip(
                 conn,
@@ -323,7 +324,7 @@ def _complete_publication_after_flip(
             )
             conn.commit()
             if result is not None:
-                result['chunk_count'] = storage.get_chunk_count(conn)
+                result['chunk_count'] = profiles.get_chunk_count(conn)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 - a served generation is never unwound
@@ -354,7 +355,7 @@ def _interrupted_publication_pointer(config: Config):
         pointer = gens.read_pointer(Path(config.index_path))
         if pointer is None:
             return None
-        conn = storage.open_db(pointer.path)
+        conn = connections.open_db(pointer.path)
         try:
             state = read_earned_publication_state(
                 conn, generation=pointer.generation,
