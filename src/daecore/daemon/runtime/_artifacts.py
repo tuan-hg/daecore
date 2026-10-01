@@ -527,13 +527,9 @@ def _seed_dist_version(venv: Path) -> str | None:
     return None
 
 
-def _active_version() -> str | None:
-    """The running package's version, or None when it cannot be read: an
-    install without version metadata declines to claim drift."""
-    try:
-        from daecore import __version__
-    except ImportError:
-        return None
+def _active_version() -> str:
+    """The running package's version."""
+    from daecore import __version__
     return __version__
 
 
@@ -564,7 +560,7 @@ def detect_seed_drift(
     if not seed_version:
         return None
     active = active_version if active_version is not None else _active_version()
-    if active is None or _base_version(seed_version) == _base_version(active):
+    if _base_version(seed_version) == _base_version(active):
         return None
     try:
         seed_newer = (

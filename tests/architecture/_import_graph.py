@@ -13,9 +13,9 @@ The deliberate string routes add their edges: the recovery adapters registered
 in ``operations/recovery.py``, the CLI's lazy handlers, and literal
 ``import_module`` calls such as the MCP tool loading, each module level or
 deferred where its load runs. Every other dynamic import site (a computed or
-relative target, or an importer passed on uncalled, aliases included) must be
-registered in ``DYNAMIC_IMPORT_SITES`` with the route it serves, so a new string
-route cannot hide an edge.
+relative target, a call that passes more than the name, or an importer passed
+on uncalled, aliases included) must be registered in ``DYNAMIC_IMPORT_SITES``
+with the route it serves, so a new string route cannot hide an edge.
 
 Commands and code strings that another process runs (``-m daecore.cli``, a
 ``python -c`` probe) are recorded as cross-runtime references, not edges: they
@@ -462,12 +462,15 @@ def _file_routes(
 
     Registry routes load their targets at call time; a literal import is
     deferred only when it sits inside a function. A relative or computed
-    target, and an importer passed on uncalled, make a dynamic site.
+    target, a call that passes more than the name, and an importer passed on
+    uncalled, make a dynamic site.
     """
     routes: list[tuple[str, str, bool]] = []
     sites: set[tuple[str, str]] = {(name, scope) for scope in collector.importer_references}
     for call, scope, deferred in collector.dynamic_calls:
-        literal = _string(call.args[0]) if call.args else None
+        # Another argument can change what loads: ``__import__``'s fromlist
+        # loads submodules, and its level makes the name relative.
+        literal = _string(call.args[0]) if len(call.args) == 1 and not call.keywords else None
         if literal is not None and not literal.startswith('.'):
             if _is_daecore(literal):
                 routes.append(('literal_imports', literal, deferred))

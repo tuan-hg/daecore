@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from daecore.config import (
+    packaged_authority_template_bytes,
     parse_authority_document,
     validate_authority_document,
 )
@@ -17,6 +18,10 @@ TEMPLATE = (
     Path(__file__).resolve().parents[2]
     / 'src' / 'daecore' / 'templates' / 'global-config.toml'
 )
+
+
+def test_the_packaged_template_is_this_file() -> None:
+    assert packaged_authority_template_bytes() == TEMPLATE.read_bytes()
 
 
 def test_template_is_valid_for_a_fresh_installation() -> None:

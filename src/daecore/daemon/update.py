@@ -997,11 +997,8 @@ def update_in_progress() -> bool:
 
 
 def _current_package_version() -> str:
-    try:
-        from daecore import __version__
-        return __version__
-    except ImportError:
-        return '0.0.0'
+    from daecore import __version__
+    return __version__
 
 
 UPDATE_CONVERGENCE_ENV_VAR = 'DAECORE_UPDATE_CONVERGENCE'

@@ -340,7 +340,9 @@ def test_decorators_and_default_values_load_when_the_def_runs(tmp_path, monkeypa
     ('from importlib import import_module as fetch\ndef load(name):\n    return fetch(name)\n', 'load'),
     ('import importlib\nLOADER = importlib.import_module\n', ''),
     ("import importlib\ndef load():\n    return importlib.import_module('.peer', __package__)\n", 'load'),
-], ids=['computed', 'aliased', 'passed-on', 'relative'])
+    ("def load():\n    return __import__('daecore', fromlist=['pkg'])\n", 'load'),
+    ("def load():\n    return __import__('peer', globals(), None, (), 1)\n", 'load'),
+], ids=['computed', 'aliased', 'passed-on', 'relative', 'fromlist', 'level'])
 def test_an_unregistered_dynamic_import_site_is_found(tmp_path, monkeypatch, body, site):
     graph = _tree(tmp_path, monkeypatch, {
         '__init__.py': '', 'pkg/__init__.py': '', 'pkg/peer.py': '', 'pkg/loader.py': body,

@@ -209,9 +209,10 @@ root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · 
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
               · _branding · schema_versions · _durable_file
               · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock
-              (import no feature package, at module load or at call time;
+              (import nothing but other leaves, at module load or at call time;
               the one recorded exception is the terminal's model-preparation
-              progress, which names the inference models it reports on.
+              progress, which reads inference's bundles, staged bytes and
+              preparation outcomes.
               `relay` is the stdlib-only owner of the relay/daemon wire
               contract; `paths` and `time_utils` import it so the published
               relay copy and the package share one definition. `documents`
@@ -227,7 +228,8 @@ root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · 
 
 root helpers  _atomic_file · subprocesses
               (crash-safe file writes; child-process options and failure
-              logs. Both reach work at call time, so they are not leaves)
+              logs. Both reach work at call time, so they are not leaves;
+              the packages that import them at module level:)
               cli · config · daemon · inference · server · setup · storage
               · sync ─→ _atomic_file
               daemon · inference · retrieval · workspace · package_install
@@ -330,8 +332,10 @@ test support  testing                  (crash-injection boundaries for recovery
 
 Placement rules:
 
-- A generic helper becomes a **root leaf module** only if it imports zero
-  daecore code; otherwise it belongs to the package that owns its domain.
+- A generic helper becomes a **root leaf module** only if it imports nothing
+  but other leaves. A shared helper that needs a package at call time is a
+  **root helper**, listed with the packages that import it; anything else
+  belongs to the package that owns its domain.
 - `health_readiness` is the user-content-free wire contract shared by the
   health producer and install consumer; it imports no server or setup code.
 - When one domain grows multiple same-prefix modules, place them in a named

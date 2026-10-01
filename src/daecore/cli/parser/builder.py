@@ -38,10 +38,9 @@ from daecore.cli.parser.visibility import (
 def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level CLI parser with every subcommand wired."""
     parser = _SuggestiveParser(prog='daecore')
-    # `--version` reads through the same path as `daecore.__version__`
-    # (importlib.metadata when installed, _version.py fallback otherwise),
-    # so what `daecore --version` prints matches what `pip show daecore`
-    # reports — no second source of truth.
+    # `--version` prints `daecore.__version__`, the `_version.py` value the
+    # build also writes into the package metadata, so what it prints matches
+    # what `pip show daecore` reports — no second source of truth.
     from daecore import __version__ as _pkg_version
     parser.add_argument(
         '--version', action='version', version=f'daecore {_pkg_version}',

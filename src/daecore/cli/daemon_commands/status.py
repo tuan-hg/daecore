@@ -9,12 +9,9 @@ from daecore.status import STATUS_SCHEMA_VERSION, build_status_snapshot
 
 
 def _daecore_version() -> str:
-    try:
-        from daecore import __version__
+    from daecore import __version__
 
-        return __version__
-    except ImportError:
-        return "unknown"
+    return __version__
 
 
 def cmd_version(args):

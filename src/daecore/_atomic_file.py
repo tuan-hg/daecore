@@ -1,4 +1,4 @@
-"""Small stdlib-only helpers for atomic file publication."""
+"""Small helpers for atomic file publication."""
 from __future__ import annotations
 
 import os

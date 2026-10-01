@@ -237,9 +237,11 @@ def declared_wheel_payload(pyproject: dict) -> tuple[frozenset[str], tuple[str, 
     """Census the wheel package-data declarations in wheel coordinates.
 
     Returns the explicitly declared files, the declared glob prefixes, and the
-    declared package prefixes. Package prefixes are kept separate because
-    Hatchling's ``packages`` key ships Python modules only — a data asset needs
-    its own ``artifacts`` or ``force-include`` declaration.
+    declared package prefixes. Package prefixes are kept separate because only
+    Python modules may rely on them. Hatchling's ``packages`` key also ships
+    data files, but only those version control does not ignore, so a data
+    asset needs its own ``artifacts`` or ``force-include`` declaration, which
+    keeps it in the wheel even if an ignore rule comes to match it.
     """
     wheel_target = pyproject['tool']['hatch']['build']['targets']['wheel']
     files: set[str] = set()
@@ -267,7 +269,7 @@ def require_declarations_cover_required_payload(pyproject: dict) -> None:
     def covered(path: str) -> bool:
         if path in files or any(path.startswith(prefix) for prefix in prefixes):
             return True
-        # Hatchling's `packages` declaration ships modules, not data files.
+        # Only Python modules may rely on the package declaration.
         return path.endswith('.py') and any(path.startswith(pkg) for pkg in packages)
 
     uncovered = [path for path in REQUIRED_RUNTIME_FILES if not covered(path)]

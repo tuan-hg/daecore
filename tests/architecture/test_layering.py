@@ -28,7 +28,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from tests.architecture import _census
+from tests.architecture import _census, _import_graph
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "daecore"
 
@@ -48,7 +48,8 @@ LEAF_IMPORTABLE_LEAVES = {"_exclusive_lock", "document_formats", "evidence_ident
 ALLOWED: dict[str, set[str]] = {
     # Two root modules are not leaves because they reach `work` at call time:
     # `_atomic_file` (crash-safe file writes) and `subprocesses` (child-process
-    # options and failure logs). Every package that imports them is listed.
+    # options and failure logs). Every package that imports them at module
+    # level is listed.
     # The installer runs pip without a console window and reports its output.
     "(root):package_install": {"subprocesses"},
     # The root package exposes only lightweight version metadata.
@@ -212,15 +213,21 @@ def _source_package(py: Path) -> str:
     return rel.parts[0] if len(rel.parts) > 1 else f"(root):{rel.stem}"
 
 
+def _is_leaf_source(py: Path) -> bool:
+    """Whether a source file belongs to a root leaf, in module or package form."""
+    package = _source_package(py)
+    return package in ROOT_LEAVES or (
+        package.startswith("(root):") and package.split(":")[1] in ROOT_LEAVES
+    )
+
+
 def _collect_edges() -> dict[tuple[str, str], set[str]]:
     """(source package, target package) -> source files carrying the edge."""
     edges: dict[tuple[str, str], set[str]] = {}
     for py in sorted(SRC.rglob("*.py")):
         src_pkg = _source_package(py)
-        if src_pkg in ROOT_LEAVES or (
-            src_pkg.startswith("(root):") and src_pkg.split(":")[1] in ROOT_LEAVES
-        ):
-            continue  # leaves (module or package form) asserted separately
+        if _is_leaf_source(py):
+            continue  # leaves are asserted separately
         for target in _daecore_imports(py):
             dst_pkg = _target_package(target)
             if dst_pkg in ROOT_LEAVES:
@@ -266,8 +273,10 @@ def _is_module(name: str) -> bool:
 
 
 # Call-time reaches from leaves into packages that are known and may only
-# shrink. The terminal's model-preparation progress names the inference models
-# it reports on; this entry goes when that rendering moves beside them.
+# shrink. The terminal's model-preparation progress finds the bundles inference
+# stages, measures their staged bytes and reads the preparation outcomes; this
+# entry goes when that rendering leaves the terminal package or stops reaching
+# inference.
 RECORDED_LEAF_REACH = {"term/model_progress.py": {"inference"}}
 
 
@@ -275,23 +284,16 @@ def test_root_leaves_reach_no_package_at_call_time():
     """A leaf's call-time imports may reach other leaves, never a package.
 
     The census leaves leaf sources out of the call-time edge ratchet, so a
-    package import hidden in a leaf's function body would go unchecked. A
-    module that needs one is not a leaf, and the packages that import it
-    belong in ``ALLOWED``. Names the root package exports (only the version)
-    count as the root, which imports leaves alone.
+    package import hidden in a leaf's function body, or a string route in a
+    leaf, would go unchecked. Typing-only imports count, as they do at module
+    level. A module that needs a package is not a leaf, and the packages that
+    import it belong in ``ALLOWED``. Names the root package exports (only the
+    version) count as the root, which imports leaves alone.
     """
-    from tests.architecture import _import_graph
 
-    def is_leaf_file(path: Path) -> bool:
-        package = _source_package(path)
-        return package in ROOT_LEAVES or (
-            package.startswith("(root):") and package.split(":")[1] in ROOT_LEAVES
-        )
-
-    def reaches_package(path: Path, target: str) -> str | None:
+    def reached_package(target: str) -> str | None:
         package = _target_package(target)
-        own = path.relative_to(SRC).parts[0].removesuffix(".py")
-        if package in ROOT_LEAVES or package in {own, "(root)"} or not _is_module(package):
+        if package in ROOT_LEAVES or package == "(root)" or not _is_module(package):
             return None
         return package
 
@@ -304,17 +306,36 @@ def test_root_leaves_reach_no_package_at_call_time():
                 if not isinstance(node, ast.Import | ast.ImportFrom) or node in module_level:
                     continue
                 for target in _census.resolve_import_target(path, node):
-                    package = reaches_package(path, target)
+                    package = reached_package(target)
                     if package:
                         reached.setdefault(path.relative_to(SRC).as_posix(), set()).add(package)
     for _route, path, target, _deferred in _import_graph.string_route_edges():
-        package = reaches_package(path, target) if is_leaf_file(path) else None
+        package = reached_package(target) if _is_leaf_source(path) else None
         if package:
             reached.setdefault(path.relative_to(SRC).as_posix(), set()).add(package)
     assert reached == RECORDED_LEAF_REACH, (
         "root leaves reach packages at call time, so they are not leaves (a recorded "
         "entry that no longer applies must be removed): "
         + "; ".join(f"{path} -> {sorted(packages)}" for path, packages in sorted(reached.items()))
+    )
+
+
+def test_only_the_package_init_imports_the_version_module():
+    """Code reads the version as ``daecore.__version__``; the package's own
+    ``__init__`` is the one importer of ``daecore._version``."""
+    importers = set()
+    for path in _census.source_python_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import | ast.ImportFrom) and "daecore._version" in (
+                _census.resolve_import_target(path, node)
+            ):
+                importers.add(path.relative_to(SRC).as_posix())
+    for _route, path, target, _deferred in _import_graph.string_route_edges():
+        if target == "daecore._version":
+            importers.add(path.relative_to(SRC).as_posix())
+    assert importers == {"__init__.py"}, (
+        f"read daecore.__version__ instead of importing daecore._version: {sorted(importers)}"
     )
 
 

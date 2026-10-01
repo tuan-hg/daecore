@@ -13,11 +13,8 @@ from . import style, use_unicode
 
 
 def _version() -> str:
-    try:
-        from daecore import __version__
-        return __version__
-    except Exception:  # noqa: BLE001 — the banner must never crash a flow
-        return ''
+    from daecore import __version__
+    return __version__
 
 
 def _wordmark(stream) -> str:
