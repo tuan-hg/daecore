@@ -709,4 +709,3 @@ _DISCOVERY: dict[str, tuple[_Discoverer, _FileClassifier]] = {
 }
 if set(_DISCOVERY) != {provider.kind for provider in NATIVE_MEMORY_PROVIDERS}:
     raise RuntimeError('native-memory discovery must register exactly the catalog providers')
-

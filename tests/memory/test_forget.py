@@ -214,4 +214,3 @@ def test_workspace_plan_includes_attributable_quarantined_records(
     assert plan.record_ids == (record.id,)
     assert plan.quarantined_count == 1
     assert plan.unattributable_held_count == 0
-

@@ -16,6 +16,7 @@ from daecore.workspace.identity import qualified_name, short_suffix
 SOURCE_CLAUDE = 'claude-code'
 SOURCE_CODEX = 'codex'
 
+
 class UnsupportedNativeProviderError(ValueError):
     """A persisted or requested native source has no supported provider."""
 

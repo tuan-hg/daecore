@@ -47,7 +47,7 @@ runtime owner for each current contract.
 | `ENCRYPTED_META_SCHEMA_VERSION` | `daecore.storage.encrypted_meta_schema` | Installation-global `meta.enc` tables |
 | `SYNC_POLICY_SCHEMA_VERSION` | `daecore.daemon.sync_policy` | Installation-global `~/.daecore/sync-policy.json` automatic-sync choice |
 | `REGISTRY_VERSION` | `daecore.workspace.registry` | Installation-global workspace registry in `~/.daecore/config.toml` |
-| `CONSENT_SCHEMA_VERSION` | `daecore.memory.native_import` | Native-memory consent and lifecycle state in `~/.daecore/external_imports.json` |
+| `CONSENT_SCHEMA_VERSION` | `daecore.memory.consent` | Native-memory consent and lifecycle state in `~/.daecore/external_imports.json` |
 | `DISCOVERY_SCHEMA_VERSION` | `daecore.sync.discovery` | Read-only native-source discovery evidence in `~/.daecore/native-discovery.json` |
 
 Current machine-output owners include `STATUS_SCHEMA_VERSION = 5` for

@@ -110,4 +110,3 @@ def test_future_request_does_not_require_mutation_admission(
         assert reopened.get(record.id) is not None
     finally:
         reopened.close()
-

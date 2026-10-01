@@ -182,7 +182,6 @@ def test_source_transition_lock_failure_is_a_domain_refusal(
 ):
     from contextlib import contextmanager
 
-
     _wire_home(tmp_path, monkeypatch)
 
     @contextmanager

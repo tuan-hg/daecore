@@ -82,7 +82,7 @@ def _host_bytes(record: Any) -> bytes | None:
     A citation reads this under the canonical writer lock, and a larger file
     cannot hold the bytes a record was imported from.
     """
-    source =(record.metadata or {}).get(SOURCE_PATH_KEY)
+    source = (record.metadata or {}).get(SOURCE_PATH_KEY)
     if not isinstance(source, str) or not source:
         return None
     try:
