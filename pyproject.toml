@@ -190,7 +190,8 @@ eval = [
 ]
 # Dev / test extras.
 dev = [
-    "pytest>=8",
+    # Some tests use the subtests fixture built into pytest 9.
+    "pytest>=9",
     # Package-selection tests exercise the actual release build backend.
     "hatchling>=1.27",
     # Cap on ruff to avoid CI red on unrelated PRs when ruff ships a new
