@@ -16,10 +16,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory import MemoryRecord, MemoryTier
-from daecore.memory.coordinates import Governance, Origin, governance
-from daecore.memory.lifecycle import TierMode, derive_lifecycle
 from daecore.memory.policy import may_earn_lifecycle_events
-from daecore.memory.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.coordinates import Governance, Origin, governance
+from daecore.memory.records.lifecycle import TierMode, derive_lifecycle
+from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import imp_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
@@ -118,7 +118,7 @@ def test_an_owned_record_does_derive_both_axes():
 
 def test_materialization_leaves_a_mirrored_record_untouched():
     """Even handed a qualifying event, a mirror gains no lifecycle state."""
-    from daecore.memory.lifecycle import materialize_lifecycle
+    from daecore.memory.records.lifecycle import materialize_lifecycle
 
     record = _bare(Origin.IMPORTED)
     materialize_lifecycle(
@@ -147,7 +147,7 @@ def test_a_mirror_that_already_carries_a_tier_mode_is_still_left_untouched():
     regression again, and the records CHECK constraint would reject the write
     as an opaque IntegrityError from a helper documented as a no-op here.
     """
-    from daecore.memory.lifecycle import materialize_lifecycle
+    from daecore.memory.records.lifecycle import materialize_lifecycle
 
     record = _bare(Origin.IMPORTED)
     # Bypass construction the way a rehydrated legacy row does.

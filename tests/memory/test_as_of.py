@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.as_of import HistoricalContextTooLarge, parse_as_of, resolve_selected_as_of
-from daecore.memory.backend_errors import MemoryQueryChanged
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.errors import MemoryQueryChanged
 from daecore.retrieval.context_composer import compose_context_bundle
 from daecore.storage.search_atoms import exact_text_sha256
 from tests._helpers.evidence_ids import corp_ref
@@ -69,7 +69,7 @@ def test_history_uses_inclusive_creation_and_exclusive_supersession(backend, thr
 
 def test_long_chain_does_not_cut_off_old_history_or_decode_every_payload(backend, monkeypatch):
     count = 301
-    from daecore.memory.schema import memory_id
+    from daecore.memory.records.schema import memory_id
 
     records = [make_record(f'revision {i}', created_at=T0 + timedelta(seconds=i),
                            superseded_by=memory_id(f'revision {i+1}') if i < count-1 else None,

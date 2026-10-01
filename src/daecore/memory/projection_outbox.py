@@ -444,7 +444,7 @@ class OutboxDrainer:
         if time.monotonic() < self._retry_at:
             return 0
         completed = 0
-        from daecore.memory.backend_errors import MemoryWriteTimeError
+        from daecore.memory.canonical.errors import MemoryWriteTimeError
         from daecore.memory.deferred_classification import ClassificationDeferred
 
         for item in self.backend.pending_projection(
@@ -489,8 +489,8 @@ class OutboxDrainer:
                 continue
             except Exception as exc:  # noqa: BLE001 — retry is the contract
                 from daecore.inference.model.registry import ModelStagingInProgress
-                from daecore.memory.access_lock import StoreAccessBusyError
-                from daecore.memory.backend_errors import MemoryStoreLockTimeout
+                from daecore.memory.canonical.access_lock import StoreAccessBusyError
+                from daecore.memory.canonical.errors import MemoryStoreLockTimeout
                 from daecore.security.key_material import KeyMaterialUnavailableError
                 from daecore.storage.index_generations import GenerationLeaseHeldError
                 from daecore.storage.index_key import IndexKeyUnavailable

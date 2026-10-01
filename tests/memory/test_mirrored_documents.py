@@ -15,13 +15,13 @@ import pytest
 from daecore import storage
 from daecore.documents import normalize_document_text
 from daecore.memory import index_projection
-from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
-from daecore.memory.coordinate_runtime import mirrored_header_length
 from daecore.memory.mirrored_documents import read_mirrored_file
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
 )
+from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
+from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.store import MemoryStore
 from daecore.storage import documents
 from daecore.time_utils import utc_now

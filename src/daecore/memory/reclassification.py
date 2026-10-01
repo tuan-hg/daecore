@@ -120,8 +120,8 @@ def _memory_stamp_debt(config) -> int:
 
 def _preview_classifier_transition(config, plan: ClassifierTransitionPlan) -> dict:
     """Read the complete owed scope without locks, models, or mutation."""
+    from daecore.memory.canonical.backend import RecordPopulationPreview
     from daecore.memory.facet_restamp import needs_facet_restamp
-    from daecore.memory.sqlcipher_backend import RecordPopulationPreview
 
     store = _existing_transition_store(config, recovery_ro=True)
     try:
@@ -537,7 +537,7 @@ def execute_classifier_transition(
     from daecore.daemon.maintenance.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.held_lock import acquire_held_lock
-    from daecore.memory.location import resolve_memory_store_location
+    from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.operations.runtime import domain_operation_scope
     from daecore.storage.index_generations import (
         GenerationLeaseHeldError,

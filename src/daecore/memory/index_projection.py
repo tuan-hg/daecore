@@ -25,9 +25,9 @@ from typing import Any
 from daecore import storage
 from daecore.documents import WrittenLink, normalize_document_text
 from daecore.documents.links import written_links
-from daecore.memory.coordinate_runtime import SOURCE_ID_KEY, mirrored_header_length
-from daecore.memory.coordinates import Origin, primary_content_type
-from daecore.memory.schema import ANNOTATIONS_KEY, MemoryRecord, validate_content_types
+from daecore.memory.records.coordinates import Origin, primary_content_type
+from daecore.memory.records.origin_rights import SOURCE_ID_KEY, mirrored_header_length
+from daecore.memory.records.schema import ANNOTATIONS_KEY, MemoryRecord, validate_content_types
 from daecore.storage.schema import (
     PROJECTION_VERSION,
     memory_projection_identity,
@@ -157,7 +157,7 @@ def document_citations(record: MemoryRecord) -> tuple[tuple[str, dict[str, Any]]
     """The citations of documents the record's body and active notes make,
     each with its owner: ``body`` or the note's event id. A citation of owned
     memory binds that memory's revision and has no document to judge."""
-    from daecore.memory.citations import cites_document, record_citations
+    from daecore.memory.records.citations import cites_document, record_citations
 
     return tuple((owner, entry) for owner, entry in record_citations(record) if cites_document(entry))
 

@@ -4,13 +4,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.citations import CitationInput, citations_revision_for
 from daecore.memory.correction import (
     annotate_record,
     revert_correction,
     supersede_record,
     withdraw_annotation,
 )
+from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -79,7 +79,7 @@ def test_retirement_checks_event_time_at_fractional_second_precision(store):
 
 
 def test_a_missing_stored_column_date_is_an_integrity_error_not_clock_skew(store):
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     parent = store.remember('A record with damaged query columns.', now=EARLY).record
     conn = store.backend._connection()
@@ -90,7 +90,7 @@ def test_a_missing_stored_column_date_is_an_integrity_error_not_clock_skew(store
 
 
 def test_an_empty_latest_event_date_is_not_replaced_with_the_current_clock(store):
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     parent = store.remember('A record with a damaged event date.', now=EARLY).record
     conn = store.backend._connection()
@@ -131,8 +131,8 @@ def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypa
 
 
 def test_pending_replacement_checks_its_target_before_saving_anything(store):
-    from daecore.memory.backend_errors import MemoryWriteTimeError
-    from daecore.memory.schema import memory_id
+    from daecore.memory.canonical.errors import MemoryWriteTimeError
+    from daecore.memory.records.schema import memory_id
 
     parent = store.remember('A future-dated correction target.', now=LATE).record
     body = 'This replacement must not be staged in its past.'

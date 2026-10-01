@@ -7,11 +7,11 @@ import pytest
 
 from daecore import storage
 from daecore.inference.model.registry import embed_model_fingerprint
-from daecore.memory.coordinates import Origin
 from daecore.memory.correction import supersede_record
 from daecore.memory.index_projection import converge_projection, project_record
 from daecore.memory.native_import import NativeConsentError, consent_state
 from daecore.memory.projection_outbox import OutboxDrainer
+from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.paths import home

@@ -22,25 +22,25 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from daecore.memory.citations import citations_revision_for
-from daecore.memory.continuity_provenance import (
-    CONTINUITY_PROVENANCE_KEY,
-    CONTINUITY_TRANSFER_SUBTYPE,
-    describe_continuity_provenance,
-)
-from daecore.memory.coordinates import governance as _governance
 from daecore.memory.correction import (
     AUTHORS_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_MERGE_MARKER,
     SAC_REPLACEMENT_MARKER,
 )
-from daecore.memory.lifecycle import (
+from daecore.memory.records.citations import citations_revision_for
+from daecore.memory.records.continuity_provenance import (
+    CONTINUITY_PROVENANCE_KEY,
+    CONTINUITY_TRANSFER_SUBTYPE,
+    describe_continuity_provenance,
+)
+from daecore.memory.records.coordinates import governance as _governance
+from daecore.memory.records.lifecycle import (
     AUTO_PROMOTION_DISTINCT_DATES,
     derive_lifecycle,
     stamp_lifecycle,
 )
-from daecore.memory.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY, MemoryRecord
+from daecore.memory.records.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY, MemoryRecord
 from daecore.storage import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 
@@ -234,7 +234,7 @@ def _annotations_payload(record: MemoryRecord) -> dict[str, Any]:
     ``revision``, its citations, and the attribution of its latest version;
     earlier versions and withdrawals are the record's own events.
     """
-    from daecore.memory.annotations import active_annotations, stale_annotations
+    from daecore.memory.records.annotations import active_annotations, stale_annotations
 
     active = active_annotations(record)
     return {

@@ -26,14 +26,14 @@ def _record_content(idx: int) -> str:
 
 
 def _record_id(idx: int) -> str:
-    from daecore.memory.schema import memory_id
+    from daecore.memory.records.schema import memory_id
 
     return memory_id(_record_content(idx))
 
 
 def _make_record(idx: int):
-    from daecore.memory.coordinates import Origin
-    from daecore.memory.schema import MemoryRecord, TierMode
+    from daecore.memory.records.coordinates import Origin
+    from daecore.memory.records.schema import MemoryRecord, TierMode
     created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     return MemoryRecord(
         id=_record_id(idx),
@@ -52,7 +52,7 @@ def _make_record(idx: int):
 
 
 def _make_event(record_id: str, idx: int):
-    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
     return MemoryEvent(
         record_id=record_id,
         event_type=MemoryEventType.REINFORCED,
@@ -102,7 +102,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def _backend(self):
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         return SqlcipherBackend(self._tmp / 'memory', b'k' * 32)
 
     def test_round_trip_records_preserves_all_fields(self) -> None:
@@ -141,8 +141,8 @@ class SqlcipherBackendTests(unittest.TestCase):
         from dataclasses import replace
         from unittest.mock import patch
 
+        from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
         from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
-        from daecore.memory.record_holds import PayloadFailure, create_hold
 
         backend = self._backend()
         try:
@@ -276,7 +276,7 @@ class SqlcipherBackendTests(unittest.TestCase):
 
     def test_lock_semantics_block_concurrent_write(self) -> None:
         """Two writers racing on the same rows serialize without corruption."""
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         memory_dir = self._tmp / 'memory'
         # Pre-create the shared schema before racing both writers.
         primer = SqlcipherBackend(memory_dir, b'k' * 32)
@@ -335,7 +335,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             backend.close()
 
     def test_constructor_does_not_create_directory_before_guarded_open(self) -> None:
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
 
         memory_dir = self._tmp / 'not-opened'
         backend = SqlcipherBackend(memory_dir, b'k' * 32)
@@ -345,7 +345,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             backend.close()
 
     def test_mode_recovery_ro_reads_existing_store_and_rejects_writes(self) -> None:
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.storage import encrypted as _encrypted
 
         memory_dir = self._tmp / 'memory'
@@ -366,7 +366,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             backend.close()
 
     def test_mode_recovery_ro_never_creates_a_missing_store(self) -> None:
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.storage.encrypted import EncryptedDbUnavailable
 
         memory_dir = self._tmp / 'never-created'
@@ -506,7 +506,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             store.backend.close()
 
     def test_corrupt_store_raises_clear_error(self) -> None:
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.storage.encrypted import EncryptedDbUnavailable
         backend = SqlcipherBackend(self._tmp / 'memory', b'g' * 32)
         commit_test_records(
@@ -521,7 +521,7 @@ class SqlcipherBackendTests(unittest.TestCase):
 
     def test_unsupported_schema_version_is_refused_without_mutation(self) -> None:
         """A non-current store refuses rather than silently self-healing."""
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.storage.encrypted import open_encrypted_db
         from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
 
@@ -556,7 +556,7 @@ class SqlcipherBackendTests(unittest.TestCase):
     def test_newer_schema_version_is_not_downgraded(self) -> None:
         """A store written by a NEWER runtime stays refused — the stamp guard
         never downgrades, so forward-compat detection holds."""
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.storage.encrypted import open_encrypted_db
         from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
 
@@ -597,7 +597,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         backend.close()
 
         with patch(
-            'daecore.memory.sqlcipher_backend.init_encrypted_schema',
+            'daecore.memory.canonical.backend.init_encrypted_schema',
             side_effect=AssertionError('existing stores must be validated, not initialized'),
         ):
             reopened = type(backend)(path.parent, b'k' * 32)
@@ -684,7 +684,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             backend.close()
 
     def test_transfer_snapshot_refuses_event_column_payload_mismatch(self) -> None:
-        from daecore.memory.backend_errors import MemoryStoreIntegrityError
+        from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
         records = [_make_record(0), _make_record(1)]
         backend = self._backend()

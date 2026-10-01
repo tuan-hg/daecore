@@ -53,7 +53,7 @@ def _store_access_for(config, *, operation: str):
     onto a fresh home report an existing store, and its lock file sits inside
     the very directory an encrypted restore replaces.
     """
-    from daecore.memory.access_lock import store_access
+    from daecore.memory.canonical.access_lock import store_access
 
     return store_access(_daecore_home(config), operation=operation)
 

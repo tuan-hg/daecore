@@ -6,8 +6,8 @@ from datetime import timedelta
 
 import pytest
 
-from daecore.memory.coordinates import Origin
-from daecore.memory.record_holds import payload_sha256
+from daecore.memory.canonical.record_holds import payload_sha256
+from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import format_time
 from tests._helpers.records import make_created_event, make_record, source_id_fixture

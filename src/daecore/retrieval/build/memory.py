@@ -5,7 +5,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from daecore import storage
-from daecore.memory.coordinates import Origin
 from daecore.memory.index_projection import (
     citing_scope,
     document_citations,
@@ -13,6 +12,7 @@ from daecore.memory.index_projection import (
     record_to_chunk,
 )
 from daecore.memory.mirrored_documents import MirroredDocumentPass
+from daecore.memory.records.coordinates import Origin
 from daecore.storage.citation_reading import clear_citation_statuses, write_citation_statuses
 from daecore.storage.documents import (
     clear_memory_links,

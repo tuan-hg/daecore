@@ -59,7 +59,7 @@ def resolve_deterministic_facets(
     source: str | None = None
     fm_type = fm.get("type")
     if fm_type is not None:
-        from daecore.memory.coordinates import ROUTING_FACETS
+        from daecore.memory.records.coordinates import ROUTING_FACETS
 
         if fm_type in ROUTING_FACETS:
             content_type, source = fm_type, "frontmatter"

@@ -587,7 +587,7 @@ def _lifecycle_and_tier(row, *, owned: bool, now_text: str) -> tuple[str, str]:
     Both are derived from stored deadlines by the lifecycle engine's own
     rule; mirrored records carry neither and are inapplicable.
     """
-    from daecore.memory.lifecycle import tier_for_mode
+    from daecore.memory.records.lifecycle import tier_for_mode
 
     if not owned or row['dormant_at'] is None or row['tier_mode'] is None:
         return _INAPPLICABLE, _INAPPLICABLE
@@ -599,7 +599,7 @@ def _lifecycle_and_tier(row, *, owned: bool, now_text: str) -> tuple[str, str]:
 def _memory_item(row, creators: dict[str, dict[str, Any]], record, *, pending: set[str],
                  now_text: str) -> dict[str, Any]:
     from daecore.memory.deferred_classification import classification_state
-    from daecore.memory.schema import revision_is_current
+    from daecore.memory.records.schema import revision_is_current
 
     record_id = str(row['id'])
     current = revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
@@ -794,7 +794,7 @@ class _Snapshot:
 
 def _now_text() -> str:
     """The read instant as the same fixed-precision key stored times compare through."""
-    from daecore.memory.schema import format_time, utc_now
+    from daecore.memory.records.schema import format_time, utc_now
 
     return sortable_time(format_time(utc_now()))
 
@@ -807,7 +807,7 @@ def _now_text() -> str:
 def browse_page(filters: Filters, *, searcher, memory_backend, selection, policy_snapshot,
                 order: str = 'recorded_desc', cursor: str | None = None) -> dict[str, Any]:
     """One exact page of the eligible population in recorded-time order."""
-    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.read_pool import ReadPoolUnavailable
 
@@ -834,7 +834,7 @@ def browse_page(filters: Filters, *, searcher, memory_backend, selection, policy
             now_text = page['now'] if page else _now_text()
             positions: list[dict[str, Any]] = []
             if snapshot.reader is not None and filters.wants_memory:
-                from daecore.memory.record_holds import decode_record
+                from daecore.memory.canonical.record_holds import decode_record
 
                 rows = _memory_rows(snapshot.reader, filters, consent=snapshot.policy['consent'],
                                     now_text=now_text, order=order, after=after, limit=PAGE_SIZE + 1,
@@ -892,7 +892,7 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     over the stored posteriors, None for a record the current classifier
     did not score.
     """
-    from daecore.memory.schema import has_complete_facet_stamp, revision_is_current
+    from daecore.memory.records.schema import has_complete_facet_stamp, revision_is_current
     from daecore.retrieval.presentation import strong_facets
 
     facts: list[dict[str, Any]] = []
@@ -1059,7 +1059,7 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
     are an addition: every other count stands either way."""
     import logging
 
-    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.server.search.browse_links import LinkCountDeadline
     from daecore.storage.encrypted import DB_ERRORS
@@ -1273,7 +1273,7 @@ def _sql_budget(leased, deadline: float):
 def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy_snapshot,
                 group_by: tuple[str, ...] = ()) -> dict[str, Any]:
     """Exact counts over the eligible population, plus optional breakdowns."""
-    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.read_pool import ReadPoolUnavailable
 

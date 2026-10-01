@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 from daecore.memory.native_import import (
     CONSENT_SCHEMA_VERSION,
     SOURCE_CLAUDE,
@@ -21,7 +22,6 @@ from daecore.memory.native_import import (
     native_mirror_record_ids,
     remove_native_mirror,
 )
-from daecore.memory.record_holds import PayloadFailure, create_hold
 from daecore.memory.store import MemoryStore
 from tests._helpers.native_import import (
     _claude_project_dir_name,
@@ -40,7 +40,7 @@ def test_parser_amplified_input_is_split_below_the_ceiling(tmp_path, monkeypatch
     # The intake gate admits by file size. The parser must count its title frame
     # before splitting so a large title produces bounded deterministic records
     # instead of oversized records or silent truncation.
-    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -83,7 +83,7 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
     import hashlib
 
     from daecore.memory.native_import import NativeMemoryChunk, mapping
-    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     memory = fake_home / '.codex' / 'memories'
@@ -186,8 +186,8 @@ def test_positive_file_removal_keeps_old_annotations_historical_after_restoratio
     tmp_path,
     monkeypatch,
 ):
-    from daecore.memory.annotations import active_annotations
     from daecore.memory.correction import annotate_record
+    from daecore.memory.records.annotations import active_annotations
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -243,8 +243,8 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.memory.annotations import active_annotations
     from daecore.memory.correction import annotate_record
+    from daecore.memory.records.annotations import active_annotations
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -592,7 +592,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         assert context['items'] == []
         assert context['filtered_reasons'] == {'source_consent_revoked': 1}
         assert filter_consent_eligible_records([record]) == []
-        from daecore.memory.backend_errors import MemoryQueryChanged
+        from daecore.memory.canonical.errors import MemoryQueryChanged
         with pytest.raises(MemoryQueryChanged):
             resolve_selected_as_of(({
                 'memory_id': record.id, 'text': record.content, 'channel': 'generated_memory',
@@ -929,9 +929,9 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     """Disconnect revokes the source's text everywhere: a citation to a removed
     mirror record goes with its quote, on the body, in notes, in correction
     reasons and inside the immutable history, exactly as erasure does."""
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.canonical.retry_outcomes import MutationInvocation
     from daecore.memory.correction import annotate_record, supersede_record
-    from daecore.memory.invocations import MutationInvocation
+    from daecore.memory.records.citations import CitationInput
     from daecore.transfer.members import MEMBER_RECORD, MemberValidator
 
     fake_home = _wire_home(monkeypatch, tmp_path)

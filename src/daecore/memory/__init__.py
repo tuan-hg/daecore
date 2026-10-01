@@ -12,9 +12,9 @@ tooling.
 """
 from __future__ import annotations
 
-from daecore.memory.coordinates import Attention, Origin, TierMode
-from daecore.memory.lifecycle import LifecycleState, derive_lifecycle
-from daecore.memory.schema import (
+from daecore.memory.records.coordinates import Attention, Origin, TierMode
+from daecore.memory.records.lifecycle import LifecycleState, derive_lifecycle
+from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,

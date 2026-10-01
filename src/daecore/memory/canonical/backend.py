@@ -47,25 +47,25 @@ from pathlib import Path
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind
-from daecore.memory.backend_errors import (
+from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
+from daecore.memory.canonical.errors import (
     MemoryStoreIntegrityError,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
-from daecore.memory.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
-from daecore.memory.invocations import (
-    current_invocation,
-    mutation_transaction,
-)
-from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
-from daecore.memory.reference_cleanup import (
+from daecore.memory.canonical.reference_cleanup import (
     event_reference_rows,
     record_reference_rows,
     scrub_event_fields,
     scrub_record_fields,
     scrub_record_references,
 )
-from daecore.memory.schema import (
+from daecore.memory.canonical.retry_outcomes import (
+    current_invocation,
+    mutation_transaction,
+)
+from daecore.memory.records.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
+from daecore.memory.records.schema import (
     ACTIVITY_EVENT_TYPES,
     MemoryEvent,
     MemoryEventType,
@@ -239,7 +239,7 @@ class SqlcipherBackend:
 
     def _open_validated(self, store_existed: bool) -> Any:
         """Open the database and prove (or provision) the exact schema."""
-        from daecore.memory.backend_errors import MemoryQueryChanged
+        from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.storage.canonical_admission import file_identity
 
         provision = False
@@ -304,7 +304,7 @@ class SqlcipherBackend:
     def _revalidate_stale_holds(self, conn: Any) -> None:
         """Release only exact held bytes that pass the current validator."""
 
-        from daecore.memory.record_holds import (
+        from daecore.memory.canonical.record_holds import (
             decode_record,
             payload_sha256,
             record_revalidation_failure,
@@ -312,7 +312,7 @@ class SqlcipherBackend:
             runtime_identity,
             stale_holds,
         )
-        from daecore.memory.schema import classification_eligible, has_complete_facet_stamp
+        from daecore.memory.records.schema import classification_eligible, has_complete_facet_stamp
         from daecore.operations.runtime import domain_authority_scope
 
         current_runtime = runtime_identity()
@@ -545,7 +545,7 @@ class SqlcipherBackend:
     def _decode_or_hold(self, row: Any) -> MemoryRecord | None:
         """Decode one row or atomically isolate its exact malformed payload."""
 
-        from daecore.memory.record_holds import (
+        from daecore.memory.canonical.record_holds import (
             create_hold,
             decode_record,
             runtime_identity,
@@ -624,7 +624,7 @@ class SqlcipherBackend:
         return reader
 
     def _check_reader_file(self) -> None:
-        from daecore.memory.backend_errors import MemoryQueryChanged
+        from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.storage.canonical_admission import file_identity
 
         try:
@@ -673,7 +673,7 @@ class SqlcipherBackend:
         Usage and attention updates do not restart reactive retrieval. Every
         reader owns a pooled connection, independent of the writer's transaction.
         """
-        from daecore.memory.backend_errors import MemoryQueryChanged, MemoryStoreReadError
+        from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
         from daecore.storage.encrypted import DB_ERRORS
 
         changed = None
@@ -716,7 +716,7 @@ class SqlcipherBackend:
         Metadata consumers also bind the full record revision so annotation,
         attribution and facet predicates cannot see newer data than hydration.
         """
-        from daecore.memory.backend_errors import MemoryQueryChanged
+        from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.storage.encrypted import format_key_pragma
         from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
 
@@ -925,7 +925,7 @@ class SqlcipherBackend:
 
     def preview_record_population(self) -> RecordPopulationPreview:
         """Decode readable rows without creating holds or mutating the store."""
-        from daecore.memory.record_holds import decode_record
+        from daecore.memory.canonical.record_holds import decode_record
 
         conn = self._connection()
         held_ids = {
@@ -1040,7 +1040,7 @@ class SqlcipherBackend:
         is now empty. Receipt starts a new local clock boundary; carried
         source dates remain provenance and cannot block an immediate edit.
         """
-        from daecore.memory.backend_errors import MemoryWriteTimeError
+        from daecore.memory.canonical.errors import MemoryWriteTimeError
 
         at = parse_time(at)
         conn = self._connection()
@@ -1270,7 +1270,7 @@ class SqlcipherBackend:
     def _upsert_record_core(
         self, conn: Any, record: MemoryRecord, *, force_projection: bool = False,
     ) -> None:
-        from daecore.memory.validation import validate_record
+        from daecore.memory.records.validation import validate_record
 
         validate_record(record)
         held = conn.execute(
@@ -1309,7 +1309,10 @@ class SqlcipherBackend:
         # changed text or eligibility. A revision counter alone cannot repair
         # an already stale projection when the next query begins.
         if query_changed or force_projection:
-            from daecore.memory.schema import classification_eligible, has_complete_facet_stamp
+            from daecore.memory.records.schema import (
+                classification_eligible,
+                has_complete_facet_stamp,
+            )
 
             self._enqueue_projection_core(
                 conn, record.id, 'upsert',
@@ -1351,7 +1354,7 @@ class SqlcipherBackend:
         active notes, whose text and citations are links too."""
         if payload is None:
             return None
-        from daecore.memory.schema import ANNOTATIONS_KEY
+        from daecore.memory.records.schema import ANNOTATIONS_KEY
 
         return payload.get('citations'), (payload.get('metadata') or {}).get(ANNOTATIONS_KEY)
 
@@ -1366,7 +1369,7 @@ class SqlcipherBackend:
         unrepaired: the stage's completion decides the anchor once it knows
         whether a stamp was available.
         """
-        from daecore.memory.schema import has_complete_facet_stamp
+        from daecore.memory.records.schema import has_complete_facet_stamp
 
         for record in records:
             if has_complete_facet_stamp(
@@ -1610,7 +1613,7 @@ class SqlcipherBackend:
     def read_mirror_presence_states(self) -> dict[str, Any]:
         """Read durable native-mirror absence evidence."""
 
-        from daecore.memory.mirror_reconcile import MirrorPresenceState
+        from daecore.memory.canonical.mirror_evidence import MirrorPresenceState
 
         out: dict[str, MirrorPresenceState] = {}
         for row in self._connection().execute(
@@ -1806,7 +1809,7 @@ class SqlcipherBackend:
                     batch,
                 ).fetchall()
             )
-        from daecore.memory.record_holds import decode_record, payload_sha256
+        from daecore.memory.canonical.record_holds import decode_record, payload_sha256
 
         for survivor_id in sorted(affected_records - erased):
             row = conn.execute(
@@ -2912,7 +2915,7 @@ class SqlcipherBackend:
         derived index can be regenerated; the erasure floor is re-armed from
         the destination's own permanent authority.
         """
-        from daecore.memory.validation import validate_record
+        from daecore.memory.records.validation import validate_record
 
         conn = self._connection()
         try:

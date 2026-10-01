@@ -3,7 +3,7 @@ from contextlib import closing
 
 import pytest
 
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.storage.encrypted import open_encrypted_db
 from tests.memory.test_projection_outbox import _event, _record
 

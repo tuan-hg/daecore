@@ -7,7 +7,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.memory.schema import (
+from daecore.memory.records.schema import (
     MEMORY_RECORD_VALIDATOR_REVISION,
     MEMORY_SCHEMA_VERSION,
     MemoryEvent,
@@ -63,7 +63,7 @@ def decode_record(
         schema_version = None
     if str(payload.get("id") or "") != record_id:
         return None, PayloadFailure("payload_id_mismatch", schema_version)
-    from daecore.memory.validation import RecordIdentityMismatchError
+    from daecore.memory.records.validation import RecordIdentityMismatchError
 
     try:
         return MemoryRecord.from_dict(payload), None
@@ -82,7 +82,7 @@ def _insert_event(conn: Any, event: MemoryEvent) -> None:
     byte-comparable. Imported at call time because the backend reaches back
     into this module for hold decisions.
     """
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
 
     SqlcipherBackend._insert_event_core(conn, event)
 
@@ -135,7 +135,7 @@ def create_hold(
             metadata=metadata,
         ),
     )
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
 
     SqlcipherBackend._advance_record_revision_core(conn)
     return True
@@ -220,7 +220,7 @@ def release_hold(
         ),
     )
     conn.execute("DELETE FROM record_holds WHERE record_id = ?", (record_id,))
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
 
     SqlcipherBackend._advance_record_revision_core(conn)
 

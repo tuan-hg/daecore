@@ -164,7 +164,7 @@ def events_ddl(table: str = "events", *, if_not_exists: bool = True) -> str:
     # row, never append it again across a receipt or history boundary.
     """Render the checked current events table for a validated identifier."""
 
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     table = _table_name(table)
     existence = "IF NOT EXISTS " if if_not_exists else ""

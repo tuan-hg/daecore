@@ -17,8 +17,8 @@ from typing import Any
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents import locator_from_binding, outline_document, read_locator
 from daecore.documents.text import normalize_document_text
-from daecore.memory.citations import CitationError, CitationTarget, quote_span
 from daecore.memory.mirrored_documents import MAX_CACHED_FILES, MirroredFile
+from daecore.memory.records.citations import CitationError, CitationTarget, quote_span
 from daecore.transfer.contracts import TransferRefusal
 
 _TABLES = ('citation_files', 'citation_native_files', 'citation_copies', 'citation_targets',
@@ -54,8 +54,12 @@ def _mint(owner, target, entry):
         EvidenceKind,
         require_canonical_kind,
     )
-    from daecore.memory.citations import edge_identity, note_edge_identity, reason_edge_identity
-    from daecore.memory.schema import is_revision_token
+    from daecore.memory.records.citations import (
+        edge_identity,
+        note_edge_identity,
+        reason_edge_identity,
+    )
+    from daecore.memory.records.schema import is_revision_token
 
     quotes = {'target': target, 'source_quote': entry.get('source_quote'), 'target_quote': entry.get('target_quote')}
     if owner[0] == 'body':
@@ -117,7 +121,7 @@ class CitationConversion:
                                (owner, entry['edge_id'], version, _json(entry)))
 
     def observe_record(self, payload: dict[str, Any]) -> None:
-        from daecore.memory.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
+        from daecore.memory.records.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
 
         self._observe(('body', str(payload.get('id')), str(payload.get('incarnation_id'))), payload.get('citations'))
         metadata = payload.get('metadata')
@@ -247,7 +251,7 @@ class CitationConversion:
                 )}
 
     def record(self, payload: dict[str, Any]) -> dict[str, Any]:
-        from daecore.memory.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
+        from daecore.memory.records.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
 
         keys = (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY)
         metadata = payload.get('metadata')

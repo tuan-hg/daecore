@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from daecore.cli.parser import build_parser
-from daecore.memory.lifecycle import LIFECYCLE_POLICY_ID, TierMode
+from daecore.memory.records.lifecycle import LIFECYCLE_POLICY_ID, TierMode
 from tests._helpers.evidence_ids import mem_ref
 
 

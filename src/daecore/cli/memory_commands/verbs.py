@@ -25,8 +25,8 @@ def cmd_memory_tier(args):
         EvidenceKind,
         require_canonical_kind,
     )
-    from daecore.memory.access_lock import StoreAccessBusyError
-    from daecore.memory.lifecycle import tier_mode_from_user_value
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.memory.records.lifecycle import tier_mode_from_user_value
     from daecore.memory.store import MemoryStoreLockTimeout, MemoryStoreWriteError
 
     json_mode = bool(getattr(args, 'json', False))

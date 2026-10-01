@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 from daecore.memory import Attention, search_memory
-from daecore.memory.lifecycle import TierMode
+from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")

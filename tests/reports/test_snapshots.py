@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import storage
-from daecore.memory.coordinates import Origin
+from daecore.memory.records.coordinates import Origin
 from daecore.reports import (
     ReportError,
     build_memory_snapshot,

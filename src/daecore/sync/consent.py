@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.native_import.providers import provider_for_kind
+from daecore.memory.native_providers import provider_for_kind
 from daecore.sync.identity import consent_identity_fields
 from daecore.sync.snapshot import (
     LIFECYCLE_CURRENT,
@@ -95,7 +95,7 @@ def eligible_consent_keys(state: dict[str, dict[str, Any]]) -> tuple[str, ...]:
 
 def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | None = None) -> bool:
     """Recall eligibility for one imported record follows current consent."""
-    from daecore.memory.coordinates import Origin
+    from daecore.memory.records.coordinates import Origin
 
     if getattr(record, 'origin', None) is not Origin.IMPORTED:
         return True
@@ -114,7 +114,7 @@ def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | 
 
 def filter_consent_eligible_records(records: list[Any]) -> list[Any]:
     """Filter one record population with at most one consent-ledger read."""
-    from daecore.memory.coordinates import Origin
+    from daecore.memory.records.coordinates import Origin
 
     if not any(getattr(record, 'origin', None) is Origin.IMPORTED for record in records):
         return records
@@ -356,11 +356,11 @@ def apply_disconnect(plan: DisconnectPlan) -> ConsentOutcome:
 
 def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = None) -> None:
     """Persist first-time installation consent as one atomic pending transition."""
-    from daecore.memory.native_import import consent_state
-    from daecore.memory.native_import.consent import (
+    from daecore.memory.consent import (
         _consent_write_guard,
         _save_consent_entries,
     )
+    from daecore.memory.native_import import consent_state
 
     labels = names or {}
     grouped: dict[str, list[Any]] = {}
@@ -646,12 +646,12 @@ def _write_consent(
     expected_revision: str,
     imported_count: int | None = None,
 ) -> str:
-    from daecore.memory.native_import import NativeConsentError
-    from daecore.memory.native_import import consent_state as _consent_state
-    from daecore.memory.native_import.consent import (
+    from daecore.memory.consent import (
         _consent_write_guard,
         _save_consent_entries,
     )
+    from daecore.memory.native_import import NativeConsentError
+    from daecore.memory.native_import import consent_state as _consent_state
     from daecore.sync.discovery import NativeDiscoveryError, read_native_discovery
 
     consent_state = _consent_state
@@ -705,7 +705,7 @@ def _next_consent_entry(
     lifecycle: str,
     imported_count: int | None = None,
 ) -> dict[str, Any]:
-    from daecore.memory.native_import.consent import _utc_now
+    from daecore.memory.consent import _utc_now
 
     identity = consent_identity_fields(
         kind=plan.kind,
@@ -816,7 +816,7 @@ def _consent_entry(consent_key: str) -> dict[str, Any]:
 def _source_transition_guard(source_id: str):
     """Serialize one source transition, including nested importer calls."""
 
-    from daecore.memory.native_import.consent import _state_write_guard
+    from daecore.memory.consent import _state_write_guard
     from daecore.paths import home
 
     depths = getattr(_SOURCE_TRANSITION_LOCAL, 'depths', None)

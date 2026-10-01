@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.search.timeline import PageError, timeline_page
 from tests._helpers.records import commit_test_records, make_record

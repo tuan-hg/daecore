@@ -15,9 +15,9 @@ import pytest
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
-from daecore.memory.citations import CitationInput, citations_revision_for
 from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.projection_outbox import OutboxDrainer
+from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.storage.documents import (
     IndexedDocument,
@@ -236,7 +236,7 @@ def test_a_failed_canonical_write_rolls_back_its_link_revision(world, monkeypatc
     def refuse_event(*_args):
         raise RuntimeError('event publication failed')
 
-    monkeypatch.setattr('daecore.memory.sqlcipher_backend.write_event_activity', refuse_event)
+    monkeypatch.setattr('daecore.memory.canonical.backend.write_event_activity', refuse_event)
     with pytest.raises(RuntimeError, match='event publication failed'):
         annotate_record(store, record.id, content='This note cannot commit.',
                         citations=(CitationInput(GUIDE_ID),), corpus_resolver=_resolve)
@@ -248,8 +248,8 @@ def test_a_failed_canonical_write_rolls_back_its_link_revision(world, monkeypatc
 @pytest.mark.parametrize('imported,admitted', [(False, True), (True, True), (True, False)],
                          ids=['owned', 'admitted-import', 'hidden-import'])
 def test_link_attachment_refuses_only_visible_annotation_changes(world, imported, admitted):
-    from daecore.memory.backend_errors import MemoryQueryChanged
-    from daecore.memory.coordinates import Origin
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.memory.records.coordinates import Origin
     from tests._helpers.memory_state import set_exact_record_state
     from tests._helpers.records import make_record
 

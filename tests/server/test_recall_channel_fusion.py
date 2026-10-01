@@ -242,7 +242,7 @@ def _memory_text(index):
 
 
 def _memory_ref(index):
-    from daecore.memory.schema import memory_id
+    from daecore.memory.records.schema import memory_id
 
     return memory_id(_memory_text(index))
 
@@ -340,7 +340,7 @@ def test_recall_runs_exactly_one_cross_encoder_pass(fused_recall, monkeypatch):
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_recall, monkeypatch):
-    from daecore.memory.schema import utc_now
+    from daecore.memory.records.schema import utc_now
     from daecore.retrieval.candidate_cache import RERANK_SCORES
     from daecore.retrieval.query_cache import QueryEmbeddingCache
     from daecore.server import lifecycle
@@ -1031,7 +1031,7 @@ def test_native_query_accounting_includes_every_computed_candidate(fused_recall,
 
 @pytest.mark.parametrize('failure_kind', ['integrity', 'read'])
 def test_historical_storage_failure_does_not_present_current_text_as_history(fused_recall, monkeypatch, failure_kind):
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError, MemoryStoreReadError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError, MemoryStoreReadError
 
     srv, reranker = fused_recall()
     original = serving_context().memory_store

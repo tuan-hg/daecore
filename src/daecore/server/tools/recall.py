@@ -266,7 +266,7 @@ def recall(
             HistoricalContextUnavailable,
             resolve_selected_as_of,
         )
-        from daecore.memory.backend_errors import (
+        from daecore.memory.canonical.errors import (
             MemoryQueryChanged,
             MemoryStoreIntegrityError,
             MemoryStoreReadError,

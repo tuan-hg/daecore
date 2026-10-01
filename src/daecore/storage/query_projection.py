@@ -56,7 +56,7 @@ def record_query_values(values: Mapping) -> tuple:
 
 
 def event_query_values(values: Mapping) -> tuple:
-    from daecore.memory.schema import ACTIVITY_EVENT_TYPES
+    from daecore.memory.records.schema import ACTIVITY_EVENT_TYPES
     from daecore.time_utils import sortable_time
 
     if values['event_type'] not in {event.value for event in ACTIVITY_EVENT_TYPES}:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from daecore.memory.lifecycle import (
+from daecore.memory.records.lifecycle import (
     AUTO_LONG_RENEWAL,
     LONG_DORMANCY,
     RETURN_RANK_METADATA_KEY,
@@ -18,7 +18,7 @@ from daecore.memory.lifecycle import (
     MemoryTier,
     derive_lifecycle,
 )
-from daecore.memory.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from tests._helpers.evidence_ids import mem_ref
 
 RECORD_ID = mem_ref('lifecycle-chain')

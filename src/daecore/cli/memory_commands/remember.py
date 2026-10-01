@@ -8,12 +8,12 @@ from typing import TextIO
 
 from daecore import term
 from daecore.cli import exit_codes, machine
-from daecore.memory.remember import (
+from daecore.memory.records.remember import (
     ClassificationState,
     RememberDisposition,
     RememberWriteResult,
 )
-from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES, validate_memory_content
+from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES, validate_memory_content
 
 REMEMBER_RESULT_SCHEMA_VERSION = 2
 
@@ -119,7 +119,7 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
 def cmd_remember(args) -> int:
     """Keep one durable fact from direct text or redirected standard input."""
     from daecore.cli.common import _load_config
-    from daecore.memory.access_lock import StoreAccessBusyError
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.store import (
         MemoryStore,
         MemoryStoreLockTimeout,

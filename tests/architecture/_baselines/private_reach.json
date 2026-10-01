@@ -405,13 +405,26 @@
   "_cuda_dlls_preloaded",
   "_ensure_cuda_ready"
  ],
+ "daecore.memory.canonical.backend": [
+  "_decode_or_hold",
+  "_event_row",
+  "_open_validated",
+  "_record_row",
+  "_write_record"
+ ],
+ "daecore.memory.canonical.erasure_ledger": [
+  "_resolve_master_key"
+ ],
+ "daecore.memory.consent": [
+  "_consent_write_guard",
+  "_save_consent_entries",
+  "_state_write_guard",
+  "_utc_now"
+ ],
  "daecore.memory.engine": [
   "_get_write_classifier",
   "_write_classifier",
   "_write_classifier_loaded"
- ],
- "daecore.memory.erasure_ledger": [
-  "_resolve_master_key"
  ],
  "daecore.memory.evidence_inspection": [
   "_delivered_queries_payload",
@@ -422,13 +435,7 @@
   "_resolve_workspace_selector",
   "_utc_now"
  ],
- "daecore.memory.native_import.consent": [
-  "_consent_write_guard",
-  "_save_consent_entries",
-  "_state_write_guard",
-  "_utc_now"
- ],
- "daecore.memory.native_import.intake": [
+ "daecore.memory.native_import.discovery": [
   "_scan_importable_files"
  ],
  "daecore.memory.native_import.mapping": [
@@ -450,13 +457,6 @@
  ],
  "daecore.memory.search": [
   "_tokens"
- ],
- "daecore.memory.sqlcipher_backend": [
-  "_decode_or_hold",
-  "_event_row",
-  "_open_validated",
-  "_record_row",
-  "_write_record"
  ],
  "daecore.memory.store": [
   "_resolve_memory_store_key"

@@ -38,7 +38,7 @@ def test_an_absent_reference_never_schedules_an_index_build(correction_store, mo
 
 
 def test_an_unprepared_citation_target_is_a_typed_error_before_any_index_read(correction_store, monkeypatch):
-    from daecore.memory.citations import CitationError, CitationInput
+    from daecore.memory.records.citations import CitationError, CitationInput
     from daecore.server.tools._evidence import corpus_citation_resolver
 
     serving, _, _ = correction_store
@@ -150,7 +150,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
 
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_a_citation_batch_loads_one_document_for_all_its_heading_targets(correction_store, monkeypatch):
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.server.tools._evidence import corpus_citation_resolver

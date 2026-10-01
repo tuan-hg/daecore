@@ -14,8 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.coordinate_runtime import SOURCE_WRITTEN_AT_KEY
-from daecore.memory.coordinates import Origin
 from daecore.memory.native_import import (
     NATIVE_MEMORY_PROVIDERS,
     SOURCE_CLAUDE,
@@ -24,7 +22,9 @@ from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
 )
-from daecore.memory.schema import MEMORY_SCHEMA_VERSION
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.origin_rights import SOURCE_WRITTEN_AT_KEY
+from daecore.memory.records.schema import MEMORY_SCHEMA_VERSION
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.native_import import (
@@ -41,8 +41,7 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def test_provider_catalog_is_the_complete_discovery_driver(tmp_path, monkeypatch):
-    from daecore.memory.native_import import intake
-
+    from daecore.memory.native_import import discovery as intake
     calls: list[tuple[str, Path, Path | None, bool]] = []
 
     def provider(name):
@@ -119,7 +118,7 @@ def test_discovery_reads_only_native_memory_dirs_and_known_files(tmp_path, monke
 def test_one_unreadable_file_marks_scan_incomplete_without_hiding_source(
     tmp_path, monkeypatch,
 ):
-    from daecore.memory.native_import.intake import _scan_importable_files
+    from daecore.memory.native_import.discovery import _scan_importable_files
 
     memory = tmp_path / 'memories'
     memory.mkdir()
@@ -1058,8 +1057,7 @@ def test_catch_up_never_grants_new_consent_and_keeps_global_reconciliation(
 def test_consent_routes_do_not_scan_native_source_trees(tmp_path, monkeypatch):
     """Per-event routing needs the ledger, not recursive installation discovery."""
     from daecore.memory import native_import as ni
-    from daecore.memory.native_import import intake
-
+    from daecore.memory.native_import import discovery as intake
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
@@ -1083,8 +1081,7 @@ def test_consent_routes_do_not_scan_native_source_trees(tmp_path, monkeypatch):
 
 def test_refresh_uses_the_intake_owned_scan_seam(tmp_path, monkeypatch):
     from daecore.memory import native_import as ni
-    from daecore.memory.native_import import intake
-
+    from daecore.memory.native_import import discovery as intake
     scans: list[tuple[Path, str]] = []
 
     def fake_scan(path, kind):
@@ -1110,8 +1107,7 @@ def test_consent_write_guard_acquires_its_owner_lock(tmp_path, monkeypatch):
     """Every consent writer must serialize on the consent owner's one lock."""
     import threading
 
-    from daecore.memory.native_import import consent
-
+    from daecore.memory import consent
     fake_home = _wire_home(monkeypatch, tmp_path)
     (fake_home / '.daecore').mkdir()
 
@@ -1207,14 +1203,14 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     never saw. The annotation moves to the stale-archive key (auditable, no live reader)
     while the authorship chain — bound to record identity, not body —
     carries forward."""
-    from daecore.memory.annotations import AnnotationError, active_annotations
     from daecore.memory.correction import (
         AUTHORS_KEY,
         annotate_record,
         edit_annotation,
         withdraw_annotation,
     )
-    from daecore.memory.schema import ANNOTATIONS_STALE_KEY
+    from daecore.memory.records.annotations import AnnotationError, active_annotations
+    from daecore.memory.records.schema import ANNOTATIONS_STALE_KEY
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -1263,8 +1259,8 @@ def test_resync_of_a_withdrawn_record_keeps_its_old_annotations_historical(
     tmp_path, monkeypatch,
 ):
     """The same body after withdrawal gets a fresh identity without the old notes."""
-    from daecore.memory.annotations import active_annotations
     from daecore.memory.correction import annotate_record
+    from daecore.memory.records.annotations import active_annotations
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -1373,7 +1369,7 @@ def test_import_uses_universal_parser_chunks(tmp_path, monkeypatch):
         assert record_to_chunk(record)['header_length'] == frame
     from dataclasses import replace
 
-    from daecore.memory.validation import RecordValidationError, validate_record
+    from daecore.memory.records.validation import RecordValidationError, validate_record
     from tests._helpers.records import make_record
 
     first = records[0]

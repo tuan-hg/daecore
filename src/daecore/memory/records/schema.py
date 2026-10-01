@@ -16,7 +16,7 @@ from daecore.evidence_identity import (
     mint,
     require_canonical_kind,
 )
-from daecore.memory.coordinates import (
+from daecore.memory.records.coordinates import (
     ROUTING_FACETS,
     ContentType,
     Governance,
@@ -25,7 +25,7 @@ from daecore.memory.coordinates import (
     normalize_origin_subtype,
     primary_content_type,
 )
-from daecore.memory.lifecycle import (
+from daecore.memory.records.lifecycle import (
     LIFECYCLE_POLICY_ID,
     Attention,
     MemoryTier,
@@ -115,7 +115,7 @@ def _validate_annotation_revision(raw: object, name: str = 'revision') -> str:
 
 
 def _validate_annotation_citations(raw: object) -> list[dict[str, Any]]:
-    from daecore.memory.citations import validate_citation_entries
+    from daecore.memory.records.citations import validate_citation_entries
 
     if not isinstance(raw, list) or len(raw) > ANNOTATION_CITATIONS_MAX:
         raise ValueError(
@@ -185,7 +185,7 @@ def _validate_annotation_session(raw: object) -> None:
 def validate_annotation_event_metadata(raw: object, *, event_id: str) -> dict[str, Any]:
     """Validate the authoritative event metadata for one new note."""
 
-    from daecore.memory.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
+    from daecore.memory.records.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
 
     if not isinstance(raw, dict) or set(raw) - {MODEL_ATTRIBUTION_KEY} != ANNOTATION_EVENT_FIELDS:
         raise ValueError(
@@ -210,7 +210,7 @@ def validate_annotation_change_metadata(
 
     expected = ANNOTATION_WITHDRAW_EVENT_FIELDS if withdrawal else ANNOTATION_EDIT_EVENT_FIELDS
     kind = 'annotation_withdrawn' if withdrawal else 'annotation_edited'
-    from daecore.memory.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
+    from daecore.memory.records.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
 
     if not isinstance(raw, dict) or set(raw) - {MODEL_ATTRIBUTION_KEY} != expected:
         raise ValueError(f'{kind} event metadata must contain exactly ' + ', '.join(sorted(expected)))
@@ -688,7 +688,7 @@ class MemoryRecord:
     citations: list[dict[str, Any]] = field(default_factory=list)
     citations_revision: str | None = None
     # Owned-memory lifecycle materialization — projections of the single
-    # event-derived lifecycle (`memory/lifecycle.py`), recomputed by every
+    # event-derived lifecycle (`memory/records/lifecycle.py`), recomputed by every
     # lifecycle writer and always revalidatable against the typed events.
     # ``dormant_at`` is the exact instant dormancy takes (or took) effect;
     # attention and effective tier derive from these fields plus the clock.
@@ -896,7 +896,7 @@ class MemoryRecord:
             lifecycle_policy_id=data.get('lifecycle_policy_id'),
             schema_version=schema_version,
         )
-        from daecore.memory.validation import validate_record
+        from daecore.memory.records.validation import validate_record
 
         validate_record(record)
         return record
@@ -915,7 +915,7 @@ class MemoryEvent:
     def __post_init__(self) -> None:
         if not isinstance(self.created_at, datetime):
             raise ValueError('memory event created_at must be a datetime')
-        from daecore.memory.authoring import validate_event_attribution
+        from daecore.memory.records.authoring import validate_event_attribution
 
         validate_event_attribution(self.metadata)
         self.schema_version = _require_current_schema_value(
@@ -955,11 +955,11 @@ class MemoryEvent:
                 withdrawal=self.event_type is MemoryEventType.ANNOTATION_WITHDRAWN,
             )
         elif self.event_type is MemoryEventType.CITATIONS_CHANGED:
-            from daecore.memory.citations import validate_citations_event_metadata
+            from daecore.memory.records.citations import validate_citations_event_metadata
 
             validate_citations_event_metadata(self.metadata, record_id=self.record_id)
         elif self.event_type is MemoryEventType.SUPERSEDED and 'reason_citations' in self.metadata:
-            from daecore.memory.citations import validate_citation_entries
+            from daecore.memory.records.citations import validate_citation_entries
 
             validate_citation_entries(self.metadata['reason_citations'], record_id=None)
         elif self.event_type is MemoryEventType.ARRIVED:

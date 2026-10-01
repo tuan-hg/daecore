@@ -90,7 +90,7 @@ def wire_response(monkeypatch):
 
 
 def test_search_delivers_ten_whole_memories_even_when_json_escaping_exceeds_eight_mib(wire_response):
-    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES, validate_memory_content
+    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES, validate_memory_content
 
     request = RetrievalRequest.search('query')
     payload = _response(request).to_payload()

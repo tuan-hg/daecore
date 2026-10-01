@@ -19,10 +19,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.inference.classifier import FacetStamps
-from daecore.memory import sqlcipher_backend
+from daecore.memory.canonical import backend as sqlcipher_backend
 from daecore.memory.facet_restamp import FacetRestamp, restamp_records
-from daecore.memory.lifecycle import TierMode
-from daecore.memory.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.lifecycle import TierMode
+from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_state import set_exact_record_state

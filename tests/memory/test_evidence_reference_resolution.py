@@ -68,13 +68,13 @@ def test_a_supplied_selection_applies_to_full_and_short_references(store):
 
 def test_memory_abbreviations_ignore_holds_and_reconsider_released_records(store):
     from daecore.evidence_identity import AmbiguousEvidenceReference
-    from daecore.memory.evidence_inspection import inspect_evidence
-    from daecore.memory.record_holds import (
+    from daecore.memory.canonical.record_holds import (
         PayloadFailure,
         create_hold,
         payload_sha256,
         release_hold,
     )
+    from daecore.memory.evidence_inspection import inspect_evidence
     from daecore.memory.reference import resolve_record_reference
 
     # Distinct real records whose content hashes share the printed prefix.
@@ -105,13 +105,13 @@ def test_memory_abbreviations_ignore_holds_and_reconsider_released_records(store
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_correction_prefixes_filter_holds_before_ambiguity_and_the_match_limit(store, monkeypatch):
     from daecore.evidence_identity import AmbiguousEvidenceReference
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.record_holds import (
+    from daecore.memory.canonical.record_holds import (
         PayloadFailure,
         create_hold,
         payload_sha256,
         release_hold,
     )
+    from daecore.memory.correction import supersede_record
     from daecore.memory.reference import resolve_correction_reference
 
     # Seven hidden matches precede the visible one. Cutting the page first

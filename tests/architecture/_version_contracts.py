@@ -44,7 +44,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='semantic-identity', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_citations.py', rows={
-            'src/daecore/memory/citations.py:EDGE_IDENTITY_SCHEMA': 'memory.edge-identity',
+            'src/daecore/memory/records/citations.py:EDGE_IDENTITY_SCHEMA': 'memory.edge-identity',
         },
     ),
     **_group(
@@ -316,14 +316,14 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='semantic-validator', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_validation.py', rows={
-            'src/daecore/memory/schema.py:MEMORY_RECORD_VALIDATOR_REVISION':
+            'src/daecore/memory/records/schema.py:MEMORY_RECORD_VALIDATOR_REVISION':
                 'memory.record-validator',
         },
     ),
     **_group(
         kind='persisted-schema', compatibility='rebuild', disposition='current',
         test_owner='tests/memory/test_memory_bodies_are_not_references.py', rows={
-            'src/daecore/memory/sqlcipher_backend.py:DURABLE_REFERENCE_INDEX_REVISION':
+            'src/daecore/memory/canonical/backend.py:DURABLE_REFERENCE_INDEX_REVISION':
                 'memory.durable-reference-index',
         },
     ),
@@ -375,7 +375,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_continuity_provenance.py', rows={
-            'src/daecore/memory/continuity_provenance.py:CONTINUITY_PROVENANCE_SCHEMA':
+            'src/daecore/memory/records/continuity_provenance.py:CONTINUITY_PROVENANCE_SCHEMA':
                 'memory.continuity-provenance',
         },
     ),
@@ -389,7 +389,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_erasure_ledger.py', rows={
-            'src/daecore/memory/erasure_ledger.py:ERASURE_LEDGER_SCHEMA_VERSION':
+            'src/daecore/memory/canonical/erasure_ledger.py:ERASURE_LEDGER_SCHEMA_VERSION':
                 'memory.erasure-ledger',
         },
     ),
@@ -611,11 +611,11 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/inference/classifier.py:TAU_CONTRACT': 'threshold table',
     'src/daecore/inference/profile/registry.py:COMPATIBILITY_CONTRACTS':
         'compatibility registry',
-    'src/daecore/memory/sqlcipher_backend.py:_RECORD_REVISION_KEY': 'field name',
-    'src/daecore/memory/sqlcipher_backend.py:_ACTIVITY_REVISION_KEY': 'field name',
-    'src/daecore/memory/sqlcipher_backend.py:_QUERY_REVISION_KEY': 'field name',
+    'src/daecore/memory/canonical/backend.py:_RECORD_REVISION_KEY': 'field name',
+    'src/daecore/memory/canonical/backend.py:_ACTIVITY_REVISION_KEY': 'field name',
+    'src/daecore/memory/canonical/backend.py:_QUERY_REVISION_KEY': 'field name',
     'src/daecore/memory/as_of.py:_MAX_HISTORICAL_VERSIONS': 'query work limit',
-    'src/daecore/memory/schema.py:REVISION_TOKEN_WIDTH': 'token width',
+    'src/daecore/memory/records/schema.py:REVISION_TOKEN_WIDTH': 'token width',
     'src/daecore/storage/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
     'src/daecore/storage/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
     'src/daecore/storage/documents.py:_CONTRACTS': 'schema object registry',
@@ -821,7 +821,7 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     'src/daecore/retrieval/searcher.py:reader:canonical_revision=0': LiteralExclusion(
         3, 'mutable memory change counter; zero denotes no canonical reader',
     ),
-    'src/daecore/memory/sqlcipher_backend.py:reader:revision=0': LiteralExclusion(
+    'src/daecore/memory/canonical/backend.py:reader:revision=0': LiteralExclusion(
         count=1,
         reason='absence sentinel before the named reference-index rebuild revision',
     ),

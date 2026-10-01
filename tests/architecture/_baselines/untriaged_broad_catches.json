@@ -133,6 +133,10 @@
  "src/daecore/inference/model/status.py": {
   "reranker_applicable: except Exception": 1
  },
+ "src/daecore/memory/canonical/backend.py": {
+  "SqlcipherBackend._projection_transaction: except BaseException as cleanup_error": 1,
+  "SqlcipherBackend._projection_transaction: except BaseException as close_error": 1
+ },
  "src/daecore/memory/evidence_inspection.py": {
   "_corpus_context: except Exception": 2
  },
@@ -142,10 +146,6 @@
  },
  "src/daecore/memory/projection_outbox.py": {
   "OutboxDrainer.drain_once: except Exception as record_exc": 3
- },
- "src/daecore/memory/sqlcipher_backend.py": {
-  "SqlcipherBackend._projection_transaction: except BaseException as cleanup_error": 1,
-  "SqlcipherBackend._projection_transaction: except BaseException as close_error": 1
  },
  "src/daecore/operations/runtime.py": {
   "yield_operation_admission: except BaseException as resume_exc": 1

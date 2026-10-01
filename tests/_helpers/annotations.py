@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.schema import (
+from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryEventType,
     annotation_revision,

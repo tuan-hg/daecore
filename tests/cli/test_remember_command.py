@@ -10,12 +10,12 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli.memory_commands import remember as command
-from daecore.memory.remember import (
+from daecore.memory.records.remember import (
     ClassificationState,
     RememberDisposition,
     RememberWriteResult,
 )
-from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
 from tests._helpers.records import make_record
 
 
@@ -63,7 +63,7 @@ def test_redirected_input_is_bounded_before_validation() -> None:
 
 
 def test_oversized_content_is_rejected_without_tokenizing_the_body() -> None:
-    from daecore.memory.schema import validate_memory_content
+    from daecore.memory.records.schema import validate_memory_content
 
     class SplitTrap(str):
         def split(self, *_args, **_kwargs):
@@ -258,7 +258,7 @@ def test_store_open_failure_is_one_contracted_json_error(monkeypatch, capsys) ->
 def test_store_access_contention_is_a_typed_busy_failure(
     json_mode, monkeypatch, capsys,
 ) -> None:
-    from daecore.memory.access_lock import StoreAccessBusyError
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
 
     class Store:
         def __init__(self, _config):

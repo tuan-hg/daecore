@@ -372,8 +372,12 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
     from daecore import storage
     from daecore.config import load_config
     from daecore.documents import outline_document
-    from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
     from daecore.memory.index_projection import project_record
+    from daecore.memory.records.citations import (
+        CitationTarget,
+        DocumentTarget,
+        build_citation_entry,
+    )
     from daecore.memory.store import MemoryStore
     from daecore.storage.documents import delete_memory_links, document_id
     from daecore.time_utils import utc_now

@@ -143,7 +143,7 @@ def _corpus_page(searcher, selection, query, words, mode, lower, upper, after, d
 
 
 def _memory_page(reader, consent, query, words, mode, lower, upper, after, direction):
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.policy import canonical_selection_sql
     from daecore.sync.consent import imported_record_is_eligible
 
@@ -197,7 +197,7 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
     owns an independent read transaction; no request shares mutable handles.
     """
     from daecore import storage
-    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.read_pool import ReadPoolUnavailable
 

@@ -8,7 +8,7 @@ import pytest
 from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
 
 from daecore.memory import native_import
-from daecore.memory.native_import.providers import SOURCE_CLAUDE
+from daecore.memory.native_providers import SOURCE_CLAUDE
 from daecore.operations.context import current_operation_context
 from daecore.operations.contract import Authority, Effect
 from daecore.server import watcher

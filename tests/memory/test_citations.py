@@ -8,8 +8,9 @@ import pytest
 
 from daecore.documents import locate_citation, locator_from_binding, outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
-from daecore.memory import citations
-from daecore.memory.citations import (
+from daecore.memory.canonical.reference_cleanup import scrub_event_fields, scrub_record_fields
+from daecore.memory.records import citations
+from daecore.memory.records.citations import (
     CitationError,
     CitationInput,
     CitationRevisionConflict,
@@ -20,10 +21,9 @@ from daecore.memory.citations import (
     quote_span,
     reduce_citations,
 )
-from daecore.memory.reference_cleanup import scrub_event_fields, scrub_record_fields
-from daecore.memory.schema import MemoryEventType, memory_id
+from daecore.memory.records.schema import MemoryEventType, memory_id
+from daecore.memory.records.validation import RecordValidationError, validate_record
 from daecore.memory.store import MemoryStore
-from daecore.memory.validation import RecordValidationError, validate_record
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.records import make_record
@@ -405,7 +405,7 @@ def test_a_citation_event_is_held_to_the_same_closed_shape_as_the_set_it_replays
     the event, an imported history could replay into a set the store would
     refuse, which surfaces later as an integrity fault instead of a refusal.
     """
-    from daecore.memory.schema import MemoryEvent
+    from daecore.memory.records.schema import MemoryEvent
 
     store = MemoryStore(_config(tmp_path))
     evidence = store.remember('the index rebuild takes eight minutes').record

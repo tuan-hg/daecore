@@ -59,7 +59,7 @@ def _import_in_fresh_interpreter(module: str, attribute: str) -> tuple[str, str]
     ('module', 'attribute'),
     [
         ('daecore.memory.forget', 'forget_watermark'),
-        ('daecore.memory.schema', 'MemoryRecord'),
+        ('daecore.memory.records.schema', 'MemoryRecord'),
     ],
 )
 def test_module_import_does_not_open_the_store_stack(module, attribute):

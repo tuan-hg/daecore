@@ -8,7 +8,7 @@ from mcp.server.mcpserver import MCPServer
 
 from daecore import storage
 from daecore.config import Config
-from daecore.memory.coordinates import Attention
+from daecore.memory.records.coordinates import Attention
 from daecore.retrieval.searcher import RRF_K_DEFAULT
 from daecore.server._utils import _resource_json
 from daecore.server.lifecycle import get_context

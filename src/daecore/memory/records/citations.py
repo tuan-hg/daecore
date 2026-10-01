@@ -37,7 +37,7 @@ from daecore.evidence_identity import (
     parse_lookup,
     require_canonical_kind,
 )
-from daecore.memory.schema import REVISION_TOKEN_WIDTH, is_revision_token
+from daecore.memory.records.schema import REVISION_TOKEN_WIDTH, is_revision_token
 from daecore.time_utils import format_time, parse_time
 
 CITATION_RELATION = 'cites'
@@ -240,7 +240,7 @@ def record_citations(record: Any) -> tuple[tuple[str, dict[str, Any]], ...]:
     """Every citation a record's body and active notes make, each with its
     owner: ``body`` or the note's event id. A correction's reason citations
     live on its event, not here."""
-    from daecore.memory.schema import ANNOTATIONS_KEY
+    from daecore.memory.records.schema import ANNOTATIONS_KEY
 
     notes = (record.metadata or {}).get(ANNOTATIONS_KEY) or ()
     return (
@@ -267,7 +267,7 @@ def record_binding(record: Any) -> dict[str, str]:
 
 def _mirrored_target(record: Any, files: Any) -> CitationTarget:
     """A mirrored record as a citation target: its passage within its note file."""
-    from daecore.memory.coordinate_runtime import mirrored_header_length
+    from daecore.memory.records.origin_rights import mirrored_header_length
     mirrored = files.of(record)
     if mirrored is None:
         raise CitationError(
@@ -802,7 +802,7 @@ def validate_citations_event_metadata(raw: object, *, record_id: str) -> dict[st
     event that cannot replay is refused at the boundary rather than
     surfacing later as an integrity fault.
     """
-    from daecore.memory.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
+    from daecore.memory.records.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
 
     if not isinstance(raw, dict) or set(raw) - {MODEL_ATTRIBUTION_KEY} != CITATIONS_EVENT_FIELDS:
         raise ValueError(
@@ -905,7 +905,7 @@ def apply_citation_delta(
     writer lock. Returns the ``citations_changed`` event the caller commits in
     the same transaction as the record.
     """
-    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 
     current = {entry['edge_id']: entry for entry in record.citations}
     removed = list(dict.fromkeys(removed))
@@ -962,7 +962,7 @@ def _chained_citation_events(events: list[Any], *, incarnation_id: str) -> tuple
     before it, when two events claim the same predecessor, or when an
     event carries no usable token.
     """
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     by_previous: dict[Any, list[Any]] = {}
     total = 0
@@ -1035,7 +1035,7 @@ def correction_exclusive_citations(record: Any, events: list[Any], *, correction
     exactly what the history replays to before removing any citation. A
     correction that introduced no still-active edge has nothing to undo here.
     """
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     current = [entry['edge_id'] for entry in record.citations]
     introduced: set[str] = set()
@@ -1083,7 +1083,7 @@ def citation_deltas_from(events: list[Any], *, previous_revision: str) -> list[A
     A token that advanced nothing can never prove a lost response applied,
     so a caller holding one can be refused before its targets are resolved.
     """
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     return [
         event for event in events

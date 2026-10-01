@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.memory.lifecycle import LIFECYCLE_CREDIT_RANK_MAX
+from daecore.memory.records.lifecycle import LIFECYCLE_CREDIT_RANK_MAX
 from daecore.retrieval.presentation import evidence_reference
 from daecore.time_utils import format_time, utc_now
 

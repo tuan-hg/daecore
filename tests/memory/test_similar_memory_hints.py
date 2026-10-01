@@ -5,8 +5,8 @@ from datetime import timedelta
 import pytest
 
 from daecore.memory.correction import supersede_record
-from daecore.memory.remember import RememberDisposition
-from daecore.memory.schema import memory_id
+from daecore.memory.records.remember import RememberDisposition
+from daecore.memory.records.schema import memory_id
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import imp_ref
@@ -126,7 +126,7 @@ def test_match_retired_during_probe_is_not_suggested(store):
 
 
 def test_held_candidate_is_not_exposed_or_changed(store):
-    from daecore.memory.record_holds import PayloadFailure, create_hold, runtime_identity
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, runtime_identity
 
     first = store.remember('Evidence withheld for a validation issue.').record
     connection = store.backend._connection()

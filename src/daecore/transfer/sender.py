@@ -162,7 +162,7 @@ def _send_approved(
     started: float,
     session: dict[str, Any],
 ) -> TransferOutcome:
-    from daecore.memory.location import resolve_memory_store_location
+    from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.security.key_material import (
         KeyMaterialUnavailableError,
         derive_transfer_key,

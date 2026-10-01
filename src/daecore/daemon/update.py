@@ -856,7 +856,7 @@ def _validation_error(
 
 def validate_runtime_state_compatibility(config) -> None:
     """Prove current encrypted installation state before runtime activation."""
-    from daecore.memory.erasure_ledger import (
+    from daecore.memory.canonical.erasure_ledger import (
         daecore_home_for,
         erasure_ledger_path,
         validate_existing_erasure_authority,

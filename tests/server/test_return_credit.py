@@ -211,7 +211,7 @@ def test_recreated_text_cannot_inherit_a_response_for_the_erased_incarnation(sto
 def test_canonical_credit_refuses_a_busy_thread_lock_without_waiting_for_its_owner(store):
     import threading
 
-    from daecore.memory.backend_errors import MemoryStoreLockTimeout
+    from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 
     record = store.remember("busy credit must not stall response output", now=NOW).record
     held, release = threading.Event(), threading.Event()
@@ -258,7 +258,7 @@ def test_imported_return_uses_consent_without_requiring_a_corpus_index(
     store, tmp_path, monkeypatch, enabled
 ):
     from daecore.memory import native_import
-    from daecore.memory.coordinates import Origin
+    from daecore.memory.records.coordinates import Origin
     from tests._helpers.records import make_created_event, make_record
 
     record = make_record("imported evidence is not a corpus occurrence", origin=Origin.IMPORTED)

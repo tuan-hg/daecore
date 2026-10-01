@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from daecore.memory.remember import (
+from daecore.memory.records.remember import (
     ClassificationState,
     RememberDisposition,
     RememberWriteResult,

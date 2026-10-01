@@ -11,15 +11,15 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
-from daecore.memory.annotations import annotation_previews
-from daecore.memory.coordinate_runtime import (
+from daecore.memory.correction import correction_summary
+from daecore.memory.policy import memory_context_filter_reason
+from daecore.memory.records.annotations import annotation_previews
+from daecore.memory.records.coordinates import Origin, governance
+from daecore.memory.records.origin_rights import (
     PARSER_SECTION_PATH_KEY,
     mirrored_file,
     mirrored_header_length,
 )
-from daecore.memory.coordinates import Origin, governance
-from daecore.memory.correction import correction_summary
-from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.search import MemorySearchHit, score_memory
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.presentation import (
@@ -180,7 +180,7 @@ def prepare_memory_context(
 
     def consent_for(record) -> dict | None:
         nonlocal consent
-        from daecore.memory.coordinates import Origin
+        from daecore.memory.records.coordinates import Origin
 
         if record.origin is Origin.IMPORTED and consent is None:
             from daecore.memory.native_import import consent_state

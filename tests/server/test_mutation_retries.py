@@ -6,7 +6,7 @@ from typing import get_type_hints
 import pytest
 from pydantic import TypeAdapter
 
-from daecore.memory.citations import citations_revision_for
+from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
 from daecore.storage.invocation_schema import MUTATION_TOOLS, RETRY_WINDOW_MS
@@ -96,7 +96,7 @@ def test_no_tool_asks_for_a_retry_key(harness):
 
 @pytest.mark.parametrize('short', [False, True], ids=['full-id', 'displayed-id'])
 def test_citation_removal_retry_after_response_cache_expires(harness, monkeypatch, short):
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
 
     manager, store = harness
     evidence = store.remember('A measured latency bound.').record
@@ -226,7 +226,7 @@ def test_notification_failure_is_after_commit_and_does_not_change_the_outcome(ha
 
 
 def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failure(harness, monkeypatch):
-    from daecore.memory.invocations import MutationInvocation
+    from daecore.memory.canonical.retry_outcomes import MutationInvocation
 
     manager, store = harness
     complete = MutationInvocation.complete

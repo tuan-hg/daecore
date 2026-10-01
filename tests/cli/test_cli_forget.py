@@ -283,7 +283,7 @@ def test_status_reports_without_executing_a_due_request(
     request_id = list_requests(cli.config)[0].request_id
     capsys.readouterr()
 
-    from daecore.memory.erasure_ledger import ErasureAuthority
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority
     from daecore.sqlite_identity import semantic_database_digest
 
     with ErasureAuthority.open(

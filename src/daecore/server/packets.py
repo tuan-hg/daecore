@@ -302,7 +302,7 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
             item.pop('historical_versions', None)
             item['versions'] = [metadata(version) for version in atom['historical_versions']]
         elif item.get('annotations'):
-            from daecore.memory.annotations import latest_change_order
+            from daecore.memory.records.annotations import latest_change_order
 
             # Detach this mutable preview from the composer's presentation.
             # The count is reused, not independently derived by the packet.
@@ -457,7 +457,7 @@ def _note_preview_chars(item: dict) -> int:
 
 
 def _disclose(item: dict) -> None:
-    from daecore.memory.annotations import MORE_NOTES_HINT
+    from daecore.memory.records.annotations import MORE_NOTES_HINT
 
     block = item['annotations']
     if block['total'] > len(block['items']):

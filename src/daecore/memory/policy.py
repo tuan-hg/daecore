@@ -1,8 +1,8 @@
 """Shared generated-memory visibility policy helpers."""
 from __future__ import annotations
 
-from daecore.memory.lifecycle import Attention
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.records.lifecycle import Attention
+from daecore.memory.records.schema import MemoryRecord
 
 
 def canonical_selection_sql(consent: dict, *, current: bool = False, database: str = 'main',

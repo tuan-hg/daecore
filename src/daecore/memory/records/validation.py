@@ -10,24 +10,24 @@ from daecore.evidence_identity import (
     derive,
     require_canonical_kind,
 )
-from daecore.memory.citations import (
+from daecore.memory.records.citations import (
     validate_citation_entries,
     validate_citations_revision,
 )
-from daecore.memory.continuity_provenance import (
+from daecore.memory.records.continuity_provenance import (
     CONTINUITY_PROVENANCE_KEY,
     CONTINUITY_TRANSFER_SUBTYPE,
     validate_continuity_provenance,
 )
-from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
-from daecore.memory.coordinates import (
+from daecore.memory.records.coordinates import (
     ContentType,
     Origin,
     TierMode,
     normalize_origin_subtype,
 )
-from daecore.memory.lifecycle import LIFECYCLE_POLICY_ID
-from daecore.memory.schema import (
+from daecore.memory.records.lifecycle import LIFECYCLE_POLICY_ID
+from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
+from daecore.memory.records.schema import (
     ALTERNATE_PHRASINGS_KEY,
     MemoryEventType,
     MemoryRecord,
@@ -135,7 +135,7 @@ def validate_record(record: MemoryRecord) -> None:
             'source identity'
         )
     if origin is Origin.IMPORTED:
-        from daecore.memory.coordinate_runtime import (
+        from daecore.memory.records.origin_rights import (
             SOURCE_ID_KEY,
             mirrored_header_length,
         )

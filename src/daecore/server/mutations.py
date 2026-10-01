@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import inspect
 
-from daecore.memory.access_lock import StoreAccessBusyError
-from daecore.memory.backend_errors import MemoryStoreWriteError
-from daecore.memory.invocations import MutationInvocation, MutationRetryError, current_invocation
+from daecore.memory.canonical.access_lock import StoreAccessBusyError
+from daecore.memory.canonical.errors import MemoryStoreWriteError
+from daecore.memory.canonical.retry_outcomes import (
+    MutationInvocation,
+    MutationRetryError,
+    current_invocation,
+)
 from daecore.server.attribution import (
     InvalidModelDeclaration,
     declared_client,

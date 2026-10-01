@@ -13,7 +13,7 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.schema import (
+from daecore.memory.records.schema import (
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
     MemoryEventType,

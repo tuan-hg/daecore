@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.coordinates import Origin
 from daecore.memory.evidence_inspection import (
     StaleEvidenceReference,
     inspect_evidence,
 )
+from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_state import append_historical_events, set_exact_record_state
@@ -78,7 +78,7 @@ def _index_conn(tmp_path):
 
 
 def _append_audit_events(store, record_id, count):
-    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
     append_historical_events(store, [
         MemoryEvent(record_id, MemoryEventType.REINFORCED, reason=f'r{index}')
         for index in range(count)
@@ -202,7 +202,7 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
 
 def test_inspection_is_read_only(tmp_path, canonical_store_authority):
     from daecore.memory.correction import annotate_record
-    from daecore.memory.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
+    from daecore.memory.records.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
 
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'read only proof', ['constraint'])

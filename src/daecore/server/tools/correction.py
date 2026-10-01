@@ -20,8 +20,8 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from daecore.memory.access_lock import StoreAccessBusyError
-from daecore.memory.backend_errors import MemoryStoreWriteError, MemoryWriteTimeError
+from daecore.memory.canonical.access_lock import StoreAccessBusyError
+from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
 from daecore.server.application import mcp
 
 # mcp is bound before tools is imported
@@ -76,7 +76,7 @@ def _admit_model(factory, model):
 
 def _admit_citations(factory, raw, *, name: str):
     """Normalize one citation list before any side effect; a bad value refuses."""
-    from daecore.memory.citations import CitationError, normalize_citation_inputs
+    from daecore.memory.records.citations import CitationError, normalize_citation_inputs
 
     try:
         return normalize_citation_inputs(raw), None
@@ -94,7 +94,7 @@ def _check_replacement(factory, store, *, citations, source, reason_citations, r
     this correction is about to retire: they still read current here, so the
     commit's rule is applied to them now rather than after the mint.
     """
-    from daecore.memory.citations import (
+    from daecore.memory.records.citations import (
         CitationError,
         refuse_retired_targets,
         resolve_citation_entries,
@@ -172,7 +172,6 @@ def supersede_memory(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.citations import CitationError
     from daecore.memory.correction import (
         AUTHORS_KEY,
         CorrectionError,
@@ -181,6 +180,7 @@ def supersede_memory(
         is_source_anchored,
         supersede_record,
     )
+    from daecore.memory.records.citations import CitationError
 
     packet = functools.partial(correction_packet, 'supersede_memory')
     if not target_memory_id or not isinstance(target_memory_id, str):
@@ -251,7 +251,7 @@ def supersede_memory(
         # genuinely new record — never a collapse, or revert would retire a bystander.
         # Mirror remember's exact-content validation and identity before minting
         # the pending winner. Both paths share one global safety ceiling.
-        from daecore.memory.schema import memory_id, validate_memory_content
+        from daecore.memory.records.schema import memory_id, validate_memory_content
 
         try:
             accepted_content = validate_memory_content(new_content)
@@ -310,7 +310,7 @@ def supersede_memory(
         # keeps this mint, activation, target retirement and result in one
         # private transaction. A failure rolls them back together; neither
         # readers nor classification workers can observe a partial replacement.
-        from daecore.memory.remember import RememberDisposition
+        from daecore.memory.records.remember import RememberDisposition
 
         try:
             remembered = store.remember(
@@ -421,7 +421,6 @@ def merge_memories(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.citations import CitationError
     from daecore.memory.correction import (
         AUTHORS_KEY,
         CorrectionError,
@@ -430,6 +429,7 @@ def merge_memories(
         is_source_anchored,
         merge_records,
     )
+    from daecore.memory.records.citations import CitationError
 
     packet = functools.partial(correction_packet, 'merge_memories')
     if not isinstance(target_memory_ids, list) or not all(
@@ -524,7 +524,7 @@ def merge_memories(
     # so it must be true ONLY for a genuinely new record — never a collapse, or a
     # revert would retire a bystander. Both paths share the exact-content
     # validation and identity contract.
-    from daecore.memory.schema import memory_id, validate_memory_content
+    from daecore.memory.records.schema import memory_id, validate_memory_content
 
     try:
         accepted_content = validate_memory_content(new_content)
@@ -580,7 +580,7 @@ def merge_memories(
     }
     # The marker binds staged ownership to a target. The invocation transaction
     # commits this mint, activation, all retirements and the result together.
-    from daecore.memory.remember import RememberDisposition
+    from daecore.memory.records.remember import RememberDisposition
 
     try:
         remembered = store.remember(
@@ -669,12 +669,12 @@ def revert_correction(
         MemoryActionRefusal,
         prepare_memory_action,
     )
+    from daecore.memory.correction import CorrectionError
+    from daecore.memory.correction import revert_correction as _revert_correction
 
     # Aliased: this MCP tool is itself named `revert_correction`, so import the
     # core under a private name to keep the call unambiguous (not self-recursive).
-    from daecore.memory.citations import CitationError
-    from daecore.memory.correction import CorrectionError
-    from daecore.memory.correction import revert_correction as _revert_correction
+    from daecore.memory.records.citations import CitationError
 
     packet = functools.partial(correction_packet, 'revert_correction')
     if not correction_id or not isinstance(correction_id, str):
@@ -781,8 +781,6 @@ def annotate_memory(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.annotations import AnnotationError
-    from daecore.memory.citations import CitationError
     from daecore.memory.correction import (
         CorrectionError,
         annotate_record,
@@ -790,6 +788,8 @@ def annotate_memory(
         is_annotate_denied,
         withdraw_annotation,
     )
+    from daecore.memory.records.annotations import AnnotationError
+    from daecore.memory.records.citations import CitationError
 
     packet = annotation_packet
     if not target_memory_id or not isinstance(target_memory_id, str):

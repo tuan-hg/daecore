@@ -18,8 +18,8 @@ import numpy as np
 import pytest
 
 from daecore import storage
-from daecore.memory.coordinates import Attention, Origin
-from daecore.memory.schema import MemoryRecord, TierMode, memory_id
+from daecore.memory.records.coordinates import Attention, Origin
+from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
 from daecore.retrieval.build.memory import _projectable, project_memory_records
 from tests._helpers.records import make_record
 

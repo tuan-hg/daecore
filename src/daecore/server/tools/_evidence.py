@@ -20,7 +20,7 @@ from daecore.evidence_identity import (
     parse_lookup,
 )
 from daecore.memory import reference as _reference
-from daecore.memory.citations import CitationError, CitationInput
+from daecore.memory.records.citations import CitationError, CitationInput
 from daecore.server.lifecycle import get_context
 
 # The currency every corpus read applies: not a memory projection, not

@@ -69,11 +69,11 @@ _DRIVER = textwrap.dedent(
 
     from daecore.assurance.events import AssuranceEventType
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
-    from daecore.memory.coordinates import Origin
-    from daecore.memory.schema import (
+    from daecore.memory.records.coordinates import Origin
+    from daecore.memory.records.schema import (
         MemoryEvent, MemoryEventType, MemoryRecord, TierMode, memory_id,
     )
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
@@ -286,7 +286,7 @@ def _manifest_id(checkpoint: Path) -> str:
 # predecessor's records under the checkpoint's chain, or the reverse, is
 # neither side and no read of one alone would catch it.
 def _reference(label: str) -> str:
-    from daecore.memory.schema import memory_id
+    from daecore.memory.records.schema import memory_id
 
     return memory_id({
         'memory-alpha': 'the first governed record',

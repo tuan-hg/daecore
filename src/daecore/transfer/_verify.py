@@ -18,8 +18,8 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     import hashlib
 
     from daecore.config import load_config
-    from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
-    from daecore.memory.location import resolve_memory_store_location
+    from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
     from daecore.memory.store import MemoryStore
     from daecore.security.key_material import derive_index_key, resolve_master
     from daecore.storage.connections import open_db_readonly

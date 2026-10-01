@@ -15,12 +15,12 @@ import pytest
 
 from daecore.memory import Attention, MemoryEventType
 from daecore.memory.correction import annotate_record
-from daecore.memory.lifecycle import (
+from daecore.memory.records.lifecycle import (
     SHORT_DORMANCY,
     TierMode,
     derive_lifecycle,
 )
-from daecore.memory.schema import ANNOTATIONS_ACTIVE_CAP
+from daecore.memory.records.schema import ANNOTATIONS_ACTIVE_CAP
 from daecore.memory.store import MemoryStore
 
 NOW = datetime(2026, 6, 24, tzinfo=UTC)

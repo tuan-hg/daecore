@@ -915,7 +915,7 @@ def test_new_encrypted_store_provisions_through_internal_coordinator(
     store-mutation coordinator, so a read-only operation on a fresh
     encrypted home reads an empty store instead of crashing; data writes
     still demand an admitted context of their own."""
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
 
     (tmp_path / "memory").mkdir()
     backend = SqlcipherBackend(tmp_path / "memory", b"k" * 32)

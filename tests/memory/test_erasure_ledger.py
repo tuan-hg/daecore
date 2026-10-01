@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.erasure_ledger import (
+from daecore.memory.canonical.erasure_ledger import (
     ERASURE_LEDGER_SCHEMA_VERSION,
     ErasureAuthority,
     ErasureAuthorityError,
@@ -222,7 +222,7 @@ def test_update_compatibility_probe_skips_an_absent_ledger_without_a_key(
     home.mkdir()
     config = SimpleNamespace(memory_root=home / 'memory')
     monkeypatch.setattr(
-        'daecore.memory.erasure_ledger._resolve_master_key',
+        'daecore.memory.canonical.erasure_ledger._resolve_master_key',
         lambda _config: pytest.fail('an absent ledger must not resolve a key'),
     )
 
@@ -266,7 +266,7 @@ def test_update_compatibility_probe_refuses_a_predecessor_ledger(
             )
             authority._conn.commit()
     monkeypatch.setattr(
-        'daecore.memory.erasure_ledger._resolve_master_key',
+        'daecore.memory.canonical.erasure_ledger._resolve_master_key',
         lambda _config: _MASTER,
     )
 
@@ -340,8 +340,7 @@ def test_changed_deadline_is_rejected_when_the_ledger_reopens(tmp_path):
 def test_closed_request_receipts_are_bounded_and_drop_raw_targets(
     tmp_path, monkeypatch,
 ):
-    from daecore.memory import erasure_ledger
-
+    from daecore.memory.canonical import erasure_ledger
     monkeypatch.setattr(erasure_ledger, 'CLOSED_REQUEST_RETENTION', 2)
     home = tmp_path / 'home'
     home.mkdir()

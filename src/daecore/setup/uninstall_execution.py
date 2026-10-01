@@ -170,7 +170,7 @@ def execute_uninstall(
                     for report in payload_reports
                 )
                 if not payload_failed:
-                    from daecore.memory.erasure_ledger import (
+                    from daecore.memory.canonical.erasure_ledger import (
                         ERASURE_LEDGER_FILENAME,
                     )
 

@@ -6,9 +6,9 @@ import hashlib
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY, SOURCE_ID_KEY
-from daecore.memory.lifecycle import TierMode
-from daecore.memory.schema import (
+from daecore.memory.records.lifecycle import TierMode
+from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY, SOURCE_ID_KEY
+from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,

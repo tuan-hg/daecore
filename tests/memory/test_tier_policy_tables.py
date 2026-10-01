@@ -1,7 +1,7 @@
 """Completeness and ordering contracts for tier-keyed lifecycle policy."""
 from __future__ import annotations
 
-from daecore.memory.lifecycle import (
+from daecore.memory.records.lifecycle import (
     LONG_DORMANCY,
     SHORT_DORMANCY,
     Attention,

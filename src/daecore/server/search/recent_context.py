@@ -6,7 +6,7 @@ import json
 import sys
 from contextlib import ExitStack
 
-from daecore.memory.backend_errors import MemoryQueryChanged, MemoryStoreIntegrityError
+from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged

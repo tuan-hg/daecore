@@ -14,7 +14,7 @@ from pathlib import Path
 
 import daecore.server.tools.correction as server_tools_correction
 import daecore.server.tools.recall as server_tools_recall
-from daecore.memory.coordinates import Origin
+from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref, shown
 from tests._helpers.memory_state import set_exact_record_state
@@ -85,7 +85,7 @@ class _CorrectionToolCase(unittest.TestCase):
         self._stores.clear()
 
     def _correction_id(self) -> str:
-        from daecore.memory.schema import MemoryEventType
+        from daecore.memory.records.schema import MemoryEventType
         for event in self._fresh_store().list_events():
             if event.event_type == MemoryEventType.SUPERSEDED and (event.metadata or {}).get('correction_id'):
                 return event.metadata['correction_id']
@@ -686,7 +686,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         self.assertFalse(observed['winner_created'])
 
     def test_similarity_match_cannot_become_a_supersession_winner(self):
-        from daecore.memory.schema import memory_id
+        from daecore.memory.records.schema import memory_id
 
         store = serving_context().memory_store()
         target = store.remember('Production deployment uses a rolling restart.').record
@@ -820,7 +820,7 @@ class MergeToolTests(_CorrectionToolCase):
         self.assertFalse(observed['winner_created'])
 
     def test_similarity_match_cannot_become_a_merge_winner(self):
-        from daecore.memory.schema import memory_id
+        from daecore.memory.records.schema import memory_id
 
         store = serving_context().memory_store()
         first = store.remember('Production needs a blue-green deployment.').record
@@ -1026,8 +1026,8 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
     def test_as_of_surfaces_dormant_record_without_reviving_it(self):
         from datetime import datetime, timedelta
 
-        from daecore.memory.coordinates import Attention
-        from daecore.memory.schema import utc_now
+        from daecore.memory.records.coordinates import Attention
+        from daecore.memory.records.schema import utc_now
         store = self._fresh_store()
         rec = store.remember('Held flag is dormanttokenxyz.',
                              now=datetime(2026, 1, 1, tzinfo=UTC)).record

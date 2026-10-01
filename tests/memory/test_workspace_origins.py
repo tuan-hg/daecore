@@ -14,7 +14,7 @@ import pytest
 
 from daecore.memory.as_of import resolve_selected_as_of
 from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
-from daecore.memory.schema import (
+from daecore.memory.records.schema import (
     MemoryRecord,
     TierMode,
     memory_id,

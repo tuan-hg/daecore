@@ -33,7 +33,7 @@ def homes(tmp_path) -> TransferHomes:
 @pytest.fixture
 def transferred(homes) -> dict:
     """One completed transfer whose payload includes two converted memories."""
-    from daecore.memory.schema import memory_id
+    from daecore.memory.records.schema import memory_id
 
     seeded = homes.seed_source()
     native_ids = homes.add_native_records([NATIVE_A, NATIVE_B], seeded=seeded)
@@ -63,11 +63,11 @@ def _open_store():
 
 
 def test_converted_memory_is_searchable_and_inspectable(homes, transferred) -> None:
-    from daecore.memory.continuity_provenance import (
+    from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.memory.records.continuity_provenance import (
         CONTINUITY_PROVENANCE_KEY,
         describe_continuity_provenance,
     )
-    from daecore.memory.evidence_inspection import inspect_evidence
     from daecore.memory.search import search_memory
 
     target = transferred['a']
@@ -134,8 +134,8 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
         supersede_record,
     )
     from daecore.memory.engine import Engine
-    from daecore.memory.lifecycle import Attention, TierMode
-    from daecore.memory.schema import ANNOTATIONS_KEY, memory_id
+    from daecore.memory.records.lifecycle import Attention, TierMode
+    from daecore.memory.records.schema import ANNOTATIONS_KEY, memory_id
 
     first, second = transferred['a'], transferred['b']
 
@@ -230,7 +230,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
 def test_a_converted_memory_goes_dormant_through_the_ordinary_calculation(
     homes, transferred,
 ) -> None:
-    from daecore.memory.lifecycle import SHORT_DORMANCY, Attention
+    from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention
 
     record = homes.read_store(homes.destination, DESTINATION_USER)['records'][transferred['a']]
     # Creation remains historical; attention starts at this transfer's arrival.
@@ -287,7 +287,7 @@ def test_a_converted_memory_survives_backup_and_restore_then_final_forget(
 
 def test_destination_erasure_withholds_a_converted_memory(homes) -> None:
     """Erasure authority keys on the converted identity, not the old one."""
-    from daecore.memory.schema import memory_id
+    from daecore.memory.records.schema import memory_id
 
     seeded = homes.seed_source()
     native_ids = homes.add_native_records([NATIVE_A, NATIVE_B], seeded=seeded)

@@ -289,12 +289,12 @@ def test_evidence_budget_charges_json_escapes_and_historical_versions(monkeypatc
 
 
 def test_excerpts_start_at_the_passage_words_and_name_the_parser_frame_once():
-    from daecore.memory.coordinate_runtime import (
+    from daecore.memory.records.coordinates import Origin
+    from daecore.memory.records.origin_rights import (
         HEADER_LENGTH_KEY,
         PARSER_SECTION_PATH_KEY,
         SOURCE_RELATIVE_PATH_KEY,
     )
-    from daecore.memory.coordinates import Origin
     from daecore.memory.search import MemorySearchHit
     from daecore.time_utils import utc_now
     from tests._helpers.records import make_record

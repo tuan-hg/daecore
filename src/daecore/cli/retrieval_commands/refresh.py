@@ -950,7 +950,7 @@ def _cmd_refresh(
     # policy; DAECORE_ARTIFACT_PRUNE_DISABLED is the wider emergency override.
     try:
         if _artifact_hygiene_enabled(config):
-            from daecore.memory.access_lock import store_access
+            from daecore.memory.canonical.access_lock import store_access
             from daecore.paths import home as _home
             from daecore.storage.janitor import execute_prune, plan_prune
             if flow is not None:

@@ -56,13 +56,13 @@
   "inference/model/cache.py"
  ],
  "memory->backup": [
-  "memory/sqlcipher_backend.py"
+  "memory/canonical/backend.py"
  ],
  "memory->daemon": [
+  "memory/canonical/record_holds.py",
   "memory/forget.py",
   "memory/projection_outbox.py",
-  "memory/reclassification.py",
-  "memory/record_holds.py"
+  "memory/reclassification.py"
  ],
  "memory->retrieval": [
   "memory/index_projection.py",
@@ -71,11 +71,11 @@
  "memory->sync": [
   "memory/action_preflight.py",
   "memory/as_of.py",
+  "memory/canonical/retry_outcomes.py",
   "memory/correction.py",
   "memory/engine.py",
   "memory/evidence_inspection.py",
   "memory/index_projection.py",
-  "memory/invocations.py",
   "memory/native_import/__init__.py",
   "memory/policy.py",
   "memory/search.py"

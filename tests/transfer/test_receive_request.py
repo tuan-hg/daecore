@@ -205,7 +205,7 @@ def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_pa
         raise TransferRefusal('endpoint_unreachable', 'test endpoint is closed')
 
     monkeypatch.setattr(
-        'daecore.memory.location.resolve_memory_store_location',
+        'daecore.memory.canonical.location.resolve_memory_store_location',
         lambda _config: SimpleNamespace(home=home),
     )
     monkeypatch.setattr(

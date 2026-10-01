@@ -8,7 +8,7 @@ from threading import Event
 
 import pytest
 
-from daecore.memory.invocations import MutationInvocation, MutationRetryError
+from daecore.memory.canonical.retry_outcomes import MutationInvocation, MutationRetryError
 from daecore.memory.store import MemoryStore
 from daecore.storage.invocation_schema import RETRY_WINDOW_MS
 
@@ -126,8 +126,7 @@ def test_preparation_does_not_hold_the_writer_and_staged_rows_are_private(store)
 @pytest.fixture
 def blocked_slot(monkeypatch):
     """Observe a real denied lease attempt before letting its holder finish."""
-    from daecore.memory import invocations
-
+    from daecore.memory.canonical import retry_outcomes as invocations
     blocked = Event()
     acquire = invocations.acquire_lease
 
@@ -166,7 +165,7 @@ def test_waiting_request_replays_a_commit_or_retries_a_rollback(store, blocked_s
 
 
 def test_a_slot_still_held_after_the_wait_is_refused_as_retryable(store, monkeypatch):
-    monkeypatch.setattr('daecore.memory.invocations.RETRY_SLOT_WAIT_SECONDS', 0.2)
+    monkeypatch.setattr('daecore.memory.canonical.retry_outcomes.RETRY_SLOT_WAIT_SECONDS', 0.2)
     with MutationInvocation(store, 'remember', {'content': BODY}, agent='claude-code'):
         with ThreadPoolExecutor(max_workers=1) as pool:
             attempted = pool.submit(admitted, remember, store)
@@ -299,7 +298,7 @@ def test_non_json_arguments_refuse_before_any_write(store):
 
 _PROCESS_WRITER = r'''
 import os, sys
-from daecore.memory.invocations import MutationInvocation
+from daecore.memory.canonical.retry_outcomes import MutationInvocation
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES

@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
-from daecore.memory.schema import memory_id
+from daecore.memory.records.schema import memory_id
 from daecore.server.attribution import (
     InvalidModelDeclaration,
     declared_client,
@@ -232,8 +232,8 @@ def _host_ctx(tool, arguments, *, model='gpt-6-astra', turn='turn-1', agent=None
 @pytest.mark.parametrize('operation', MUTATORS)
 @pytest.mark.parametrize('host_evidence', [None, 'codex', 'custom-harness'])
 def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, operation, host_evidence):
-    from daecore.memory.citations import citations_revision_for
-    from daecore.memory.schema import MemoryEvent
+    from daecore.memory.records.citations import citations_revision_for
+    from daecore.memory.records.schema import MemoryEvent
 
     store = serving_context().memory_store()
     first = store.remember('A reusable constraint for the background queue.').record

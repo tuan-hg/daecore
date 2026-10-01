@@ -18,7 +18,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.memory.schema import (  # noqa: E402
+from daecore.memory.records.schema import (  # noqa: E402
     MEMORY_SCHEMA_VERSION,
     MemoryEvent,
     MemoryEventType,
@@ -32,7 +32,7 @@ class MemoryEventFutureVersionGuardTests(unittest.TestCase):
     """Bug 1: from_dict must reject a future schema_version, like its siblings."""
 
     def _payload(self, version: int) -> dict:
-        from daecore.memory.schema import memory_event_id
+        from daecore.memory.records.schema import memory_event_id
         return {
             'event_id': memory_event_id(),
             'record_id': mem_ref('rec-1'),

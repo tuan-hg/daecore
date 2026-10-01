@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 
-from daecore.memory.erasure_ledger import (
+from daecore.memory.canonical.erasure_ledger import (
     ErasureAuthority,
     ErasureRequest,
     ErasureTarget,

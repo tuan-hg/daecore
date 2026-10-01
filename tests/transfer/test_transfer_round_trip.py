@@ -30,7 +30,7 @@ def homes(tmp_path) -> TransferHomes:
 def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(tmp_path, monkeypatch):
     from contextlib import closing
 
-    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
     from daecore.storage import encrypted
     from daecore.transfer import snapshot
     from daecore.transfer.members import MEMBER_EVENT, encode_member
@@ -91,11 +91,11 @@ def test_fractional_creation_times_keep_publication_order_verifiable(homes) -> N
 def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes) -> None:
     import copy
 
-    from daecore.memory.continuity_provenance import (
+    from daecore.memory.native_import import CONSENT_FILENAME
+    from daecore.memory.records.continuity_provenance import (
         CONTINUITY_PROVENANCE_KEY,
         CONTINUITY_TRANSFER_SUBTYPE,
     )
-    from daecore.memory.native_import import CONSENT_FILENAME
     from daecore.transfer._verify import verify
     from daecore.transfer.request import receipt_path
 

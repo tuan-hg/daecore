@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import hashlib
 
-from daecore.memory.coordinates import Origin
-from daecore.memory.record_holds import payload_sha256
-from daecore.memory.schema import MemoryRecord, TierMode, memory_id
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.record_holds import payload_sha256
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope

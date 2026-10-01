@@ -1862,8 +1862,8 @@ class WatcherService:
         """
 
         try:
+            from daecore.memory.consent import _consent_path
             from daecore.memory.native_import import consented_native_memory_routes
-            from daecore.memory.native_import.consent import _consent_path
 
             del config
             identity = _stat_identity(_consent_path())

@@ -115,7 +115,7 @@ def _start_scheduler(
         def _prune_task():
             from daecore.cli.common import artifact_cleanup_owners
             from daecore.inference.model.cache import collect_model_cache
-            from daecore.memory.access_lock import store_access
+            from daecore.memory.canonical.access_lock import store_access
             from daecore.paths import home
             from daecore.storage.janitor import collect_disposable
             failures = []

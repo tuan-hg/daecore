@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import envconf, storage
-from daecore.memory.coordinates import governance
+from daecore.memory.records.coordinates import governance
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval.channel_fusion import (
     RERANK_MAX,
@@ -287,7 +287,7 @@ class SemanticSearcher:
             yield
             return
         from daecore._exclusive_lock import LockHeldError
-        from daecore.memory.backend_errors import MemoryQueryChanged
+        from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.storage.read_pool import ReadPoolUnavailable
         from daecore.storage.search_atoms import search_revision, withdrawal_revision
 
@@ -1078,7 +1078,7 @@ class SemanticSearcher:
 
     def _rank_texts(self, query_text, query_embedding, *, selection, query_variants=None,
                    memory_backend=None, rerank=True):
-        from daecore.memory.backend_errors import (
+        from daecore.memory.canonical.errors import (
             MemoryQueryChanged,
             MemoryStoreIntegrityError,
             MemoryStoreReadError,

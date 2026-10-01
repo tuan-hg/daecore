@@ -18,12 +18,12 @@ from daecore.evidence_identity import (
     EvidenceKind,
     UnknownEvidenceReference,
 )
-from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
-from daecore.memory.schema import (
+from daecore.memory.records.schema import (
     ANNOTATION_CONTENT_MAX,
     MemoryEventType,
     MemoryRecord,
 )
+from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
 
 _MAX_REASON_CHARS = 256
 
@@ -136,7 +136,7 @@ def _target_records(
                 f"memory record {target_id!r} was not found.",
             )
         records.append(target)
-    from daecore.memory.coordinates import Origin
+    from daecore.memory.records.coordinates import Origin
     from daecore.sync.consent import imported_record_is_eligible
 
     consent = None
@@ -197,7 +197,7 @@ def prepare_memory_action(
         )
 
     if intent is MemoryActionIntent.REMEMBER:
-        from daecore.memory.schema import validate_memory_content
+        from daecore.memory.records.schema import validate_memory_content
 
         try:
             normalized_content = validate_memory_content(content)

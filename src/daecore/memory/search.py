@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from daecore.memory.lifecycle import Attention
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.records.lifecycle import Attention
+from daecore.memory.records.schema import MemoryRecord
 from daecore.time_utils import utc_now
 
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+')
@@ -103,8 +103,8 @@ def search_memory(
     """
     at = now or utc_now()
     hits: list[MemorySearchHit] = []
-    from daecore.memory.coordinates import Origin
     from daecore.memory.native_import import consent_state
+    from daecore.memory.records.coordinates import Origin
 
     records = store.list_records(include_inactive=include_retired)
     if consent is None:

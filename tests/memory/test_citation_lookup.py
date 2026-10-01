@@ -15,16 +15,16 @@ from daecore.documents import outline_document
 from daecore.memory import index_projection
 from daecore.memory.citation_lookup import incoming_citations as _incoming_citations
 from daecore.memory.citation_lookup import reason_citation_page
-from daecore.memory.citations import (
+from daecore.memory.correction import annotate_record, revert_correction, supersede_record
+from daecore.memory.records.citations import (
     CitationInput,
     CitationTarget,
     DocumentTarget,
     build_citation_entry,
     record_citations,
 )
-from daecore.memory.coordinates import Origin
-from daecore.memory.correction import annotate_record, revert_correction, supersede_record
-from daecore.memory.schema import MemoryEventType
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.schema import MemoryEventType
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.build.memory import project_memory_records
 from daecore.storage.citation_reading import IndexCitationView
@@ -456,7 +456,7 @@ def test_a_page_reads_the_reasons_of_the_memories_it_examines_only(tmp_path, sto
             reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
         )
     read = []
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
 
     get_event = SqlcipherBackend.get_event
 
@@ -534,8 +534,8 @@ def test_reason_citations_are_those_of_the_corrections_standing_for_a_memory(sto
 
 
 def test_reason_pages_read_only_selected_events_and_deduplicate_merge_evidence(store, monkeypatch):
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.correction import merge_records
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
 
     winner = _remember(store, 'The corrected account of installation.')
     targets = [_remember(store, f'Old account {number}.') for number in range(10)]
@@ -574,8 +574,8 @@ def test_reason_pages_read_only_selected_events_and_deduplicate_merge_evidence(s
 
 
 def test_holds_hide_reason_evidence_before_paging_and_release_restores_the_lookup(tmp_path, store):
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
     from daecore.memory.correction import merge_records
-    from daecore.memory.record_holds import PayloadFailure, create_hold
 
     winner = _remember(store, 'Combined conclusion.')
     targets = [_remember(store, f'Obsolete conclusion {number}.') for number in range(2)]

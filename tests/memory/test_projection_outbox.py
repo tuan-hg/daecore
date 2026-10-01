@@ -13,16 +13,16 @@ from pathlib import Path
 import pytest
 
 from daecore.evidence_identity import EvidenceKind, derive
-from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
-from daecore.memory.coordinates import Origin
-from daecore.memory.schema import (
+from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
+from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
     TierMode,
     memory_id,
 )
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 from tests._helpers.evidence_ids import corp_ref
 
@@ -162,14 +162,14 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from daecore.memory.schema import (
+from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
     TierMode,
     memory_id,
 )
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
@@ -263,7 +263,7 @@ def test_commit_remember_is_one_record_event_outbox_transaction(tmp_path) -> Non
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_backend_refuses_an_underived_record_before_any_row_commits(tmp_path) -> None:
-    from daecore.memory.validation import RecordIdentityMismatchError
+    from daecore.memory.records.validation import RecordIdentityMismatchError
 
     backend = _backend(tmp_path)
     record = _record()
@@ -280,7 +280,7 @@ def test_backend_refuses_an_underived_record_before_any_row_commits(tmp_path) ->
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_record_event_commit_refuses_an_underived_record_atomically(tmp_path) -> None:
-    from daecore.memory.validation import RecordIdentityMismatchError
+    from daecore.memory.records.validation import RecordIdentityMismatchError
 
     backend = _backend(tmp_path)
     record = _record()
@@ -826,7 +826,7 @@ def test_transfer_publication_commits_every_family_and_its_obligations_once(tmp_
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_transfer_publication_refuses_a_populated_store_before_writing(tmp_path) -> None:
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     backend = _backend(tmp_path)
     existing = _record('already here')

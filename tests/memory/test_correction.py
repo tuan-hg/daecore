@@ -6,8 +6,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory import MemoryEventType
-from daecore.memory.annotations import active_annotations
-from daecore.memory.coordinates import Origin
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     CorrectionError,
@@ -18,6 +16,8 @@ from daecore.memory.correction import (
     revert_correction,
     supersede_record,
 )
+from daecore.memory.records.annotations import active_annotations
+from daecore.memory.records.coordinates import Origin
 from daecore.memory.search import score_memory
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
@@ -175,8 +175,8 @@ def test_revert_is_idempotently_refused(store) -> None:
 
 
 def test_resolving_and_reverting_one_correction_does_not_scan_or_decode_unrelated_history(store, monkeypatch):
+    from daecore.memory.records.schema import MemoryEvent
     from daecore.memory.reference import resolve_correction_reference
-    from daecore.memory.schema import MemoryEvent
 
     target = _remember(store, 'The old deployment rule.')
     correction_id = supersede_record(store, target.id, reason='No longer applicable.', now=NOW)['correction_id']
@@ -260,7 +260,7 @@ def test_merge_is_all_or_nothing_and_revert_restores_every_target(store) -> None
 
 @pytest.mark.parametrize('held_index', [0, 1])
 def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, held_index):
-    from daecore.memory.record_holds import (
+    from daecore.memory.canonical.record_holds import (
         PayloadFailure,
         create_hold,
         payload_sha256,
@@ -367,7 +367,7 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     before = store.get(target.id)
     pending_before = list(store.backend.pending_projection())
 
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
 
     annotate_record(
         store,

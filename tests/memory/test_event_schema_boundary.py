@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.memory.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from tests._helpers.evidence_ids import mem_ref
 
 

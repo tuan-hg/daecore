@@ -166,7 +166,7 @@ def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, _S
     connection and the store; ``store`` is None where no memory store was
     provisioned yet. A change that retires either snapshot while the read ran
     raises :class:`SnapshotRetired` once both are closed."""
-    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
 
     try:
@@ -365,8 +365,8 @@ def recall_support(
     """
     from functools import cache
 
-    from daecore.memory.citations import cites_document, record_citations
     from daecore.memory.index_projection import current_memory_linkers
+    from daecore.memory.records.citations import cites_document, record_citations
     from daecore.server.search.browse_links import cited_memories
     from daecore.storage.citation_reading import IndexCitationView
 

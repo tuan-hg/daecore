@@ -11,7 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from daecore.memory.schema import has_complete_facet_stamp
+from daecore.memory.records.schema import has_complete_facet_stamp
 from daecore.time_utils import utc_now
 
 
@@ -105,7 +105,7 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
     import os
 
     from daecore._exclusive_lock import LockHeldError
-    from daecore.memory.access_lock import store_access
+    from daecore.memory.canonical.access_lock import store_access
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.paths import home

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.daemon.sync_policy import SyncPolicy, SyncPolicyError, read_sync_policy
-from daecore.memory.native_import.providers import provider_for_kind
+from daecore.memory.native_providers import provider_for_kind
 from daecore.sync.discovery import (
     DiscoveredNativeSource,
     NativeDiscoveryError,

@@ -29,14 +29,14 @@ from functools import cache
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, mint
-from daecore.memory.annotations import (
+from daecore.memory.records.annotations import (
     AnnotationError,
     active_annotations,
     build_note_entry,
     citation_bindings,
     stale_annotations,
 )
-from daecore.memory.citations import (
+from daecore.memory.records.citations import (
     apply_citation_delta,
     correction_exclusive_citations,
     rebind_note_citation_entries,
@@ -45,8 +45,8 @@ from daecore.memory.citations import (
     resolve_note_citation_entries,
     resolve_reason_citation_entries,
 )
-from daecore.memory.coordinate_runtime import correction_rights
-from daecore.memory.schema import (
+from daecore.memory.records.origin_rights import correction_rights
+from daecore.memory.records.schema import (
     ANNOTATION_CONTENT_MAX,
     ANNOTATIONS_ACTIVE_CAP,
     ANNOTATIONS_KEY,
@@ -58,7 +58,7 @@ from daecore.memory.schema import (
     parse_time,
     utc_now,
 )
-from daecore.memory.schema import annotation_revision as annotation_revision_of
+from daecore.memory.records.schema import annotation_revision as annotation_revision_of
 
 # Authorship chain lives in metadata: no current reader filters on it.
 # — revert keys off `correction_id`, authority is trivial — so a first-class
@@ -340,7 +340,7 @@ def _commit_correction_under_lock(
         changed = list({id(record): record for record in changed}.values())
         if events:
             store._backend.require_write_time((record.id for record in changed), min(event.created_at for event in events))
-        from daecore.memory.validation import validate_record
+        from daecore.memory.records.validation import validate_record
 
         for record in changed:
             validate_record(record)
@@ -407,7 +407,7 @@ def supersede_record(
 
     ``citations`` are the winner's body citations, attached in this commit;
     ``reason_citations`` are the evidence for the reason and live on the
-    ``SUPERSEDED`` event. Both are :class:`~daecore.memory.citations.CitationInput`
+    ``SUPERSEDED`` event. Both are :class:`~daecore.memory.records.citations.CitationInput`
     tuples resolved under the commit lock, so an unusable one refuses the
     whole correction with nothing written.
 

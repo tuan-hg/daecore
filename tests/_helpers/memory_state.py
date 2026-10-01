@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from daecore.memory.schema import MemoryEvent, MemoryRecord
+from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from tests._helpers.operation_authority import offline_store_operation
 
 
@@ -59,9 +59,9 @@ def _rebuild_projection_outbox(
 
 
 def _replace_records_for_fixture(backend, conn, records: dict[str, MemoryRecord]) -> None:
-    from daecore.memory.reference_cleanup import record_reference_rows
-    from daecore.memory.sqlcipher_backend import _write_record
-    from daecore.memory.validation import validate_record
+    from daecore.memory.canonical.backend import _write_record
+    from daecore.memory.canonical.reference_cleanup import record_reference_rows
+    from daecore.memory.records.validation import validate_record
 
     ordered = sorted(records.values(), key=lambda record: (record.created_at, record.id))
     for record in ordered:
@@ -153,7 +153,7 @@ def set_exact_record_state(store, updated: Iterable[MemoryRecord]) -> None:
     no product verb produces on demand, then exercise the claimed behavior
     through ``MemoryStore``.
     """
-    from daecore.memory.validation import validate_record
+    from daecore.memory.records.validation import validate_record
 
     records = list(updated)
     if len({record.id for record in records}) != len(records):

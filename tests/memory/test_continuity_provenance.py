@@ -9,15 +9,15 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.memory.continuity_provenance import (
+from daecore.memory.records.continuity_provenance import (
     CONTINUITY_PROVENANCE_KEY,
     CONTINUITY_TRANSFER_SUBTYPE,
     describe_continuity_provenance,
     validate_continuity_provenance,
 )
-from daecore.memory.coordinate_runtime import correction_rights
-from daecore.memory.coordinates import Origin
-from daecore.memory.validation import RecordValidationError, validate_record
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.origin_rights import correction_rights
+from daecore.memory.records.validation import RecordValidationError, validate_record
 from tests._helpers.records import make_record, source_id_fixture
 
 GOOD = {
@@ -87,8 +87,8 @@ def test_the_producer_and_the_provenance_require_each_other() -> None:
 
 def test_mirrored_memory_may_not_carry_transfer_provenance() -> None:
     from daecore.evidence_identity import EvidenceKind, derive
-    from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
-    from daecore.memory.schema import MemoryRecord
+    from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
+    from daecore.memory.records.schema import MemoryRecord
 
     source_uid = 'native:abc'
     record = MemoryRecord(

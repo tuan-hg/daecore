@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from daecore.memory.mirror_reconcile import MirrorObservation, observe_mirror_presence
-from daecore.memory.schema import MemoryEvent, MemoryEventType, MemoryRecord
+from daecore.memory.canonical.mirror_evidence import MirrorObservation, observe_mirror_presence
+from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
 from daecore.memory.store import MemoryStore
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ def _reconcile_native_records(
 ) -> int:
     """Apply fail-open per-record mirror evidence in one store transaction."""
 
-    from daecore.memory.validation import validate_record
+    from daecore.memory.records.validation import validate_record
 
     if not sources:
         return 0

@@ -3,8 +3,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.schema import MemoryEvent, MemoryEventType
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from daecore.retrieval import candidate_cache
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.search import recent_context as activity
@@ -139,7 +139,7 @@ def test_absent_memory_is_not_provisioned(recent):
 
 
 def test_held_or_unreadable_memory_cannot_hide_healthy_source_activity(recent):
-    from daecore.memory.record_holds import PayloadFailure, create_hold
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
     searcher, backend, _, snapshot = recent
     _source(searcher, 'healthy.md', 'healthy source', BASE)

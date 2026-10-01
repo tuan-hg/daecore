@@ -5,23 +5,27 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.annotations import (
-    AnnotationError,
-    active_annotations,
-    annotations_match,
-    latest_change_order,
-    reduce_annotations,
-)
-from daecore.memory.citations import CitationError, CitationInput
 from daecore.memory.correction import (
     CorrectionError,
     annotate_record,
     edit_annotation,
     withdraw_annotation,
 )
-from daecore.memory.schema import ANNOTATIONS_ACTIVE_CAP, MemoryEventType, annotation_revision
+from daecore.memory.records.annotations import (
+    AnnotationError,
+    active_annotations,
+    annotations_match,
+    latest_change_order,
+    reduce_annotations,
+)
+from daecore.memory.records.citations import CitationError, CitationInput
+from daecore.memory.records.schema import (
+    ANNOTATIONS_ACTIVE_CAP,
+    MemoryEventType,
+    annotation_revision,
+)
+from daecore.memory.records.validation import RecordValidationError, validate_record
 from daecore.memory.store import MemoryStore
-from daecore.memory.validation import RecordValidationError, validate_record
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.records import make_record
@@ -128,8 +132,8 @@ def test_a_note_is_its_own_versioned_statement_with_its_own_citations(store) -> 
 def test_existing_larger_note_sets_remain_editable_until_reduced_below_four(store, tmp_path, monkeypatch, imported):
     from types import SimpleNamespace
 
-    from daecore.memory.coordinates import Origin
     from daecore.memory.native_import import consent_state
+    from daecore.memory.records.coordinates import Origin
     from tests._helpers.annotations import make_annotated_event
     from tests._helpers.native_import import _grant_consent, _wire_home
     from tests._helpers.records import make_created_event
@@ -403,7 +407,7 @@ def test_a_note_chain_that_revisits_a_revision_terminates_and_is_inconsistent() 
     must end with consistent=False, never spin on the same link."""
     from types import SimpleNamespace
 
-    from daecore.memory.annotations import reduce_annotations
+    from daecore.memory.records.annotations import reduce_annotations
 
     created = SimpleNamespace(
         event_id='evt-created', event_type=MemoryEventType.ANNOTATED,

@@ -12,7 +12,13 @@ from typing import TYPE_CHECKING, Any
 
 from daecore.chunking.structural import validate_header_length
 from daecore.evidence_identity import EvidenceKind, derive
-from daecore.memory.coordinate_runtime import (
+from daecore.memory.consent import _utc_now
+from daecore.memory.records.coordinates import (
+    ContentType,
+    Origin,
+    primary_content_type,
+)
+from daecore.memory.records.origin_rights import (
     HEADER_LENGTH_KEY,
     IMPORTED_AT_KEY,
     IMPORTED_SOURCE_UID_KEY,
@@ -20,13 +26,7 @@ from daecore.memory.coordinate_runtime import (
     SOURCE_RELATIVE_PATH_KEY,
     SOURCE_WRITTEN_AT_KEY,
 )
-from daecore.memory.coordinates import (
-    ContentType,
-    Origin,
-    primary_content_type,
-)
-from daecore.memory.native_import.consent import _utc_now
-from daecore.memory.schema import (
+from daecore.memory.records.schema import (
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
     ANNOTATIONS_STORED_CAP,
@@ -648,13 +648,13 @@ def _save_native_record(
     # ``MemoryRecord`` directly without going through ``Engine.remember``, so
     # call ``validate_record`` here to keep enum-membership + temporal-ordering
     # invariants enforced consistently across all write entrypoints.
-    from daecore.memory.validation import validate_record
+    from daecore.memory.records.validation import validate_record
     with store._locked():
         # Classification runs outside this lock. Read attachments again here
         # so an annotation written during inference cannot be overwritten.
         prior = store.get(record.id)
         if prior is None and store.backend.record_exists(record.id):
-            from daecore.memory.backend_errors import MemoryStoreIntegrityError
+            from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
             raise MemoryStoreIntegrityError(
                 f'native refresh cannot replace unreadable record {record.id}'
@@ -780,7 +780,7 @@ def _quoted_words(
     A citation's locator is never rewritten; reads judge what changed around
     the words.
     """
-    from daecore.memory.citations import CitationError, quote_span
+    from daecore.memory.records.citations import CitationError, quote_span
 
     quotes = [
         citation['target_quote'] for citation in note.get('citations') or []

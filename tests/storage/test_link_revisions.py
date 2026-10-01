@@ -11,8 +11,8 @@ import pytest
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
-from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
-from daecore.memory.coordinates import Origin
+from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
+from daecore.memory.records.coordinates import Origin
 from daecore.source_identity import is_native_source_id
 from daecore.storage.documents import (
     IndexedDocument,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.records.schema import MemoryRecord
 
 
 class RememberDisposition(str, Enum):

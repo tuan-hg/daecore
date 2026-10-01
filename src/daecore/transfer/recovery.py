@@ -341,7 +341,7 @@ class _TransferPublicationRecoveryAdapter:
     @staticmethod
     def apply(config, plan, *, operation_context, recovery_fence=None) -> None:
         del recovery_fence
-        from daecore.memory.access_lock import store_access
+        from daecore.memory.canonical.access_lock import store_access
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
         from daecore.operations.recovery import OperationRecoveryError
@@ -406,7 +406,7 @@ class _TransferPublicationRecoveryAdapter:
 
 
 def _home(config) -> Path:
-    from daecore.memory.location import resolve_memory_store_location
+    from daecore.memory.canonical.location import resolve_memory_store_location
 
     return resolve_memory_store_location(config).home
 

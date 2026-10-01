@@ -11,28 +11,28 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from daecore.memory.backend_errors import (
+from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.errors import (
     DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
     DEFAULT_LOCK_TIMEOUT_SECONDS,
     MemoryStoreIntegrityError,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
+from daecore.memory.canonical.location import (
+    GLOBAL_MEMORY_STORE_ID,
+    resolve_memory_store_location,
+)
 from daecore.memory.engine import (
     _PRODUCER_HISTORY_CAP,
     Engine,
 )
-from daecore.memory.lifecycle import TierMode
-from daecore.memory.location import (
-    GLOBAL_MEMORY_STORE_ID,
-    resolve_memory_store_location,
-)
-from daecore.memory.remember import RememberWriteResult
-from daecore.memory.schema import (
+from daecore.memory.records.lifecycle import TierMode
+from daecore.memory.records.remember import RememberWriteResult
+from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
 )
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -261,7 +261,7 @@ class MemoryStore:
     def _converge_erasure_before_use(self, config) -> None:
         """Apply durable erasure state before this live store escapes."""
 
-        from daecore.memory.erasure_ledger import erasure_ledger_path
+        from daecore.memory.canonical.erasure_ledger import erasure_ledger_path
 
         if self._access_home is None or not erasure_ledger_path(
             self._access_home
@@ -373,7 +373,7 @@ class MemoryStore:
             with self._locked_store(timeout_seconds=remaining()):
                 yield
             return
-        from daecore.memory.access_lock import store_access
+        from daecore.memory.canonical.access_lock import store_access
 
         with store_access(
             self._access_home,

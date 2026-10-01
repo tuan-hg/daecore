@@ -1685,7 +1685,7 @@ class _QuickDrive:
 
     def run(self, *args, **_kwargs):
         from daecore.memory.evidence_inspection import _record_payload
-        from daecore.memory.schema import MemoryRecord
+        from daecore.memory.records.schema import MemoryRecord
         from tests._helpers.evidence_ids import mem_ref
 
         memory = MemoryRecord(

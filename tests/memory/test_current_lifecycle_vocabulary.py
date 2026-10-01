@@ -7,9 +7,9 @@ import pytest
 
 from daecore.memory import Attention, MemoryTier
 from daecore.memory.correction import annotate_record
-from daecore.memory.lifecycle import LONG_DORMANCY, TierMode
+from daecore.memory.records.lifecycle import LONG_DORMANCY, TierMode
+from daecore.memory.records.validation import RecordValidationError, validate_record
 from daecore.memory.store import MemoryStore
-from daecore.memory.validation import RecordValidationError, validate_record
 from tests._helpers.records import make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')

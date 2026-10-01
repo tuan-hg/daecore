@@ -6,7 +6,7 @@ import json
 import pytest
 
 from daecore.inference.classifier import CLASSIFIER_BUNDLE
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.retrieval.presentation import strong_facets
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.search.browse import browse_page, compile_filters, fetch_stats

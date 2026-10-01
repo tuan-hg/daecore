@@ -20,7 +20,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from daecore.memory.schema import (
+from daecore.memory.records.schema import (
     ALTERNATE_PHRASINGS_KEY,
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,

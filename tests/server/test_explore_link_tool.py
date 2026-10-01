@@ -14,7 +14,7 @@ from pydantic import TypeAdapter
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
-from daecore.memory.citations import CitationInput
+from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.documents import IndexedDocument, document_id, heading_id, write_document
 from tests._helpers.document_targets import document_target
@@ -245,7 +245,7 @@ def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(to
 
 @pytest.mark.parametrize('surface', ['walk', 'inspect'])
 def test_link_pages_continue_after_native_sync_bookkeeping(tool, surface):
-    from daecore.memory.native_import.consent import record_import_complete
+    from daecore.memory.consent import record_import_complete
     from daecore.sync.consent import grant_install_sources
 
     source = SimpleNamespace(

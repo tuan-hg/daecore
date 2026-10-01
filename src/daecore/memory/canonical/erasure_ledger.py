@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
-from daecore.memory.schema import format_time
+from daecore.memory.records.schema import format_time
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
@@ -37,7 +37,7 @@ from daecore.sqlite_identity import read_snapshot, require_database_integrity, s
 from daecore.time_utils import parse_time
 
 if TYPE_CHECKING:
-    from daecore.memory.schema import MemoryRecord
+    from daecore.memory.records.schema import MemoryRecord
 
 ERASURE_LEDGER_SCHEMA_VERSION = 3
 ERASURE_LEDGER_FILENAME = 'erasure.enc'

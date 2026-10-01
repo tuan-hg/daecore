@@ -6,15 +6,15 @@ from datetime import UTC, datetime
 import pytest
 
 from daecore.evidence_identity import abbreviate
-from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
-from daecore.memory.coordinates import Origin
-from daecore.memory.schema import (
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
+from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
     TierMode,
 )
-from daecore.memory.validation import RecordValidationError, validate_record
+from daecore.memory.records.validation import RecordValidationError, validate_record
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import evt_ref, imp_ref, mem_ref
 from tests._helpers.records import make_record, source_id_fixture
@@ -304,7 +304,7 @@ def test_null_optional_fields_are_valid() -> None:
 
 
 def test_alternate_phrasings_are_bounded_distinct_wordings() -> None:
-    from daecore.memory.schema import ALTERNATE_PHRASINGS_CAP, ALTERNATE_PHRASINGS_KEY
+    from daecore.memory.records.schema import ALTERNATE_PHRASINGS_CAP, ALTERNATE_PHRASINGS_KEY
 
     rec = _base()
     rec.metadata[ALTERNATE_PHRASINGS_KEY] = ['C', ' c ']
@@ -326,7 +326,7 @@ def test_alternate_phrasings_are_bounded_distinct_wordings() -> None:
 
 def test_mirrored_memory_never_carries_alternate_phrasings() -> None:
     from daecore.evidence_identity import EvidenceKind, derive
-    from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY
+    from daecore.memory.records.schema import ALTERNATE_PHRASINGS_KEY
 
     uid = 'native:abc'
     at = datetime(2026, 6, 1, tzinfo=UTC)

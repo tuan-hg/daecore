@@ -58,7 +58,7 @@ def cmd_prune(args) -> int:
         )
         flow.stage('apply', 'Deleting superseded artifacts', detail='appending audit receipt')
         from daecore.cli.common import artifact_cleanup_owners
-        from daecore.memory.access_lock import store_access
+        from daecore.memory.canonical.access_lock import store_access
         from daecore.storage.janitor import released_work
 
         report = execute_prune(

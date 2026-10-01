@@ -111,7 +111,7 @@ def destination_emptiness_refusal(config: Any) -> TransferRefusal | None:
     already gone. Permanent erasure markers are not emptiness violations: they
     are the destination's own authority and are honoured during publication.
     """
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.native_import import NativeConsentError, consent_state
     from daecore.memory.store import (
         EcsRequiredButUnavailableError,
@@ -330,7 +330,7 @@ def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetim
 
 
 def _arrival_event(record: Any, arrival: _Arrival) -> Any:
-    from daecore.memory.schema import ANNOTATIONS_KEY, MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import ANNOTATIONS_KEY, MemoryEvent, MemoryEventType
 
     return MemoryEvent(
         record_id=record.id,
@@ -358,7 +358,7 @@ def _anchor_here(record: Any, arrival: _Arrival) -> None:
     an explicit pin is a decision about the memory and survives in the
     tier-mode events that travelled with it.
     """
-    from daecore.memory.lifecycle import materialize_lifecycle
+    from daecore.memory.records.lifecycle import materialize_lifecycle
     from daecore.transfer.convert import arrival_is_due
 
     if not arrival_is_due(record.origin):
@@ -377,9 +377,9 @@ def _admitted_members(
     published: _Published,
     arrival: _Arrival,
 ) -> Iterator[tuple[str, Any]]:
-    from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
-    from daecore.memory.reference_cleanup import scrub_event_fields, scrub_record_fields
-    from daecore.memory.schema import MemoryEvent, MemoryRecord
+    from daecore.memory.canonical.reference_cleanup import scrub_event_fields, scrub_record_fields
+    from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
+    from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 
     for kind, data in _staged_members(state):
         if kind == MEMBER_RECORD:
@@ -453,7 +453,7 @@ def publish_received_transfer(
         enter_offline_maintenance,
     )
     from daecore.daemon.maintenance.manifest import MaintenancePhase
-    from daecore.memory.location import resolve_memory_store_location
+    from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.operations.contract import Initiator
     from daecore.operations.errors import OperationAuthorityError, OperationRefusedError
     from daecore.operations.runtime import operation_scope, yield_operation_admission
@@ -589,7 +589,7 @@ def _publish_fenced(
     fence: Any,
     report: Progress,
 ) -> PublicationReceipt:
-    from daecore.memory.access_lock import StoreAccessBusyError, store_access
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
     from daecore.operations.contract import Authority, Effect
     from daecore.testing.crashpoints import crashpoint
 
@@ -723,7 +723,7 @@ def _publish_fenced(
 
 def _destination_erasure(config: Any, *, home: Path, master_key: bytes) -> Any:
     """Read destination erasure authority under the fence, before cutover."""
-    from daecore.memory.erasure_ledger import ErasureAuthorityError, erasure_admission
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError, erasure_admission
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
     try:
@@ -752,8 +752,8 @@ def _publish_store(
     refused: set[str],
     arrival: _Arrival,
 ) -> _Published:
-    from daecore.memory.location import resolve_memory_store_location
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.security.key_material import derive_memory_key
 
     location = resolve_memory_store_location(config)

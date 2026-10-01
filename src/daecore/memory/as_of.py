@@ -10,10 +10,10 @@ import hashlib
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 
-from daecore.memory.annotations import active_annotations, annotations_at, annotations_match
-from daecore.memory.coordinates import governance
 from daecore.memory.correction import correction_summary
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.records.annotations import active_annotations, annotations_at, annotations_match
+from daecore.memory.records.coordinates import governance
+from daecore.memory.records.schema import MemoryRecord
 from daecore.time_utils import utc_now
 
 # The response cannot carry an unbounded merge fan-in. This bounds returned
@@ -123,7 +123,7 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
     There is no historical search or expansion into new ranked identities.
     Results outside the period move to a content-free unranked sidecar.
     """
-    from daecore.memory.backend_errors import MemoryQueryChanged, MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
     from daecore.memory.native_import import consent_state
     from daecore.sync.consent import imported_record_is_eligible
 

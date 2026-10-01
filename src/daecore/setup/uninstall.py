@@ -857,7 +857,7 @@ def reduce_home_to_bundle(
             detail=refusal,
         )]
 
-    from daecore.memory.erasure_ledger import ERASURE_LEDGER_FILENAME
+    from daecore.memory.canonical.erasure_ledger import ERASURE_LEDGER_FILENAME
 
     physical_home = target.resolve()
     store_dirs = {d.resolve() for d in memory_store_dirs(target)}
@@ -960,7 +960,7 @@ def remove_bundle_payload(
     reports: list[UninstallReport] = []
     if not target.exists():
         return reports
-    from daecore.memory.erasure_ledger import ERASURE_LEDGER_FILENAME
+    from daecore.memory.canonical.erasure_ledger import ERASURE_LEDGER_FILENAME
 
     targets: list[Path] = list(memory_store_dirs(target))
     # The encrypted erasure authority was preserved with the memory spine;
@@ -1132,7 +1132,7 @@ def prove_bundle_adoptable(
     or unsupported store schema refuses before any host or home mutation.
     Empty homes are valid and need no key.
     """
-    from daecore.memory.erasure_ledger import (
+    from daecore.memory.canonical.erasure_ledger import (
         ErasureAuthority,
         erasure_ledger_path,
     )

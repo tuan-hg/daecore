@@ -72,7 +72,7 @@ def _select_consented_sources(home_dir):
 
 def _revoke_consent(source) -> None:
     from daecore.memory import native_import as ni
-    from daecore.memory.native_import.consent import (
+    from daecore.memory.consent import (
         _consent_write_guard,
         _save_consent_entries,
         _utc_now,

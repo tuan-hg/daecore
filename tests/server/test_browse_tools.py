@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.coordinates import Origin
+from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.search.browse import PAGE_SIZE
 from tests._helpers.evidence_ids import shown, stored
@@ -64,7 +64,7 @@ def population(tmp_path):
 
 
 def _creator_client(store, record_id: str):
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     event = next(e for e in store.subject_events_for_record(record_id) if e.event_type is MemoryEventType.CREATED)
     return event.metadata['client']
@@ -196,7 +196,7 @@ def test_continuations_survive_sync_bookkeeping_but_restart_when_access_changes(
     serves. Moving a workspace root changes access and restarts it."""
     from dataclasses import replace
 
-    from daecore.memory.native_import.consent import record_import_complete
+    from daecore.memory.consent import record_import_complete
     from daecore.workspace.registry import load_registry, save_registry
 
     source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
@@ -600,8 +600,8 @@ def test_a_deadline_on_a_whole_second_is_compared_as_a_time_not_as_text(monkeypa
     """
     from datetime import UTC, datetime
 
-    from daecore.memory import schema
-    from daecore.memory.schema import TierMode
+    from daecore.memory.records import schema
+    from daecore.memory.records.schema import TierMode
 
     server, _ = configured_server(_BASIC_TOML)
     tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
@@ -672,8 +672,8 @@ def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(mon
     """
     from datetime import UTC, datetime, timedelta
 
-    from daecore.memory import schema
-    from daecore.memory.schema import TierMode
+    from daecore.memory.records import schema
+    from daecore.memory.records.schema import TierMode
     from daecore.server.search.browse import PAGE_SIZE
 
     server, _ = configured_server(_BASIC_TOML)

@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from daecore.memory.access_lock import StoreAccessBusyError, store_access
+from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
 
 
 def test_nonblocking_store_access_does_not_wait_for_another_thread(tmp_path):

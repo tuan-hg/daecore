@@ -9,7 +9,7 @@ import pytest
 
 from daecore import storage
 from daecore.memory import index_projection
-from daecore.memory.coordinates import Origin
+from daecore.memory.records.coordinates import Origin
 from daecore.retrieval.build.memory import clear_projected_memory_rows, project_memory_records
 from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_links import current_memory_links, stored_memory_links

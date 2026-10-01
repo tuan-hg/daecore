@@ -9,10 +9,10 @@ from datetime import timedelta
 import pytest
 
 from daecore import paths, storage
-from daecore.memory.access_lock import StoreAccessBusyError
-from daecore.memory.coordinates import Attention
-from daecore.memory.lifecycle import TierMode
+from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.projection_outbox import OutboxDrainer
+from daecore.memory.records.coordinates import Attention
+from daecore.memory.records.lifecycle import TierMode
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import memory, recall
 from daecore.time_utils import utc_now
@@ -64,7 +64,7 @@ def test_remember_creates_an_active_auto_record_with_request_provenance(name, su
 
 
 def test_content_above_the_real_ceiling_is_refused_without_a_write():
-    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
 
     packet = write('x' * (MAX_MEMORY_CONTENT_BYTES + 1))
     assert not packet['ok'] and packet['code'] == 'action_preflight.invalid_content'
@@ -209,8 +209,8 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
 @pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'supersede', 'merge', 'revert'])
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(operation):
-    from daecore.memory.citations import citations_revision_for
     from daecore.memory.correction import supersede_record
+    from daecore.memory.records.citations import citations_revision_for
     from daecore.server.tools import correction
 
     store = get_context().memory_store()

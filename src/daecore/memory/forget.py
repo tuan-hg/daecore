@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import EvidenceKind
-from daecore.memory.erasure_ledger import (
+from daecore.memory.canonical.erasure_ledger import (
     ERASURE_LEDGER_FILENAME,
     FORGET_DELAY,
     ErasureAuthority,
@@ -30,10 +30,10 @@ from daecore.memory.erasure_ledger import (
     erasure_admission,
     erasure_ledger_path,
 )
-from daecore.memory.schema import origin_workspaces
+from daecore.memory.records.schema import origin_workspaces
 
 if TYPE_CHECKING:
-    from daecore.memory.schema import MemoryRecord
+    from daecore.memory.records.schema import MemoryRecord
     from daecore.memory.store import MemoryStore
 
 _watermark_lock = threading.Lock()

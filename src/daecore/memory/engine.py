@@ -7,7 +7,7 @@ and have the intercept fire correctly.
 
 Owned-memory lifecycle is event- and deadline-based: every lifecycle-relevant
 write appends one typed event and rematerializes the record's derived state
-through the single pure derivation in ``memory/lifecycle.py``. There is no
+through the single pure derivation in ``memory/records/lifecycle.py``. There is no
 strength, half-life, decay sweep, working-set cap, or budget-driven dormancy.
 """
 from __future__ import annotations
@@ -18,25 +18,25 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from daecore.memory.backend_errors import MemoryStoreWriteError
-from daecore.memory.coordinate_runtime import authored_origin
-from daecore.memory.coordinates import (
+from daecore.memory.canonical.errors import MemoryStoreWriteError
+from daecore.memory.policy import may_earn_lifecycle_events
+from daecore.memory.records.coordinates import (
     primary_content_type as _primary_content_type,
 )
-from daecore.memory.lifecycle import (
+from daecore.memory.records.lifecycle import (
     LIFECYCLE_CREDIT_RANK_MAX,
     OUTCOME_COMMITTED,
     RETURN_RANK_METADATA_KEY,
     TierMode,
     materialize_lifecycle,
 )
-from daecore.memory.policy import may_earn_lifecycle_events
-from daecore.memory.remember import (
+from daecore.memory.records.origin_rights import authored_origin
+from daecore.memory.records.remember import (
     ClassificationState,
     RememberDisposition,
     RememberWriteResult,
 )
-from daecore.memory.schema import (
+from daecore.memory.records.schema import (
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEvent,
     MemoryEventType,
@@ -50,7 +50,7 @@ from daecore.memory.schema import (
     utc_now,
     validate_memory_content,
 )
-from daecore.memory.validation import validate_record as _validate_record
+from daecore.memory.records.validation import validate_record as _validate_record
 
 # Write-path classifier. Built once per process on the first
 # free-form remember (no declared types); None when unconfigured or when the
@@ -380,7 +380,7 @@ class Engine:
             history = history[-_PRODUCER_HISTORY_CAP:]
         target.metadata['producer_history'] = history
         if citations and not may_earn_lifecycle_events(target):
-            from daecore.memory.citations import CitationError
+            from daecore.memory.records.citations import CitationError
 
             # Only a current owned revision asserts citations; a superseded
             # one keeps the set it retired with.
@@ -398,7 +398,7 @@ class Engine:
             )
             extra: list[MemoryEvent] = []
             if citations:
-                from daecore.memory.citations import (
+                from daecore.memory.records.citations import (
                     apply_citation_delta,
                     resolve_citation_entries,
                 )
@@ -705,7 +705,7 @@ class Engine:
             )
             citation_events: list[MemoryEvent] = []
             if citations:
-                from daecore.memory.citations import (
+                from daecore.memory.records.citations import (
                     apply_citation_delta,
                     resolve_citation_entries,
                 )
@@ -984,7 +984,7 @@ class Engine:
                 )
                 history = None
                 if earns:
-                    from daecore.memory.lifecycle import derive_lifecycle, return_credit_due
+                    from daecore.memory.records.lifecycle import derive_lifecycle, return_credit_due
 
                     history = self._own_events(record.id)
                     current = derive_lifecycle(created_at=record.created_at, events=history, now=at)
@@ -1132,7 +1132,7 @@ class Engine:
             require_kind,
             resolve,
         )
-        from daecore.memory.citations import (
+        from daecore.memory.records.citations import (
             CitationError,
             CitationRevisionConflict,
             already_applied,

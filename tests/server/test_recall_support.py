@@ -12,7 +12,7 @@ from pydantic import TypeAdapter
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
-from daecore.memory.citations import CitationInput
+from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.search.links import LINKS_HINT, SUPPORT_HINT
 from daecore.storage.documents import IndexedDocument, document_id, write_document
@@ -205,7 +205,7 @@ def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
 
 
 def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, monkeypatch):
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from tests._helpers.chunks import make_chunk, project_chunks
 
     tools, base, _store = served
@@ -280,7 +280,7 @@ def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
 
 
 def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served):
-    from daecore.memory.citations import citations_revision_for
+    from daecore.memory.records.citations import citations_revision_for
     from daecore.storage.documents import delete_document
 
     tools, base, store = served
@@ -406,16 +406,20 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
     from types import SimpleNamespace
 
     from daecore.evidence_identity import EvidenceKind, derive
-    from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
-    from daecore.memory.coordinate_runtime import (
+    from daecore.memory.native_import import consent_state
+    from daecore.memory.records.citations import (
+        CitationTarget,
+        DocumentTarget,
+        build_citation_entry,
+    )
+    from daecore.memory.records.coordinates import Origin
+    from daecore.memory.records.origin_rights import (
         CONTENT_HASH_KEY,
         IMPORTED_SOURCE_UID_KEY,
         SOURCE_ID_KEY,
         SOURCE_PATH_KEY,
         SOURCE_RELATIVE_PATH_KEY,
     )
-    from daecore.memory.coordinates import Origin
-    from daecore.memory.native_import import consent_state
     from daecore.sync.consent import grant_install_sources
     from daecore.time_utils import utc_now
     from tests._helpers.memory_state import set_exact_record_state
@@ -533,9 +537,13 @@ def test_a_citer_the_reader_may_not_see_gives_no_incoming_connection(served, tmp
     import dataclasses
     from types import SimpleNamespace
 
-    from daecore.memory.citations import CitationTarget, build_citation_entry, record_binding
-    from daecore.memory.coordinates import Origin
     from daecore.memory.native_import import consent_state
+    from daecore.memory.records.citations import (
+        CitationTarget,
+        build_citation_entry,
+        record_binding,
+    )
+    from daecore.memory.records.coordinates import Origin
     from daecore.sync.consent import grant_install_sources
     from daecore.time_utils import utc_now
     from tests._helpers.annotations import make_annotation

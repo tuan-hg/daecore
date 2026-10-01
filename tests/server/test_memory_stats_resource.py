@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.coordinates import Origin
-from daecore.memory.lifecycle import TierMode
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.lifecycle import TierMode
 from daecore.server.application import resource_memory_stats
 from daecore.server.lifecycle import get_context
 from tests._helpers.records import commit_test_records, make_record

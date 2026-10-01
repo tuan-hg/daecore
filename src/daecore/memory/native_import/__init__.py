@@ -29,13 +29,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from daecore.memory.native_import.consent import (  # noqa: F401
+from daecore.memory.consent import (  # noqa: F401
     NativeConsentError,
     consent_state,
     has_consent,
     record_import_complete,
 )
-from daecore.memory.native_import.intake import (  # noqa: F401
+from daecore.memory.native_import.discovery import (  # noqa: F401
     consented_native_memory_routes,
     discover_native_memory_sources,
     is_importable_native_memory_file,
@@ -44,7 +44,11 @@ from daecore.memory.native_import.intake import (  # noqa: F401
     select_consented_native_memory_sources,
 )
 from daecore.memory.native_import.mapping import _import_file
-from daecore.memory.native_import.providers import (  # noqa: F401
+from daecore.memory.native_import.reconcile import (
+    _new_reconciliation,
+    _reconcile_native_records,
+)
+from daecore.memory.native_providers import (  # noqa: F401
     NATIVE_MEMORY_PROVIDERS,
     SOURCE_CLAUDE,
     SOURCE_CODEX,
@@ -53,10 +57,6 @@ from daecore.memory.native_import.providers import (  # noqa: F401
     provider_for_consent_key,
     provider_for_kind,
     validate_provider_identity,
-)
-from daecore.memory.native_import.reconcile import (
-    _new_reconciliation,
-    _reconcile_native_records,
 )
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 from daecore.paths import home

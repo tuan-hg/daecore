@@ -25,7 +25,7 @@ import uuid as _uuid_mod
 
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
-from daecore.memory.authoring import MODEL_NAME_MAX, model_name, validate_host_report
+from daecore.memory.records.authoring import MODEL_NAME_MAX, model_name, validate_host_report
 from daecore.relay import CWD_META_KEY, EPISODE_META_KEY
 
 CONNECTION_STATE_KEY = 'daecore_episode'

@@ -13,12 +13,12 @@ from contextlib import closing
 import pytest
 
 from daecore.documents import locator_from_binding, normalize_document_text
-from daecore.memory.citations import CitationError, CitationInput
 from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
 )
+from daecore.memory.records.citations import CitationError, CitationInput
 from daecore.memory.store import MemoryStore
 from daecore.storage.documents import document_id
 from tests._helpers.native_import import _config, _grant_consent, _wire_home

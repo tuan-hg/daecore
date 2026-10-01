@@ -12,7 +12,7 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from daecore.memory.backend_errors import MemoryWriteTimeError
+from daecore.memory.canonical.errors import MemoryWriteTimeError
 from daecore.server.application import mcp
 
 # mcp is bound before tools is imported
@@ -99,8 +99,8 @@ def remember(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.citations import CitationError, normalize_citation_inputs
-    from daecore.memory.remember import RememberWriteResult
+    from daecore.memory.records.citations import CitationError, normalize_citation_inputs
+    from daecore.memory.records.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
 
     agent_runtime, agent_session = extract_agent_attribution(ctx)
@@ -128,7 +128,7 @@ def remember(
         workspace_id=resolved_workspace_id,
         producer_id=memory_producer_id(agent_runtime),
     )
-    from daecore.memory.access_lock import StoreAccessBusyError
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
     if isinstance(prepared, MemoryActionRefusal):
         return _remember_failed(prepared.code, prepared.as_text())
     assert prepared.content is not None
@@ -164,7 +164,7 @@ def _uncited_files_notices(outcome) -> list[dict]:
     cites none. The index is read only for a body that writes links; a check
     that cannot run is logged and leaves the nudge out, since the memory is
     saved either way."""
-    from daecore.memory.remember import RememberDisposition
+    from daecore.memory.records.remember import RememberDisposition
     from daecore.server.notices import tool_notice
     from daecore.server.search.links import mentions_uncited_files
 
@@ -184,7 +184,7 @@ def _uncited_files_notices(outcome) -> list[dict]:
 def _remember_result(outcome, *, notices=()):
     """One projection of a committed write into its compact agent response,
     with any ``notices`` about the saved memory."""
-    from daecore.memory.remember import ClassificationState
+    from daecore.memory.records.remember import ClassificationState
     from daecore.server.notices import tool_notices
 
     stored = outcome.record
@@ -201,7 +201,7 @@ def _remember_result(outcome, *, notices=()):
     elif outcome.classification is ClassificationState.UNAVAILABLE:
         notices.append({'code': 'classification_unavailable', 'message':
                         'Memory saved without current classification. Run daecore memory reclassify to repair it.'})
-    from daecore.memory.citations import citations_revision_for
+    from daecore.memory.records.citations import citations_revision_for
 
     return PendingToolResult(remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
@@ -269,8 +269,8 @@ def update_citations(
         EvidenceKind,
         require_kind,
     )
-    from daecore.memory.access_lock import StoreAccessBusyError
-    from daecore.memory.citations import (
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.memory.records.citations import (
         CITATION_DELTA_MAX,
         CitationError,
         normalize_citation_inputs,

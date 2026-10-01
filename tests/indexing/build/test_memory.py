@@ -8,7 +8,7 @@ import pytest
 
 from daecore import storage
 from daecore.memory.index_projection import record_to_chunk
-from daecore.memory.schema import MemoryRecord, TierMode, memory_id
+from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build.memory import project_memory_records
 

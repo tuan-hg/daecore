@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.erasure_ledger import ErasureAuthority, erasure_ledger_path
+from daecore.memory.canonical.erasure_ledger import ErasureAuthority, erasure_ledger_path
 from daecore.memory.forget import (
     FORGET_DELAY,
     ForgetError,
@@ -178,7 +178,7 @@ def test_workspace_plan_includes_attributable_quarantined_records(
     import json
 
     from daecore.memory import forget
-    from daecore.memory.record_holds import PayloadFailure, create_hold
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
     from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 
     config = _config(tmp_path)

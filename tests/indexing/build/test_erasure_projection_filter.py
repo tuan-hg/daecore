@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.erasure_ledger import (
+from daecore.memory.canonical.erasure_ledger import (
     ErasureAuthority,
     ErasureAuthorityError,
     ErasureTarget,

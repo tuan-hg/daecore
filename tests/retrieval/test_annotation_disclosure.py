@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from daecore.memory.annotations import MORE_NOTES_HINT
+from daecore.memory.records.annotations import MORE_NOTES_HINT
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import (
     NOTE_PREVIEWS_CHARS_MAX,

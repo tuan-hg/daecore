@@ -3,14 +3,14 @@ from copy import deepcopy
 
 import pytest
 
-from daecore.memory.authoring import validate_host_report
-from daecore.memory.reference_cleanup import (
+from daecore.memory.canonical.reference_cleanup import (
     durable_event_references,
     map_record_metadata_references,
     scrub_event_fields,
     scrub_owned_references,
 )
-from daecore.memory.schema import MemoryEvent, MemoryEventType, memory_id
+from daecore.memory.records.authoring import validate_host_report
+from daecore.memory.records.schema import MemoryEvent, MemoryEventType, memory_id
 from daecore.transfer.members import rewrite_event_references, rewrite_references
 
 
@@ -63,7 +63,7 @@ def test_harness_identity_and_model_family_are_independent(host, model, basis):
 
 
 def test_revision_five_reference_index_rebuilds_without_touching_author_history(tmp_path, canonical_store_authority):
-    from daecore.memory.sqlcipher_backend import DURABLE_REFERENCE_INDEX_REVISION, SqlcipherBackend
+    from daecore.memory.canonical.backend import DURABLE_REFERENCE_INDEX_REVISION, SqlcipherBackend
     from tests._helpers.records import make_record
 
     model = 'mem_' + 'e' * 64

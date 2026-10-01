@@ -21,7 +21,7 @@
    ]
   }
  },
- "daecore.memory.native_import.consent": {
+ "daecore.memory.consent": {
   "_consent_path": {
    "row": "row 7",
    "consumers": [

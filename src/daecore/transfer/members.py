@@ -20,7 +20,7 @@ from collections.abc import Iterable, Iterator
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.reference_cleanup import (
+from daecore.memory.canonical.reference_cleanup import (
     map_citation_references,
     map_event_metadata_references,
     map_record_metadata_references,
@@ -397,10 +397,10 @@ class MemberValidator:
 
     def _observe_record(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
-        from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
-        from daecore.memory.coordinates import Origin
-        from daecore.memory.reference_cleanup import owned_record_references
-        from daecore.memory.schema import (
+        from daecore.memory.canonical.reference_cleanup import owned_record_references
+        from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
+        from daecore.memory.records.coordinates import Origin
+        from daecore.memory.records.schema import (
             ANNOTATIONS_KEY,
             ANNOTATIONS_STALE_KEY,
             MemoryRecord,
@@ -466,8 +466,8 @@ class MemberValidator:
 
     def _observe_event(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
-        from daecore.memory.reference_cleanup import owned_event_references
-        from daecore.memory.schema import MemoryEvent
+        from daecore.memory.canonical.reference_cleanup import owned_event_references
+        from daecore.memory.records.schema import MemoryEvent
 
         try:
             event = MemoryEvent.from_dict(data)
@@ -509,7 +509,7 @@ class MemberValidator:
     def _observe_request_conversion_event(self, event: Any) -> None:
         """Account for one request-bound conversion event from its exact identity."""
 
-        from daecore.memory.schema import MemoryEventType
+        from daecore.memory.records.schema import MemoryEventType
         from daecore.transfer.convert import (
             CONTINUITY_NATIVE_RECORDS_KEY,
             absorbed_native_event_id,

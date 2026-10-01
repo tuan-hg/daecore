@@ -6,8 +6,8 @@ import types
 import pytest
 
 from daecore.memory import MemoryTier, search_memory
-from daecore.memory.coordinates import Origin
-from daecore.memory.lifecycle import LONG_DORMANCY, SHORT_DORMANCY, TierMode
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.lifecycle import LONG_DORMANCY, SHORT_DORMANCY, TierMode
 from daecore.memory.store import MemoryStore
 
 

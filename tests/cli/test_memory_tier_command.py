@@ -9,7 +9,7 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli.memory_commands.verbs import cmd_memory_tier
-from daecore.memory.lifecycle import TierMode
+from daecore.memory.records.lifecycle import TierMode
 from tests._helpers.evidence_ids import corp_ref, imp_ref
 from tests._helpers.records import make_record
 
@@ -112,7 +112,7 @@ def test_tier_store_open_failure_is_one_contracted_json_error(
 def test_tier_store_access_contention_is_a_typed_busy_failure(
     json_mode, monkeypatch, capsys,
 ) -> None:
-    from daecore.memory.access_lock import StoreAccessBusyError
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
 
     record = make_record('exact busy tier target')
 

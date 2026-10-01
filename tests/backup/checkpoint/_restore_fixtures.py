@@ -61,7 +61,7 @@ def _canonical_mutation():
 def seeded_reference(content: str) -> str:
     """The exact production identity for one fixture body."""
 
-    from daecore.memory.schema import memory_id
+    from daecore.memory.records.schema import memory_id
 
     return memory_id(content)
 
@@ -69,8 +69,8 @@ def seeded_reference(content: str) -> str:
 def _record(record_id: str, content: str):
     from datetime import UTC, datetime
 
-    from daecore.memory.coordinates import Origin
-    from daecore.memory.schema import MemoryRecord, TierMode
+    from daecore.memory.records.coordinates import Origin
+    from daecore.memory.records.schema import MemoryRecord, TierMode
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     return MemoryRecord(
@@ -90,7 +90,7 @@ def _record(record_id: str, content: str):
 
 
 def _seed_project(home, record_id: str, content: str) -> None:
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.security.key_material import derive_project_key
     from tests._helpers.records import make_created_event
 
@@ -108,7 +108,7 @@ def _seed_project(home, record_id: str, content: str) -> None:
 
 
 def _read_project(home):
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.security.key_material import derive_project_key
 
     backend = SqlcipherBackend(

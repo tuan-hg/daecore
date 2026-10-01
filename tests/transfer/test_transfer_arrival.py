@@ -192,7 +192,7 @@ def test_a_broken_source_clock_is_refused_rather_than_quietly_corrected(homes, m
 @pytest.mark.parametrize('owned', [0, 1])
 def test_clock_admission_ignores_memory_already_refused_by_destination_erasure(homes, future_state, owned):
     from daecore.config import load_config
-    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
     from daecore.memory.store import MemoryStore
 
     seeded = homes.seed_source(imported=False, owned=owned)
@@ -258,7 +258,7 @@ def test_a_clock_inside_the_tolerance_is_taken_at_face_value(homes):
     destination = received['records']
     for record_id in moved:
         assert destination[record_id].created_at == source[record_id].created_at
-        from daecore.memory.lifecycle import derive_lifecycle
+        from daecore.memory.records.lifecycle import derive_lifecycle
 
         events = [event for event in received['event_list'] if event.record_id == record_id]
         arrival = next(event for event in events if event.event_type.value == 'arrived')
@@ -272,10 +272,10 @@ def test_a_clock_inside_the_tolerance_is_taken_at_face_value(homes):
 
 def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(homes, tmp_path):
     from daecore.config import load_config
-    from daecore.memory.annotations import active_annotations
     from daecore.memory.as_of import resolve_selected_as_of
     from daecore.memory.correction import annotate_record, edit_annotation, supersede_record
     from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.memory.records.annotations import active_annotations
     from daecore.memory.store import MemoryStore
 
     homes.seed_source()
@@ -381,8 +381,8 @@ def test_doctor_checks_the_received_note_membership_against_current_notes(homes)
 def test_erasing_a_cited_memory_preserves_received_note_order_and_history(homes):
     from daecore.config import load_config
     from daecore.memory.as_of import resolve_selected_as_of
-    from daecore.memory.citations import CitationInput
     from daecore.memory.correction import annotate_record
+    from daecore.memory.records.citations import CitationInput
     from daecore.memory.store import MemoryStore
 
     homes.seed_source()

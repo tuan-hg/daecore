@@ -56,7 +56,7 @@ def _same_home_identity(home: Path, manifest: dict[str, Any]) -> None:
 
 
 def _erasure_state(home: Path, master_key: bytes | None) -> tuple[int, int]:
-    from daecore.memory.erasure_ledger import (
+    from daecore.memory.canonical.erasure_ledger import (
         ErasureAuthority,
         erasure_ledger_path,
     )
@@ -505,7 +505,7 @@ def _enforce_erasure_authority(
     rolls back to the predecessor state. A deliberately re-created record has
     a new incarnation and is preserved without relying on wall-clock order.
     """
-    from daecore.memory.erasure_ledger import erasure_admission
+    from daecore.memory.canonical.erasure_ledger import erasure_admission
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.security.key_material import derive_memory_key
     if master_key is None:

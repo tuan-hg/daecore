@@ -18,7 +18,7 @@ from daecore.memory import TierMode
 from daecore.memory.reclassification import (
     ClassifierTransitionPlan,
 )
-from daecore.memory.schema import memory_id
+from daecore.memory.records.schema import memory_id
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_state import set_exact_record_state
 
@@ -85,7 +85,7 @@ def _seed_unstamped(
     declared_type: str = "decision",
     workspace_id: str | None = None,
 ) -> str:
-    from daecore.memory.schema import MemoryRecord
+    from daecore.memory.records.schema import MemoryRecord
 
     content = f"Record {label} chose Postgres for the ledger."
     record_id = memory_id(content)
@@ -665,7 +665,7 @@ def test_corpus_only_reclassify_skips_phantom_store_backup(
     from daecore import reconcile
     from daecore.daemon import drift_state
     from daecore.daemon.maintenance.quiescence import background_mutation_unit
-    from daecore.memory.location import resolve_memory_store_location
+    from daecore.memory.canonical.location import resolve_memory_store_location
 
     args = _args(tmp_path, monkeypatch)
     if store_exists:

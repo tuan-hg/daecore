@@ -17,7 +17,7 @@ import pytest
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
-from daecore.memory.citations import (
+from daecore.memory.records.citations import (
     CitationTarget,
     DocumentTarget,
     build_citation_entry,
@@ -25,8 +25,12 @@ from daecore.memory.citations import (
     rebind_note_citation_entries,
     record_binding,
 )
-from daecore.memory.coordinates import Origin
-from daecore.memory.schema import ANNOTATIONS_STALE_KEY, annotation_revision, memory_event_id
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.schema import (
+    ANNOTATIONS_STALE_KEY,
+    annotation_revision,
+    memory_event_id,
+)
 from daecore.retrieval.build.memory import clear_projected_memory_rows, project_memory_records
 from daecore.storage.citation_reading import NOT_AVAILABLE, IndexCitationView
 from daecore.storage.documents import (

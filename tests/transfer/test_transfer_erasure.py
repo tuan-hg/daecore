@@ -16,7 +16,7 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     from contextlib import closing
 
     from daecore.config import load_config
-    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
     from daecore.memory.store import MemoryStore
 
     seeded = homes.seed_source()

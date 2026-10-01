@@ -133,7 +133,7 @@ def test_a_mint_that_never_committed_is_not_a_period(store) -> None:
 
 
 def test_equal_timestamp_boundaries_do_not_treat_insertion_order_as_history(store) -> None:
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     first = _remember(store, 'Initial claim.', now=T0)
     middle = _winner(store, 'Intermediate claim.', first.id, now=T1)
@@ -201,9 +201,9 @@ def test_historical_notes_follow_creation_edit_and_withdrawal(store) -> None:
 
 def test_historical_note_replay_is_bounded_and_never_guesses_missing_history(store, monkeypatch) -> None:
     from daecore.memory.as_of import HistoricalContextTooLarge
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.correction import annotate_record, edit_annotation, withdraw_annotation
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     parent = _remember(store, 'A claim with retained notes.', now=T0)
     created = annotate_record(store, parent.id, content='First note.', now=T1)
@@ -251,7 +251,7 @@ def test_an_undated_archive_reports_unavailable_history_instead_of_store_corrupt
 
 @pytest.mark.parametrize('field,value', [('created_at', None), ('created_at', ''), ('revision', None)])
 def test_malformed_persisted_note_history_refuses_before_replay(store, field, value) -> None:
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.correction import annotate_record, withdraw_annotation
 
     parent = _remember(store, 'A claim whose note was withdrawn.', now=T0)

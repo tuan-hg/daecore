@@ -36,7 +36,7 @@ from daecore.backup.checkpoint.contracts import (
     retained_checkpoint_ids,
 )
 from daecore.backup.core import BackupRestoreError, backup_encrypted_store
-from daecore.memory.access_lock import StoreAccessBusyError, store_access
+from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope

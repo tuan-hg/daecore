@@ -107,7 +107,7 @@ def _run_boot_housekeeping(profile) -> None:
     relay look dead before the HTTP listener exists.
     """
     try:
-        from daecore.memory.erasure_ledger import (
+        from daecore.memory.canonical.erasure_ledger import (
             daecore_home_for,
             erasure_ledger_path,
         )

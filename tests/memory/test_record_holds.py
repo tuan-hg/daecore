@@ -7,16 +7,16 @@ from unittest.mock import patch
 
 import pytest
 
-from daecore.memory.backend_errors import MemoryStoreIntegrityError
-from daecore.memory.coordinates import Origin
-from daecore.memory.record_holds import (
+from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+from daecore.memory.canonical.record_holds import (
     PayloadFailure,
     create_hold,
     payload_sha256,
     release_hold,
 )
-from daecore.memory.schema import MemoryRecord, TierMode, memory_id
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
@@ -182,7 +182,7 @@ def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) ->
     failure = PayloadFailure("payload_schema_invalid", 5)
 
     try:
-        with patch("daecore.memory.record_holds.utc_now", return_value=at):
+        with patch("daecore.memory.canonical.record_holds.utc_now", return_value=at):
             assert create_hold(
                 conn,
                 record_id=record_id,

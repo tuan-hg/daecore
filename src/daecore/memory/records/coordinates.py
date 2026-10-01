@@ -6,7 +6,7 @@ import re
 from enum import Enum
 
 from daecore import classifier_facets
-from daecore.memory.lifecycle import Attention, MemoryTier, TierMode
+from daecore.memory.records.lifecycle import Attention, MemoryTier, TierMode
 
 
 class ContentType(str, Enum):

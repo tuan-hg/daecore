@@ -17,8 +17,8 @@ pytestmark = pytest.mark.ci
 
 @pytest.fixture(params=['canonical', 'assurance', 'erasure'])
 def authoritative_store(request, tmp_path, canonical_store_authority):
-    from daecore.memory.erasure_ledger import ErasureAuthority, ErasureAuthorityError
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureAuthorityError
     from daecore.security.key_material import derive_erasure_ledger_key
     from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
     from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
@@ -88,7 +88,7 @@ def test_authoritative_refusal_preserves_file_and_journal(authoritative_store, d
 
 
 def test_authoritative_open_checks_replacement_before_writable_setup(authoritative_store, monkeypatch):
-    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.storage import encrypted
 
     path, key, opened, _, error = authoritative_store
@@ -130,8 +130,8 @@ def test_interrupted_authority_creation_retries_atomically(authoritative_store):
     child = subprocess.run([sys.executable, '-c', '''
 import os, sys
 from pathlib import Path
-from daecore.memory.erasure_ledger import ErasureAuthority
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.erasure_ledger import ErasureAuthority
+from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope

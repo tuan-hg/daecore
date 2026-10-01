@@ -4,8 +4,8 @@ from datetime import timedelta
 import pytest
 
 from daecore import storage
+from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.index_projection import record_to_chunk
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.retrieval.selection import ChunkSelection
 from daecore.time_utils import utc_now
 from tests._helpers.records import commit_test_records, make_record
@@ -454,8 +454,8 @@ def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_t
 
 
 def test_hold_changes_invalidate_an_existing_canonical_query_snapshot(backend):
-    from daecore.memory.backend_errors import MemoryQueryChanged
-    from daecore.memory.record_holds import PayloadFailure, create_hold
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
     record = make_record('held after query began')
     commit_test_records(backend, [record])

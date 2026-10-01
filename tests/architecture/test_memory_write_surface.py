@@ -17,8 +17,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.engine import Engine
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.memory.store import MemoryStore
 from tests.architecture import _census
 

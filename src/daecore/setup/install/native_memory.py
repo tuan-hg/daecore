@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import term
-from daecore.memory.native_import.providers import (
+from daecore.memory.native_providers import (
     NATIVE_MEMORY_PROVIDERS,
     provider_for_kind,
 )
@@ -118,7 +118,7 @@ def _finalize_orphaned_bundle(
         return None
     try:
         from daecore.config import load_config
-        from daecore.memory.erasure_ledger import (
+        from daecore.memory.canonical.erasure_ledger import (
             daecore_home_for,
             erasure_admission,
         )

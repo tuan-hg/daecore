@@ -48,7 +48,7 @@ def search_channels(
     """
 
 
-    from daecore.memory.backend_errors import MemoryQueryChanged, MemoryStoreReadError
+    from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
     from daecore.retrieval.channel_fusion import RerankChannel
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.retrieval.selection import ChunkSelection

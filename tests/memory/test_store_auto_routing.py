@@ -94,7 +94,7 @@ class StoreConstructionTests(unittest.TestCase):
 
     def test_fresh_home_provisions_encrypted_store(self) -> None:
         """A fresh home provisions store.enc and leaves no plaintext residue."""
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.memory.store import MemoryStore
 
         store = MemoryStore(self._config)
@@ -212,7 +212,7 @@ class GlobalMemoryStoreRoutingTests(unittest.TestCase):
         return project_dir
 
     def test_other_project_stores_never_make_memory_routing_ambiguous(self) -> None:
-        from daecore.memory.location import resolve_memory_store_location
+        from daecore.memory.canonical.location import resolve_memory_store_location
 
         self._make_store_enc('alpha')
         self._make_store_enc('beta')
@@ -223,7 +223,7 @@ class GlobalMemoryStoreRoutingTests(unittest.TestCase):
         )
 
     def test_environment_project_id_cannot_partition_memory(self) -> None:
-        from daecore.memory.location import resolve_memory_store_location
+        from daecore.memory.canonical.location import resolve_memory_store_location
 
         self._make_store_enc('alpha')
         self._make_store_enc('beta')
@@ -237,7 +237,7 @@ class GlobalMemoryStoreRoutingTests(unittest.TestCase):
         )
 
     def test_global_memory_store_uses_one_lazy_target(self) -> None:
-        from daecore.memory.location import resolve_memory_store_location
+        from daecore.memory.canonical.location import resolve_memory_store_location
 
         expected = self._home / 'projects' / 'default'
         self.assertEqual(
@@ -247,7 +247,7 @@ class GlobalMemoryStoreRoutingTests(unittest.TestCase):
         self.assertFalse(expected.exists())
 
     def test_resolved_home_and_config_share_the_same_store_layout(self) -> None:
-        from daecore.memory.location import (
+        from daecore.memory.canonical.location import (
             memory_store_location_for_home,
             resolve_memory_store_location,
         )
@@ -310,7 +310,7 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
         """A home the active guard refuses still opens under recovery_ro
         (bypassing the guard, mode='recovery-ro'); a write attempt through
         the resulting connection is refused."""
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.memory.store import MemoryStore
         from daecore.storage import encrypted as _encrypted
         from daecore.storage import fs_safety
@@ -365,7 +365,7 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
     def test_safe_home_default_recovery_ro_false_behavior_unchanged(self) -> None:
         """Default (recovery_ro=False) construction on a SAFE home is
         unaffected: active mode, normal writes succeed."""
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.memory.store import MemoryStore
 
         master_key = b'\x51' * 32

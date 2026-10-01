@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory.access_lock import store_access
+from daecore.memory.canonical.access_lock import store_access
 from daecore.storage import janitor
 
 pytestmark = pytest.mark.usefixtures('artifact_prune_authority')

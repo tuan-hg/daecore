@@ -151,7 +151,7 @@ def _validate_selection(selection: object, items: tuple[dict, ...]) -> None:
 
 def _validate_pending(pending: tuple[dict, ...]) -> None:
     from daecore.evidence_identity import EvidenceKind, parse_canonical
-    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
 
     if len(pending) > 1:
         raise RetrievalContractError('only one pending write may accompany recall')

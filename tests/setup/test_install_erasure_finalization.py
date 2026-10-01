@@ -15,7 +15,7 @@ def test_orphan_manifest_stays_until_erasure_generation_is_applied(
     # The backend's real generation is zero. A newly visible sealed erasure
     # generation must prevent this older store from being declared adopted.
     monkeypatch.setattr(
-        'daecore.memory.erasure_ledger.erasure_admission',
+        'daecore.memory.canonical.erasure_ledger.erasure_admission',
         lambda *_args, **_kwargs: SimpleNamespace(generation=1),
     )
     _, result = apply_install_plan()

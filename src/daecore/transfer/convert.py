@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from daecore.memory.schema import parse_time
+from daecore.memory.records.schema import parse_time
 from daecore.transfer.contracts import MAX_MEMBER_BYTES, TransferRefusal
 
 CONVERTED_CREATION_DOMAIN = 'daecore.transfer.converted-creation.v1'
@@ -55,7 +55,7 @@ def sort_key(when: datetime, identity: str) -> str:
 
 def native_target_id(content: str) -> str:
     """The owned identity one native body becomes, through the sole authority."""
-    from daecore.memory.schema import memory_id
+    from daecore.memory.records.schema import memory_id
 
     return memory_id(content)
 
@@ -128,7 +128,7 @@ def transferable_native_event_types() -> frozenset[str]:
     the destination cannot interpret honestly. Those refuse rather than being
     silently reinterpreted as owned lifecycle history.
     """
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     return frozenset({
         MemoryEventType.ANNOTATED.value,
@@ -140,7 +140,7 @@ def transferable_native_event_types() -> frozenset[str]:
 
 def _native_local_event_types() -> frozenset[str]:
     """Legitimate source custody and classification events that stay local."""
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     return frozenset({
         MemoryEventType.HOLD_CREATED.value,
@@ -163,7 +163,7 @@ def _owned_state_event_types() -> frozenset[str]:
     here would claim usage this machine never gave. Integrity holds are local
     custody state, and a held row refuses the whole read anyway.
     """
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     return frozenset({
         MemoryEventType.CREATED.value,
@@ -181,7 +181,7 @@ def _owned_state_event_types() -> frozenset[str]:
 
 def owned_event_transfers(event: Any) -> bool:
     """Carry state, including native absorption provenance, without usage credit."""
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     if event.event_type.value in _owned_state_event_types():
         return True
@@ -213,7 +213,7 @@ def owned_event_metadata(event: Any) -> dict[str, Any]:
     "not known here" — the same way ``client`` and ``model`` say it — and it
     keeps one shape for an event whichever machine is reading it.
     """
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     carried = dict(event.metadata or {})
     for key in HOST_EVENT_ATTRIBUTION & carried.keys():
@@ -233,7 +233,7 @@ def lifecycle_input_event_types() -> frozenset[str]:
     reaffirmation -- is a fact about the sending installation and stays there,
     which is exactly why earned auto-long does not survive the move.
     """
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     return frozenset({
         MemoryEventType.CREATED.value,
@@ -249,14 +249,14 @@ def arrival_is_due(origin: str | None) -> bool:
     records. The destination separately grants lifecycle credit only to a
     current record. Sender receipt verification uses this same membership rule.
     """
-    from daecore.memory.coordinates import Governance, governance
+    from daecore.memory.records.coordinates import Governance, governance
 
     return origin is not None and governance(origin) is Governance.OWNED
 
 
 def classify_native_event(event_type: str, record_id: str) -> str:
     """Return ``'drop'``, ``'keep'``, or raise for an event that cannot convert."""
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     if event_type in _native_local_event_types():
         return 'drop'
@@ -286,7 +286,7 @@ def native_event_metadata(event: Any) -> dict[str, Any]:
     about the body, and the chain of events that created, edited, and
     withdrew it must still replay to the notes denormalized on the record.
     """
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.records.schema import MemoryEventType
 
     if event.event_type in (
         MemoryEventType.ANNOTATED,
@@ -343,7 +343,7 @@ class NativeTarget:
             self.winner_id = record.id
 
     def provenance(self) -> dict[str, Any]:
-        from daecore.memory.continuity_provenance import CONTINUITY_PROVENANCE_SCHEMA
+        from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_SCHEMA
         from daecore.time_utils import format_time
 
         assert self.first_seen is not None and self.last_seen is not None
@@ -376,7 +376,7 @@ def _combined_annotations(
     the note stays auditable without silently qualifying words nobody
     annotated.
     """
-    from daecore.memory.schema import (
+    from daecore.memory.records.schema import (
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         ANNOTATIONS_STORED_CAP,
@@ -461,7 +461,7 @@ def _combined_phrasings(
     preserve_canonical: bool = False,
 ) -> list[str]:
     """Fold distinct secondary wordings through the ordinary bounded FIFO."""
-    from daecore.memory.schema import ALTERNATE_PHRASINGS_CAP, ALTERNATE_PHRASINGS_KEY
+    from daecore.memory.records.schema import ALTERNATE_PHRASINGS_CAP, ALTERNATE_PHRASINGS_KEY
 
     phrasings = [
         str(item) for item in (canonical_metadata.get(ALTERNATE_PHRASINGS_KEY) or [])
@@ -546,20 +546,20 @@ def build_converted_record(
     identities -- describes the old machine and is dropped by construction
     rather than by subtraction.
     """
-    from daecore.memory.continuity_provenance import (
+    from daecore.memory.records.continuity_provenance import (
         CONTINUITY_PROVENANCE_KEY,
         CONTINUITY_TRANSFER_SUBTYPE,
     )
-    from daecore.memory.coordinates import Origin
-    from daecore.memory.lifecycle import materialize_lifecycle
-    from daecore.memory.schema import (
+    from daecore.memory.records.coordinates import Origin
+    from daecore.memory.records.lifecycle import materialize_lifecycle
+    from daecore.memory.records.schema import (
         ALTERNATE_PHRASINGS_KEY,
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         MemoryEvent,
         MemoryRecord,
     )
-    from daecore.memory.validation import validate_record
+    from daecore.memory.records.validation import validate_record
 
     body = str(winner['content'])
     subject_id = str(winner['id'])
@@ -637,18 +637,18 @@ def merge_native_into_owned(
     Provenance an earlier move already attached is folded, not replaced, so the
     earliest sighting and the running total survive every hop.
     """
-    from daecore.memory.continuity_provenance import (
+    from daecore.memory.records.continuity_provenance import (
         CONTINUITY_PROVENANCE_KEY,
         combine_continuity_provenance,
         validate_continuity_provenance,
     )
-    from daecore.memory.schema import (
+    from daecore.memory.records.schema import (
         ALTERNATE_PHRASINGS_KEY,
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         MemoryRecord,
     )
-    from daecore.memory.validation import validate_record
+    from daecore.memory.records.validation import validate_record
 
     subject_id = str(owned['id'])
     body = str(owned['content'])
@@ -706,7 +706,7 @@ def converted_creation_event(
     request_id: str,
 ) -> dict[str, Any]:
     """The single owned creation event one converted memory is anchored on."""
-    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 
     assert target.first_seen is not None
     return MemoryEvent(
@@ -738,7 +738,7 @@ def absorbed_native_event(
     the provenance a merge added is never metadata nothing explains; carrying
     no credit, it cannot revive or re-anchor anything.
     """
-    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 
     return MemoryEvent(
         record_id=target.target_id,

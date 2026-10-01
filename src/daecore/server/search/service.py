@@ -348,7 +348,7 @@ def _execute_search(
     corpus_index_degradation = None
     memory_index_degradation = None
     from daecore.inference.execution import AcceleratorError
-    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.read_pool import ReadPoolUnavailable
 

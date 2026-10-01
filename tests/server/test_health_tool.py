@@ -212,14 +212,14 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
 
     from daecore.documents import outline_document
     from daecore.memory import index_projection
-    from daecore.memory.citations import CitationInput
-    from daecore.memory.record_holds import (
+    from daecore.memory.canonical.record_holds import (
         PayloadFailure,
         create_hold,
         payload_sha256,
         release_hold,
         runtime_identity,
     )
+    from daecore.memory.records.citations import CitationInput
     from daecore.storage.documents import (
         IndexedDocument,
         delete_document,
@@ -269,9 +269,9 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
 
     from daecore.documents import outline_document
     from daecore.memory import index_projection
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.consent import record_import_complete
     from daecore.memory.native_import import consent_state
-    from daecore.memory.native_import.consent import record_import_complete
+    from daecore.memory.records.citations import CitationInput
     from daecore.storage.documents import (
         IndexedDocument,
         delete_document,
@@ -341,7 +341,7 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
 
     from daecore.documents import outline_document
     from daecore.memory import index_projection
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
     from daecore.storage.documents import (
         IndexedDocument,
         delete_document,

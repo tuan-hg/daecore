@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from daecore.memory.native_import.providers import (
+from daecore.memory.native_providers import (
     NATIVE_MEMORY_PROVIDERS,
     SOURCE_CLAUDE,
     SOURCE_CODEX,

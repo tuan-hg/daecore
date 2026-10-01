@@ -226,7 +226,7 @@ def _preflight(
     started: float,
 ) -> _Session:
     from daecore.daemon.maintenance.automatic import attempt_automatic_maintenance_recovery
-    from daecore.memory.location import resolve_memory_store_location
+    from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.security.key_material import (
         KeyMaterialUnavailableError,
         bootstrap_master,
@@ -936,7 +936,7 @@ def _recorded_receipt(state: ReceiveRequestState) -> tuple[dict[str, Any], Publi
 
 def _destination_population_empty(config: Any) -> bool:
     """Whether the canonical store is absent or has no transfer population."""
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.store import (
         EcsRequiredButUnavailableError,
         MemoryStore,

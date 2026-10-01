@@ -13,9 +13,9 @@ import pytest
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.inference.model.registry import embed_model_fingerprint
-from daecore.memory.citations import CitationTarget, DocumentTarget, build_citation_entry
+from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 from daecore.memory.index_projection import converge_projection, record_to_chunk
-from daecore.memory.record_holds import PayloadFailure, create_hold
+from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.store import MemoryStore
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.storage.documents import IndexedDocument, document_id, write_document

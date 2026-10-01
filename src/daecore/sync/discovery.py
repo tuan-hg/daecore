@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore._atomic_file import atomic_write_bytes
-from daecore.memory.native_import.providers import validate_provider_identity
+from daecore.memory.native_providers import validate_provider_identity
 from daecore.paths import home
 from daecore.sync.identity import consent_identity_fields
 from daecore.time_utils import parse_time, utc_now
@@ -124,7 +124,7 @@ def persist_native_discovery(
     workspace_display: dict[str, str] | None = None,
 ) -> tuple[DiscoveredNativeSource, ...]:
     """Publish one serialized discovery update under configuration authority."""
-    from daecore.memory.native_import.consent import (
+    from daecore.memory.consent import (
         _consent_write_guard,
         _state_write_guard,
         consent_state,

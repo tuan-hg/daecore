@@ -9,7 +9,7 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
-from daecore.memory.native_import.providers import validate_provider_identity
+from daecore.memory.native_providers import validate_provider_identity
 from daecore.source_identity import SOURCE_ID_PREFIX, is_native_source_id
 
 

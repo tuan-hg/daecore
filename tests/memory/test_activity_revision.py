@@ -1,8 +1,8 @@
 """Activity polling is bounded and advances only with committed content events."""
 import pytest
 
-from daecore.memory.schema import MemoryEvent, MemoryEventType
-from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from tests._helpers.records import commit_test_records, make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -76,7 +76,7 @@ def test_existing_store_without_a_counter_is_read_without_mutation(backend):
 
 @pytest.mark.parametrize('invalid', ['', '-1', 'broken', '\u0661'])
 def test_invalid_activity_revision_is_not_silently_repaired_by_a_write(backend, invalid):
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     record = make_record('revision fault')
     commit_test_records(backend, [record])

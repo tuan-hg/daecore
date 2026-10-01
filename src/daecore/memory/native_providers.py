@@ -117,7 +117,7 @@ def _discover_claude(
     include_empty: bool,
     registry: object | None = None,
 ) -> list[NativeMemorySource]:
-    from daecore.memory.native_import.intake import _discover_claude_sources
+    from daecore.memory.native_import.discovery import _discover_claude_sources
 
     return _discover_claude_sources(
         root,
@@ -135,7 +135,7 @@ def _discover_codex(
     registry: object | None = None,
 ) -> list[NativeMemorySource]:
     del project_root, registry
-    from daecore.memory.native_import.intake import _discover_codex_source
+    from daecore.memory.native_import.discovery import _discover_codex_source
 
     source = _discover_codex_source(root, include_empty=include_empty)
     return [] if source is None else [source]

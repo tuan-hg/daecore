@@ -11,13 +11,6 @@ import pytest
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
-from daecore.memory.citations import (
-    CitationInput,
-    CitationTarget,
-    DocumentTarget,
-    build_citation_entry,
-)
-from daecore.memory.coordinates import Origin
 from daecore.memory.correction import (
     annotate_record,
     edit_annotation,
@@ -30,6 +23,13 @@ from daecore.memory.native_import import (
     import_native_memory_sources,
 )
 from daecore.memory.policy import consented_source_ids, indexed_memory_selection
+from daecore.memory.records.citations import (
+    CitationInput,
+    CitationTarget,
+    DocumentTarget,
+    build_citation_entry,
+)
+from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from daecore.server.search.link_graph import IndexGraph
 from daecore.server.search.link_walks import (
@@ -730,7 +730,7 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
         if withdrawal == 'retire':
             supersede_record(store, withdrawn.id, reason='This step is no longer evidence.')
         elif withdrawal == 'hold':
-            from daecore.memory.record_holds import PayloadFailure, create_hold
+            from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
             canonical = store.backend._connection()
             payload = canonical.execute('SELECT payload FROM records WHERE id=?', (withdrawn.id,)).fetchone()[0]

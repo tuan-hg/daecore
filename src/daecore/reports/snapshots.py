@@ -294,7 +294,7 @@ def _memory_record_facts(
     """Count only the content-free facts the public report publishes."""
     from daecore.evidence_identity import EvidenceKind, parse_canonical
     from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
-    from daecore.memory.schema import ANNOTATIONS_KEY, has_complete_facet_stamp
+    from daecore.memory.records.schema import ANNOTATIONS_KEY, has_complete_facet_stamp
 
     owned = {
         'records': 0,

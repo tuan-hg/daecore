@@ -140,7 +140,7 @@ def test_candidate_interpreter_executes_the_state_compatibility_probe(
 
     master_key = derive()
     if artifact == 'erasure':
-        from daecore.memory.erasure_ledger import ErasureAuthority
+        from daecore.memory.canonical.erasure_ledger import ErasureAuthority
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.registry import INTERNAL_OPERATION_TYPES
         from daecore.operations.runtime import domain_authority_scope

@@ -8,14 +8,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.access_lock import StoreAccessBusyError
-from daecore.memory.backend_errors import MemoryStoreLockTimeout
-from daecore.memory.citations import CitationInput
+from daecore.memory.canonical.access_lock import StoreAccessBusyError
+from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 from daecore.memory.correction import supersede_record
 from daecore.memory.deferred_classification import ClassificationDeferred, classify_obligation
 from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS, OutboxDrainer
-from daecore.memory.remember import ClassificationState, RememberDisposition
-from daecore.memory.schema import MemoryEventType, has_complete_facet_stamp
+from daecore.memory.records.citations import CitationInput
+from daecore.memory.records.remember import ClassificationState, RememberDisposition
+from daecore.memory.records.schema import MemoryEventType, has_complete_facet_stamp
 from daecore.memory.store import MemoryStore
 from tests._helpers.classification import FakeClassifier, complete_pending_classification
 from tests._helpers.memory_state import set_exact_record_state
@@ -415,7 +415,7 @@ def test_a_stage_that_spends_its_budget_retires_into_an_unstamped_publication(st
 def test_a_held_record_defers_its_stage_until_the_hold_lifts(store) -> None:
     """A hold hides the record from ordinary reads; the stage must wait for it,
     not retire as if the record were gone."""
-    from daecore.memory.record_holds import payload_sha256
+    from daecore.memory.canonical.record_holds import payload_sha256
 
     record = store.remember('the pool size is ten', now=NOW).record
     (stage,) = store.backend.pending_projection()
@@ -483,7 +483,7 @@ def test_discovering_a_malformed_pending_record_keeps_its_classification_job(sto
 def test_reopening_releases_a_validated_hold_without_canceling_classification(store, tmp_path, pending_winner):
     from contextlib import closing
 
-    from daecore.memory.record_holds import PayloadFailure, create_hold
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
     target = store.remember('The correction target.', now=NOW).record if pending_winner else None
     record = store.remember('A held body awaiting its first classification.', now=NOW,
@@ -556,9 +556,9 @@ def test_retirement_replaces_classification_with_an_index_obligation(store) -> N
 
 
 def test_completion_preserves_edits_made_while_inference_is_running(store, monkeypatch):
-    from daecore.memory.citations import citations_revision_for
     from daecore.memory.correction import annotate_record
     from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.memory.records.citations import citations_revision_for
 
     evidence = store.remember('The supporting measurement.', now=NOW).record
     record = store.remember('A pending claim.', now=NOW).record

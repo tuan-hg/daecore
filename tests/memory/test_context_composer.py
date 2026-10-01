@@ -10,9 +10,9 @@ from pathlib import Path
 from daecore.eval.context import (
     evaluate_context_bundle_cases,
 )
-from daecore.memory.coordinates import Origin
-from daecore.memory.lifecycle import TierMode
-from daecore.memory.schema import memory_id
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.lifecycle import TierMode
+from daecore.memory.records.schema import memory_id
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
@@ -38,7 +38,7 @@ def _config(root: Path):
 def _utc_now() -> datetime:
     """Attention is a stored deadline compared against the wall clock, so a
     test that wants a specific state anchors on the real clock."""
-    from daecore.memory.schema import utc_now
+    from daecore.memory.records.schema import utc_now
     return utc_now()
 
 

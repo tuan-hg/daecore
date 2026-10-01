@@ -191,7 +191,7 @@ def test_source_transition_lock_failure_is_a_domain_refusal(
         yield  # pragma: no cover
 
     monkeypatch.setattr(
-        'daecore.memory.native_import.consent._state_write_guard',
+        'daecore.memory.consent._state_write_guard',
         unavailable_guard,
     )
 

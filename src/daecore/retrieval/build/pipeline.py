@@ -13,7 +13,7 @@ from daecore import storage, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
-from daecore.memory.erasure_ledger import ErasureAuthorityError
+from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
 from daecore.retrieval.build.cancellation import defer_first_sigint
 from daecore.retrieval.build.candidate import CandidateCompatibility
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
@@ -221,7 +221,7 @@ def _erasure_admitted_batches(root_config: Config, store, batches):
     memory through the index. An unreadable or rolled-back ledger fails the
     build rather than serving markers as absent.
     """
-    from daecore.memory.erasure_ledger import (
+    from daecore.memory.canonical.erasure_ledger import (
         daecore_home_for,
         erasure_admission,
     )

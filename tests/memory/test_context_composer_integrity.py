@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 from pydantic import TypeAdapter
 
+from daecore.memory.canonical.reference_cleanup import scrub_record_fields
 from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
-from daecore.memory.reference_cleanup import scrub_record_fields
 from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES

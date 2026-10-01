@@ -345,7 +345,7 @@ class WalkPage:
 
 def read_instant() -> str:
     """Now, as the fixed-precision text a cursor carries its read instant in."""
-    from daecore.memory.schema import format_time, utc_now
+    from daecore.memory.records.schema import format_time, utc_now
     from daecore.time_utils import sortable_time
 
     return sortable_time(format_time(utc_now()))

@@ -137,7 +137,7 @@ def test_restore_runs_a_request_newer_than_the_checkpoint_as_a_new_action(
 
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint import restore as restore_module
-    from daecore.memory.invocations import MutationInvocation
+    from daecore.memory.canonical.retry_outcomes import MutationInvocation
     from daecore.memory.store import MemoryStore
     from daecore.security.key_material import derive_memory_key
 
@@ -248,7 +248,7 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
 ) -> None:
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint import restore as restore_module
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.security import key_material as km
     from daecore.security.key_material import _dpapi
     from tests._helpers.records import make_created_event, make_record
@@ -371,7 +371,7 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
 
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint import restore as restore_module
-    from daecore.memory.erasure_ledger import ErasureAuthority, ErasureTarget
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from tests._helpers.erasure import seal_erasure
 
     destination_home = tmp_path / "destination"
@@ -427,7 +427,7 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
     # the enforcement pass must re-arm the monotone floor from the ledger —
     # otherwise deleting the ledger afterwards would read as a fresh
     # installation and disarm the rollback detector.
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.security.key_material import derive_project_key
 
     backend = SqlcipherBackend(
@@ -448,8 +448,8 @@ def test_restore_uses_incarnation_identity_not_creation_time(
     from datetime import UTC, datetime
 
     from daecore.backup.checkpoint.restore import _enforce_erasure_authority
-    from daecore.memory.erasure_ledger import ErasureAuthority, ErasureTarget
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.security.key_material import derive_project_key
     from tests._helpers.erasure import seal_erasure
 
@@ -498,7 +498,7 @@ def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
 ) -> None:
     from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
     from daecore.backup.checkpoint import restore as restore_module
-    from daecore.memory.erasure_ledger import erasure_ledger_path
+    from daecore.memory.canonical.erasure_ledger import erasure_ledger_path
 
     destination_home = tmp_path / "destination"
     checkpoint = tmp_path / "checkpoint"

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.memory.reference_cleanup import (
+from daecore.memory.canonical.reference_cleanup import (
     ERASED_REFERENCE_TEXT,
     owned_record_references,
     scrub_event_fields,
@@ -18,7 +18,7 @@ from daecore.memory.reference_cleanup import (
     scrub_record_fields,
     scrub_record_references,
 )
-from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY
+from daecore.memory.records.schema import ALTERNATE_PHRASINGS_KEY
 from tests._helpers.annotations import make_annotated_event
 
 QUOTED = 'mem_' + 'a1' * 32
@@ -62,7 +62,7 @@ def test_a_quoted_identity_in_any_body_is_not_a_durable_reference() -> None:
 @pytest.mark.parametrize('prefix', ['mem_', 'imp_'])
 @pytest.mark.parametrize('container', [list, lambda values: {'damaged': values}], ids=['list', 'object'])
 def test_malformed_targets_remain_cleanup_dependencies(prefix, container):
-    from daecore.memory.reference_cleanup import durable_record_references
+    from daecore.memory.canonical.reference_cleanup import durable_record_references
 
     target = prefix + 'a' * 64
     unaffected = {'target_id': LINKED, 'target_quote': target, 'target_binding': {'saved_text': target}}
@@ -77,8 +77,8 @@ def test_malformed_targets_remain_cleanup_dependencies(prefix, container):
 def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_path, canonical_store_authority):
     from contextlib import closing
 
-    from daecore.memory.citations import CitationInput, citations_revision_for
     from daecore.memory.correction import annotate_record, edit_annotation, supersede_record
+    from daecore.memory.records.citations import CitationInput, citations_revision_for
     from daecore.memory.store import MemoryStore
 
     with closing(MemoryStore(tmp_path, encryption_key=b'o' * 32)) as store:
@@ -194,7 +194,7 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
     Both go through ``scrub_record_fields``, so the phrasing exemption cannot
     hold on the payload path and silently lapse on the object path.
     """
-    from daecore.memory.schema import TierMode
+    from daecore.memory.records.schema import TierMode
     from tests._helpers.records import make_record
 
     record = make_record(
@@ -225,7 +225,7 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
 
 
 def test_an_event_is_scrubbed_in_reason_and_metadata_only() -> None:
-    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 
     event = MemoryEvent(
         record_id='mem_' + 'c3' * 32,
@@ -261,7 +261,7 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
     """A quoted ID indexed by an older runtime is removed once, not forever."""
 
 
-    from daecore.memory.sqlcipher_backend import (
+    from daecore.memory.canonical.backend import (
         DURABLE_REFERENCE_INDEX_REVISION,
         SqlcipherBackend,
     )
@@ -316,11 +316,11 @@ def test_a_newer_reference_projection_is_refused_without_rewriting(
     tmp_path,
     canonical_store_authority,
 ) -> None:
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
-    from daecore.memory.sqlcipher_backend import (
+    from daecore.memory.canonical.backend import (
         DURABLE_REFERENCE_INDEX_REVISION,
         SqlcipherBackend,
     )
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     memory_dir = tmp_path / 'memory'
     memory_dir.mkdir()
@@ -351,11 +351,11 @@ def test_reference_projection_upgrade_never_opens_with_a_stale_index(
     monkeypatch,
     canonical_store_authority,
 ) -> None:
-    from daecore.memory.backend_errors import MemoryStoreWriteError
-    from daecore.memory.sqlcipher_backend import (
+    from daecore.memory.canonical.backend import (
         DURABLE_REFERENCE_INDEX_REVISION,
         SqlcipherBackend,
     )
+    from daecore.memory.canonical.errors import MemoryStoreWriteError
 
     backend = SqlcipherBackend(tmp_path / 'memory', b'l' * 32)
     monkeypatch.setattr(

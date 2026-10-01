@@ -44,11 +44,11 @@ def inspect_memory_connection(
     projection_outbox_count: int,
 ) -> MemoryInspection:
     """Fully validate lifecycle links on an already read-only connection."""
+    from daecore.memory.canonical.record_holds import decode_record, payload_sha256
     from daecore.memory.correction import (
         SAC_CORRECTION_PROVENANCE_KEY,
     )
-    from daecore.memory.record_holds import decode_record, payload_sha256
-    from daecore.memory.schema import (
+    from daecore.memory.records.schema import (
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         ANNOTATIONS_STORED_CAP,
@@ -197,8 +197,12 @@ def inspect_memory_connection(
                 or (winner_id is not None and winner_id not in record_ids)
             ):
                 correction_faults += 1
-    from daecore.memory.annotations import annotations_at, annotations_match, note_versions
-    from daecore.memory.citations import citations_match, citations_revision_for, reduce_citations
+    from daecore.memory.records.annotations import annotations_at, annotations_match, note_versions
+    from daecore.memory.records.citations import (
+        citations_match,
+        citations_revision_for,
+        reduce_citations,
+    )
 
     for record in records.values():
         metadata = record.metadata or {}
@@ -281,7 +285,7 @@ def inspect_memory_connection(
             "WHERE r.superseded_by IS NOT NULL AND successor.id IS NULL"
         ).fetchone()[0]
     )
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
 
     expected_reference_rows = {
         ('record', record.id, owner, target_id)

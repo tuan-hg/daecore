@@ -15,7 +15,7 @@ from daecore.memory.forget import (
     plan_forget,
     schedule_forget,
 )
-from daecore.memory.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from daecore.memory.store import MemoryStore
 from tests._helpers.annotations import make_annotation
 
@@ -126,7 +126,7 @@ def test_erasure_does_not_scan_unrelated_record_payloads(tmp_path):
 def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path, owner):
     from contextlib import closing
 
-    from daecore.memory.record_holds import PayloadFailure, create_hold, payload_sha256
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, payload_sha256
 
     config = _config(tmp_path)
     with closing(MemoryStore(config)) as store:
@@ -174,8 +174,8 @@ def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path, owner):
 def test_erasure_refuses_when_an_indexed_citation_event_cannot_be_decoded(tmp_path):
     from contextlib import closing
 
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    from daecore.memory.records.citations import CitationInput
 
     config = _config(tmp_path)
     with closing(MemoryStore(config)) as store:
@@ -206,8 +206,8 @@ def test_erasure_refuses_when_an_indexed_citation_event_cannot_be_decoded(tmp_pa
 @pytest.mark.parametrize('held', [False, True, 'missing_created', 'missing_pending', 'malformed_pending'],
                          ids=['readable', 'held', 'held-missing-date', 'held-missing-pending', 'held-bad-pending'])
 def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_path, held):
-    from daecore.memory.record_holds import PayloadFailure, create_hold, payload_sha256
-    from daecore.memory.reference_cleanup import scrub_record_references
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, payload_sha256
+    from daecore.memory.canonical.reference_cleanup import scrub_record_references
 
     config = _config(tmp_path)
     store = MemoryStore(config)
@@ -287,7 +287,7 @@ def test_one_failed_request_does_not_starve_a_later_due_request(
 
 
 def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_path):
-    from daecore.memory.record_holds import PayloadFailure, create_hold
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
     config = _config(tmp_path)
     store = MemoryStore(config)
@@ -324,7 +324,7 @@ def _ambient_operation_authority():
 
 def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(tmp_path):
     """A wording is a memory body; ordinary forget never rewrites one."""
-    from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY
+    from daecore.memory.records.schema import ALTERNATE_PHRASINGS_KEY
 
     config = _config(tmp_path)
     store = MemoryStore(config)

@@ -300,7 +300,7 @@ def test_a_changed_description_remains_a_body_change(mirror):
 
 
 def test_a_heading_edit_archives_a_note_that_cites_the_removed_heading(mirror) -> None:
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
 
     (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
     mirror.annotate(record.id, 'The heading is precise.', citations=(
@@ -312,7 +312,7 @@ def test_a_heading_edit_archives_a_note_that_cites_the_removed_heading(mirror) -
 
 
 def test_newly_ambiguous_quotes_cannot_keep_a_note_live_after_refresh(mirror) -> None:
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
 
     (record,) = mirror.sync('# b\n\nab.\n')
     mirror.annotate(record.id, 'The passage is precise.', citations=(CitationInput(record.id, target_quote='ab'),))
@@ -327,7 +327,7 @@ def test_newly_ambiguous_quotes_cannot_keep_a_note_live_after_refresh(mirror) ->
     '# Money\n\nUse Decimal for currency. Audit monthly.\n',
 ])
 def test_heading_quotes_survive_display_title_repetition_and_parser_shape_changes(mirror, edited):
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
 
     (record,) = mirror.sync('# Money\n\nUse Decimal for currency.\n')
     mirror.annotate(record.id, 'Check the monetary heading.', citations=(
@@ -340,7 +340,7 @@ def test_heading_quotes_survive_display_title_repetition_and_parser_shape_change
 
 
 def test_words_elsewhere_in_the_file_do_not_anchor_a_note_on_a_changed_passage(mirror):
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
 
     records = mirror.sync('# Guide\n\n## First\n\nUse Decimal for currency.\n\n## Second\n\nAudit monthly.\n')
     assert len(records) == 2
@@ -357,7 +357,7 @@ def test_words_elsewhere_in_the_file_do_not_anchor_a_note_on_a_changed_passage(m
 
 @pytest.mark.parametrize('heading', ['First', 'First (part 1/2)', '   First', '**First**', 'First > Branch'])
 def test_a_real_heading_places_a_passage_whose_body_also_occurs_elsewhere(mirror, heading):
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
 
     prefix = f'# Guide\n\n## {heading}\n\n'
     suffix = '\n\n## Second\n\nUse dollars for currency.\n'
@@ -372,8 +372,8 @@ def test_a_real_heading_places_a_passage_whose_body_also_occurs_elsewhere(mirror
 
 
 def test_a_title_edit_keeps_a_note_on_a_repeated_passage_with_nested_headings(mirror):
-    from daecore.memory.citations import CitationInput
     from daecore.memory.native_import.mapping import body_signal
+    from daecore.memory.records.citations import CitationInput
 
     body = 'Use Decimal for currency.\n\n### Detail\n\nAudit monthly.\n'
     text = '# Guide\n\n## First\n\n' + body + '\n## Second\n\n' + body
@@ -395,7 +395,7 @@ def test_a_title_edit_keeps_a_note_on_a_repeated_passage_with_nested_headings(mi
 def test_a_note_quoting_its_passage_stays_while_the_quoted_words_do(mirror, edited, active) -> None:
     """An edit elsewhere in the passage keeps a note anchored by its quote, with
     its citation as written; losing the quoted words archives it."""
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
 
     (record,) = mirror.sync('# Money\n\nUse Decimal for money. Audit annually.\n')
     mirror.annotate(record.id, 'Confirmed guidance.', citations=(
@@ -415,7 +415,7 @@ def test_a_note_quoting_its_passage_stays_while_the_quoted_words_do(mirror, edit
 def test_a_note_citing_its_passage_without_a_quote_follows_the_words(mirror, edited, active) -> None:
     """Citing the whole passage makes a note no more fragile than citing
     nothing: a heading-only edit keeps it and a word change archives it."""
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.citations import CitationInput
 
     (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
     mirror.annotate(record.id, 'Confirmed guidance.', citations=(CitationInput(record.id),))
@@ -429,8 +429,8 @@ def test_a_retained_note_keeps_its_citation_as_written(mirror) -> None:
     file and the heading as they were when it was cited; after a heading-only
     edit the quoted words are still in the passage, so the note stays the exact
     version its author wrote and no note event is appended."""
-    from daecore.memory.annotations import active_annotations, reduce_annotations
-    from daecore.memory.citations import CitationInput
+    from daecore.memory.records.annotations import active_annotations, reduce_annotations
+    from daecore.memory.records.citations import CitationInput
 
     quote = 'Use Decimal for money.'
     (record,) = mirror.sync(f'# Money\n\n{quote}\n')
@@ -504,8 +504,8 @@ def test_a_time_reversing_refresh_keeps_the_prior_body_notes_and_events(mirror, 
     from contextlib import closing
     from datetime import datetime, timedelta
 
-    from daecore.memory.citations import CitationInput
     from daecore.memory.native_import import mapping
+    from daecore.memory.records.citations import CitationInput
 
     quote = 'Use Decimal for money.'
     (original,) = mirror.sync(f'# Money\n\n{quote}\n')
@@ -551,7 +551,7 @@ def test_prior_mirror_lookup_uses_the_source_file_index(mirror):
 def test_a_held_mirror_refuses_refresh_without_replacing_its_record(mirror) -> None:
     import json
 
-    from daecore.memory.record_holds import PayloadFailure, create_hold
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
     (record,) = mirror.sync('Use Decimal for money.\n')
     store = MemoryStore(mirror.config)

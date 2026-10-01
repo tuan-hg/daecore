@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from daecore.memory.mirror_reconcile import MirrorObservation, observe_mirror_presence
+from daecore.memory.canonical.mirror_evidence import MirrorObservation, observe_mirror_presence
 
 
 def test_mirror_delete_requires_positive_removal_or_two_readable_epochs() -> None:

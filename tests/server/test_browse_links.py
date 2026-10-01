@@ -14,7 +14,8 @@ import pytest
 from daecore import storage
 from daecore.documents import outline_document
 from daecore.memory import index_projection
-from daecore.memory.citations import (
+from daecore.memory.correction import annotate_record, supersede_record
+from daecore.memory.records.citations import (
     CitationInput,
     CitationTarget,
     DocumentTarget,
@@ -22,8 +23,7 @@ from daecore.memory.citations import (
     citations_revision_for,
     record_binding,
 )
-from daecore.memory.coordinates import Origin
-from daecore.memory.correction import annotate_record, supersede_record
+from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.documents import IndexedDocument, delete_document, document_id, write_document
 from daecore.time_utils import utc_now
@@ -177,7 +177,7 @@ def test_link_filters_share_phrase_attribution_order_and_count_semantics(served)
 def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(served, monkeypatch, surface):
     from concurrent.futures import ThreadPoolExecutor
 
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
@@ -485,7 +485,7 @@ def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
 
 
 def test_optional_link_counts_do_not_hide_a_population_change(served, graph, monkeypatch):
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
 
     attach = SqlcipherBackend.attach_query_snapshot
     attempted = []

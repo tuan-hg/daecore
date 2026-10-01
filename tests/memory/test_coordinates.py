@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 
 from daecore import classifier_facets
-from daecore.memory import coordinates
-from daecore.memory.coordinates import (
+from daecore.memory.records import coordinates
+from daecore.memory.records.coordinates import (
     Governance,
     Origin,
     governance,

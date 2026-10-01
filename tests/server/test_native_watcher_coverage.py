@@ -10,7 +10,7 @@ from watchdog.observers.polling import PollingObserver
 
 from daecore.daemon import sync_policy
 from daecore.memory import native_import
-from daecore.memory.native_import.providers import SOURCE_CLAUDE
+from daecore.memory.native_providers import SOURCE_CLAUDE
 from daecore.observability import query_log
 from daecore.server.lifecycle import ServingContext
 from tests._helpers.serving_index import config_for_index

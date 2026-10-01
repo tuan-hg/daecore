@@ -15,15 +15,15 @@ from daecore.memory.action_preflight import (
     PreparedMemoryAction,
     prepare_memory_action,
 )
-from daecore.memory.annotations import active_annotations
-from daecore.memory.coordinates import Attention
 from daecore.memory.correction import (
     CorrectionError,
     annotate_record,
     merge_records,
     supersede_record,
 )
-from daecore.memory.remember import RememberDisposition, RememberWriteResult
+from daecore.memory.records.annotations import active_annotations
+from daecore.memory.records.coordinates import Attention
+from daecore.memory.records.remember import RememberDisposition, RememberWriteResult
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now as _utc_now
 from tests._helpers.evidence_ids import corp_ref, mem_ref

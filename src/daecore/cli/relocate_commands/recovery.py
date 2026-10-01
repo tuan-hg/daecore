@@ -648,7 +648,7 @@ class _HomeRelocationRecoveryAdapter:
                     payload_sha256=target_state.payload_sha256,
                 )
             source.mkdir(parents=True, exist_ok=True)
-            from daecore.memory.access_lock import store_access
+            from daecore.memory.canonical.access_lock import store_access
 
             with store_access(source, operation="store relocate recovery"):
                 _pkg._restore_backup_if_absent(backup, source)

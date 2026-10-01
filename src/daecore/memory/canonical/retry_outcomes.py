@@ -28,7 +28,10 @@ from contextvars import ContextVar
 from copy import deepcopy
 
 from daecore._exclusive_lock import LockHeldError, acquire_lease
-from daecore.memory.reference_cleanup import durable_event_references, durable_record_references
+from daecore.memory.canonical.reference_cleanup import (
+    durable_event_references,
+    durable_record_references,
+)
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.storage.invocation_schema import MUTATION_TOOLS, RETRY_WINDOW_MS
@@ -244,7 +247,10 @@ class MutationInvocation:
 
     def attribute_events(self, events):
         """Attribute only this writer's new events, before their atomic insertion."""
-        from daecore.memory.authoring import MODEL_ATTRIBUTION_KEY, validate_model_attribution
+        from daecore.memory.records.authoring import (
+            MODEL_ATTRIBUTION_KEY,
+            validate_model_attribution,
+        )
 
         if self.model_attribution is None:
             return

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from daecore.memory.coordinates import Origin, normalize_origin_subtype
+from daecore.memory.records.coordinates import Origin, normalize_origin_subtype
 
 IMPORTED_SOURCE_UID_KEY = '_daecore_source_uid'
 """Metadata key carrying the source preimage of an ``imp_`` identity."""

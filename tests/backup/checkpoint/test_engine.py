@@ -48,8 +48,8 @@ def test_publication_refuses_a_destination_claimed_after_planning(tmp_path) -> N
 
 
 def _record(record_label: str):
-    from daecore.memory.coordinates import Origin
-    from daecore.memory.schema import MemoryRecord, TierMode, memory_id
+    from daecore.memory.records.coordinates import Origin
+    from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
     now = datetime(2026, 8, 14, tzinfo=UTC)
     content = f"checkpoint content {record_label}"
     return MemoryRecord(
@@ -69,7 +69,7 @@ def _record(record_label: str):
 
 
 def _seed_project(home, record_id: str = "memory-1"):
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.security.key_material import derive_project_key
     from tests._helpers.records import commit_test_records
 
@@ -168,7 +168,7 @@ def test_provisioned_empty_stores_remain_non_applicable_but_are_restorable(
     tmp_path,
 ) -> None:
     from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.security.key_material import derive_project_key
     from daecore.storage.meta_store import open_meta_store
 

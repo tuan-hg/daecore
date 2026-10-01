@@ -265,7 +265,7 @@ def expected_publication_after_withholding(
 ) -> tuple[dict[str, int], list[str]]:
     """Reproduce exact destination counts from the source's retained snapshot."""
 
-    from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
+    from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
     from daecore.transfer.members import decode_member, iter_member_lines
 
     offered_ids = tuple(snapshot.incarnations)
@@ -423,7 +423,7 @@ def capture_source_snapshot(
     memory whose owned identity this installation permanently forgot is kept
     back rather than converted, so a move never re-owns forgotten text.
     """
-    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.native_import import NativeConsentError, consent_state
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.schema_versions import MEMORY_SCHEMA_VERSION
@@ -564,7 +564,7 @@ def capture_source_snapshot(
 
 def _require_source_staging_space(config: Any, parent: Path) -> None:
     """Bound the temporary encrypted copy before reading the canonical store."""
-    from daecore.memory.location import resolve_memory_store_location
+    from daecore.memory.canonical.location import resolve_memory_store_location
 
     location = resolve_memory_store_location(config)
     source_bytes = 0
@@ -635,7 +635,7 @@ def refuse_erasure_after_snapshot(
 
 def _source_erasure_admission(config: Any, store: Any, master_key: bytes) -> Any:
     """This installation's permanent erasure authority, proven against its store."""
-    from daecore.memory.erasure_ledger import (
+    from daecore.memory.canonical.erasure_ledger import (
         ErasureAuthorityError,
         daecore_home_for,
         erasure_admission,
@@ -666,8 +666,8 @@ def _stage_body_members(
     ledger: dict[str, dict[str, Any]],
     admission: Any,
 ) -> _Conversion:
-    from daecore.memory.coordinates import Origin
     from daecore.memory.mirrored_documents import MirroredFiles
+    from daecore.memory.records.coordinates import Origin
 
     mapping: dict[str, str] = {}
     natives: dict[str, NativeTarget] = {}
@@ -801,11 +801,11 @@ def _published_members(
     *,
     request: ReceiveRequest,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
-    from daecore.memory.reference_cleanup import (
+    from daecore.memory.canonical.reference_cleanup import (
         scrub_event_fields,
         scrub_record_references,
     )
-    from daecore.memory.schema import MemoryEvent
+    from daecore.memory.records.schema import MemoryEvent
 
     mapping = conversion.mapping
     natives = conversion.natives
@@ -944,8 +944,8 @@ def _restamp_lifecycle(payload, staging, *, request, native):
     ``from_dict``/``to_dict`` round trip normalizes a payload rather than
     preserving it, so the rest is copied through untouched.
     """
-    from daecore.memory.lifecycle import LIFECYCLE_RECORD_FIELDS, materialize_lifecycle
-    from daecore.memory.schema import MemoryEvent, MemoryRecord
+    from daecore.memory.records.lifecycle import LIFECYCLE_RECORD_FIELDS, materialize_lifecycle
+    from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 
     record = MemoryRecord.from_dict(payload)
     if not record.is_owned:
@@ -981,7 +981,7 @@ def _citation_conversion(staging: SenderStaging, conversion: _Conversion) -> Cit
     offered = set(conversion.mapping.values()) - conversion.withheld
     if not offered:
         return citations
-    from daecore.memory.schema import correction_revision_identity
+    from daecore.memory.records.schema import correction_revision_identity
 
     natives_of: dict[str, list[str]] = {}
     for native_id, target_id in conversion.mapping.items():
