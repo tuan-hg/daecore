@@ -31,7 +31,7 @@ def _plan_host_inventory():
     inventory covers the complete managed surface and takes no project
     roots.
     """
-    from daecore import _version
+    from daecore import __version__
     from daecore.setup.config import load_setup_config
     from daecore.setup.hosts import HOST_KEYS
     from daecore.setup.plan import build_plan
@@ -39,7 +39,7 @@ def _plan_host_inventory():
 
     setup_config = load_setup_config()
     params = build_render_params(
-        daecore_version=_version.__version__,
+        daecore_version=__version__,
         daemon_port=setup_config.daemon_port,
         codex_approval_mode=setup_config.codex_approval_mode,
     )

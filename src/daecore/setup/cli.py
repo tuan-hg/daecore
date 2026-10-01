@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import _version, term
+from .. import term
 from .config import load_setup_config
 from .detection import detect_all
 from .execute import (
@@ -283,8 +283,10 @@ def resolve_setup_plan(
         )
         term.fix_hint('daecore setup --host detected --yes', stream=sys.stderr)
         return 2
+    from daecore import __version__
+
     render_params = build_render_params(
-        daecore_version=_version.__version__,
+        daecore_version=__version__,
         daemon_port=setup_config.daemon_port,
         codex_approval_mode=setup_config.codex_approval_mode,
     )
@@ -733,11 +735,12 @@ def _apply_setup_plan_locked(
     rc = 0 if report.all_ok and not relay_failed else 1
     if rc == 0:
         try:
+            from daecore import __version__
             from daecore.assurance.intent import reconcile_builtin_intents
 
             reconcile_builtin_intents(
                 source="setup",
-                source_version=_version.__version__,
+                source_version=__version__,
                 managed_capability_ids=frozenset({
                     "host.integrations",
                     "models.acceleration",

@@ -11,7 +11,9 @@ validators have the single definition the published relay copy also runs),
 ``document_formats``, ``_exclusive_lock`` (the lock primitive the root lock
 modules share) and ``evidence_identity`` (the reference grammar
 ``chunk_identity`` builds on). Lazy imports remain available for optional
-dependencies.
+dependencies, but a leaf's call-time imports may reach other leaves only: a
+root module that needs a package at call time is not a leaf, and the
+packages that import it are listed in the table.
 
 A new module-level edge outside this table is an architecture change, not a
 convenience: update the table AND docs/ARCHITECTURE.md ("Package layering")
@@ -30,8 +32,8 @@ from tests.architecture import _census
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "daecore"
 
-# Root modules that import no daecore code beyond LEAF_IMPORTABLE_LEAVES;
-# leaves stay out of the edge table.
+# Root modules that import no daecore code beyond LEAF_IMPORTABLE_LEAVES at
+# module level and no package at call time; leaves stay out of the edge table.
 # The census owns the set so this guard and the function-local edge ratchet
 # describe one layering.
 ROOT_LEAVES = _census.ROOT_LEAVES
@@ -44,6 +46,11 @@ LEAF_IMPORTABLE_LEAVES = {"_exclusive_lock", "document_formats", "evidence_ident
 # justified by a live edge (the reverse check enforces it); the comment names
 # the load-bearing dependency, not every file.
 ALLOWED: dict[str, set[str]] = {
+    # Two root modules are not leaves because they reach `work` at call time:
+    # `_atomic_file` (crash-safe file writes) and `subprocesses` (child-process
+    # options and failure logs). Every package that imports them is listed.
+    # The installer runs pip without a console window and reports its output.
+    "(root):package_install": {"subprocesses"},
     # The root package exposes only lightweight version metadata.
     # Discovery walker + config schema feed classify_workspace/build_config_data.
     "admission": {"config"},
@@ -68,6 +75,7 @@ ALLOWED: dict[str, set[str]] = {
     # package_install: the update verb resolves runtime executables through
     # the installer's pip helper at module level (cli/update_commands.py).
     "cli": {
+        "_atomic_file",
         "assurance",
         "backup",
         "config",
@@ -89,17 +97,25 @@ ALLOWED: dict[str, set[str]] = {
     # stable_qrel_target_id) anchor geometry identity to the persisted layout.
     "chunking": {"storage"},
     # Configuration publishes its bounded health provider through assurance.
-    "config": {"assurance"},
+    "config": {"_atomic_file", "assurance"},
     # Maintenance fence, manifest, adjudication, and background schedulers
     # bind admitted operation contexts and policy descriptors. Daemon health
     # is projected through assurance using observability evidence.
-    "daemon": {"assurance", "observability", "operations", "retrieval", "work"},
+    "daemon": {
+        "_atomic_file",
+        "assurance",
+        "observability",
+        "operations",
+        "retrieval",
+        "subprocesses",
+        "work",
+    },
     # Doctor reads durable assurance evidence for the fast tier and owns the
     # explicit backup-backed Deep proof session. Feature-specific probes are
     # function-scoped so importing Doctor stays neutral.
     "doctor": {"assurance", "backup"},
     "eval": {"memory", "retrieval"},
-    "inference": {"assurance", "observability", "storage", "work"},
+    "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "work"},
     # inference: native_import's classifier warmup. The facet names both
     # packages share live in the classifier_facets root leaf.
     # operations: guarded store writers require admitted operation authority.
@@ -121,8 +137,10 @@ ALLOWED: dict[str, set[str]] = {
         "operations",
         "parsers",
         "storage",
+        "subprocesses",
     },
     "server": {
+        "_atomic_file",
         "config",
         "daemon",
         "inference",  # The query-embedder warmup selects the query path's execution providers.
@@ -138,6 +156,7 @@ ALLOWED: dict[str, set[str]] = {
     # is call-time only (cli fronts setup at module level); the reverse pair
     # is recorded in tests/architecture/_baselines, not admitted here.
     "setup": {
+        "_atomic_file",
         "agent_use",
         "assurance",
         "config",  # Setup parses its plane through the configuration interface.
@@ -148,13 +167,15 @@ ALLOWED: dict[str, set[str]] = {
         "sentinel",
         "storage",  # The install preflight uses storage's filesystem virtualization probe.
     },
-    "sync": {"daemon", "memory", "workspace"},
+    "sync": {"_atomic_file", "daemon", "memory", "workspace"},
     # Continuity transfer publishes through the offline fence; its recovery
     # adapter binds the journal-bound rollback-snapshot primitives, while its
     # wire validator uses memory's canonical record/reference rules.
     "transfer": {"memory", "operations", "work"},
     # operations: canonical-store and recovery-artifact guards on writers.
-    "storage": {"assurance", "operations", "work"},
+    "storage": {"_atomic_file", "assurance", "operations", "work"},
+    # Workspace identity reads git without a console window.
+    "workspace": {"subprocesses"},
 }
 
 
@@ -237,6 +258,64 @@ def test_root_leaves_import_no_daecore():
                 f"daecore code outside itself at module level; "
                 f"found: {sorted(imports)}"
             )
+
+
+def _is_module(name: str) -> bool:
+    """Whether ``daecore.<name>`` is a module or package, not a name the root package exports."""
+    return (SRC / name).is_dir() or (SRC / f"{name}.py").exists()
+
+
+# Call-time reaches from leaves into packages that are known and may only
+# shrink. The terminal's model-preparation progress names the inference models
+# it reports on; this entry goes when that rendering moves beside them.
+RECORDED_LEAF_REACH = {"term/model_progress.py": {"inference"}}
+
+
+def test_root_leaves_reach_no_package_at_call_time():
+    """A leaf's call-time imports may reach other leaves, never a package.
+
+    The census leaves leaf sources out of the call-time edge ratchet, so a
+    package import hidden in a leaf's function body would go unchecked. A
+    module that needs one is not a leaf, and the packages that import it
+    belong in ``ALLOWED``. Names the root package exports (only the version)
+    count as the root, which imports leaves alone.
+    """
+    from tests.architecture import _import_graph
+
+    def is_leaf_file(path: Path) -> bool:
+        package = _source_package(path)
+        return package in ROOT_LEAVES or (
+            package.startswith("(root):") and package.split(":")[1] in ROOT_LEAVES
+        )
+
+    def reaches_package(path: Path, target: str) -> str | None:
+        package = _target_package(target)
+        own = path.relative_to(SRC).parts[0].removesuffix(".py")
+        if package in ROOT_LEAVES or package in {own, "(root)"} or not _is_module(package):
+            return None
+        return package
+
+    reached: dict[str, set[str]] = {}
+    for leaf in sorted(ROOT_LEAVES):
+        for path in _leaf_paths(leaf):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            module_level = set(_census.iter_module_level_statements(tree.body))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Import | ast.ImportFrom) or node in module_level:
+                    continue
+                for target in _census.resolve_import_target(path, node):
+                    package = reaches_package(path, target)
+                    if package:
+                        reached.setdefault(path.relative_to(SRC).as_posix(), set()).add(package)
+    for _route, path, target, _deferred in _import_graph.string_route_edges():
+        package = reaches_package(path, target) if is_leaf_file(path) else None
+        if package:
+            reached.setdefault(path.relative_to(SRC).as_posix(), set()).add(package)
+    assert reached == RECORDED_LEAF_REACH, (
+        "root leaves reach packages at call time, so they are not leaves (a recorded "
+        "entry that no longer applies must be removed): "
+        + "; ".join(f"{path} -> {sorted(packages)}" for path, packages in sorted(reached.items()))
+    )
 
 
 def test_module_level_edges_match_allowed_table():

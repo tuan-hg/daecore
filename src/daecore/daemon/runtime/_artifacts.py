@@ -531,7 +531,7 @@ def _active_version() -> str | None:
     """The running package's version, or None when it cannot be read: an
     install without version metadata declines to claim drift."""
     try:
-        from daecore._version import __version__
+        from daecore import __version__
     except ImportError:
         return None
     return __version__

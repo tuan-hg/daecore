@@ -998,7 +998,7 @@ def update_in_progress() -> bool:
 
 def _current_package_version() -> str:
     try:
-        from daecore._version import __version__
+        from daecore import __version__
         return __version__
     except ImportError:
         return '0.0.0'

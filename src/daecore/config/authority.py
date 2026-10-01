@@ -24,6 +24,7 @@ import re
 import tomllib
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
+from importlib.resources import files
 from pathlib import Path
 
 from daecore.config.schema import (
@@ -374,8 +375,7 @@ def parse_authority_document(
 @lru_cache(maxsize=1)
 def packaged_authority_template_bytes() -> bytes:
     """Exact bytes of the one shipped configuration template."""
-    path = Path(__file__).parent.parent / 'templates' / 'global-config.toml'
-    return path.read_bytes()
+    return files('daecore').joinpath('templates/global-config.toml').read_bytes()
 
 
 @lru_cache(maxsize=1)

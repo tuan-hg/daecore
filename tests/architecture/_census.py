@@ -699,15 +699,16 @@ def version_identity_literals() -> dict[str, tuple[str, ...]]:
 # Package-level import edges, module-level and function-local
 # ---------------------------------------------------------------------------
 
-# Root modules that import no daecore code beyond the leaves the layering
-# guard lets other leaves import; they are neither sources nor targets of
-# layering edges. The layering guard binds this same set.
+# Root modules that import no package: at module level only the leaves the
+# layering guard lets other leaves import, and at call time only leaves. They
+# are neither sources nor targets of layering edges. The layering guard binds
+# this same set.
 ROOT_LEAVES = frozenset({
-    '_atomic_file', '_branding', '_durable_file', '_exclusive_lock', '_version', 'chunk_identity',
+    '_branding', '_durable_file', '_exclusive_lock', '_version', 'chunk_identity',
     'classifier_facets', 'cpu_capacity', 'daemon_lock', 'document_formats', 'documents', 'envconf',
     'evidence_identity', 'filesystem_walk', 'health_readiness', 'held_lock', 'json_records', 'lifecycle_gate',
     'model_ids', 'path_lock', 'paths', 'relay', 'schema_versions', 'source_identity', 'sqlite_identity',
-    'subprocesses', 'term', 'time_utils',
+    'term', 'time_utils',
 })
 
 

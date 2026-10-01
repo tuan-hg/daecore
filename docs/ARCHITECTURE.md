@@ -207,9 +207,11 @@ crosses packages.
 root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · document_formats · filesystem_walk
               · documents · json_records · evidence_identity · chunk_identity · health_readiness
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
-              · _branding · schema_versions · subprocesses · _atomic_file · _durable_file
+              · _branding · schema_versions · _durable_file
               · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock
-              (avoid feature-package imports at module load.
+              (import no feature package, at module load or at call time;
+              the one recorded exception is the terminal's model-preparation
+              progress, which names the inference models it reports on.
               `relay` is the stdlib-only owner of the relay/daemon wire
               contract; `paths` and `time_utils` import it so the published
               relay copy and the package share one definition. `documents`
@@ -222,6 +224,14 @@ root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · 
               `evidence_identity`'s grammar. The cross-process locks every
               package shares sit at the root: the exclusive and daemon locks,
               the held-handle lock, the lifecycle gate and the path lock)
+
+root helpers  _atomic_file · subprocesses
+              (crash-safe file writes; child-process options and failure
+              logs. Both reach work at call time, so they are not leaves)
+              cli · config · daemon · inference · server · setup · storage
+              · sync ─→ _atomic_file
+              daemon · inference · retrieval · workspace · package_install
+              ─→ subprocesses
 
 file lifetime work                    (shared disposable files and publication)
               backup · daemon · inference · setup · storage ─→ work

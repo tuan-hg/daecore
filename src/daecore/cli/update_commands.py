@@ -904,13 +904,13 @@ def _assurance_intent_reconciliation_pending() -> bool:
 
 
 def _reconcile_assurance_intents() -> str | None:
-    from daecore import _version
+    from daecore import __version__
     from daecore.assurance.intent import reconcile_builtin_intents
 
     try:
         reconcile_builtin_intents(
             source="update",
-            source_version=_version.__version__,
+            source_version=__version__,
             managed_capability_ids=frozenset({"models.acceleration"}),
             enabled_capability_ids=frozenset({"models.acceleration"}),
         )
