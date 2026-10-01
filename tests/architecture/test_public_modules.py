@@ -4,12 +4,20 @@ A package switches its list on when it becomes one deep module; its
 interface then lives in ``__init__`` and every other module in it is private.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
-the package and the attributes read through them, ``getattr``,
-``import_module`` and ``__import__`` (called by name or through an alias, with
-their arguments bound as Python binds them, literal ``*`` and ``**`` unpacking
-included, and relative names resolved as Python resolves them), import
-statements inside code strings, and dotted string targets such as patch paths.
-Names composed at run time are beyond a static check.
+the package and the attributes read through them, calls of ``getattr``,
+``import_module`` and ``__import__``, import statements inside code strings,
+and dotted string targets such as patch paths.
+
+A call counts when it names one of those functions as an attribute
+(``importlib.import_module``), through ``getattr``, or by a name that means the
+function in that file: the builtin while the file never rebinds it, a star
+import's own name, or a name the file binds exactly once to the function (by
+import, assignment, unpacking, annotation or assignment expression), chains
+included. Its arguments
+bind as Python binds them, literal ``*`` and ``**`` unpacking expanded with
+later keys winning, signed integer levels folded, and relative names resolved
+as Python resolves them. Values computed at run time, names bound more than
+once, and anything else that needs evaluation are beyond a static check.
 
 Each package's ``assurance`` and ``assurance_provider`` modules are plug-ins
 the assurance package loads by name, so they stay public to that package and
@@ -86,31 +94,147 @@ _SIGNATURES = {
 }
 
 
-def _bound(call: ast.Call, parameters: tuple[str, ...]) -> dict[str, ast.AST]:
-    """A call's arguments by parameter, as far as the source fixes them.
+def _positional(nodes: list[ast.AST]) -> tuple[list[ast.AST], bool]:
+    """Positional arguments with literal ``*`` sequences expanded, nested ones included, and
+    whether every position is known (none is past an unknown ``*``)."""
+    out: list[ast.AST] = []
+    for node in nodes:
+        if not isinstance(node, ast.Starred):
+            out.append(node)
+            continue
+        if not isinstance(node.value, ast.List | ast.Tuple):
+            return out, False
+        inner, known = _positional(node.value.elts)
+        out.extend(inner)
+        if not known:
+            return out, False
+    return out, True
 
-    A literal ``*`` sequence or ``**`` mapping expands in place. Past any other ``*`` no
-    position is known, and any other ``**`` leaves only the explicit keywords.
-    """
-    positional: list[ast.AST] = []
-    for arg in call.args:
-        if not isinstance(arg, ast.Starred):
-            positional.append(arg)
-        elif isinstance(arg.value, ast.List | ast.Tuple) and not any(
-            isinstance(item, ast.Starred) for item in arg.value.elts
-        ):
-            positional.extend(arg.value.elts)
+
+def _mapping(node: ast.Dict) -> dict[str, ast.AST]:
+    """A literal mapping's entries as Python builds them: later keys win, literal ``**`` expands
+    in place, and an unknown ``**`` may override every key before it."""
+    out: dict[str, ast.AST] = {}
+    for key, value in zip(node.keys, node.values, strict=True):
+        if key is None and isinstance(value, ast.Dict):
+            out.update(_mapping(value))
+        elif key is None or _literal(key) is None:
+            out.clear()
         else:
-            break
+            out[_literal(key)] = value
+    return out
+
+
+def _bound(call: ast.Call, parameters: tuple[str, ...]) -> dict[str, ast.AST]:
+    """A call's arguments by parameter, as far as the source fixes them."""
+    positional, _ = _positional(call.args)
     bound = dict(zip(parameters, positional, strict=False))
     for item in call.keywords:
         if item.arg is not None:
-            bound.setdefault(item.arg, item.value)
+            bound[item.arg] = item.value
         elif isinstance(item.value, ast.Dict):
-            for key, value in zip(item.value.keys, item.value.values, strict=True):
-                if _literal(key) is not None:
-                    bound.setdefault(_literal(key), value)
+            bound.update(_mapping(item.value))
     return bound
+
+
+def _meaning(value: ast.AST, callables: dict[str, str]) -> str | None:
+    """The import function an expression denotes: an attribute such as ``importlib.import_module``,
+    a name that means one in this file, ``getattr(importlib, 'import_module')``, or an assignment
+    expression of one of those."""
+    if isinstance(value, ast.NamedExpr):
+        return _meaning(value.value, callables)
+    if isinstance(value, ast.Attribute):
+        return value.attr if value.attr in _SIGNATURES else None
+    if isinstance(value, ast.Name):
+        return callables.get(value.id)
+    if isinstance(value, ast.Call) and _meaning(value.func, callables) == 'getattr':
+        fetched = _literal(_bound(value, _SIGNATURES['getattr']).get('name'))
+        return fetched if fetched in _SIGNATURES else None
+    return None
+
+
+def _assignments(node: ast.AST):
+    """``(name, value)`` for each name a statement or expression assigns from a known expression."""
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                yield target.id, node.value
+            elif isinstance(target, ast.Tuple | ast.List) and isinstance(node.value, ast.Tuple | ast.List) \
+                    and len(target.elts) == len(node.value.elts) \
+                    and not any(isinstance(item, ast.Starred) for item in (*target.elts, *node.value.elts)):
+                for item, value in zip(target.elts, node.value.elts, strict=True):
+                    if isinstance(item, ast.Name):
+                        yield item.id, value
+    elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+        yield node.target.id, node.value
+    elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+        yield node.target.id, node.value
+
+
+def _integer(node: ast.AST | None) -> int | None:
+    """An integer the source fixes, a signed one included."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, int):
+        return int(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd | ast.USub):
+        value = _integer(node.operand)
+        return None if value is None else (value if isinstance(node.op, ast.UAdd) else -value)
+    return None
+
+
+def _binding_counts(tree: ast.AST) -> dict[str, int]:
+    """How many places in the file bind each name."""
+    counts: dict[str, int] = {}
+
+    def bind(name: str) -> None:
+        counts[name] = counts.get(name, 0) + 1
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+            bind(node.id)
+        elif isinstance(node, ast.arg):
+            bind(node.arg)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            bind(node.name)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            for alias in node.names:
+                bind(alias.asname or alias.name.split('.')[0])
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bind(node.name)
+        elif isinstance(node, ast.MatchAs | ast.MatchStar) and node.name:
+            bind(node.name)
+    return counts
+
+
+def _import_callables(tree: ast.AST) -> dict[str, str]:
+    """Names that mean ``getattr``, ``import_module`` or ``__import__`` here.
+
+    A builtin counts while the file never rebinds it. Another name counts when the file binds it
+    exactly once, by importing the function or assigning it, chains of such names included.
+    """
+    counts = _binding_counts(tree)
+    callables = {name: name for name in ('getattr', '__import__') if name not in counts}
+    sources: dict[str, ast.AST] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in ('importlib', 'builtins'):
+            for alias in node.names:
+                if alias.name == '*':
+                    # A star import binds the module's functions under their own names.
+                    star = ('import_module',) if node.module == 'importlib' else ('getattr', '__import__')
+                    callables.update({name: name for name in star if name not in counts})
+                elif alias.name in _SIGNATURES and counts.get(alias.asname or alias.name) == 1:
+                    callables[alias.asname or alias.name] = alias.name
+        for name, value in _assignments(node):
+            if counts.get(name) == 1:
+                sources[name] = value
+    changed = True
+    while changed:
+        changed = False
+        for name, value in sources.items():
+            meaning = None if name in callables else _meaning(value, callables)
+            if meaning is not None:
+                callables[name] = meaning
+                changed = True
+    return callables
 
 
 def _module_name(rel: str) -> str:
@@ -181,18 +305,7 @@ def _reached_modules(rel: str, tree: ast.AST) -> list[str]:
                 if base:
                     modules.append(f'{base}.{alias.name}')
                     aliases[alias.asname or alias.name] = f'{base}.{alias.name}'
-    # Names bound to the import functions, so an alias reaches modules the same way.
-    callables: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in ('importlib', 'builtins'):
-            for alias in node.names:
-                if alias.name in _SIGNATURES:
-                    callables[alias.asname or alias.name] = alias.name
-        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            value = node.value
-            source = value.attr if isinstance(value, ast.Attribute) else getattr(value, 'id', None)
-            if source in _SIGNATURES:
-                callables[node.targets[0].id] = source
+    callables = _import_callables(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
             dotted = _dotted(node, aliases)
@@ -201,15 +314,7 @@ def _reached_modules(rel: str, tree: ast.AST) -> list[str]:
             continue
         if not isinstance(node, ast.Call):
             continue
-        func = node.func
-        if isinstance(func, ast.Call):
-            # `getattr(importlib, 'import_module')(...)` calls the function it names.
-            inner = func.func.attr if isinstance(func.func, ast.Attribute) else getattr(func.func, 'id', None)
-            name = _literal(_bound(func, _SIGNATURES['getattr']).get('name')) \
-                if callables.get(inner, inner) == 'getattr' else None
-        else:
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', None)
-        name = callables.get(name, name)
+        name = _meaning(node.func, callables)
         if name not in _SIGNATURES:
             continue
         bound = _bound(node, _SIGNATURES[name])
@@ -228,10 +333,10 @@ def _reached_modules(rel: str, tree: ast.AST) -> list[str]:
             if target:
                 modules.append(target)
         else:
-            level = bound.get('level')
-            if isinstance(level, ast.Constant) and isinstance(level.value, int) and level.value > 0:
+            level = _integer(bound.get('level'))
+            if level is not None and level > 0:
                 # A positive level is relative to the importing module's package; the name may be empty.
-                target = _resolved('.' * level.value + target, _package_name(rel))
+                target = _resolved('.' * level + target, _package_name(rel))
             if not target:
                 continue
             modules.append(target)
@@ -335,6 +440,19 @@ def test_outside_code_imports_only_published_modules():
         ('src/daecore/cli/example.py', "importlib.import_module('..config.loader', __spec__.parent)\n"),
         ('src/daecore/cli/example.py', "getattr(importlib, 'import_module')('.loader', 'daecore.config')\n"),
         ('tests/cli/test_example.py', "mock.patch('daecore.config.' + 'loader.load_config')\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module(*(*('.loader',), 'daecore.config'))\n"),
+        ('src/daecore/cli/example.py', "importlib.import_module(**{**{'name': '.loader'}, 'package': 'daecore.config'})\n"),
+        ('src/daecore/cli/example.py',
+         "importlib.import_module(**{'name': 'daecore.config', 'name': '.loader', 'package': 'daecore.config'})\n"),
+        ('src/daecore/cli/example.py',
+         "from importlib import import_module as load\ncall = load\ncall('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "__import__('config.loader', globals(), locals(), ['*'], +2)\n"),
+        ('src/daecore/cli/example.py',
+         "from importlib import import_module\nload, other = import_module, 1\nload('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "load: object = importlib.import_module\nload('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "(load := importlib.import_module)('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "from importlib import *\nimport_module('.loader', 'daecore.config')\n"),
+        ('src/daecore/cli/example.py', "load = getattr(importlib, 'import_module')\nload('.loader', 'daecore.config')\n"),
         ('tests/architecture/test_baseline_renames.py', "importlib.import_module('daecore.config.loader')\n"),
         ('src/daecore/cli/example.py', "pkgutil.resolve_name('daecore.config:loader')\n"),
         ('tests/config/test_example.py', "mock.patch('daecore.config.loader.load_config')\n"),
@@ -359,6 +477,13 @@ def test_a_private_module_reach_is_refused(rel, source):
         # The second list is `locals`; the fromlist is empty.
         ('src/daecore/cli/example.py', "__import__('daecore.config', *(), globals(), ['loader'], [], 0)\n"),
         ('src/daecore/cli/example.py', "importlib.import_module(*names)\n"),
+        # The last `name` wins: the interface.
+        ('src/daecore/cli/example.py',
+         "importlib.import_module(**{'name': '.loader', 'name': 'daecore.config', 'package': 'daecore.config'})\n"),
+        # `load` is rebound, so its call is not an import.
+        ('src/daecore/cli/example.py',
+         "from importlib import import_module as load\nload = lambda name, package: name\n"
+         "load('.loader', 'daecore.config')\n"),
         ('tests/cli/test_example.py', "mock.patch('daecore.config.load_config')\n"),
         ('src/daecore/config/example.py', 'from daecore.config.loader import load_config\n'),
         ('src/daecore/assurance/example.py', 'from daecore.config.assurance_provider import X\n'),
