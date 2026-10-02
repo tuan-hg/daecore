@@ -69,9 +69,9 @@ dependencies = [
     # The hub range spans both major lines on purpose. Supported hub releases
     # from 0.32 onward declare hf-xet on supported platforms, so the Xet-backed
     # transfer path is available without a redundant direct hf-xet pin here.
-    # The floor stays below 1.0 because the training extra's transformers
-    # 4.57.x pin requires hub<1.0: a >=1.0 floor would make
-    # `daecore[training]` unresolvable.
+    # The floor stays below 1.0 so the source tree still installs beside the
+    # transformers 4.57.x that the evaluation training scripts use, which
+    # requires hub<1.0 (eval/README.md).
     "huggingface-hub>=0.34,<2",
     "tokenizers>=0.20,<1",
     # numpy upper bound deliberately unpinned: fastembed 0.8.0 requires
@@ -139,8 +139,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Query-time deps for loading a custom-trained embedder/reranker configured in
-# ~/.daecore/daecore.toml. Lighter than [training], which
-# adds the fine-tune toolchain on top.
+# ~/.daecore/daecore.toml.
 #
 # `transformers` was here for `AutoTokenizer.from_pretrained(bundle)`,
 # but the runtime path now uses `tokenizers.Tokenizer.from_file(...)`
@@ -152,36 +151,6 @@ dependencies = [
 # explicit marker for custom ONNX bundle installs.
 lora = [
     "tokenizers>=0.20,<1",
-]
-# Heavy training/fine-tune deps. Required only for `daecore train` workflows.
-# Modernization pass 2026-05-01: peft / sentence-transformers / accelerate /
-# optimum / datasets all bumped to current. transformers held at 4.57.x
-# (latest 4.x) — three-layer block on transformers 5.x for BERT-family
-# models:
-#   1. `optimum-onnx 0.1.0` (the ONNX exporter Daecore uses) hard-pins
-#      `transformers<4.58`.
-#   2. transformers 5.x `BertModel.forward()` collides with the legacy
-#      `torch.jit.trace` positional dispatch (the `use_cache` collision).
-#   3. transformers 5.x `masking_utils.sdpa_mask` does dynamic shape ops
-#      that defeat both the legacy tracer AND the dynamo exporter (the
-#      strict path fails on the mask helper; strict=False silently
-#      specializes shapes despite `dynamic_shapes`).
-# Result: transformers 5.x bump is closed for BERT models until either
-# optimum-onnx ships 5.x-compat OR transformers' mask helpers become
-# export-friendly OR torch.export's strict mode handles sdpa_mask.
-# Hard-pinned because the SentenceTransformerTrainer + peft + ONNX export
-# chain is the most fragile surface in the project; silent point-release
-# bumps have historically broken `daecore train` without breaking
-# indexer/searcher.
-training = [
-    "sentence-transformers==5.4.1",
-    "transformers==4.57.6",
-    "peft==0.19.1",
-    "accelerate>=1.0",
-    "datasets>=3.0",
-    "optimum[onnxruntime]>=2.0",
-    "onnx>=1.16",
-    "pyarrow>=15",
 ]
 # Eval-harness deps (run_eval.py + bootstrap CIs in daecore.eval._stats).
 eval = [

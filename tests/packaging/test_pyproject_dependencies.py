@@ -108,12 +108,13 @@ def test_retired_optional_runtime_surfaces_are_absent() -> None:
 
     A package extra lets pip place overlapping ONNX Runtime distributions in
     an undefined order and cannot prove the provider before activation.
-    The retired browser UI likewise has no compatibility extra.
+    The retired browser UI likewise has no compatibility extra, and the
+    training toolchain, which only the evaluation scripts use, is not declared.
     """
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
     extras = data['project'].get('optional-dependencies', {})
-    assert {'gpu-vulkan', 'gpu-cuda', 'ui'}.isdisjoint(extras)
+    assert {'gpu-vulkan', 'gpu-cuda', 'ui', 'training'}.isdisjoint(extras)
 
 
 def test_canonical_source_paths_json_is_included_in_wheel_artifacts() -> None:
