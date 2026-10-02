@@ -171,7 +171,7 @@ def make_admission_embedder(*, model_id: str):
 
     from daecore.admission.prototypes import ADMISSION_SAMPLE_MAX_TOKENS
     from daecore.inference.admission_teacher import ADMISSION_TEACHER_BATCH_SIZE
-    from daecore.inference.profile.contracts import CPU_PROVIDER
+    from daecore.inference.hardware import CPU_PROVIDER
     from daecore.inference.providers import admission_intra_op_threads
 
     result = make_embedder(

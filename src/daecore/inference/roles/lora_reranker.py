@@ -25,10 +25,6 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore.filesystem_walk import physical_path
-from daecore.inference.accelerator import (
-    CUDA_RUNTIME_REQUIREMENT,
-    ONNX_RUNTIME_BASE_REQUIREMENT,
-)
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
     SessionGeometry,
@@ -36,6 +32,11 @@ from daecore.inference.batch_geometry import (
 )
 from daecore.inference.device_memory import device_memory
 from daecore.inference.execution import GPU_PROVIDERS, AcceleratorError, request_lock
+from daecore.inference.hardware import (
+    CUDA_RUNTIME_REQUIREMENT,
+    ONNX_RUNTIME_BASE_REQUIREMENT,
+    VULKAN_RUNTIME_REQUIREMENT,
+)
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
@@ -69,7 +70,6 @@ from daecore.inference.sessions.accelerator_worker import (
     create_resident_session,
     needs_session_rebuild,
 )
-from daecore.inference.vulkan import VULKAN_RUNTIME_REQUIREMENT
 from daecore.model_ids import RERANKER_MODEL_ID
 from daecore.observability import profile_io as _profile_io
 from daecore.work import replace_file

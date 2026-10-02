@@ -5,10 +5,8 @@ model registrations. This registry contains no historical or future models.
 """
 from __future__ import annotations
 
+from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
 from daecore.inference.profile.contracts import (
-    CPU_PROVIDER,
-    CUDA_PROVIDER,
-    VULKAN_PROVIDER,
     EmbeddingCompatibilityContract,
     ExecutionProfile,
     ModelRole,

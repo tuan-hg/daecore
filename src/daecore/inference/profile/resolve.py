@@ -56,7 +56,7 @@ def classify_gpu_vendor(detail: str | None) -> str | None:
 
 def probe_hardware() -> HardwareSnapshot:
     """One deterministic snapshot from the existing hardware probes."""
-    from daecore.inference.accelerator import detect_gpu_hardware
+    from daecore.inference.hardware import detect_gpu_hardware
 
     detected, detail = detect_gpu_hardware()
     return HardwareSnapshot(
@@ -182,7 +182,7 @@ def select_update_target(accelerator, profile_record, pre_python):
     migration, after which the record is authoritative.
     """
     from daecore.inference import profile as execution_profile
-    from daecore.inference.accelerator import detect_runtime_mode
+    from daecore.inference.hardware import detect_runtime_mode
 
     if accelerator:
         if accelerator == 'dml':

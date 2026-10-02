@@ -47,7 +47,7 @@ verbatim and would bypass the memory legs entirely, masking the real
 
 Tests that fake these seams themselves still win -- their patches apply after
 this fixture -- and probe-level tests that call
-`accelerator.probe_memory_snapshot` directly are untouched by these bindings.
+`hardware.probe_memory_snapshot` directly are untouched by these bindings.
 """
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.inference.accelerator import MemorySnapshot
+from daecore.inference.hardware import MemorySnapshot
 
 # Large enough that decide() reads CORESIDENT with headroom to spare.
 ROOMY_SNAPSHOT = MemorySnapshot(

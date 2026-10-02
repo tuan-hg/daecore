@@ -225,7 +225,7 @@ def test_model_command_result_is_reported_through_the_applied_plan(
         "daecore.inference.accelerator.verify_runtime_provider", lambda *_a: (True, "CPU")
     )
     monkeypatch.setattr(
-        "daecore.inference.accelerator.inspect_runtime_identity",
+        "daecore.inference.hardware.inspect_runtime_identity",
         lambda *_a: ("cpu", "test-runtime"),
     )
     calls = []

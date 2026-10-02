@@ -24,7 +24,7 @@ import pytest
 from daecore.cli import exit_codes
 from daecore.cli.common import host_memory_floor_refusal
 from daecore.inference import residency
-from daecore.inference.accelerator import MemorySnapshot
+from daecore.inference.hardware import MemorySnapshot
 
 # The final processor-only floor is the reduced-batch working set plus the
 # unchanged reserve.  A host above this point takes the constrained rung;

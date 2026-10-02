@@ -3,7 +3,7 @@
 A build may hold two ONNX models — the embedder and the comprehension
 classifier. A single small accelerator cannot always host both at once, and a
 momentary free-VRAM reading can lie under contention, so this module turns an
-observed :class:`~daecore.inference.accelerator.MemorySnapshot` plus explicit
+observed :class:`~daecore.inference.hardware.MemorySnapshot` plus explicit
 reserves into one of four residency modes. :func:`decide` is a PURE function: no
 probing, no env reads, no clocks — every input is passed in, so the same inputs
 always yield the same decision and tests pin exact branches by rule id.
@@ -24,7 +24,7 @@ from enum import Enum
 from pathlib import Path
 
 from daecore import envconf
-from daecore.inference.accelerator import MemorySnapshot
+from daecore.inference.hardware import MemorySnapshot
 
 # === Measured model footprints (MiB) ===
 #

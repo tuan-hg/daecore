@@ -833,7 +833,7 @@ def test_failed_first_adoption_restores_an_absent_profile(installation, monkeypa
         INTERNAL_OPERATION_TYPES["execution-profile-transition"], initiator=Initiator.INTERNAL
     ):
         profile.remove_state()
-    monkeypatch.setattr("daecore.inference.accelerator.detect_runtime_mode", lambda python: "cpu")
+    monkeypatch.setattr("daecore.inference.hardware.detect_runtime_mode", lambda python: "cpu")
     monkeypatch.setattr(
         transaction,
         "_converge_data",

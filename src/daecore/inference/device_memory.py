@@ -27,7 +27,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from daecore.inference.vulkan import VULKAN_PROVIDER
+from daecore.inference.hardware import VULKAN_PROVIDER
 
 CPU_PROVIDER = 'CPUExecutionProvider'
 CUDA_PROVIDER = 'CUDAExecutionProvider'

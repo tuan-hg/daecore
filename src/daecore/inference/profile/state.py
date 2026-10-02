@@ -20,11 +20,9 @@ from pathlib import Path
 from daecore import paths
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
+from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
 from daecore.inference.profile.contracts import (
-    CPU_PROVIDER,
-    CUDA_PROVIDER,
     PROFILE_STATE_REPAIR,
-    VULKAN_PROVIDER,
     ExecutionProfile,
     ModelRole,
     ProfileStateError,

@@ -11,11 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from daecore.inference.vulkan import VULKAN_PROVIDER
-
-CPU_PROVIDER = "CPUExecutionProvider"
-CUDA_PROVIDER = "CUDAExecutionProvider"
-
 
 class ModelRole(str, Enum):
     """The serving placements a profile must answer for.
@@ -185,9 +180,6 @@ PROFILE_STATE_REPAIR = "daecore update --accelerator auto"
 
 
 __all__ = [
-    "CPU_PROVIDER",
-    "CUDA_PROVIDER",
-    "VULKAN_PROVIDER",
     "PROFILE_STATE_REPAIR",
     "EmbeddingCompatibilityContract",
     "ExecutionProfile",

@@ -24,12 +24,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
 from daecore.inference.profile import circuit, incidents
 from daecore.inference.profile.contracts import (
-    CPU_PROVIDER,
-    CUDA_PROVIDER,
     PROFILE_STATE_REPAIR,
-    VULKAN_PROVIDER,
     EmbeddingCompatibilityContract,
     ExecutionProfile,
     HardwareSnapshot,

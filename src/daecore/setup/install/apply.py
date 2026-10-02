@@ -40,7 +40,7 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
 
     from daecore.cli import exit_codes
     from daecore.inference import profile as execution_profile
-    from daecore.inference.accelerator import inspect_runtime_identity
+    from daecore.inference.hardware import inspect_runtime_identity
     from daecore.operations.runtime import yield_operation_admission
     from daecore.subprocesses import no_window_kwargs
 

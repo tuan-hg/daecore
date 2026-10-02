@@ -8,7 +8,7 @@ from pathlib import Path
 from daecore import envconf
 from daecore.config import Config
 from daecore.inference import residency
-from daecore.inference.accelerator import probe_memory_snapshot
+from daecore.inference.hardware import probe_memory_snapshot
 from daecore.retrieval import embedders
 from daecore.storage.index import connections, metadata, model_policy
 

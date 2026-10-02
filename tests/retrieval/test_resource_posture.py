@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.accelerator import MemorySnapshot
+from daecore.inference.hardware import MemorySnapshot
 from daecore.inference.residency import (
     BuildClass,
     ResidencyDecision,

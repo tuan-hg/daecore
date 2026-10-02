@@ -551,7 +551,8 @@ def _converge(config, request, directory, state, fence) -> None:
             onnx_runtime_version=runtime_install_plan(selected.mode).runtime_version,
         )
     from daecore import term
-    from daecore.inference.accelerator import detect_gpu_hardware, model_runtime_notice
+    from daecore.inference.accelerator import model_runtime_notice
+    from daecore.inference.hardware import detect_gpu_hardware
 
     _detected, gpu_detail = detect_gpu_hardware()
     term.step("info", "model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)

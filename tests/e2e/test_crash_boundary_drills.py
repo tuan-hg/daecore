@@ -88,7 +88,7 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
     import pytest
 
     from daecore.config import load_config
-    from daecore.inference.accelerator import MemorySnapshot
+    from daecore.inference.hardware import MemorySnapshot
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import (
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES,

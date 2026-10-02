@@ -84,7 +84,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 ),
             ),
             mock.patch(
-                'daecore.inference.accelerator.inspect_runtime_identity',
+                'daecore.inference.hardware.inspect_runtime_identity',
                 return_value=('cpu', '1.24.4'),
             ),
             mock.patch(
@@ -235,7 +235,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                     return_value=update.VersionPollResult(latest_version=latest_version),
                 ))
                 patches.enter_context(mock.patch(
-                    'daecore.inference.accelerator.inspect_runtime_identity',
+                    'daecore.inference.hardware.inspect_runtime_identity',
                     return_value=(runtime_mode, '1.24.4'),
                     side_effect=runtime_mode_error,
                 ))
@@ -502,7 +502,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                      return_value=contextlib.nullcontext((('C:/fake/daecore-9.9.9-py3-none-any.whl',), '9.9.9', None)),
                  ) as build_once, \
                  mock.patch(
-                     'daecore.inference.accelerator.detect_runtime_mode',
+                     'daecore.inference.hardware.detect_runtime_mode',
                      return_value='cpu',
                  ), \
                  mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
@@ -562,7 +562,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch('daecore.daemon.activation.run_update_transition', side_effect=transition), \
                  mock.patch.object(up, '_build_source_wheels', return_value=contextlib.nullcontext(built)), \
                  mock.patch.object(core_wheels, 'store_core_wheel', return_value=None) as store, \
-                 mock.patch('daecore.inference.accelerator.detect_runtime_mode', return_value='cpu'), \
+                 mock.patch('daecore.inference.hardware.detect_runtime_mode', return_value='cpu'), \
                  mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
                  mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
@@ -597,7 +597,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_published_code_current', return_value=False), \
                  mock.patch('importlib.metadata.version', return_value='9.9.8'), \
                  mock.patch(
-                     'daecore.inference.accelerator.detect_runtime_mode',
+                     'daecore.inference.hardware.detect_runtime_mode',
                      return_value='cpu',
                  ), \
                  mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
@@ -967,7 +967,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
              ) as poll, \
              mock.patch.object(up, '_installed_version', return_value='1.2.3'), \
              mock.patch(
-                 'daecore.inference.accelerator.detect_runtime_mode',
+                 'daecore.inference.hardware.detect_runtime_mode',
                  return_value='cpu',
              ), \
              mock.patch(

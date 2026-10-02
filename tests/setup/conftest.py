@@ -91,7 +91,7 @@ def install_commands(monkeypatch):
         "daecore.inference.accelerator.verify_runtime_provider", lambda *_a: (True, "CPU")
     )
     monkeypatch.setattr(
-        "daecore.inference.accelerator.inspect_runtime_identity",
+        "daecore.inference.hardware.inspect_runtime_identity",
         lambda *_a: ("cpu", "test-runtime"),
     )
     monkeypatch.setattr("daecore.reconcile.plan_current", lambda *_a: state["reconciliations"])

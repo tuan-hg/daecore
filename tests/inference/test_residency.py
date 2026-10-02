@@ -28,7 +28,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.inference import residency as residency_module  # noqa: E402
-from daecore.inference.accelerator import MemorySnapshot  # noqa: E402
+from daecore.inference.hardware import MemorySnapshot  # noqa: E402
 from daecore.inference.residency import (  # noqa: E402
     BuildClass,
     ResidencyDecision,

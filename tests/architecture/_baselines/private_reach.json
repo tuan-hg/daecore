@@ -320,15 +320,6 @@
  "daecore.eval.shadow_replay.stats": [
   "_trace_family"
  ],
- "daecore.inference.accelerator": [
-  "_compute_memory_snapshot",
-  "_nvidia_smi_vram_mb",
-  "_psutil_ram_mb",
-  "_pynvml_vram_mb",
-  "_snapshot_memo",
-  "_windows_registry_vram_gb",
-  "_windows_video_controller"
- ],
  "daecore.inference.assurance_provider": [
   "_embedder_anchor",
   "_execute_probe_graph",
@@ -340,6 +331,15 @@
   "_cudart_reading",
   "_dxgi_reading",
   "_probe"
+ ],
+ "daecore.inference.hardware": [
+  "_compute_memory_snapshot",
+  "_nvidia_smi_vram_mb",
+  "_psutil_ram_mb",
+  "_pynvml_vram_mb",
+  "_snapshot_memo",
+  "_windows_registry_vram_gb",
+  "_windows_video_controller"
  ],
  "daecore.inference.model": [
   "_locking"

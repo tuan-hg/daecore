@@ -196,21 +196,21 @@ def test_missing_cpu_runtime_notice_names_the_managed_repair():
 
 def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
     from daecore import subprocesses
-    from daecore.inference import accelerator
+    from daecore.inference import hardware
 
     calls = []
-    monkeypatch.setattr(accelerator.sys, "platform", "win32")
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
     monkeypatch.setattr(subprocesses.sys, "platform", "win32")
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
-    monkeypatch.setattr(accelerator.shutil, "which", lambda _name: "powershell.exe")
+    monkeypatch.setattr(hardware.shutil, "which", lambda _name: "powershell.exe")
 
     def _run(*args, **kwargs):
         calls.append((args, kwargs))
         return SimpleNamespace(returncode=0, stdout="Example GPU\n", stderr="")
 
-    monkeypatch.setattr(accelerator.subprocess, "run", _run)
+    monkeypatch.setattr(hardware.subprocess, "run", _run)
 
-    assert accelerator._windows_video_controller() == "Example GPU"
+    assert hardware._windows_video_controller() == "Example GPU"
     assert calls[0][1]["creationflags"] == subprocess.CREATE_NO_WINDOW
 
 

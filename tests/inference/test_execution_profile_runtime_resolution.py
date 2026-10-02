@@ -4,7 +4,7 @@ import sys
 from types import SimpleNamespace
 from unittest import mock
 
-from daecore.inference import accelerator, profile, providers
+from daecore.inference import hardware, profile, providers
 from daecore.inference.accelerator import AcceleratorStatus, choose_runtime_install
 
 
@@ -17,8 +17,8 @@ def test_runtime_identity_reads_mode_and_version_from_one_process():
         }),
         stderr='',
     )
-    with mock.patch.object(accelerator.subprocess, 'run', return_value=probe):
-        assert accelerator.inspect_runtime_identity('python') == ('cuda', '1.24.4')
+    with mock.patch.object(hardware.subprocess, 'run', return_value=probe):
+        assert hardware.inspect_runtime_identity('python') == ('cuda', '1.24.4')
 
 
 def test_explicit_cpu_profile_replaces_a_vulkan_runtime(tmp_path, monkeypatch):

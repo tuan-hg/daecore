@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.inference.accelerator import MemorySnapshot
+from daecore.inference.hardware import MemorySnapshot
 
 # Large enough that decide() reads CORESIDENT with headroom to spare, and that a
 # memory-derived cap never shrinks a tier cap in tests that don't pin it.

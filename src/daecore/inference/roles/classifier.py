@@ -75,13 +75,14 @@ from daecore.inference.execution import (
     record_failure,
     request_lock,
 )
+from daecore.inference.hardware import CPU_PROVIDER
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
     bundle_ready,
     stage_managed_bundle,
 )
-from daecore.inference.profile.contracts import CPU_PROVIDER, ModelRole
+from daecore.inference.profile.contracts import ModelRole
 from daecore.inference.sessions._locked_session import LockedSession
 from daecore.inference.sessions.accelerator_worker import create_resident_session
 from daecore.inference.sessions.provider_faults import (

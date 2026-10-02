@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import providers, vulkan
+from daecore.inference import hardware, providers, vulkan
 from daecore.inference.sessions import accelerator_worker
 
 
@@ -29,7 +29,7 @@ def plugin(monkeypatch, tmp_path):
     fresh = _fresh_module(vulkan, monkeypatch)
     monkeypatch.setattr(sys.modules[__name__], 'vulkan', fresh)
     calls = []
-    device = SimpleNamespace(ep_name=vulkan.VULKAN_PROVIDER)
+    device = SimpleNamespace(ep_name=hardware.VULKAN_PROVIDER)
     runtime = SimpleNamespace(
         __version__='1.24.4',
         register_execution_provider_library=lambda *args: calls.append(args),
@@ -37,10 +37,10 @@ def plugin(monkeypatch, tmp_path):
     )
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime_ep_webgpu', SimpleNamespace(
-        get_ep_name=lambda: vulkan.VULKAN_PROVIDER,
+        get_ep_name=lambda: hardware.VULKAN_PROVIDER,
         get_library_path=lambda: 'qualified-plugin',
     ))
-    monkeypatch.setattr(vulkan.importlib.metadata, 'version', lambda _: vulkan.VULKAN_PLUGIN_VERSION)
+    monkeypatch.setattr(vulkan.importlib.metadata, 'version', lambda _: hardware.VULKAN_PLUGIN_VERSION)
     state = SimpleNamespace(runtime=runtime, device=device, calls=calls, loads=[],
                             loaders=[], fail_loader=False, system=tmp_path / 'system')
 
@@ -85,7 +85,7 @@ def test_wrong_plugin_version_never_registers(plugin, monkeypatch):
         vulkan.registered_devices()
     assert calls == []
     assert plugin.loads == []
-    monkeypatch.setattr(vulkan.importlib.metadata, 'version', lambda _: vulkan.VULKAN_PLUGIN_VERSION)
+    monkeypatch.setattr(vulkan.importlib.metadata, 'version', lambda _: hardware.VULKAN_PLUGIN_VERSION)
     assert vulkan.registered_devices() == [plugin.device]
     assert len(calls) == 1
 
@@ -124,7 +124,7 @@ def test_vulkan_sessions_do_not_override_plugin_selection_with_a_provider_list(p
         add_provider_for_devices=lambda devices, settings: configured.append(('plugin', devices, settings)),
         add_session_config_entry=lambda *args: configured.append(('config', *args)),
     )
-    chain = [vulkan.VULKAN_PROVIDER] + (['CPUExecutionProvider'] if cpu_control else [])
+    chain = [hardware.VULKAN_PROVIDER] + (['CPUExecutionProvider'] if cpu_control else [])
     arguments = providers.session_arguments(chain, options=options)
     assert arguments == {'sess_options': options}
     settings = next(row[2] for row in configured if row[0] == 'plugin')
@@ -138,9 +138,9 @@ def test_vulkan_sessions_do_not_override_plugin_selection_with_a_provider_list(p
 
 
 @pytest.mark.parametrize('chain', [
-    ['CPUExecutionProvider', vulkan.VULKAN_PROVIDER],
-    [vulkan.VULKAN_PROVIDER, 'CUDAExecutionProvider'],
-    [vulkan.VULKAN_PROVIDER, vulkan.VULKAN_PROVIDER],
+    ['CPUExecutionProvider', hardware.VULKAN_PROVIDER],
+    [hardware.VULKAN_PROVIDER, 'CUDAExecutionProvider'],
+    [hardware.VULKAN_PROVIDER, hardware.VULKAN_PROVIDER],
 ])
 def test_vulkan_cannot_inherit_another_accelerator_chain(chain):
     with pytest.raises(ValueError, match='lead provider'):
@@ -161,7 +161,7 @@ def test_cuda_settings_and_cpu_route_are_preserved():
 def test_vulkan_uses_the_native_worker_boundary(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(accelerator_worker, 'AcceleratorSession', lambda *args, **kwargs: calls.append((args, kwargs)))
-    chain = [vulkan.VULKAN_PROVIDER, 'CPUExecutionProvider']
+    chain = [hardware.VULKAN_PROVIDER, 'CPUExecutionProvider']
     accelerator_worker.create_resident_session(tmp_path / 'model.onnx', providers=chain)
     assert calls[0][1]['providers'] == chain
 
@@ -245,7 +245,7 @@ def _dxgi_probe(monkeypatch, adapters, *, enum_error_at=None):
     monkeypatch.setattr(memory, 'os', SimpleNamespace(name='nt'))
     monkeypatch.setattr(ctypes, 'WinDLL', library, raising=False)
     monkeypatch.setattr(ctypes, 'CDLL', unavailable)
-    return memory.device_memory(vulkan.VULKAN_PROVIDER, max_age_seconds=0), state
+    return memory.device_memory(hardware.VULKAN_PROVIDER, max_age_seconds=0), state
 
 
 @pytest.mark.parametrize(('adapters', 'expected'), [
@@ -276,32 +276,32 @@ def test_vulkan_enumeration_failure_is_not_a_single_adapter(monkeypatch, enum_er
 def test_vulkan_native_oom_rebuilds_but_a_preflight_refusal_does_not():
     from daecore.inference.execution import AcceleratorError
 
-    assert accelerator_worker.needs_session_rebuild(RuntimeError('VK_ERROR_OUT_OF_DEVICE_MEMORY'), vulkan.VULKAN_PROVIDER)
-    refusal = AcceleratorError('gpu_memory_insufficient', provider=vulkan.VULKAN_PROVIDER,
+    assert accelerator_worker.needs_session_rebuild(RuntimeError('VK_ERROR_OUT_OF_DEVICE_MEMORY'), hardware.VULKAN_PROVIDER)
+    refusal = AcceleratorError('gpu_memory_insufficient', provider=hardware.VULKAN_PROVIDER,
                                operation='admission', detail='no room')
-    assert not accelerator_worker.needs_session_rebuild(refusal, vulkan.VULKAN_PROVIDER)
+    assert not accelerator_worker.needs_session_rebuild(refusal, hardware.VULKAN_PROVIDER)
 
 
 def test_vulkan_install_plan_pins_both_components():
     from daecore.inference.accelerator import runtime_install_plan
 
     plan = runtime_install_plan('vulkan')
-    assert plan.provider == vulkan.VULKAN_PROVIDER
+    assert plan.provider == hardware.VULKAN_PROVIDER
     assert plan.runtime_version == '1.24.4'
     assert plan.install_requirements == ('onnxruntime==1.24.4', 'onnxruntime-ep-webgpu==0.4.0')
 
 
 def _detected_status(plugin, monkeypatch):
-    from daecore.inference import accelerator
+    from daecore.inference import accelerator, hardware
 
     accelerator = _fresh_module(accelerator, monkeypatch)
     plugin.runtime.get_available_providers = lambda: ['CPUExecutionProvider']
-    monkeypatch.setattr(accelerator, 'detect_gpu_hardware', lambda: (True, 'test GPU'))
+    monkeypatch.setattr(hardware, 'detect_gpu_hardware', lambda: (True, 'test GPU'))
     return accelerator.detect_accelerator_status()
 
 
 def test_native_capabilities_include_the_registered_plugin(plugin, monkeypatch):
-    assert _detected_status(plugin, monkeypatch).providers == ('CPUExecutionProvider', vulkan.VULKAN_PROVIDER)
+    assert _detected_status(plugin, monkeypatch).providers == ('CPUExecutionProvider', hardware.VULKAN_PROVIDER)
 
 
 def test_failed_plugin_does_not_claim_a_native_provider(plugin, monkeypatch):

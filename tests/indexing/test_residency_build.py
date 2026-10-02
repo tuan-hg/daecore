@@ -11,7 +11,7 @@ import pytest
 
 from daecore.config import load_config
 from daecore.inference import residency
-from daecore.inference.accelerator import MemorySnapshot
+from daecore.inference.hardware import MemorySnapshot
 from daecore.operations.contract import Posture
 from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import facets, global_build, pipeline, reembed

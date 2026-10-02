@@ -12,7 +12,7 @@ from uuid import uuid4
 from daecore import term
 from daecore.config import Config
 from daecore.inference import residency
-from daecore.inference.accelerator import probe_memory_snapshot
+from daecore.inference.hardware import probe_memory_snapshot
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
 from daecore.retrieval.build.cancellation import defer_first_sigint
 from daecore.retrieval.build.candidate import CandidateCompatibility

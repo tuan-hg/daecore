@@ -110,12 +110,14 @@
  },
  "src/daecore/inference/accelerator.py": {
   "_onnx_providers_uncached: except Exception as exc": 1,
-  "_pynvml_vram_mb: except Exception": 3,
   "available_provider_names: except Exception": 1
  },
  "src/daecore/inference/assurance_provider.py": {
   "_execute_probe_graph: except Exception": 1,
   "placement_failure: except Exception as exc": 1
+ },
+ "src/daecore/inference/hardware.py": {
+  "_pynvml_vram_mb: except Exception": 3
  },
  "src/daecore/inference/model/cache.py": {
   "collect_model_cache: except Exception as exc": 1

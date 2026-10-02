@@ -41,15 +41,8 @@
   "daecore.daemon.update_transaction"
  ],
  "inference": [
-  "daecore.inference.accelerator",
   "daecore.inference.profile",
-  "daecore.inference.profile.circuit",
-  "daecore.inference.profile.contracts",
-  "daecore.inference.profile.incidents",
-  "daecore.inference.profile.registry",
-  "daecore.inference.profile.resolve",
-  "daecore.inference.profile.state",
-  "daecore.inference.vulkan"
+  "daecore.inference.profile.resolve"
  ],
  "memory": [
   "daecore.memory.canonical.backend",

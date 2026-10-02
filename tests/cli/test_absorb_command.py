@@ -578,7 +578,7 @@ def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
     # failed' ABSENT) flips. Returning OK is caught by rc == 4; rolling back
     # the registry is caught by the persisted config-side-effect assertion.
     from daecore.inference import residency
-    from daecore.inference.accelerator import MemorySnapshot
+    from daecore.inference.hardware import MemorySnapshot
 
     root = tmp_path / "repo-a"
     _make_workspace(

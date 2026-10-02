@@ -4,6 +4,7 @@ import json
 import pytest
 
 from daecore.inference import accelerator, profile
+from daecore.inference import hardware as _hardware
 
 
 def predecessor_payload():
@@ -49,7 +50,7 @@ def test_existing_directml_record_migrates_without_mutating_its_recovery_copy(tm
 
 
 def test_unrecorded_directml_predecessor_is_adopted_as_vulkan(monkeypatch):
-    monkeypatch.setattr(accelerator, 'detect_runtime_mode', lambda _python: 'dml')
+    monkeypatch.setattr(_hardware, 'detect_runtime_mode', lambda _python: 'dml')
     selected, mode, source, reason = profile.select_update_target(None, None, 'predecessor-python')
     assert (selected.mode, mode, source) == ('vulkan', 'auto', 'auto')
     assert 'DirectML retired' in reason
@@ -70,8 +71,8 @@ def test_linux_drm_vendor_detection_feeds_profile_resolution(tmp_path, monkeypat
 
     identity = tmp_path / 'vendor'
     identity.write_text(vendor + '\n', encoding='ascii')
-    monkeypatch.setattr(accelerator.sys, 'platform', 'linux')
-    monkeypatch.setattr(accelerator.shutil, 'which', lambda _name: None)
+    monkeypatch.setattr(_hardware.sys, 'platform', 'linux')
+    monkeypatch.setattr(_hardware.shutil, 'which', lambda _name: None)
     original = Path.glob
     def glob(path, pattern):
         if str(path).replace('\\', '/') == '/sys/class/drm':
@@ -79,7 +80,7 @@ def test_linux_drm_vendor_detection_feeds_profile_resolution(tmp_path, monkeypat
             return iter([identity])
         return original(path, pattern)
     monkeypatch.setattr(Path, 'glob', glob)
-    detected, detail = accelerator.detect_gpu_hardware()
+    detected, detail = _hardware.detect_gpu_hardware()
     hardware = profile.HardwareSnapshot('linux', 'X86_64', detected, detail,
         profile.classify_gpu_vendor(detail))
     assert profile.resolve_auto(hardware).profile.mode == mode

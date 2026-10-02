@@ -801,7 +801,7 @@ def _pin_roomy_residency_probe(monkeypatch):
     ordering, not residency, so the decision must not depend on the machine
     running the suite.
     """
-    from daecore.inference.accelerator import MemorySnapshot
+    from daecore.inference.hardware import MemorySnapshot
     from daecore.retrieval.build import pipeline
     from daecore.retrieval.build import residency as build_residency
 

@@ -52,7 +52,7 @@ def test_direct_runtime_imports_are_declared_directly() -> None:
 
 
 def test_cpu_onnx_runtime_matches_the_execution_profile_contract() -> None:
-    from daecore.inference.accelerator import ONNX_RUNTIME_BASE_REQUIREMENT
+    from daecore.inference.hardware import ONNX_RUNTIME_BASE_REQUIREMENT
 
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
     dependencies = {

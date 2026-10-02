@@ -12,9 +12,7 @@ import os
 import threading
 from pathlib import Path
 
-VULKAN_PROVIDER = 'WebGpuExecutionProvider'
-VULKAN_PLUGIN_VERSION = '0.4.0'
-VULKAN_RUNTIME_REQUIREMENT = f'onnxruntime-ep-webgpu=={VULKAN_PLUGIN_VERSION}'
+from daecore.inference.hardware import VULKAN_PLUGIN_VERSION, VULKAN_PROVIDER
 
 _lock = threading.Lock()
 _registered = False
@@ -41,7 +39,7 @@ def registered_devices():
     import onnxruntime as ort
     import onnxruntime_ep_webgpu as plugin
 
-    from daecore.inference.accelerator import ONNX_RUNTIME_VERSION
+    from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 
     global _registered, _loader
     with _lock:
@@ -80,4 +78,4 @@ def configure_session(options) -> None:
     })
 
 
-__all__ = ['VULKAN_PROVIDER', 'VULKAN_RUNTIME_REQUIREMENT', 'configure_session', 'registered_devices']
+__all__ = ['configure_session', 'registered_devices']

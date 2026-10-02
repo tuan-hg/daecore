@@ -258,7 +258,8 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
     as well makes ORT discard that configuration and can silently build CPU.
     Both serving and placement proofs use this boundary.
     """
-    from daecore.inference.vulkan import VULKAN_PROVIDER, configure_session
+    from daecore.inference.hardware import VULKAN_PROVIDER
+    from daecore.inference.vulkan import configure_session
 
     if VULKAN_PROVIDER not in providers:
         return {'sess_options': options,

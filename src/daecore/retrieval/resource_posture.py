@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import envconf
-from daecore.inference.accelerator import probe_memory_snapshot
+from daecore.inference.hardware import probe_memory_snapshot
 from daecore.inference.providers import embedder_providers
 from daecore.inference.residency import (
     BuildClass,

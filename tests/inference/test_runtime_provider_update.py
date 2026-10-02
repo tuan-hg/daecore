@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.inference import accelerator
+from daecore.inference import accelerator, hardware
 
 
 def test_runtime_mode_uses_realized_provider_and_prefers_cuda():
@@ -27,8 +27,8 @@ def test_runtime_mode_uses_realized_provider_and_prefers_cuda():
         stderr="",
     )
 
-    with mock.patch.object(accelerator.subprocess, "run", return_value=probe):
-        assert accelerator.detect_runtime_mode("C:/runtime/python.exe") == "cuda"
+    with mock.patch.object(hardware.subprocess, "run", return_value=probe):
+        assert hardware.detect_runtime_mode("C:/runtime/python.exe") == "cuda"
 
 
 def test_fixed_provider_plans_own_install_and_verification_contracts():
