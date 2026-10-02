@@ -13,14 +13,14 @@ import time
 from contextlib import nullcontext
 
 from daecore.cli import exit_codes
-from daecore.term.model_progress import format_transfer_bytes, model_preparation_observer
+from daecore.term import format_transfer_bytes
 
 
 def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -> int:
     """Download, verify, and probe the configured models; report honestly.
 
     A rendering shell over the ONE shared orchestration
-    (`inference.model.prepare.prepare_models`) — install calls this command,
+    (`inference.model_preparation.prepare_models`) — install calls this command,
     update runs it through the new runtime, and Doctor names this exact command
     when diagnosis proves it is needed. All mutation owners produce the same
     on-disk state for the same fault. Exit codes: 0 when every configured role was delivered,
@@ -38,11 +38,12 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     """
     import daecore.cli.retrieval_commands as _pkg
     from daecore import term
-    from daecore.inference.model.prepare import (
+    from daecore.inference.model_preparation import (
         PREPARE_DEGRADED,
         PREPARE_FAILED,
         prepare_models,
     )
+    from daecore.inference.model_progress import model_preparation_observer
     from daecore.storage.index import model_policy
 
     config = config_override if config_override is not None else _pkg._load_config(args)
@@ -67,7 +68,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     # resolve bundles through the same status/registry authority, so what is
     # shown is what is staged. A provable shortfall refuses here, before any
     # byte moves; an unknown size is reported as unknown, never invented.
-    from daecore.inference.model.prepare import preparation_plan
+    from daecore.inference.model_preparation import preparation_plan
 
     plan = preparation_plan(config)
     for transfer in plan.transfers:

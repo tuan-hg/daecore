@@ -13,7 +13,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.inference._locked_session import LockedSession  # noqa: E402
+from daecore.inference.sessions._locked_session import LockedSession  # noqa: E402
 
 
 class _FakeSession:
@@ -153,7 +153,7 @@ def test_two_accelerator_sessions_are_serialized_cross_session(provider):
 
 
 def test_native_timing_excludes_waiting_for_the_shared_gate(monkeypatch):
-    from daecore.inference import _locked_session as module
+    from daecore.inference.sessions import _locked_session as module
 
     waiting = threading.Event()
     mutex = threading.Lock()

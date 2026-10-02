@@ -10,8 +10,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from daecore.inference.model import status as model_status
-from daecore.inference.model.status import RoleServingState, serving_summary
+from daecore.inference import model_status
+from daecore.inference.model_status import RoleServingState, serving_summary
 
 
 class _Bundle:
@@ -46,7 +46,7 @@ def _summary(embedder_state, reranker_state, classifier_state):
             return_value=RoleServingState('reranker', reranker_state),
         ),
         patch(
-            'daecore.inference.classifier.CLASSIFIER_BUNDLE',
+            'daecore.inference.roles.classifier.CLASSIFIER_BUNDLE',
         ) as classifier_bundle,
     ):
         classifier_bundle.managed_bundle.return_value = _Bundle('classifier')
@@ -110,7 +110,7 @@ def test_summary_survives_a_raising_probe():
             return_value=RoleServingState('reranker', 'not-applicable'),
         ),
         patch(
-            'daecore.inference.classifier.CLASSIFIER_BUNDLE',
+            'daecore.inference.roles.classifier.CLASSIFIER_BUNDLE',
         ) as classifier_bundle,
     ):
         classifier_bundle.managed_bundle.side_effect = RuntimeError('boom')

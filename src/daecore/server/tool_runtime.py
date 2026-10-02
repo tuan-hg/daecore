@@ -654,7 +654,7 @@ def _models_staging() -> bool:
     picks the wording and the retry hint, and an unavailable registry must not
     turn an availability signal into a failure."""
     try:
-        from daecore.inference.model.status import models_staging_in_progress
+        from daecore.inference.model_status import models_staging_in_progress
         return bool(models_staging_in_progress())
     except Exception:  # noqa: BLE001 — advisory detail only
         return False

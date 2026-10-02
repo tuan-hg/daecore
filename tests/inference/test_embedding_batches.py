@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import embedding
 from daecore.inference.batch_geometry import RealizationGeometry
 from daecore.inference.device_memory import DeviceMemory
 from daecore.inference.model.registry import EMBED_MODEL_SPECS
+from daecore.inference.roles import embedding
 
 
 @pytest.fixture(params=['WebGpuExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider'])
@@ -197,7 +197,7 @@ def test_rebuild_publishes_only_fully_configured_tokenizers(monkeypatch):
     encoder.tokenizer.enable_truncation(max_length=8)
     monkeypatch.setattr(embedding, 'load_tokenizer', lambda **kw: (PublishingTokenizer(), {}))
     monkeypatch.setattr(embedding, 'LockedSession', lambda session: session)
-    monkeypatch.setattr('daecore.inference.accelerator_worker.create_resident_session', lambda *a, **kw: object())
+    monkeypatch.setattr('daecore.inference.sessions.accelerator_worker.create_resident_session', lambda *a, **kw: object())
     with ThreadPoolExecutor(max_workers=1) as pool:
         rebuilt = pool.submit(encoder._load_onnx_model, '.', 'model.onnx', 1, ['CUDAExecutionProvider'])
         try:

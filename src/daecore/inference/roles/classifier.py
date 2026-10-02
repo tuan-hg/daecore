@@ -61,8 +61,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore.classifier_facets import CLASSIFIER_FACETS
-from daecore.inference._locked_session import LockedSession
-from daecore.inference.accelerator_worker import create_resident_session
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
     SessionGeometry,
@@ -84,7 +82,9 @@ from daecore.inference.model.assets import (
     stage_managed_bundle,
 )
 from daecore.inference.profile.contracts import CPU_PROVIDER, ModelRole
-from daecore.inference.provider_faults import (
+from daecore.inference.sessions._locked_session import LockedSession
+from daecore.inference.sessions.accelerator_worker import create_resident_session
+from daecore.inference.sessions.provider_faults import (
     CAPACITY,
     INPUT,
     RETRYABLE,

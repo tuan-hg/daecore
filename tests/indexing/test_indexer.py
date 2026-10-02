@@ -515,7 +515,7 @@ class RerankerImportPathTests:
     """
 
     def test_managed_reranker_exposes_factory(self):
-        from daecore.inference import lora_reranker
+        from daecore.inference.roles import lora_reranker
         assert hasattr(lora_reranker, 'make_reranker')
         assert hasattr(lora_reranker, 'LoraOnnxReranker')
 
@@ -562,7 +562,7 @@ class ManagedRerankerTokenizerTests:
     """
 
     def test_managed_reranker_does_not_import_transformers(self):
-        from daecore.inference import lora_reranker
+        from daecore.inference.roles import lora_reranker
         src = Path(lora_reranker.__file__).read_text(encoding='utf-8')
         assert 'from transformers' not in src
         assert 'import transformers' not in src

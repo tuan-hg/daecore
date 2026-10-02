@@ -12,8 +12,8 @@ from unittest import mock
 
 import numpy as np
 
-import daecore.inference.classifier as cc
-from daecore.inference.classifier import (
+import daecore.inference.roles.classifier as cc
+from daecore.inference.roles.classifier import (
     FACET_HYPOTHESES,
     FACETS,
     GLICLASS_LABEL_PROMPTS,
@@ -465,7 +465,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
         """The composer reads the contract table from the pin; a staged
         metadata file that declares the pinned identity with another table
         would stamp atoms the composer misreads, so it is refused."""
-        from daecore.inference.classifier import CLASSIFIER_BUNDLE
+        from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

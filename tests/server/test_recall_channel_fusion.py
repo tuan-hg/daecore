@@ -293,7 +293,8 @@ def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)
 def fused_recall(monkeypatch, tmp_path, request):
     """Drive MCP recall through native SQL and canonical memory snapshots."""
     def _install(toml_text=_TWO_SOURCE_TOML, *, memory=6, corpus_sources=('docs',)):
-        from daecore.inference import lora_reranker, profile, providers
+        from daecore.inference import profile, providers
+        from daecore.inference.roles import lora_reranker
         from daecore.memory.store import MemoryStore
         from daecore.storage.index import model_policy
 

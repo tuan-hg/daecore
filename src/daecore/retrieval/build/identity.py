@@ -247,7 +247,7 @@ def passage_geometry_for_config(
 
     from daecore.chunking import HybridChunkGeometry
     from daecore.config import effective_embedder_max_seq
-    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.inference.sequence_budget import (
         RETRIEVAL_PASSAGE_TOTAL_TOKENS,
     )
@@ -283,7 +283,7 @@ def passage_geometry_for_config(
         if observed_content_tokenizer == reranker_spec.content_tokenizer_sha256:
             reranker_tokenizer = tokenizer
         else:
-            from daecore.inference.lora_reranker import stage_reranker_tokenizer
+            from daecore.inference.roles.lora_reranker import stage_reranker_tokenizer
 
             reranker_tokenizer = stage_reranker_tokenizer(reranker_model)
             if reranker_tokenizer is None:

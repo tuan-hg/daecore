@@ -21,7 +21,7 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def _stamp(posteriors: dict[str, float] | None, labels: list[str]) -> dict:
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
     stamp = {'content_type': labels[0], 'content_types': labels}
     if posteriors is not None:
@@ -31,7 +31,7 @@ def _stamp(posteriors: dict[str, float] | None, labels: list[str]) -> dict:
 
 
 def test_focused_recall_labels_classified_passages_and_marks_the_rest(monkeypatch):
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
     from daecore.memory.store import MemoryStore
     from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta

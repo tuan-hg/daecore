@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from daecore.config import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL, Config
-from daecore.inference import lora_reranker
+from daecore.inference.roles import lora_reranker
 
 
 def test_registered_reranker_model_revision_does_not_change_index_identity(

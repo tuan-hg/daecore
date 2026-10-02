@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import lora_reranker as reranker_module
+from daecore.inference.roles import lora_reranker as reranker_module
 from daecore.inference.sequence_budget import (
     MODERNBERT_PAIR_TEMPLATE_SHA256,
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,

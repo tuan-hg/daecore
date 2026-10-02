@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from daecore.config import Config, SourceConfig
-from daecore.inference.classifier import FacetStamps
+from daecore.inference.roles.classifier import FacetStamps
 from daecore.retrieval.build import facets
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.storage.index import chunk_projection, connections

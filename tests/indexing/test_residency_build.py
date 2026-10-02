@@ -97,7 +97,7 @@ class _StubClassifier:
         self._events = events
 
     def classify_batch(self, texts, *, on_progress=None):
-        from daecore.inference.classifier import FacetStamps
+        from daecore.inference.roles.classifier import FacetStamps
 
         if self._events is not None:
             self._events.append("classify")
@@ -168,7 +168,7 @@ def test_offline_required_live_raises_before_any_session(tmp_path, monkeypatch):
         embedders, "make_embedder",
         mock.Mock(side_effect=AssertionError("embedder loaded before the gate")),
     )
-    from daecore.inference.classifier import FacetClassifier
+    from daecore.inference.roles.classifier import FacetClassifier
 
     monkeypatch.setattr(
         FacetClassifier, "_load",
@@ -405,7 +405,7 @@ def test_cpu_classifier_mode_pins_cpu_providers(tmp_path, monkeypatch):
         return _StubClassifier()
 
     monkeypatch.setattr(
-        "daecore.inference.classifier.load_default", _fake_load_default,
+        "daecore.inference.roles.classifier.load_default", _fake_load_default,
     )
     monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
     monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _MID)

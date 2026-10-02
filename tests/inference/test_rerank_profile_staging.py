@@ -4,8 +4,8 @@ from __future__ import annotations
 import dataclasses
 import inspect
 
-from daecore.inference import lora_reranker as reranker
 from daecore.inference.model import registry as model_registry
+from daecore.inference.roles import lora_reranker as reranker
 from daecore.inference.sequence_budget import (
     DENSE_SEQUENCE_BUDGET,
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,

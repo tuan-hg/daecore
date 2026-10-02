@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from daecore.inference import classifier as C
+from daecore.inference.roles import classifier as C
 
 
 def _fake_onnx_bundle(d: Path) -> None:

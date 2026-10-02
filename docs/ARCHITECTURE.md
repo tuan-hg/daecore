@@ -209,10 +209,7 @@ root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · 
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
               · _branding · schema_versions · _durable_file
               · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock
-              (import nothing but other leaves, at module load or at call time;
-              the one recorded exception is the terminal's model-preparation
-              progress, which reads inference's bundles, staged bytes and
-              preparation outcomes.
+              (import nothing but other leaves, at module load or at call time.
               `relay` is the stdlib-only owner of the relay/daemon wire
               contract; `paths` and `time_utils` import it so the published
               relay copy and the package share one definition. `documents`

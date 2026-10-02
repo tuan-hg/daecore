@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import lora_reranker, profile, providers
+from daecore.inference import profile, providers
 from daecore.inference.model import registry
+from daecore.inference.roles import lora_reranker
 from daecore.server import lifecycle
 from tests._helpers.serving_index import config_for_index, create_index
 

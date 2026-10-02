@@ -645,7 +645,7 @@ class _CountingClassifier:
         self.seen: list[str] = []
 
     def classify_batch(self, texts, *, on_progress=None):
-        from daecore.inference.classifier import FacetStamps
+        from daecore.inference.roles.classifier import FacetStamps
 
         self.seen.extend(texts)
         return [

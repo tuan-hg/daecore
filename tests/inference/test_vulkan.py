@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import accelerator_worker, providers, vulkan
+from daecore.inference import providers, vulkan
+from daecore.inference.sessions import accelerator_worker
 
 
 def _fresh_module(module, monkeypatch):

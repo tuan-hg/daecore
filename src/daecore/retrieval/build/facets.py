@@ -100,7 +100,7 @@ def facet_cache_for_window(
 
     if serving is None or metadata.get_meta(serving, 'schema_version') != str(INDEX_SCHEMA_VERSION):
         return {}
-    from daecore.inference.classifier import FacetStamps
+    from daecore.inference.roles.classifier import FacetStamps
     from daecore.retrieval.build import source as build_source_module
 
     groups = build_source_module.group_logical_sections(chunks)
@@ -713,7 +713,7 @@ def _load_ingest_classifier(config: Config, *, providers=None):
     """
     if not any(getattr(s, 'embedding_eligible', False) for s in config.sources):
         return None
-    from daecore.inference import classifier as cc
+    from daecore.inference.roles import classifier as cc
     return cc.load_default(providers=providers)
 
 

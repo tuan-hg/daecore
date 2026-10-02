@@ -135,7 +135,7 @@ class TestBuildEmbedderLease:
 # --------------------------------------------------------------------------
 class TestClassifierRelease:
     def _clf(self, tmp_path):
-        from daecore.inference.classifier import FacetClassifier
+        from daecore.inference.roles.classifier import FacetClassifier
 
         return FacetClassifier(tmp_path)
 

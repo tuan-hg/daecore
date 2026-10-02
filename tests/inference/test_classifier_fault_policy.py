@@ -3,11 +3,11 @@ import threading
 
 import pytest
 
-import daecore.inference.classifier as cc
-from daecore.inference.classifier import ClassifierRealization, FacetClassifier
+import daecore.inference.roles.classifier as cc
 from daecore.inference.profile import incidents
 from daecore.inference.profile.contracts import ModelRole, RolePlacement
 from daecore.inference.profile.incidents import CAMPAIGN_BATCHES, ProviderCircuits
+from daecore.inference.roles.classifier import ClassifierRealization, FacetClassifier
 
 CUDA = 'CUDAExecutionProvider'
 VULKAN = 'WebGpuExecutionProvider'

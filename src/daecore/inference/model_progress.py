@@ -5,15 +5,7 @@ import contextlib
 import sys
 import threading
 
-
-def format_transfer_bytes(count: int | None) -> str:
-    if not count:
-        return '0 MiB'
-    mib = count / (1 << 20)
-    if mib >= 1024:
-        return f'{mib / 1024:.1f} GiB'
-    return f'{mib:.0f} MiB'
-
+from daecore.term import format_transfer_bytes
 
 
 def _staging_note(
@@ -78,14 +70,14 @@ def _tracked_bundle(role: str, config):
         model_id = str(config.embedder_model)
         return embed_bundle(model_id)
     if role == 'reranker':
-        from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
-        from daecore.inference.model.status import selected_reranker_realization
+        from daecore.inference.model_status import selected_reranker_realization
+        from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
         model_id = str(config.reranker_model)
         realization = selected_reranker_realization(model_id)
         return RERANK_BUNDLE_SPECS[model_id].managed_bundle() if realization is not None else None
     if role == 'classifier':
-        from daecore.inference.classifier import CLASSIFIER_BUNDLE
+        from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
         return CLASSIFIER_BUNDLE.managed_bundle()
     return None
@@ -98,7 +90,7 @@ def model_preparation_observer(config):
     ``✓`` ready, ``▲`` documented degradation, ``✗`` failure. A degraded role
     must never render as a failed one: the ▲ row IS the honest record."""
     from daecore import term
-    from daecore.inference.model.prepare import PREPARE_DEGRADED, PREPARE_READY
+    from daecore.inference.model_preparation import PREPARE_DEGRADED, PREPARE_READY
 
     @contextlib.contextmanager
     def observe(role: str, detail: str):

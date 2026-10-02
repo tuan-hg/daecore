@@ -42,7 +42,7 @@ def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
 
 
 def _stalled_gpu_worker(connection):
-    from daecore.inference.accelerator_worker import _PROTOCOL_SCHEMA
+    from daecore.inference.sessions.accelerator_worker import _PROTOCOL_SCHEMA
 
     connection.send({'schema': _PROTOCOL_SCHEMA, 'kind': 'ready'})
     connection.recv()
@@ -50,7 +50,7 @@ def _stalled_gpu_worker(connection):
 
 
 def test_gpu_worker_timeout_returns_its_cause_without_arming_daemon_exit(monkeypatch, tmp_path):
-    from daecore.inference.accelerator_worker import _WorkerClient
+    from daecore.inference.sessions.accelerator_worker import _WorkerClient
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')

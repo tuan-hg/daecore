@@ -16,8 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 from daecore.filesystem_walk import logical_path
-from daecore.inference import lora_reranker as L
 from daecore.inference.model import assets as ma
+from daecore.inference.roles import lora_reranker as L
 from daecore.inference.sequence_budget import (
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
 )

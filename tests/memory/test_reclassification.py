@@ -35,7 +35,7 @@ class _Classifier:
         return self.classify_batch([content])[0]
 
     def classify_batch(self, texts, on_progress=None):
-        from daecore.inference.classifier import FacetStamps
+        from daecore.inference.roles.classifier import FacetStamps
 
         posteriors = {facet: 0.02 for facet in FACETS}
         posteriors["constraint"] = 0.91
@@ -117,7 +117,7 @@ def _ensure_empty_store(args) -> None:
 
 def _install_classifier(monkeypatch) -> None:
     monkeypatch.setattr(
-        "daecore.inference.classifier.load_default",
+        "daecore.inference.roles.classifier.load_default",
         lambda *_args, **_kwargs: _Classifier(),
     )
 
@@ -177,7 +177,7 @@ def test_reclassify_dry_run_mutates_neither_memory_nor_corpus(tmp_path, monkeypa
         lambda _path: pytest.fail('dry-run acquired the recovery lock'),
     )
     monkeypatch.setattr(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         lambda: pytest.fail('dry-run loaded the classifier'),
     )
 
@@ -195,7 +195,7 @@ def test_reclassify_refuses_without_classifier_before_mutation(tmp_path, monkeyp
     args = _args(tmp_path, monkeypatch)
     record_id = _seed_unstamped(args, label="no_classifier")
     monkeypatch.setattr(
-        "daecore.inference.classifier.load_default",
+        "daecore.inference.roles.classifier.load_default",
         lambda *_args, **_kwargs: None,
     )
 
@@ -321,7 +321,7 @@ def _index_meta(args, key: str):
 def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_sides(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
     from daecore.memory import reclassification
     from daecore.memory.facet_restamp import read_store_meta
     from daecore.memory.index_projection import project_record
@@ -536,7 +536,7 @@ def test_populated_corpus_read_failure_is_not_mislabeled_as_empty(
 def test_current_anchor_plus_incomplete_record_is_journaled_stamp_debt(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
     from daecore.memory import reclassification
     from daecore.memory.facet_restamp import write_store_meta
 
@@ -621,7 +621,7 @@ def test_corpus_scope_refuses_noncurrent_rows_before_reclassification(
 def test_incomplete_write_invalidates_a_current_classifier_anchor(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
     from daecore.memory.facet_restamp import read_store_meta, write_store_meta
 
     args = _args(tmp_path, monkeypatch)
@@ -738,7 +738,7 @@ def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(
         return classify(texts, **kwargs)
 
     monkeypatch.setattr(classifier, 'classify_batch', record_inputs)
-    monkeypatch.setattr('daecore.inference.classifier.load_default', lambda: classifier)
+    monkeypatch.setattr('daecore.inference.roles.classifier.load_default', lambda: classifier)
     assert reclassification.owed_classifier_transition(config) is not None
     assert run_classifier_transition(args) == 0
     assert classified == ['abcdefghijk']
@@ -1020,7 +1020,7 @@ import sys
 from dataclasses import replace
 from types import SimpleNamespace
 from daecore.config import SourceConfig
-from daecore.inference import classifier
+from daecore.inference.roles import classifier
 from daecore.memory import reclassification
 from daecore.security import key_material
 from tests.memory.test_reclassification import _Classifier, _config, run_classifier_transition
@@ -1080,7 +1080,7 @@ def test_held_reclassification_lock_refuses_before_loading_the_classifier(
         lambda _path: None,
     )
     monkeypatch.setattr(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         lambda: pytest.fail('busy recovery loaded the classifier'),
     )
 

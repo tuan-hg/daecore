@@ -127,7 +127,7 @@ def make_embedder(
         f"model={effective} providers={providers}"
     )
     t = time.perf_counter()
-    from daecore.inference.embedding import create_embedder
+    from daecore.inference.roles.embedding import create_embedder
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
     # Register and stage the release ONNX encoder;
     # returns the exact local directory the release manifest stages.

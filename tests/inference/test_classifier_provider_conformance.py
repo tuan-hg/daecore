@@ -88,7 +88,7 @@ def test_classifier_cpu_and_accelerated_agree_on_contract(request):
     if provider is None:
         pytest.skip("no accelerated ONNX Runtime provider available")
 
-    from daecore.inference import classifier as cc
+    from daecore.inference.roles import classifier as cc
 
     cpu_clf = cc.load_default(providers=["CPUExecutionProvider"])
     accel_clf = cc.load_default(providers=[provider, "CPUExecutionProvider"])

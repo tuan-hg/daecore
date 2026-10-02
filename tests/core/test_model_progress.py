@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.model.prepare import RolePrepareOutcome
-from daecore.term.model_progress import model_preparation_observer
+from daecore.inference.model_preparation import RolePrepareOutcome
+from daecore.inference.model_progress import model_preparation_observer
 
 
 @pytest.mark.parametrize('failure', [None, RuntimeError('interrupted preparation')])

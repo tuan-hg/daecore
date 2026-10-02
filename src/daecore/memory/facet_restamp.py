@@ -168,7 +168,7 @@ def restamp_records(store, records, *, classifier=None, on_progress=None) -> int
     if not records:
         return 0
     if classifier is None:
-        from daecore.inference import classifier as cc
+        from daecore.inference.roles import classifier as cc
 
         classifier = cc.load_default()
     if classifier is None:

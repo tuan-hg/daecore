@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from daecore.inference import lora_reranker as module
 from daecore.inference.batch_geometry import RealizationGeometry, SessionGeometry
 from daecore.inference.device_memory import DeviceMemory
+from daecore.inference.roles import lora_reranker as module
 from tests._helpers.rerank_staging import build_pair_tokenizer
 
 
@@ -163,7 +163,7 @@ def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('fault', ['crash', 'allocation', 'repeated-crash'])
 def test_vulkan_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkeypatch, fault):
-    from daecore.inference.accelerator_worker import AcceleratorWorkerCrashed
+    from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
 
     reranker._provider = 'WebGpuExecutionProvider'
     reranker._providers = ['WebGpuExecutionProvider', 'CPUExecutionProvider']

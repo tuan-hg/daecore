@@ -46,7 +46,7 @@ def _bound_owners(monkeypatch) -> None:
         lambda _scope: None,
     )
     monkeypatch.setattr(
-        "daecore.inference.model.status.serving_summary",
+        "daecore.inference.model_status.serving_summary",
         lambda: (_ for _ in ()).throw(RuntimeError("models unavailable")),
     )
 

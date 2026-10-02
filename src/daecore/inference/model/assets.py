@@ -952,7 +952,7 @@ def stage_managed_bundle(
     # stamp cannot vouch for falls into the locked path below, whose
     # double-check re-proves the bytes by hash before deciding what to fetch;
     # digest-exact evidence on demand stays with the status authority
-    # (`inference.model.status`) that Doctor's model checks read.
+    # (`inference.model_status`) that Doctor's model checks read.
     if _sentinel_state(bundle) == _SENTINEL_CURRENT and bundle_ready(bundle):
         # Current-format fast path, no lock and no cleanup side effect.
         return dest

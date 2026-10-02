@@ -797,7 +797,7 @@ def test_completed_update_never_replays_a_checkpoint_after_new_writes(installati
 def test_only_supported_optional_model_degradation_can_commit(
     installation, monkeypatch, role, state, expected
 ):
-    from daecore.inference.model.prepare import PrepareResult, RolePrepareOutcome
+    from daecore.inference.model_preparation import PrepareResult, RolePrepareOutcome
 
     item = installation
     item.payload["skip_models"] = False
@@ -806,7 +806,7 @@ def test_only_supported_optional_model_degradation_can_commit(
         for name in ("embedder", "reranker", "classifier")
     )
     monkeypatch.setattr(
-        "daecore.inference.model.prepare.prepare_models", lambda config, **kwargs: PrepareResult(outcomes)
+        "daecore.inference.model_preparation.prepare_models", lambda config, **kwargs: PrepareResult(outcomes)
     )
     transaction._execute(item.payload, item.directory)
     assert json.loads((item.directory / "result.json").read_text())["status"] == expected
@@ -815,12 +815,12 @@ def test_only_supported_optional_model_degradation_can_commit(
 
 
 def test_missing_model_roles_cannot_be_treated_as_a_ready_preparation(installation, monkeypatch):
-    from daecore.inference.model.prepare import PrepareResult
+    from daecore.inference.model_preparation import PrepareResult
 
     item = installation
     item.payload["skip_models"] = False
     monkeypatch.setattr(
-        "daecore.inference.model.prepare.prepare_models", lambda config: PrepareResult(())
+        "daecore.inference.model_preparation.prepare_models", lambda config: PrepareResult(())
     )
     transaction._execute(item.payload, item.directory)
     assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
@@ -853,7 +853,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
 ):
 
     from daecore.config import load_config
-    from daecore.inference import classifier
+    from daecore.inference.roles import classifier
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
     from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build
@@ -973,8 +973,8 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     fail_after_restamp,
     current_anchors,
 ):
-    from daecore.inference import classifier
     from daecore.inference.model.registry import embed_model_fingerprint
+    from daecore.inference.roles import classifier
     from daecore.memory.index_projection import project_record
     from daecore.memory.store import MemoryStore
     from daecore.storage.index import connections, metadata, model_policy

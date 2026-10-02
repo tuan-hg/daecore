@@ -41,7 +41,7 @@ from daecore.memory.store import MemoryStore
 
 if TYPE_CHECKING:
     from daecore.documents import DocumentOutline
-    from daecore.inference.classifier import FacetClassifier
+    from daecore.inference.roles.classifier import FacetClassifier
     from daecore.memory.native_import import (
         NativeImportReport,
         NativeMemoryChunk,

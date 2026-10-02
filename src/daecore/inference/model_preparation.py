@@ -107,7 +107,6 @@ def prepare_embedder(model_id: str) -> None:
     machine before the installation reports ready.
     """
     quiet_hub_download()
-    from daecore.inference.embedding import create_embedder
     from daecore.inference.model.registry import (
         filter_embed_providers,
         get_embed_spec,
@@ -117,6 +116,7 @@ def prepare_embedder(model_id: str) -> None:
         embedder_providers,
         resident_intra_op_threads,
     )
+    from daecore.inference.roles.embedding import create_embedder
 
     def construct_and_probe_embedder(providers, specific_path, *, expected_dim):
         return _probe_embedder(
@@ -169,12 +169,12 @@ def prepare_reranker(model_id: str) -> None:
     Stages the release-fixed realization selected for this host's providers,
     constructs the exact serving session, and runs a real full-envelope rerank
     whose scores must be complete and finite. Raises
-    :class:`~daecore.inference.lora_reranker.RerankerProviderUnavailable` when
+    :class:`~daecore.inference.roles.lora_reranker.RerankerProviderUnavailable` when
     no supported provider exists — the caller treats that as the documented
     fusion-only degradation, not a failure."""
     quiet_hub_download()
-    from daecore.inference.lora_reranker import make_reranker
     from daecore.inference.providers import rerank_providers
+    from daecore.inference.roles.lora_reranker import make_reranker
     # Probe the session shape the searcher actually serves from. Omitting
     # providers builds a CPU session, not the release provider realization.
     instance = make_reranker(
@@ -217,11 +217,11 @@ def prepare_classifier() -> None:
     that is a failure or the documented deterministic-stamping degradation —
     this function never swallows the evidence."""
     from daecore.inference.assurance_provider import placement_failure
-    from daecore.inference.classifier import (
+    from daecore.inference.providers import bulk_classifier_providers
+    from daecore.inference.roles.classifier import (
         _ensure_classifier_staged,
         filter_classifier_providers,
     )
-    from daecore.inference.providers import bulk_classifier_providers
 
     quiet_hub_download()
     staged = _ensure_classifier_staged()
@@ -252,7 +252,7 @@ class PlannedTransfer:
 class PreparePlan:
     """What a preparation run would transfer, disclosed before any transfer.
 
-    Derived from the same status authority (`inference.model.status`) whose
+    Derived from the same status authority (`inference.model_status`) whose
     role and bundle resolution :func:`prepare_models` executes against, so
     the disclosed bundles and sizes cannot diverge from the work. Healthy
     verified bytes never appear here — only missing or corrupt artifacts are
@@ -303,7 +303,7 @@ class PreparePlan:
 def preparation_plan(config) -> PreparePlan:
     """Resolve the owed transfers for `config` from exact on-disk evidence.
 
-    Reads through :func:`daecore.inference.model.status.model_role_statuses`
+    Reads through :func:`daecore.inference.model_status.model_role_statuses`
     — the same registered-bundle resolution preparation stages — and probes
     free space at the models home. Read-only: nothing is downloaded, staged,
     or written. The plan trusts the persisted verification stamp exactly the
@@ -313,7 +313,7 @@ def preparation_plan(config) -> PreparePlan:
     """
     import shutil
 
-    from daecore.inference.model.status import model_role_statuses
+    from daecore.inference.model_status import model_role_statuses
     from daecore.paths import models_home
 
     transfers: list[PlannedTransfer] = []
@@ -366,7 +366,7 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
     whose value is called with the final :class:`RolePrepareOutcome` before
     exit. No exception escapes into the observer — classification into
     outcomes happens here, once."""
-    from daecore.inference.lora_reranker import RerankerProviderUnavailable
+    from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     from daecore.storage.index import model_policy
 
     observe = observe or _null_observe
@@ -448,15 +448,15 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
             if bundle is not None:
                 bundles.append(bundle)
         # Keep the release bundle leased while any resident role may use it.
-        from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
         from daecore.inference.model.assets import bundle_ready
+        from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
         spec = RERANK_BUNDLE_SPECS.get(reranker)
         if spec is not None:
             bundle = spec.managed_bundle()
             if bundle_ready(bundle):
                 bundles.append(bundle)
-        from daecore.inference.classifier import CLASSIFIER_BUNDLE
+        from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
         classifier_bundle = CLASSIFIER_BUNDLE.managed_bundle()
         if (

@@ -34,7 +34,7 @@ def test_recall_initializes_the_reranker_without_waiting(monkeypatch) -> None:
         lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
     )
     monkeypatch.setattr(
-        "daecore.inference.lora_reranker.make_reranker",
+        "daecore.inference.roles.lora_reranker.make_reranker",
         lambda **kwargs: calls.append(kwargs) or sentinel,
     )
 

@@ -66,7 +66,7 @@ class SessionSitesUseResidentOptionsTests:
                 return sentinel
 
         with (
-            mock.patch('daecore.inference.embedding.ManagedTextEmbedding', _FakeTextEmbedding),
+            mock.patch('daecore.inference.roles.embedding.ManagedTextEmbedding', _FakeTextEmbedding),
             mock.patch(
                 'daecore.inference.model.registry.register_embed_model',
                 return_value='managed-bundle',
@@ -87,7 +87,7 @@ class SessionSitesUseResidentOptionsTests:
         assert captured['specific_model_path'] == 'managed-bundle'
 
     def test_qualified_vulkan_embedder_keeps_its_provider_chain(self) -> None:
-        from daecore.inference import embedding
+        from daecore.inference.roles import embedding
         from daecore.retrieval import embedders
         from daecore.storage.index import model_policy
 

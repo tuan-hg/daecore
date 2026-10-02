@@ -415,8 +415,8 @@ class TestRegistryDriftGuards:
     these guards are what makes that restatement safe."""
 
     def test_model_ids_match_the_release_policy(self):
-        from daecore.inference.classifier import CLASSIFIER_BUNDLE
         from daecore.inference.profile import registry
+        from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
         from daecore.storage.index.model_policy import EMBED_MODEL, RERANKER_MODEL
 
         assert registry.EMBEDDER_MODEL_ID == EMBED_MODEL
@@ -430,8 +430,8 @@ class TestRegistryDriftGuards:
         """A selectable profile names only realizations the pinned bundle
         serves, on the provider each is qualified for, and every fallback
         tier is one of them."""
-        from daecore.inference.classifier import CLASSIFIER_BUNDLE
         from daecore.inference.profile import registry
+        from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
         pinned = {entry.key: entry.provider for entry in CLASSIFIER_BUNDLE.realizations}
         for spec in registry.PROFILES.values():

@@ -631,8 +631,9 @@ class SnapshotContractTests:
 @pytest.mark.usefixtures('generation_publication_authority')
 @pytest.mark.parametrize('outcome', ['healthy', 'construction-failed', 'prime-failed', 'unserved', 'off'])
 def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path, outcome):
-    from daecore.inference import lora_reranker, profile, providers
+    from daecore.inference import profile, providers
     from daecore.inference.model import registry
+    from daecore.inference.roles import lora_reranker
     from daecore.server import lifecycle
     from tests._helpers.serving_index import config_for_index, create_index
 

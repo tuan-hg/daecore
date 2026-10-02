@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from daecore.inference import lora_reranker as reranker
+from daecore.inference.roles import lora_reranker as reranker
 from daecore.storage.index import model_policy
 
 

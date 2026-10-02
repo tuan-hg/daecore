@@ -320,9 +320,6 @@
  "daecore.eval.shadow_replay.stats": [
   "_trace_family"
  ],
- "daecore.inference": [
-  "_locked_session"
- ],
  "daecore.inference.accelerator": [
   "_compute_memory_snapshot",
   "_nvidia_smi_vram_mb",
@@ -332,12 +329,6 @@
   "_windows_registry_vram_gb",
   "_windows_video_controller"
  ],
- "daecore.inference.accelerator_worker": [
-  "_WorkerClient",
-  "_build_session_options",
-  "_handle_worker_request",
-  "_worker_main"
- ],
  "daecore.inference.assurance_provider": [
   "_embedder_anchor",
   "_execute_probe_graph",
@@ -345,29 +336,10 @@
   "_placement_profiled_provider",
   "_profile_placement_failure"
  ],
- "daecore.inference.classifier": [
-  "_SessionReplaced",
-  "_classifier_bundle_dir",
-  "_detect_backend",
-  "_ensure_classifier_staged",
-  "_load",
-  "_resolve_entailment_index",
-  "_resolve_model_dir",
-  "_validate_onnx_session_geometry"
- ],
  "daecore.inference.device_memory": [
   "_cudart_reading",
   "_dxgi_reading",
   "_probe"
- ],
- "daecore.inference.embedding": [
-  "_RoleEncoder"
- ],
- "daecore.inference.lora_reranker": [
-  "_construct_registered",
-  "_select_serving_realization",
-  "_stage_rerank_bundle",
-  "_time"
  ],
  "daecore.inference.model": [
   "_locking"
@@ -394,7 +366,7 @@
   "_register_custom",
   "_stage_model"
  ],
- "daecore.inference.model.status": [
+ "daecore.inference.model_status": [
   "_quick_reranker_state"
  ],
  "daecore.inference.profile.state": [
@@ -404,6 +376,34 @@
  "daecore.inference.providers": [
   "_cuda_dlls_preloaded",
   "_ensure_cuda_ready"
+ ],
+ "daecore.inference.roles.classifier": [
+  "_SessionReplaced",
+  "_classifier_bundle_dir",
+  "_detect_backend",
+  "_ensure_classifier_staged",
+  "_load",
+  "_resolve_entailment_index",
+  "_resolve_model_dir",
+  "_validate_onnx_session_geometry"
+ ],
+ "daecore.inference.roles.embedding": [
+  "_RoleEncoder"
+ ],
+ "daecore.inference.roles.lora_reranker": [
+  "_construct_registered",
+  "_select_serving_realization",
+  "_stage_rerank_bundle",
+  "_time"
+ ],
+ "daecore.inference.sessions": [
+  "_locked_session"
+ ],
+ "daecore.inference.sessions.accelerator_worker": [
+  "_WorkerClient",
+  "_build_session_options",
+  "_handle_worker_request",
+  "_worker_main"
  ],
  "daecore.memory.canonical.backend": [
   "_decode_or_hold",

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from daecore.inference import classifier, lora_reranker
+from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import assets
 from daecore.inference.model import cache as cache_mod
-from daecore.inference.model import prepare as prepare_mod
 from daecore.inference.model.cache import CacheCollectionReport
+from daecore.inference.roles import classifier, lora_reranker
 from daecore.storage.index import model_policy
 
 

@@ -97,9 +97,9 @@ def _get_write_classifier():
     with _write_classifier_lock:
         if _write_classifier_loaded:
             return _write_classifier
-        from daecore.inference import classifier as _cc
         from daecore.inference.model.registry import ModelStagingInProgress
         from daecore.inference.providers import write_classifier_providers
+        from daecore.inference.roles import classifier as _cc
         # The role's placement chooses the provider. This singleton is built
         # on the warmup thread and run from the drainer / the public
         # store.remember() API on other threads. Eager construction below

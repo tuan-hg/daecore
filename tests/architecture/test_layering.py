@@ -272,14 +272,6 @@ def _is_module(name: str) -> bool:
     return (SRC / name).is_dir() or (SRC / f"{name}.py").exists()
 
 
-# Call-time reaches from leaves into packages that are known and may only
-# shrink. The terminal's model-preparation progress finds the bundles inference
-# stages, measures their staged bytes and reads the preparation outcomes; this
-# entry goes when that rendering leaves the terminal package or stops reaching
-# inference.
-RECORDED_LEAF_REACH = {"term/model_progress.py": {"inference"}}
-
-
 def test_root_leaves_reach_no_package_at_call_time():
     """A leaf's call-time imports may reach other leaves, never a package.
 
@@ -313,9 +305,8 @@ def test_root_leaves_reach_no_package_at_call_time():
         package = reached_package(target) if _is_leaf_source(path) else None
         if package:
             reached.setdefault(path.relative_to(SRC).as_posix(), set()).add(package)
-    assert reached == RECORDED_LEAF_REACH, (
-        "root leaves reach packages at call time, so they are not leaves (a recorded "
-        "entry that no longer applies must be removed): "
+    assert reached == {}, (
+        "root leaves reach packages at call time, so they are not leaves: "
         + "; ".join(f"{path} -> {sorted(packages)}" for path, packages in sorted(reached.items()))
     )
 

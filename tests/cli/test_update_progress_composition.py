@@ -45,8 +45,8 @@ def test_model_preparation_names_the_work_after_download(monkeypatch):
 
     from daecore import term
     from daecore.inference.model import assets
-    from daecore.inference.model.prepare import RolePrepareOutcome
-    from daecore.term.model_progress import model_preparation_observer
+    from daecore.inference.model_preparation import RolePrepareOutcome
+    from daecore.inference.model_progress import model_preparation_observer
 
     notes = []
     ready = threading.Event()

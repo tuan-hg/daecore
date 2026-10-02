@@ -16,7 +16,7 @@ from daecore.inference.profile.incidents import (
     USE_PRIMARY,
     ProviderCircuits,
 )
-from daecore.inference.provider_faults import (
+from daecore.inference.sessions.provider_faults import (
     CAPACITY,
     INPUT,
     NON_RETRYABLE,

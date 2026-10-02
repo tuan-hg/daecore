@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import accelerator_worker as worker
+from daecore.inference.sessions import accelerator_worker as worker
 
 
 @pytest.fixture

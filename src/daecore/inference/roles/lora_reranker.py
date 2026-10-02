@@ -25,15 +25,9 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore.filesystem_walk import physical_path
-from daecore.inference._locked_session import LockedSession
 from daecore.inference.accelerator import (
     CUDA_RUNTIME_REQUIREMENT,
     ONNX_RUNTIME_BASE_REQUIREMENT,
-)
-from daecore.inference.accelerator_worker import (
-    AcceleratorWorkerCrashed,
-    create_resident_session,
-    needs_session_rebuild,
 )
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
@@ -68,6 +62,12 @@ from daecore.inference.sequence_budget import (
     rerank_contract_identity,
     tokenizer_identity_fingerprints,
     tokenizer_post_processor_fingerprint,
+)
+from daecore.inference.sessions._locked_session import LockedSession
+from daecore.inference.sessions.accelerator_worker import (
+    AcceleratorWorkerCrashed,
+    create_resident_session,
+    needs_session_rebuild,
 )
 from daecore.inference.vulkan import VULKAN_RUNTIME_REQUIREMENT
 from daecore.model_ids import RERANKER_MODEL_ID

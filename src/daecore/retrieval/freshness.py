@@ -715,7 +715,7 @@ def read_existing_facets(
     Fail-soft: any read error returns an empty cache, so the caller just
     re-classifies.
     """
-    from daecore.inference.classifier import FacetStamps
+    from daecore.inference.roles.classifier import FacetStamps
     where = "classifier_version IS NOT NULL"
     params: list[str] = []
     if source_path is not None:

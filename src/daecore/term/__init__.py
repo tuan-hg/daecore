@@ -111,6 +111,7 @@ from daecore.term.rendering import (  # noqa: F401
     emit_line,
     fix_hint,
     format_duration_ms_with_seconds,
+    format_transfer_bytes,
     header,
     panel,
     report,

@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import lora_reranker as reranker
 from daecore.inference.model.assets import ArtifactFile
+from daecore.inference.roles import lora_reranker as reranker
 from daecore.inference.sequence_budget import tokenizer_identity_fingerprints
 from tests._helpers.rerank_staging import build_pair_tokenizer
 
@@ -49,9 +49,9 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     import threading
 
     from daecore.inference.model import assets
-    from daecore.inference.model.prepare import RolePrepareOutcome
-    from daecore.inference.model.status import reranker_status
-    from daecore.term.model_progress import model_preparation_observer
+    from daecore.inference.model_preparation import RolePrepareOutcome
+    from daecore.inference.model_progress import model_preparation_observer
+    from daecore.inference.model_status import reranker_status
 
     spec, files = shared_bundle
     downloads, sessions, owned = [], [], []

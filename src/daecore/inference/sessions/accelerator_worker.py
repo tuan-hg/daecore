@@ -231,7 +231,7 @@ def _worker_main(connection) -> None:
                     sessions=sessions,
                 )
             except Exception as exc:  # noqa: BLE001 - remote boundary returns typed failure
-                from daecore.inference.provider_faults import classify_fault
+                from daecore.inference.sessions.provider_faults import classify_fault
 
                 response = {
                     "schema": _PROTOCOL_SCHEMA,
@@ -297,13 +297,13 @@ def _handle_worker_request(
             raise ValueError("Accelerator session options must be an object")
         import onnxruntime as ort
 
-        from daecore.inference._locked_session import LockedSession
         from daecore.inference.batch_geometry import (
             PAD_MULTIPLE,
             RealizationGeometry,
             SessionGeometry,
         )
         from daecore.inference.providers import _ensure_cuda_ready, session_arguments
+        from daecore.inference.sessions._locked_session import LockedSession
 
         _ensure_cuda_ready(providers)
         geometry = message['geometry']

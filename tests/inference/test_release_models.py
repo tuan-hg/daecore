@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
 from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
 from daecore.inference.profile import registry
 from daecore.inference.profile.contracts import (
@@ -13,6 +12,7 @@ from daecore.inference.profile.contracts import (
     VULKAN_PROVIDER,
     ModelRole,
 )
+from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
 from daecore.storage.index.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
 

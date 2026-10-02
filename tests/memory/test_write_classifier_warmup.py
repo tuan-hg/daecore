@@ -76,7 +76,7 @@ def test_concurrent_callers_build_session_exactly_once():
         results[i] = _engine._get_write_classifier()
 
     with mock.patch(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         side_effect=_load_default,
     ) as load_default:
         ts = [threading.Thread(target=_worker, args=(i,)) for i in range(n)]
@@ -105,7 +105,7 @@ def test_build_failure_degrades_to_none_without_rebuild_storm():
         return clf
 
     with mock.patch(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         side_effect=_load_default,
     ) as load_default:
         first = _engine._get_write_classifier()
@@ -132,7 +132,7 @@ def test_load_default_raising_degrades_to_none_without_rebuild_storm():
         raise RuntimeError('model dir resolution blew up')
 
     with mock.patch(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         side_effect=_load_default,
     ):
         first = _engine._get_write_classifier()   # must NOT raise
@@ -157,7 +157,7 @@ def test_staging_in_progress_is_a_wait_not_a_cached_failure():
         return None
 
     with mock.patch(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         side_effect=_load_default,
     ):
         with pytest.raises(ModelStagingInProgress):
@@ -171,7 +171,7 @@ def test_staging_in_progress_is_a_wait_not_a_cached_failure():
 
 def test_unconfigured_classifier_is_none_and_cached():
     with mock.patch(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         return_value=None,
     ) as load_default:
         assert _engine._get_write_classifier() is None
@@ -192,7 +192,7 @@ def test_write_classifier_is_cpu_routed():
         return None  # availability is irrelevant; we assert the routing arg
 
     with mock.patch(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         side_effect=_load_default,
     ):
         _engine._get_write_classifier()
@@ -210,7 +210,7 @@ def test_warm_write_classifier_builds_once_and_swallows():
     build_calls: list = []
 
     with mock.patch(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         side_effect=lambda providers=None, role=None: _FakeClassifier(build_calls),
     ):
         _engine.warm_write_classifier()  # must not raise
@@ -218,7 +218,7 @@ def test_warm_write_classifier_builds_once_and_swallows():
 
     # Idempotent: a second warm reuses the cached instance, no rebuild.
     with mock.patch(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
     ) as load_default2:
         _engine.warm_write_classifier()
     load_default2.assert_not_called()

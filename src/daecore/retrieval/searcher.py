@@ -667,8 +667,8 @@ class SemanticSearcher:
             # sys.path) but silently fails under `pip install daecore`
             # — the `ModuleNotFoundError` would be swallowed by the
             # broad `except` below, leaving rerank invisibly disabled.
-            from daecore.inference.lora_reranker import make_reranker
             from daecore.inference.providers import rerank_providers
+            from daecore.inference.roles.lora_reranker import make_reranker
             self._reranker = make_reranker(
                 providers=rerank_providers(),
                 model_id=self._effective_reranker_model(),
@@ -741,9 +741,9 @@ class SemanticSearcher:
 
     def _reranker_failed(self, session, reason: str | BaseException, *, context: str | None = None) -> RerankDegradation:
         """Count a failed session once, even when several active calls fail."""
-        from daecore.inference.accelerator_worker import needs_session_rebuild
         from daecore.inference.execution import accelerator_failure
         from daecore.inference.profile import ModelRole, circuit
+        from daecore.inference.sessions.accelerator_worker import needs_session_rebuild
 
         fault = accelerator_failure(reason) if isinstance(reason, BaseException) else None
         detail = f'{type(reason).__name__}: {reason}' if isinstance(reason, BaseException) else reason

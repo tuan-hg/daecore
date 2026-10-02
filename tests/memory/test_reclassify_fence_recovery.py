@@ -99,7 +99,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
         lambda *_a, **_k: (_ for _ in ()).throw(ValueError('became unavailable')),
     )
     monkeypatch.setattr(
-        'daecore.inference.classifier.load_default',
+        'daecore.inference.roles.classifier.load_default',
         lambda: SimpleNamespace(version='test'),
     )
     monkeypatch.setattr('daecore.paths.home', lambda: tmp_path)

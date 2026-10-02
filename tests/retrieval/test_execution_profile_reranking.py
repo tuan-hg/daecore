@@ -7,9 +7,9 @@ from unittest import mock
 import pytest
 
 from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
-from daecore.inference.lora_reranker import RerankerProviderUnavailable
 from daecore.inference.profile import circuit
 from daecore.inference.profile.registry import CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE
+from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
 from tests.retrieval.test_searcher import searcher
 
 pytestmark = pytest.mark.usefixtures('fresh_circuit_breakers')
@@ -35,7 +35,7 @@ def test_provider_failure_warns_and_keeps_fusion_order(profile):
     with mock.patch(
         'daecore.inference.profile.placement', profile.placement,
     ), mock.patch(
-        'daecore.inference.lora_reranker.make_reranker',
+        'daecore.inference.roles.lora_reranker.make_reranker',
         side_effect=RerankerProviderUnavailable(
             'CUDAExecutionProvider is unavailable',
         ),
@@ -56,7 +56,7 @@ def test_cpu_fusion_only_profile_is_designed_posture_not_degradation():
     instance = _empty_searcher()
     with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr, mock.patch(
         'daecore.inference.profile.placement', CPU_PROFILE.placement,
-    ), mock.patch('daecore.inference.lora_reranker.make_reranker') as factory:
+    ), mock.patch('daecore.inference.roles.lora_reranker.make_reranker') as factory:
         instance.prepare_reranker()
 
     assert instance._reranker is None
@@ -259,7 +259,7 @@ def test_concurrent_warmers_construct_and_probe_one_session(monkeypatch):
     factory = mock.Mock(side_effect=construct)
     monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr('daecore.inference.lora_reranker.make_reranker', factory)
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', factory)
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix='warm') as pool:
         one = pool.submit(instance.warm_reranker)
         assert first.wait(5)
@@ -301,7 +301,7 @@ def test_failure_does_not_replace_an_active_session_or_relabel_another_call(nati
     factory = mock.Mock(return_value=object())
     monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
     monkeypatch.setattr('daecore.inference.profile.circuit.should_attempt', lambda _role: True)
-    monkeypatch.setattr('daecore.inference.lora_reranker.make_reranker', factory)
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', factory)
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CPUExecutionProvider'])
     with ThreadPoolExecutor(max_workers=2) as pool:
         success = pool.submit(instance.hybrid_search, 'query', [1., 0., 0.])

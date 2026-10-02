@@ -11,12 +11,12 @@ from types import SimpleNamespace
 import pytest
 
 from daecore._exclusive_lock import LockHeldError
+from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import cache as cache_mod
-from daecore.inference.model import prepare as prepare_mod
 from daecore.inference.model._locking import retry_exclusive
 from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
 from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
-from daecore.inference.model.prepare import PREPARE_DEGRADED, prepare_models
+from daecore.inference.model_preparation import PREPARE_DEGRADED, prepare_models
 
 _REV_A = "a" * 40
 _REV_B = "b" * 40
@@ -133,7 +133,7 @@ def test_degraded_prepare_replaces_an_invalid_prior_lease(
 def test_prepare_marks_a_supported_degradation_as_lease_preserving(
     model_home, monkeypatch,
 ) -> None:
-    from daecore.inference.lora_reranker import RerankerProviderUnavailable
+    from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
 
     config = SimpleNamespace(
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",

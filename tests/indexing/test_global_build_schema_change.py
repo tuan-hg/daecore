@@ -39,7 +39,7 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
     Reading revisions out of the previous layout itself is covered by
     tests/indexing/build/test_previous_revisions.py.
     """
-    from daecore.inference.classifier import FacetStamps
+    from daecore.inference.roles.classifier import FacetStamps
 
     root = tmp_path / "repo-a"
     _make_workspace(

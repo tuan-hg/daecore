@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from daecore.inference import classifier as C
 from daecore.inference.model import assets as ma
+from daecore.inference.roles import classifier as C
 
 _REV = "d" * 40
 

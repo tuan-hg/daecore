@@ -248,7 +248,7 @@ class StagingConcurrencyTests(unittest.TestCase):
         return release, thread
 
     def test_probe_reports_a_held_stage_lock_without_waiting(self):
-        from daecore.inference.model.status import models_staging_in_progress
+        from daecore.inference.model_status import models_staging_in_progress
 
         spec, _ = _fixture_spec()
         with _ModelHome():
@@ -305,7 +305,7 @@ class StagingConcurrencyTests(unittest.TestCase):
         # A checksum/completeness refusal raises OUT of the critical section.
         # Leaking the lock there would make every later caller report a stage
         # that is not running — a permanent, self-inflicted refusal.
-        from daecore.inference.model.status import models_staging_in_progress
+        from daecore.inference.model_status import models_staging_in_progress
 
         spec, contents = _fixture_spec()
         tampered = dict(contents)
@@ -474,7 +474,7 @@ class PrepareEmbedderWiringTests(unittest.TestCase):
     """prepare_embedder threads registry paths into the serving constructor."""
 
     def _run(self, model_id, staged):
-        from daecore.inference.model import prepare
+        from daecore.inference import model_preparation as prepare
         captured = {}
 
         class FakeTE:
@@ -484,7 +484,7 @@ class PrepareEmbedderWiringTests(unittest.TestCase):
                 self.embed = lambda _texts: iter(([0.0] * 768,))
 
         with mock.patch.object(mr, "register_embed_model", return_value=staged), \
-             mock.patch("daecore.inference.embedding.ManagedTextEmbedding", FakeTE):
+             mock.patch("daecore.inference.roles.embedding.ManagedTextEmbedding", FakeTE):
             prepare.prepare_embedder(model_id)
         return captured
 

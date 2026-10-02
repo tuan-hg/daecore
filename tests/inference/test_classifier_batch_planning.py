@@ -11,13 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.inference.classifier as cc
+import daecore.inference.roles.classifier as cc
 from daecore.inference.batch_geometry import RealizationGeometry, SessionGeometry
-from daecore.inference.classifier import FACETS, ClassifierRealization, FacetClassifier
 from daecore.inference.device_memory import DeviceMemory
 from daecore.inference.profile import incidents
 from daecore.inference.profile.incidents import ProviderCircuits
 from daecore.inference.providers import provider_entries
+from daecore.inference.roles.classifier import FACETS, ClassifierRealization, FacetClassifier
 
 MIB = 1024 * 1024
 GEOMETRY = RealizationGeometry(

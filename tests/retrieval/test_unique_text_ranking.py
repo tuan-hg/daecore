@@ -28,7 +28,7 @@ def _search(native_text_searcher, selection=None):
 
 @pytest.mark.parametrize('provider', ['CUDAExecutionProvider', 'WebGpuExecutionProvider'])
 def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher, provider):
-    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
     from daecore.retrieval.prefix_selection import registered_calibration, select_prefix
 

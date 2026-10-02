@@ -35,7 +35,7 @@ def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch
         raise AcceleratorError('gpu_queue_timeout', operation='provider proof')
         yield
 
-    monkeypatch.setattr('daecore.inference._locked_session.device_serialization', busy)
+    monkeypatch.setattr('daecore.inference.sessions._locked_session.device_serialization', busy)
     with pytest.raises(AcceleratorError) as caught:
         assurance_provider.placement_failure(tmp_path / 'model.onnx', [CUDA])
     assert caught.value.code == 'gpu_queue_timeout'
@@ -48,8 +48,8 @@ def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch
 def test_deep_inspection_selects_the_serving_graph_from_a_shared_bundle(
     tmp_path, monkeypatch, provider, realization, filename,
 ):
-    from daecore.inference.lora_reranker import RERANKER_MODEL_ID
-    from daecore.inference.model.status import RoleStatus
+    from daecore.inference.model_status import RoleStatus
+    from daecore.inference.roles.lora_reranker import RERANKER_MODEL_ID
 
     for graph in ('model.onnx', 'model.vulkan.onnx'):
         (tmp_path / graph).write_bytes(b'graph')
@@ -57,10 +57,10 @@ def test_deep_inspection_selects_the_serving_graph_from_a_shared_bundle(
         'reranker', RERANKER_MODEL_ID, 'managed', True, 'ready',
         realization=realization, location=str(tmp_path),
     )
-    monkeypatch.setattr('daecore.inference.model.status.reranker_status', lambda _config: status)
+    monkeypatch.setattr('daecore.inference.model_status.reranker_status', lambda _config: status)
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: [provider, CPU])
     monkeypatch.setattr(assurance_provider, '_embedder_anchor', lambda _model: None)
-    monkeypatch.setattr('daecore.inference.classifier._resolve_model_dir', lambda: None)
+    monkeypatch.setattr('daecore.inference.roles.classifier._resolve_model_dir', lambda: None)
     config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
                              reranker_model=RERANKER_MODEL_ID)
     inventory = SimpleNamespace(reranker_applicable=True, classifier_ready=False)
@@ -332,7 +332,7 @@ def _serve(monkeypatch, required: str | None, *, cpu_allowance=True, failure=Non
         probes.append((Path(path), tuple(providers), handle['ref']() is None))
         return failure
 
-    monkeypatch.setattr('daecore.inference.lora_reranker.make_reranker', _make)
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', _make)
     monkeypatch.setattr(
         'daecore.inference.providers.rerank_providers',
         lambda: [required or CPU, CPU],
@@ -351,7 +351,7 @@ def test_prepare_reranker_proves_the_declared_chain_on_the_served_graph(
     """The proof covers every accelerator a realization may require, and it
     runs after the serving session is released so a CUDA graph is never
     resident on the device twice."""
-    from daecore.inference.model import prepare
+    from daecore.inference import model_preparation as prepare
 
     probes = _serve(monkeypatch, required)
 
@@ -362,7 +362,7 @@ def test_prepare_reranker_proves_the_declared_chain_on_the_served_graph(
 
 def test_prepare_reranker_proves_a_strict_realization_without_cpu(monkeypatch):
     """A realization that declares no CPU allowance is proved without one."""
-    from daecore.inference.model import prepare
+    from daecore.inference import model_preparation as prepare
 
     probes = _serve(monkeypatch, CUDA, cpu_allowance=False)
 
@@ -372,7 +372,7 @@ def test_prepare_reranker_proves_a_strict_realization_without_cpu(monkeypatch):
 
 
 def test_prepare_reranker_skips_the_proof_for_a_cpu_only_realization(monkeypatch):
-    from daecore.inference.model import prepare
+    from daecore.inference import model_preparation as prepare
 
     probes = _serve(monkeypatch, None)
 
@@ -387,7 +387,7 @@ def test_prepare_reranker_skips_the_proof_for_a_cpu_only_realization(monkeypatch
 def test_prepare_reranker_refuses_with_the_probe_reason(
     monkeypatch, required, label,
 ):
-    from daecore.inference.model import prepare
+    from daecore.inference import model_preparation as prepare
 
     _serve(monkeypatch, required, failure='Softmax ran on CPU over model tensors')
 

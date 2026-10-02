@@ -11,8 +11,6 @@ from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
 from tokenizers import Tokenizer
 
-from daecore.inference._locked_session import LockedSession
-from daecore.inference.accelerator_worker import AcceleratorWorkerCrashed, needs_session_rebuild
 from daecore.inference.batch_geometry import (
     PAD_MULTIPLE,
     SessionGeometry,
@@ -22,6 +20,11 @@ from daecore.inference.batch_geometry import (
 from daecore.inference.device_memory import device_memory
 from daecore.inference.execution import GPU_PROVIDERS, AcceleratorError, request_lock
 from daecore.inference.model.registry import EmbedModelSpec
+from daecore.inference.sessions._locked_session import LockedSession
+from daecore.inference.sessions.accelerator_worker import (
+    AcceleratorWorkerCrashed,
+    needs_session_rebuild,
+)
 
 
 class _RoleEncoder(CustomTextEmbedding):
@@ -31,7 +34,7 @@ class _RoleEncoder(CustomTextEmbedding):
         super().__init__(spec.model_id, **kwargs)
 
     def _load_onnx_model(self, model_dir, model_file, threads, providers=None, **_kwargs):
-        from daecore.inference.accelerator_worker import create_resident_session
+        from daecore.inference.sessions.accelerator_worker import create_resident_session
 
         if not providers:
             raise ValueError("managed embedding requires an explicit provider chain")

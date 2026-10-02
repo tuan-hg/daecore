@@ -5,7 +5,7 @@ import pytest
 
 from daecore import envconf
 from daecore.config import parse_authority_document
-from daecore.inference import classifier, lora_reranker
+from daecore.inference.roles import classifier, lora_reranker
 from daecore.retrieval import embedders
 from daecore.storage.index import model_policy
 from tests._config_factory import load_test_config

@@ -218,7 +218,7 @@ def build_status_snapshot(
 
     deferred = isinstance(read_daemon_residency_skip(None), dict)
     try:
-        from daecore.inference.model.status import serving_summary
+        from daecore.inference.model_status import serving_summary
 
         summary = serving_summary()
         models = ModelStatus(

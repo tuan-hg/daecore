@@ -108,20 +108,10 @@
  "src/daecore/eval/shadow_replay/fixture_store.py": {
   "RealDaemonFixtureStore._close_mcp_session: except Exception": 1
  },
- "src/daecore/inference/_locked_session.py": {
-  "LockedSession.__init__: except Exception": 1
- },
  "src/daecore/inference/accelerator.py": {
   "_onnx_providers_uncached: except Exception as exc": 1,
   "_pynvml_vram_mb: except Exception": 3,
   "available_provider_names: except Exception": 1
- },
- "src/daecore/inference/accelerator_worker.py": {
-  "_WorkerClient._dispatch_failure: except Exception": 1,
-  "_WorkerClient._drain_calls: except BaseException as exc": 2,
-  "_WorkerClient._drain_calls: except Exception": 1,
-  "_WorkerClient._drain_releases: except BaseException as exc": 1,
-  "_WorkerClient._serve_calls: except BaseException as exc": 1
  },
  "src/daecore/inference/assurance_provider.py": {
   "_execute_probe_graph: except Exception": 1,
@@ -130,8 +120,18 @@
  "src/daecore/inference/model/cache.py": {
   "collect_model_cache: except Exception as exc": 1
  },
- "src/daecore/inference/model/status.py": {
+ "src/daecore/inference/model_status.py": {
   "reranker_applicable: except Exception": 1
+ },
+ "src/daecore/inference/sessions/_locked_session.py": {
+  "LockedSession.__init__: except Exception": 1
+ },
+ "src/daecore/inference/sessions/accelerator_worker.py": {
+  "_WorkerClient._dispatch_failure: except Exception": 1,
+  "_WorkerClient._drain_calls: except BaseException as exc": 2,
+  "_WorkerClient._drain_calls: except Exception": 1,
+  "_WorkerClient._drain_releases: except BaseException as exc": 1,
+  "_WorkerClient._serve_calls: except BaseException as exc": 1
  },
  "src/daecore/memory/canonical/backend.py": {
   "SqlcipherBackend._projection_transaction: except BaseException as cleanup_error": 1,

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.model import prepare as prepare_mod
+from daecore.inference import model_preparation as prepare_mod
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def test_accelerated_classifier_also_probes_the_cpu_write_path(
     staged.mkdir()
     probed = []
     monkeypatch.setattr(
-        'daecore.inference.classifier._ensure_classifier_staged', lambda: staged,
+        'daecore.inference.roles.classifier._ensure_classifier_staged', lambda: staged,
     )
     monkeypatch.setattr(
         'daecore.inference.providers.bulk_classifier_providers',
@@ -43,8 +43,8 @@ def test_accelerated_classifier_also_probes_the_cpu_write_path(
 
 
 def test_prepare_embedder_probes_cpu_floor(model_home, monkeypatch):
-    from daecore.inference import embedding
     from daecore.inference.model import registry
+    from daecore.inference.roles import embedding
 
     calls = []
 
@@ -74,8 +74,9 @@ def test_prepare_embedder_probes_cpu_floor(model_home, monkeypatch):
 def test_prepare_embedder_probes_both_contract_realizations(
     model_home, monkeypatch,
 ):
-    from daecore.inference import embedding, providers
+    from daecore.inference import providers
     from daecore.inference.model import registry
+    from daecore.inference.roles import embedding
 
     constructed = []
 
@@ -117,8 +118,8 @@ def test_prepare_embedder_probes_both_contract_realizations(
 
 
 def test_prepare_embedder_rejects_a_wrong_dimension(model_home, monkeypatch):
-    from daecore.inference import embedding
     from daecore.inference.model import registry
+    from daecore.inference.roles import embedding
 
     class _Embedder:
         def embed(self, _texts):

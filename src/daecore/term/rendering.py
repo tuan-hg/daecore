@@ -457,6 +457,15 @@ def _fmt_eta_coarse(seconds: float) -> str:
     return f'~{hours}h {minutes}m'
 
 
+def format_transfer_bytes(count: int | None) -> str:
+    if not count:
+        return '0 MiB'
+    mib = count / (1 << 20)
+    if mib >= 1024:
+        return f'{mib / 1024:.1f} GiB'
+    return f'{mib:.0f} MiB'
+
+
 def format_duration_ms_with_seconds(raw: Any, *, placeholder: str = '?') -> str:
     """Render a millisecond duration in the largest human unit that fits.
 

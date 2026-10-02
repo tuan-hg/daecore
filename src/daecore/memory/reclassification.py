@@ -460,7 +460,7 @@ def _anchor_classifier_version(config, store) -> None:
     re-stamps the installation-wide memory and corpus scope before publishing
     it. There is no scoped classifier workflow.
     """
-    from daecore.inference import classifier as cc
+    from daecore.inference.roles import classifier as cc
     from daecore.memory.facet_restamp import write_store_meta
     from daecore.storage.index import connections, metadata
     from daecore.storage.index.generations import index_exists
@@ -692,7 +692,7 @@ def _execute_classifier_transition_locked(
     from datetime import datetime
 
     from daecore import term
-    from daecore.inference import classifier as cc
+    from daecore.inference.roles import classifier as cc
     from daecore.memory.facet_restamp import (
         backup_store,
         needs_facet_restamp,

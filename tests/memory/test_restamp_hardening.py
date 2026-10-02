@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.inference.classifier import FacetStamps
+from daecore.inference.roles.classifier import FacetStamps
 from daecore.memory.facet_restamp import (
     FacetRestamp,
     restamp_from_stamps,

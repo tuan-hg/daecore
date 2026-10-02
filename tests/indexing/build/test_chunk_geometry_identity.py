@@ -10,7 +10,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.processors import TemplateProcessing
 
-from daecore.inference import lora_reranker
+from daecore.inference.roles import lora_reranker
 from daecore.inference.sequence_budget import (
     RerankSequenceProfile,
     content_tokenizer_fingerprint,

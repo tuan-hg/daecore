@@ -236,7 +236,7 @@ class _FakeClassifier:
         self._facet = facet
 
     def classify(self, content: str):
-        from daecore.inference.classifier import FacetStamps
+        from daecore.inference.roles.classifier import FacetStamps
 
         posteriors = {f: 0.02 for f in ('trap', 'decision', 'constraint', 'mechanism', 'procedure')}
         posteriors[self._facet] = 0.93

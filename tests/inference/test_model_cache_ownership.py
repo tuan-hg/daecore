@@ -11,10 +11,10 @@ from types import SimpleNamespace
 import pytest
 
 from daecore._exclusive_lock import LockHeldError
+from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import _locking, blob_store
 from daecore.inference.model import assets as assets_mod
 from daecore.inference.model import cache as cache_mod
-from daecore.inference.model import prepare as prepare_mod
 from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
 from daecore.inference.model.blob_store import blob_path
 from daecore.inference.model.cache import (
@@ -131,7 +131,7 @@ def test_deadline_bound_claim_refuses_a_busy_cache_guard_without_waiting(
 def test_reranker_claims_the_selected_realization_after_staging(
     monkeypatch, tmp_path, cache_wait,
 ) -> None:
-    from daecore.inference import lora_reranker as reranker
+    from daecore.inference.roles import lora_reranker as reranker
 
     class _Session:
         @staticmethod

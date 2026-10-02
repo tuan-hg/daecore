@@ -5,8 +5,8 @@ import hashlib
 
 import pytest
 
-from daecore.inference import lora_reranker as reranker
 from daecore.inference.model import assets as ma
+from daecore.inference.roles import lora_reranker as reranker
 from daecore.inference.sequence_budget import tokenizer_identity_fingerprints
 from tests._helpers.rerank_staging import _fixture_realization, build_pair_tokenizer, copy_download
 

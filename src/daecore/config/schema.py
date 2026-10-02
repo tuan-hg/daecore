@@ -320,7 +320,7 @@ def effective_embedder_max_seq(embedder_model: str) -> int:
 def _reranker_passage_geometry_identity(reranker_model: str) -> str | None:
     """Return the registered contract fields that constrain stored passages."""
 
-    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     spec = RERANK_BUNDLE_SPECS.get(str(reranker_model))
     if spec is None or spec.sequence_profile is None:

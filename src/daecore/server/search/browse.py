@@ -347,7 +347,7 @@ def _scored_sql(*, version_expr: str, tau_expr: str, posterior_expr, posterior_t
     ``strong_facets`` applies. Never null, so its negation selects exactly
     the rows it excludes.
     """
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
     # json_type preserves the distinction between numbers and JSON booleans,
     # which json_extract alone loses. The inclusive range excludes nonfinite
@@ -370,7 +370,7 @@ def _strong_facet_sql(
     ``observation`` is a scored row that clears no facet.
     ``posterior_expr(role)`` renders one stored posterior.
     """
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
     thresholds = CLASSIFIER_BUNDLE.contract_tau
     scored, params = _scored_sql(version_expr=version_expr, tau_expr=tau_expr, posterior_expr=posterior_expr,
@@ -989,7 +989,7 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     # The strict cut of the same occurrences in one pass: one count per
     # label, and the occurrences the current classifier never scored
     # under a null label.
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
     labels = (*CLASSIFIER_BUNDLE.contract_tau, 'observation')
     counters: list[str] = []

@@ -23,7 +23,8 @@ DRIVER = r"""
 import json, sys
 from pathlib import Path
 from daecore.daemon import identity, runtime, update, update_transaction as tx
-from daecore.inference import accelerator, classifier
+from daecore.inference import accelerator
+from daecore.inference.roles import classifier
 from daecore.security import key_material
 identity.installed_payload_sha256 = lambda _: 'a' * 64
 identity.runtime_fingerprint_for_install = lambda _: 'b' * 32

@@ -132,7 +132,7 @@ def evidence_kind(reference: str) -> str:
 
 def _qualified_posteriors(item: dict) -> dict | None:
     """One authority for complete, finite scores from the current model."""
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
     values = item.get('facet_posteriors')
     tau_version = item.get('tau_version')
@@ -154,7 +154,7 @@ def strong_facets(item: dict) -> list[str] | None:
     classifier, so a reader cannot say what the strict cut would label
     it; ``['observation']`` when it is qualified and clears no facet.
     """
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
     values = _qualified_posteriors(item)
     if values is None:
@@ -164,7 +164,7 @@ def strong_facets(item: dict) -> list[str] | None:
 
 
 def strict_roles(item: dict) -> list[str]:
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
     values = _qualified_posteriors(item)
     return ([] if values is None else

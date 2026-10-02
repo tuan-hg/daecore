@@ -104,10 +104,10 @@ def _reranker_anchor(config: Any, record: Any | None = None) -> Path | None:
     A shared bundle can contain multiple graphs. Probing a preferred filename
     would test a different provider's calculations instead of the serving path.
     """
-    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     if record is None:
-        from daecore.inference.model.status import reranker_status
+        from daecore.inference.model_status import reranker_status
 
         record = reranker_status(config)
     spec = RERANK_BUNDLE_SPECS.get(str(config.reranker_model))
@@ -127,10 +127,6 @@ def _model_graphs(
     deep proof must execute the route serving actually uses, not a CPU
     stand-in — filtered by each artifact's own registered exclusions.
     """
-    from daecore.inference.classifier import (
-        _resolve_model_dir,
-        filter_classifier_providers,
-    )
     from daecore.inference.model.registry import filter_embed_providers
     from daecore.inference.providers import (
         bulk_classifier_providers,
@@ -138,6 +134,10 @@ def _model_graphs(
         query_path_providers,
         rerank_providers,
         write_classifier_providers,
+    )
+    from daecore.inference.roles.classifier import (
+        _resolve_model_dir,
+        filter_classifier_providers,
     )
 
     embedder = str(config.embedder_model)
@@ -202,7 +202,7 @@ def placement_failure(
         import numpy as np
         import onnxruntime as ort
 
-        from daecore.inference._locked_session import device_serialization
+        from daecore.inference.sessions._locked_session import device_serialization
 
         chain = list(providers) if providers else ["CPUExecutionProvider"]
         with device_serialization(chain):
@@ -495,16 +495,16 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
     """Inspect configured local model identities without staging or inference.
 
     Per-role readiness and locations come from the shared status authority
-    (`inference.model.status`) — the same records Doctor's model checks
+    (`inference.model_status`) — the same records Doctor's model checks
     report — so the assurance ledger and the diagnosis surface can never
     disagree about what counts as ready."""
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE, _resolve_model_dir
     from daecore.inference.model.registry import embed_model_fingerprint
-    from daecore.inference.model.status import (
+    from daecore.inference.model_status import (
         classifier_status,
         embedder_status,
         reranker_status,
     )
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE, _resolve_model_dir
     from daecore.storage.index import model_policy
 
     embedder = str(config.embedder_model)

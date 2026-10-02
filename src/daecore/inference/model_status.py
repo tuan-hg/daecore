@@ -128,7 +128,7 @@ def reranker_applicable(model_id: str) -> bool:
     accelerator state must read as "the reranker is still required" rather
     than silently excusing it.
     """
-    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     spec = RERANK_BUNDLE_SPECS.get(model_id)
     if spec is None:
@@ -149,17 +149,17 @@ def selected_reranker_realization(model_id: str):
     :func:`reranker_applicable`, which fails closed to ``True`` on the same
     inspection failure: (applicable, no realization) reads as "still required,
     provider state unknown", never as the documented degradation."""
-    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     spec = RERANK_BUNDLE_SPECS.get(model_id)
     if spec is None:
         return None
     try:
-        from daecore.inference.lora_reranker import (
+        from daecore.inference.providers import rerank_providers
+        from daecore.inference.roles.lora_reranker import (
             RerankerProviderUnavailable,
             _select_serving_realization,
         )
-        from daecore.inference.providers import rerank_providers
 
         try:
             return _select_serving_realization(spec, rerank_providers())
@@ -171,7 +171,7 @@ def selected_reranker_realization(model_id: str):
 
 def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatus:
     """Posture and readiness of the configured reranker."""
-    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     model_id = str(config.reranker_model)
     spec = RERANK_BUNDLE_SPECS.get(model_id)
@@ -220,7 +220,7 @@ def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatu
 
 def classifier_status(*, trust_persisted_stamp: bool = False) -> RoleStatus:
     """Posture and readiness of the classifier bundle."""
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
     bundle = CLASSIFIER_BUNDLE.managed_bundle()
     return RoleStatus(
@@ -307,9 +307,9 @@ def _quick_reranker_state(model_id: str) -> RoleServingState:
     libraries, which is incompatible with the bounded one-shot status path.
     """
     try:
-        from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
         from daecore.inference.profile.contracts import ModelRole
         from daecore.inference.profile.state import active_profile
+        from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
         placement = active_profile().profile.placement(ModelRole.RERANKING)
         if not placement.served:
@@ -369,7 +369,7 @@ def serving_summary(config=None) -> ServingSummary:
         return embed_bundle(embedder_model)
 
     def _classifier_bundle():
-        from daecore.inference.classifier import CLASSIFIER_BUNDLE
+        from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
         return CLASSIFIER_BUNDLE.managed_bundle()
 
@@ -403,10 +403,10 @@ def models_staging_in_progress() -> bool:
     exactly the waits its consumers (the MCP staging notice) exist to
     explain. Cheap when idle: a bundle without a staging sibling on disk is
     answered from one stat."""
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
-    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.inference.model.assets import model_stage_in_progress
     from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     bundles = [embed_bundle(model_id) for model_id in EMBED_MODEL_SPECS]
     for spec in RERANK_BUNDLE_SPECS.values():

@@ -39,7 +39,7 @@ AUTO_PROVENANCE_REGISTER = frozenset({
     'src/daecore/cpu_capacity.py', 'src/daecore/document_formats.py',
     'src/daecore/documents/identity.py', 'src/daecore/filesystem_walk.py',
     'src/daecore/inference/admission_teacher.py', 'src/daecore/inference/model/assets.py',
-    'src/daecore/inference/model/registry.py', 'src/daecore/inference/lora_reranker.py',
+    'src/daecore/inference/model/registry.py', 'src/daecore/inference/roles/lora_reranker.py',
     'src/daecore/inference/providers.py', 'src/daecore/inference/sequence_budget.py', 'src/daecore/json_records.py',
     'src/daecore/model_ids.py', 'src/daecore/parsers/__init__.py',
     'src/daecore/parsers/auto.py',
@@ -56,7 +56,7 @@ MANUAL_PROVENANCE_REGISTER = frozenset({
     # eval/classifier/scripts/qualification/throughput.py — binds the literal
     # classifier.py path, checks runtime.__file__ against it,
     # and hashes the file before and after execution.
-    'src/daecore/inference/classifier.py',
+    'src/daecore/inference/roles/classifier.py',
 })
 
 PROVENANCE_REGISTER = AUTO_PROVENANCE_REGISTER | MANUAL_PROVENANCE_REGISTER

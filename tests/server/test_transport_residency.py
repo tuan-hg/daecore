@@ -39,7 +39,8 @@ def classifier_probe(outcome):
     import httpx
 
     from daecore.daemon.attachments import AttachmentRegistry, install_registry
-    from daecore.inference import classifier, providers
+    from daecore.inference import providers
+    from daecore.inference.roles import classifier
     from daecore.memory import engine
     from daecore.server import application
     from tests.server._auth_support import ticket_header
@@ -71,9 +72,10 @@ def classifier_probe(outcome):
 
 
 def test_health_distinguishes_open_resources_from_completed_recall_warmup(health, monkeypatch):
-    from daecore.inference import classifier, lora_reranker, profile, providers
+    from daecore.inference import profile, providers
     from daecore.inference.model import assets, registry
     from daecore.inference.profile import state
+    from daecore.inference.roles import classifier, lora_reranker
 
     base, read = health
     create_index(base)

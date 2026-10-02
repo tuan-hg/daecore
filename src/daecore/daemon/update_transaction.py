@@ -507,8 +507,8 @@ def _converge(config, request, directory, state, fence) -> None:
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
-    from daecore.inference.model.prepare import prepare_models
-    from daecore.term.model_progress import model_preparation_observer
+    from daecore.inference.model_preparation import prepare_models
+    from daecore.inference.model_progress import model_preparation_observer
     from daecore.testing.crashpoints import crashpoint
 
     _capture_preimage(config, request, directory, state, fence)

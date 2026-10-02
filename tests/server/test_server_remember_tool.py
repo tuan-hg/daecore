@@ -166,7 +166,7 @@ def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatc
 def test_recall_serves_a_memory_whose_classification_is_pending_without_running_it(monkeypatch):
     """A fresh write is recalled at once, labelled as unknown rather than as
     lacking the role; recall neither loads a classifier nor waits for one."""
-    from daecore.inference import classifier as classifier_module
+    from daecore.inference.roles import classifier as classifier_module
     from daecore.memory import engine
     from daecore.memory.index_projection import record_to_chunk
 

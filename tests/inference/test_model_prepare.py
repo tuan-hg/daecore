@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.model import prepare as prepare_mod
-from daecore.inference.model.prepare import (
+from daecore.inference import model_preparation as prepare_mod
+from daecore.inference.model_preparation import (
     PREPARE_DEGRADED,
     PREPARE_FAILED,
     PREPARE_READY,
@@ -61,7 +61,7 @@ def test_embedder_failure_fails_the_run_and_stops(model_home, config, monkeypatc
 def test_provider_unavailable_reranker_is_supported_degradation(
     model_home, config, monkeypatch, prepared_model_ownership,
 ):
-    from daecore.inference.lora_reranker import RerankerProviderUnavailable
+    from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
 
     def unavailable(model_id):
         raise RerankerProviderUnavailable('CUDAExecutionProvider is unavailable')
@@ -116,7 +116,7 @@ def test_a_broken_failure_classifier_reports_the_original_fault(
     # nor leave the outcome unbound (an UnboundLocalError escaping the run).
     # Breaking the exception type the reranker classifier isinstance-checks
     # makes that classifier itself raise on entry.
-    from daecore.inference import lora_reranker
+    from daecore.inference.roles import lora_reranker
 
     def boom(model_id):
         raise RuntimeError('the real fault')
@@ -188,7 +188,7 @@ def test_managed_classifier_bundle_gets_the_functional_probe(
     staged.mkdir()
     probed: list[tuple[Path, tuple[str, ...]]] = []
     monkeypatch.setattr(
-        'daecore.inference.classifier._ensure_classifier_staged', lambda: staged,
+        'daecore.inference.roles.classifier._ensure_classifier_staged', lambda: staged,
     )
     monkeypatch.setattr(
         'daecore.inference.assurance_provider.placement_failure',
@@ -212,7 +212,8 @@ def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypat
     # the resolved provider chain, never the CPU default (which would leave
     # the GPU-first session to pay its cold start on the first live query) —
     # and execute a real full-envelope rerank at the serving batch size.
-    from daecore.inference import lora_reranker, providers
+    from daecore.inference import providers
+    from daecore.inference.roles import lora_reranker
 
     calls: dict[str, object] = {}
 
@@ -246,7 +247,8 @@ def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypat
 
 
 def test_prepare_reranker_rejects_non_finite_probe_scores(model_home, monkeypatch):
-    from daecore.inference import lora_reranker, providers
+    from daecore.inference import providers
+    from daecore.inference.roles import lora_reranker
 
     class _Instance:
         batch_size = 2

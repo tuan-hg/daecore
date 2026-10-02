@@ -26,26 +26,26 @@ _CONFIG = SimpleNamespace(
 
 
 def _prepare_patches(stack, plan=None):
-    from daecore.inference.model.prepare import PreparePlan
+    from daecore.inference.model_preparation import PreparePlan
 
     stack.enter_context(patch(
         'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
     ))
     stack.enter_context(patch('daecore.storage.index.model_policy.check_model_allowed'))
     stack.enter_context(patch(
-        'daecore.inference.model.prepare.preparation_plan',
+        'daecore.inference.model_preparation.preparation_plan',
         return_value=plan if plan is not None else PreparePlan(
             transfers=(), free_disk_bytes=1 << 40,
         ),
     ))
     embedder = stack.enter_context(patch(
-        'daecore.inference.model.prepare.prepare_embedder',
+        'daecore.inference.model_preparation.prepare_embedder',
     ))
     reranker = stack.enter_context(patch(
-        'daecore.inference.model.prepare.prepare_reranker',
+        'daecore.inference.model_preparation.prepare_reranker',
     ))
     classifier = stack.enter_context(patch(
-        'daecore.inference.model.prepare.prepare_classifier',
+        'daecore.inference.model_preparation.prepare_classifier',
     ))
     stack.enter_context(patch(
         'daecore.inference.model.cache.record_runtime_lease', return_value=Path('lease'),
@@ -93,7 +93,7 @@ def test_embedder_failure_fails_the_run_with_the_detail_and_retry(capsys):
 
 def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     from daecore.cli.models_commands import cmd_models_prepare
-    from daecore.inference.lora_reranker import RerankerProviderUnavailable
+    from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     with ExitStack() as stack:
         _embedder, reranker, classifier = _prepare_patches(stack)
         reranker.side_effect = RerankerProviderUnavailable('no supported accelerator')
@@ -152,7 +152,7 @@ def test_release_model_mismatch_refuses_before_any_work(capsys):
             side_effect=ValueError("model 'evil/x' is not the release model"),
         ))
         embedder = stack.enter_context(patch(
-            'daecore.inference.model.prepare.prepare_embedder',
+            'daecore.inference.model_preparation.prepare_embedder',
         ))
         rc = cmd_models_prepare(argparse.Namespace())
     out = capsys.readouterr().out
@@ -188,7 +188,7 @@ def test_connected_mode_stays_quiet_for_the_install_rail(capsys):
 # --- pre-transfer disclosure -------------------------------------------------
 
 def _plan(transfers, free=1 << 40):
-    from daecore.inference.model.prepare import PlannedTransfer, PreparePlan
+    from daecore.inference.model_preparation import PlannedTransfer, PreparePlan
 
     return PreparePlan(
         transfers=tuple(

@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.inference.classifier import FacetStamps
+from daecore.inference.roles.classifier import FacetStamps
 from daecore.memory.canonical import backend as sqlcipher_backend
 from daecore.memory.facet_restamp import FacetRestamp, restamp_records
 from daecore.memory.records.lifecycle import TierMode

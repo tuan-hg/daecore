@@ -90,7 +90,7 @@ def test_admission_gets_bulk_threads_and_pinned_batch_geometry() -> None:
             return iter(())
 
     with (
-        mock.patch("daecore.inference.embedding.ManagedTextEmbedding", _FakeTextEmbedding),
+        mock.patch("daecore.inference.roles.embedding.ManagedTextEmbedding", _FakeTextEmbedding),
         mock.patch(
             "daecore.inference.model.registry.register_embed_model",
             return_value=None,

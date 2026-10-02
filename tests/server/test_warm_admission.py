@@ -16,9 +16,10 @@ from tests._server_test_helpers import _BASIC_TOML, configured_server
 def test_recall_admission_uses_completed_model_execution_and_health_stays_available(
     monkeypatch, tmp_path, blocked_component,
 ):
-    from daecore.inference import lora_reranker, profile, providers
+    from daecore.inference import profile, providers
     from daecore.inference.model import assets, registry
     from daecore.inference.profile import state
+    from daecore.inference.roles import lora_reranker
     from daecore.memory import engine
 
     base = tmp_path / 'index.db'

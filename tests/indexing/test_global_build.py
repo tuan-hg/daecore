@@ -440,7 +440,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     # workspace-SCOPED chunk id, so the warm hit only lands if the per-workspace
     # classify threads workspace_id into its chunk_id lookup. A bare port (3-arg
     # key) silently dead-caches → the classifier re-runs on the warm build.
-    from daecore.inference.classifier import FacetStamps
+    from daecore.inference.roles.classifier import FacetStamps
     from daecore.memory.store import MemoryStore
 
     a = tmp_path / "repo-a"
@@ -790,7 +790,7 @@ def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
 
 
 def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypatch):
-    from daecore.inference.classifier import FacetStamps
+    from daecore.inference.roles.classifier import FacetStamps
     from daecore.retrieval.build import pipeline
 
     root = tmp_path / "repo-a"
@@ -883,7 +883,7 @@ def test_declared_sections_are_classified_and_keep_their_declaration_across_a_re
     """Two files declare `type: decision`; the classifier fails after the first
     window. The resumed build classifies the rest, and every published section
     carries the classifier's labels with the declaration beside them."""
-    from daecore.inference.classifier import FacetStamps
+    from daecore.inference.roles.classifier import FacetStamps
     from daecore.retrieval.build import facets, pipeline
 
     root = tmp_path / "repo-a"
@@ -941,7 +941,7 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     monkeypatch,
     capsys,
 ):
-    from daecore.inference.classifier import FacetStamps
+    from daecore.inference.roles.classifier import FacetStamps
     from daecore.retrieval.build import pipeline
 
     root = tmp_path / "repo-a"
