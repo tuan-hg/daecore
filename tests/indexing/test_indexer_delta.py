@@ -31,7 +31,6 @@ from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
 from daecore.storage.index import chunk_projection, connections, metadata, model_policy
 from daecore.storage.index import ingestion_reports as _ingestion_reports
-from daecore.storage.index import metadata as _metadata
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 
 _EMBED_DIM = 768
@@ -110,7 +109,7 @@ def _source_path_count(db_path: Path, source_path: str) -> int:
 def _meta(db_path: Path, key: str) -> str | None:
     conn = connections.open_db(str(db_path))
     try:
-        return _metadata.get_meta(conn, key)
+        return metadata.get_meta(conn, key)
     finally:
         conn.close()
 
@@ -126,8 +125,8 @@ def _set_watermark(db_path: Path, epoch: float) -> None:
     """
     conn = connections.open_db(str(db_path))
     try:
-        _metadata.set_meta(conn, "indexed_at", str(int(epoch)))
-        _metadata.set_meta(conn, "indexed_at_micro", repr(float(epoch)))
+        metadata.set_meta(conn, "indexed_at", str(int(epoch)))
+        metadata.set_meta(conn, "indexed_at_micro", repr(float(epoch)))
         conn.commit()
     finally:
         conn.close()
@@ -576,7 +575,7 @@ class DeltaUpdateTests:
     def test_rollback_on_exception_leaves_db_unchanged(self) -> None:
         """Exception inside the BEGIN block triggers rollback; DB stays intact.
 
-        `profiles.set_meta` runs in `delta_update_for_file` after all DELETE/INSERT
+        `metadata.set_meta` runs in `delta_update_for_file` after all DELETE/INSERT
         operations but before `conn.commit()`.  Raising there exercises its
         `except: conn.rollback()` branch.  The chunk count must
         be identical to the pre-call value.

@@ -147,27 +147,20 @@ def test_apply_refuses_a_different_home_even_without_host_or_workspace_steps(pro
     assert not (other_home / "daecore.toml").exists()
 
 
-def test_apply_rechecks_filesystem_properties_before_provisioning(project, monkeypatch):
-    from daecore.storage.database import fs_safety
+def test_apply_rechecks_filesystem_properties_before_provisioning(project):
+    from daecore.storage.database import invalidate_path
 
-    fs_safety.invalidate_path(home())
-    from types import SimpleNamespace
-
-    drive_type = 3  # Local disk, then a remote volume at the same path.
-    monkeypatch.setattr(fs_safety, "_is_windows", lambda: True)
-    monkeypatch.setattr(fs_safety, "_drive_type", lambda _root: drive_type)
-    monkeypatch.setattr(
-        fs_safety, "_stat_no_follow",
-        lambda _path: SimpleNamespace(st_file_attributes=0, st_reparse_tag=0),
-    )
+    invalidate_path(home())
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(options(project), flow=flow)
         try:
-            drive_type = 4
+            # The approved home becomes a retained backup after approval.
+            home().mkdir(parents=True, exist_ok=True)
+            (home() / "daecore.retired.json").write_text("{}", encoding="utf-8")
             result = install.apply_install(plan, flow=flow)
         finally:
             plan.close()
-            fs_safety.invalidate_path(home())
+            invalidate_path(home())
     assert result.exit_code == 1
     assert result.steps == ()
     assert not (home() / "daecore.toml").exists()

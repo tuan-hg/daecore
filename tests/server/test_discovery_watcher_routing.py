@@ -294,7 +294,6 @@ def test_deleted_non_admission_format_uses_a_read_only_report_lookup(watched_cor
     from watchdog.events import FileDeletedEvent
 
     from daecore.storage.index import connections, ingestion_reports
-    from daecore.storage.index import connections as _connections
     from tests._helpers.watching import wait_for
 
     harness = watched_corpus
@@ -314,7 +313,6 @@ def test_deleted_non_admission_format_uses_a_read_only_report_lookup(watched_cor
         return {'action': 'deleted', 'source_path': 'docs/data.csv', 'inserted': 0,
                 'deleted': 1, 'unchanged': 0, 'chunk_count': 0}
 
-    monkeypatch.setattr(_connections, 'open_db', forbidden)
     monkeypatch.setattr(connections, 'open_db', forbidden)
     monkeypatch.setattr(ingestion_reports, 'read_ingestion_report_entries', entries)
     monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)

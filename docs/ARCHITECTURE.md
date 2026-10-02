@@ -598,6 +598,7 @@ Each index generation contains these coordinated tables:
 | Table | Role |
 |---|---|
 | `chunks` | exact content references and provenance (source, source_path, section_path, date, type, title), and the length of the title and heading frame the parser prepended |
+| `chunk_parents` | the chunks columns for the retained canonical content of over-window passages |
 | `documents` | one row per projected file: its `doc_` id, format, corpus state, parser-input hash, indexed path/name lookup keys and, for a text document, its normalized text in the shared catalog and the name its front matter declares |
 | `document_outline` | every heading of a text document and the file itself: level, title, heading path, duplicate number, GitHub anchor, UTF-8 byte ranges, tolerant word fingerprints for locating headings, exact body/subtree fingerprints for judging support, and indexed title/section-number lookup keys |
 | `document_anchors` | explicit HTML and attribute anchors, and headings nested in quotes or lists, with the section that holds each |
@@ -621,7 +622,9 @@ encrypted current-schema generation and atomically flips the serving pointer.
 Schema 26 stores text, vectors, native keyword pages and each text document's
 normalized text once in a shared, encrypted catalog beside the generation
 files, and holds each SHA-256 identity as 32 bytes behind a virtual column that
-reads as the familiar lowercase hex. A file's document rows are written in the
+reads as the familiar lowercase hex. Corpus ids bind the canonical source and
+passage geometry, and generated-memory ids bind the governed record revision;
+shared text never replaces those identities. A file's document rows are written in the
 same transaction as its passages by every build path, so per-file, full, cold
 and workspace builds record the same document for the same bytes.
 Each generation retains its own searchable metadata. Payloads are durable
@@ -693,7 +696,9 @@ module per concern of the retrieval index; and the modules at storage's root,
 for the metadata store and its schema, store integrity, assurance and
 recovery cleanup. Code outside storage, tests and eval included, imports only
 the modules storage publishes, and the database only through its interface.
-A short list in `tests/architecture/test_public_modules.py` names the
+Storage's own `__init__` re-exports nothing, so a test patches the attribute of
+the module that owns a name. A short list in
+`tests/architecture/test_public_modules.py` names the
 implementation tests that may reach a storage internal to fake what no test
 machine produces, each with that failure.
 

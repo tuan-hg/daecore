@@ -18,6 +18,8 @@ PURPOSE_ONLY = (
     'memory',
     'memory/canonical',
     'memory/records',
+    'storage',
+    'storage/index',
 )
 
 

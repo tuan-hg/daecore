@@ -38,7 +38,6 @@ from daecore.retrieval.build import discovery, global_build, reembed, workspace_
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.storage.index import chunk_projection, connections, model_policy, pointer
 from daecore.storage.index import generations as gens
-from daecore.storage.index import model_policy as _model_policy
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -93,7 +92,7 @@ def _reembed_harness(tmp_path, monkeypatch):
     monkeypatch.setattr(freshness, '_reembed_layout_drift', lambda _p: None)
     monkeypatch.setattr(freshness, '_reembed_geometry_drift', lambda _p, _g: None)
     monkeypatch.setattr(freshness, '_reembed_content_drift', lambda _c: None)
-    monkeypatch.setattr(_model_policy, 'infer_embed_dim', lambda _m: 768)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _m: 768)
     monkeypatch.setattr(identity, 'stage_embedder_bundle', lambda _m: tmp_path / 'bundle')
     monkeypatch.setattr(
         identity,

@@ -198,22 +198,12 @@ FAULT_TEST_INTERNALS = {
     'daecore.storage.database.fs_safety': {
         'tests/storage/test_fs_safety.py':
             'drive types, reparse points, mount evidence and the cache clock a test machine cannot produce',
-        'tests/setup/test_install_boundary.py':
-            'an install that reprobes a filesystem after approval',
-        'tests/storage/test_encrypted_open.py':
-            "the opener's own guard: active opens refuse, read-only opens bypass",
-    },
-    'daecore.storage.database.fs_probe': {
-        'tests/storage/test_encrypted_open.py':
-            "the opener's own read of the virtualization acknowledgement",
     },
     'daecore.storage.index.shared_objects': {
         'tests/storage/test_shared_objects.py':
             'damaged catalog rows and allocations before any descriptor exists',
         'tests/storage/test_shared_generations.py':
             'catalog handles held while descriptors are damaged or gone',
-        'tests/storage/test_snapshot_digest_layout.py':
-            "reclamation after a snapshot's source owner is deleted",
     },
 }
 PLUGIN_MODULES = frozenset({'assurance', 'assurance_provider'})
@@ -227,6 +217,8 @@ DATA_STRING_FILES = frozenset({
     'tests/architecture/test_baseline_renames.py',
     # This guard's own refusal examples.
     'tests/architecture/test_public_modules.py',
+    # Storage's layer table and its upward-import examples.
+    'tests/architecture/test_storage_layers.py',
 })
 _STRING_TARGET = re.compile(r'daecore(?:\.\w+)+(?::\w+)?')
 
@@ -796,7 +788,10 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         ('eval/example.py', 'from daecore.storage.database import encrypted\n'),
         ('tests/memory/test_example.py', 'from daecore.storage.database import fs_safety\n'),
         ('tests/storage/test_fs_safety.py', 'from daecore.storage.database import read_pool\n'),
+        ('tests/storage/test_encrypted_open.py', 'from daecore.storage.database import fs_safety\n'),
         ('tests/storage/test_example.py', 'from daecore.storage.index.shared_objects import SharedObjects\n'),
+        ('tests/storage/test_snapshot_digest_layout.py',
+         'from daecore.storage.index.shared_objects import SharedObjects\n'),
         ('src/daecore/memory/example.py', 'from daecore.storage.index.shared_objects import SharedObjects\n'),
         ('tests/memory/test_example.py',
          "monkeypatch.setattr('daecore.storage.database.fs_safety.ensure_active_store_fs', f)\n"),

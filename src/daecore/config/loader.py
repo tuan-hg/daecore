@@ -371,10 +371,8 @@ def _installation_is_established() -> bool:
     regaining broad defaults. A genuinely fresh home has none of these.
 
     The generation-pointer name is spelled inline (mirroring
-    ``index_generations.POINTER_SUFFIX``, pinned by tests) because this
-    probe runs on the cold config path: importing the storage package here
-    would load its native extensions into processes that only fold
-    configuration identity.
+    ``storage.index.pointer.POINTER_SUFFIX``, pinned by tests) because
+    configuration sits below storage and must not import it.
     """
     h = home()
     return (

@@ -38,7 +38,7 @@ def open_db(
     artifacts are refused.
 
     Generational resolution: when a ``<db_path>.pointer.json`` sibling exists
-    (see :mod:`daecore.storage.index.generations`), the connection opens the
+    (see :mod:`daecore.storage.index.pointer`), the connection opens the
     generation file the pointer names instead of ``db_path`` itself. This is
     what lets every consumer keep passing the logical ``config.index_path``
     while builds install side-by-side generations; explicit temp/generation

@@ -8,7 +8,6 @@ from __future__ import annotations
 import sqlite3
 import sys
 from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
 
@@ -305,39 +304,28 @@ class OpenEncryptedDbTests:
             pass
 
 
-def test_active_open_refuses_unsafe_home_before_creating_parent(monkeypatch, tmp_path):
-    from daecore.storage.database import fs_probe, fs_safety, open_encrypted_db
+def test_active_open_refuses_unsafe_home_before_creating_parent(tmp_path):
+    from daecore.storage.database import StoreFsUnsafeError, open_encrypted_db
 
     home = tmp_path / 'unsafe-home'
     path = home / 'projects' / 'p' / 'store.enc'
-    guarded: list[Path] = []
+    home.mkdir()
+    (home / 'daecore.retired.json').write_text('{}', encoding='utf-8')
 
-    def refuse(candidate, *, ack_present=False):
-        guarded.append(candidate)
-        raise fs_safety.StoreFsUnsafeError('injected unsafe filesystem')
-
-    monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', refuse)
-    monkeypatch.setattr(fs_probe, 'read_virtualization_ack', lambda: None)
-
-    with pytest.raises(fs_safety.StoreFsUnsafeError, match='injected unsafe'):
+    with pytest.raises(StoreFsUnsafeError, match='retired-marker'):
         open_encrypted_db(path, b'k' * 32)
 
-    assert guarded == [home]
     assert not path.parent.exists()
 
 
-def test_encrypted_index_refuses_before_creating_parent(monkeypatch, tmp_path):
-    from daecore.storage.database import fs_safety
+def test_encrypted_index_refuses_before_creating_parent(tmp_path):
+    from daecore.storage.database import StoreFsUnsafeError
     from daecore.storage.index import connections
 
-    path = tmp_path / 'unsafe-index' / 'index.db'
+    # A synced folder's name; the isolated test home holds no acknowledgement of it.
+    path = tmp_path / 'OneDrive' / 'index.db'
 
-    def refuse(_home, *, ack_present=False):
-        raise fs_safety.StoreFsUnsafeError('rule=cloud-tag')
-
-    monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', refuse)
-
-    with pytest.raises(fs_safety.StoreFsUnsafeError, match='cloud-tag'):
+    with pytest.raises(StoreFsUnsafeError):
         connections.open_db(path, encryption_key=b'k' * 32)
 
     assert not path.parent.exists()
@@ -373,15 +361,13 @@ def test_read_only_open_rejects_writes(tmp_path, read_mode):
 
 
 @pytest.mark.parametrize('read_mode', ['recovery-ro', 'snapshot-ro'])
-def test_read_only_missing_file_never_creates(monkeypatch, tmp_path, read_mode):
-    from daecore.storage.database import EncryptedDbUnavailable, fs_safety, open_encrypted_db
+def test_read_only_missing_file_never_creates(tmp_path, read_mode):
+    from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
 
-    path = tmp_path / 'missing-parent' / 'missing.enc'
-    monkeypatch.setattr(
-        fs_safety,
-        'ensure_active_store_fs',
-        lambda *_args, **_kwargs: pytest.fail('recovery mode must bypass the active guard'),
-    )
+    home = tmp_path / 'unsafe-home'
+    home.mkdir()
+    (home / 'daecore.retired.json').write_text('{}', encoding='utf-8')
+    path = home / 'projects' / 'p' / 'store.enc'
 
     with pytest.raises(EncryptedDbUnavailable, match='cannot open encrypted database'):
         open_encrypted_db(path, b'k' * 32, mode=read_mode)

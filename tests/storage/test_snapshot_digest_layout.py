@@ -5,11 +5,9 @@ from contextlib import closing
 import pytest
 
 from daecore.storage.database import open_encrypted_db
-from daecore.storage.index import connections, errors
+from daecore.storage.index import connections, errors, shared_generations
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import IndexPayloads, reference_batches, unreferenced_payloads
-from daecore.storage.index.shared_generations import reconcile_files
-from daecore.storage.index.shared_objects import SharedObjects
 
 KEY = b'r' * 32
 
@@ -23,6 +21,7 @@ def test_recovery_refuses_ambiguous_digest_storage():
             unreferenced_payloads(conn, [b'x' * 32])
 
 
+@pytest.mark.usefixtures('artifact_prune_authority')
 @pytest.mark.parametrize('stored_hex', [True, False])
 def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_path, monkeypatch, stored_hex):
     """A predecessor's physical TEXT columns and the current BLOB/hex-view
@@ -65,12 +64,10 @@ def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_pat
 
     connections.snapshot_index_copy(source, snapshot)
     source.unlink()
-    with SharedObjects(catalog_path, KEY) as catalog:
-        for _ in range(6):
-            assert not reconcile_files(catalog, KEY).failures
-            while catalog.collect() is not None:
-                pass
-        assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (orphan,)).fetchone() is None
+    results = list(shared_generations.collect_shared_storage(source, seconds=60.0))
+    assert [result.status for result in results] == ['changed'], results
+    with closing(open_encrypted_db(catalog_path, KEY, mode='recovery-ro')) as catalog:
+        assert catalog.execute('SELECT 1 FROM objects WHERE digest=?', (orphan,)).fetchone() is None
     with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
         assert {key for batch in reference_batches(copied) for key in batch} == set(keys)
         assert copied.payloads.read(keys) == bodies

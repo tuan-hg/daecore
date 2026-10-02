@@ -74,11 +74,6 @@ def detect_virtualized_path(path: Path) -> FsVirtualizationFinding | None:
     return None
 
 
-def probe_daecore_home() -> FsVirtualizationFinding | None:
-    """Inspect the current Daecore home path."""
-    return detect_virtualized_path(home())
-
-
 def _ack_path(daecore_home: Path | None = None) -> Path:
     root = daecore_home or home()
     return root / ACK_FILENAME
@@ -135,7 +130,6 @@ __all__ = [
     'ACK_FILENAME',
     'FsVirtualizationFinding',
     'detect_virtualized_path',
-    'probe_daecore_home',
     'read_virtualization_ack',
     'write_virtualization_ack',
 ]

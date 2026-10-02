@@ -979,20 +979,6 @@ def read_ingestion_report_anomalies(
     return ([_entry_from_row(row) for row in rows[:limit]], truncated)
 
 
-def read_ingestion_report_workspace_ids_for_path(
-    conn: sqlite3.Connection,
-    source_path: str,
-) -> list[str]:
-    """Return only workspaces whose report contains the requested path."""
-
-    rows = conn.execute(
-        "SELECT DISTINCT workspace_id FROM ingestion_report_entries "
-        "WHERE source_path = ? ORDER BY workspace_id",
-        (source_path,),
-    ).fetchall()
-    return [str(row["workspace_id"]) for row in rows]
-
-
 __all__ = [
     "INGESTION_REPORT_SCHEMA",
     "IngestionReportEntry",
@@ -1004,7 +990,6 @@ __all__ = [
     "read_ingestion_report_entries",
     "read_ingestion_report_anomalies",
     "read_ingestion_report_summaries",
-    "read_ingestion_report_workspace_ids_for_path",
     "upsert_ingestion_entries",
     "verify_ingestion_report",
     "verify_ingestion_report_summary",

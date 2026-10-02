@@ -6,7 +6,6 @@ from dataclasses import replace
 import pytest
 
 from daecore.storage.index import chunk_projection, connections, ingestion_reports, metadata, schema
-from daecore.storage.index import ingestion_reports as _ingestion_reports
 from daecore.storage.index.ingestion_reports import (
     INGESTION_REPORT_SCHEMA,
     IngestionReportEntry,
@@ -21,7 +20,7 @@ def _connection(tmp_path):
 
 
 def _begin(conn, workspace_id: str = "ws-a") -> None:
-    _ingestion_reports.begin_ingestion_report(
+    ingestion_reports.begin_ingestion_report(
         conn,
         workspace_id=workspace_id,
         admission_snapshot_sha256="a" * 64,
@@ -119,7 +118,7 @@ def test_report_finalization_persists_counts_and_content_hash(tmp_path):
     conn = _connection(tmp_path)
     try:
         _begin(conn)
-        _ingestion_reports.upsert_ingestion_entries(
+        ingestion_reports.upsert_ingestion_entries(
             conn,
             [
                 _admission(),
@@ -151,7 +150,7 @@ def test_report_finalization_persists_counts_and_content_hash(tmp_path):
             ],
         )
 
-        summary = _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+        summary = ingestion_reports.finalize_ingestion_report(conn, "ws-a")
         conn.commit()
 
         assert summary.report_schema == INGESTION_REPORT_SCHEMA
@@ -166,7 +165,7 @@ def test_report_finalization_persists_counts_and_content_hash(tmp_path):
         assert summary.student_fingerprint == "student-model"
         assert len(summary.source_snapshot_sha256) == 64
         assert len(summary.report_sha256) == 64
-        assert _ingestion_reports.verify_ingestion_report(conn, "ws-a") == summary
+        assert ingestion_reports.verify_ingestion_report(conn, "ws-a") == summary
     finally:
         conn.close()
 
@@ -181,10 +180,10 @@ def test_overlapping_source_occurrences_remain_distinct(tmp_path):
                 _admission(source=source, origin="declared"),
                 _parser(source=source, origin="declared"),
             ])
-        _ingestion_reports.upsert_ingestion_entries(conn, entries)
-        summary = _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+        ingestion_reports.upsert_ingestion_entries(conn, entries)
+        summary = ingestion_reports.finalize_ingestion_report(conn, "ws-a")
 
-        parser_rows = _ingestion_reports.read_ingestion_report_entries(
+        parser_rows = ingestion_reports.read_ingestion_report_entries(
             conn,
             workspace_id="ws-a",
             entry_kind="parser",
@@ -200,7 +199,7 @@ def test_discovered_parser_bytes_must_match_admission_bytes(tmp_path):
     conn = _connection(tmp_path)
     try:
         _begin(conn)
-        _ingestion_reports.upsert_ingestion_entries(
+        ingestion_reports.upsert_ingestion_entries(
             conn,
             [_admission(digest="1" * 64), _parser(digest="2" * 64)],
         )
@@ -209,7 +208,7 @@ def test_discovered_parser_bytes_must_match_admission_bytes(tmp_path):
             IngestionReportIntegrityError,
             match="differ from the bytes approved by admission",
         ):
-            _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+            ingestion_reports.finalize_ingestion_report(conn, "ws-a")
     finally:
         conn.close()
 
@@ -218,7 +217,7 @@ def test_unreadable_discovered_parser_keeps_typed_outcome_without_false_hash_mis
     conn = _connection(tmp_path)
     try:
         _begin(conn)
-        _ingestion_reports.upsert_ingestion_entries(
+        ingestion_reports.upsert_ingestion_entries(
             conn,
             [
                 _admission(),
@@ -232,7 +231,7 @@ def test_unreadable_discovered_parser_keeps_typed_outcome_without_false_hash_mis
             ],
         )
 
-        summary = _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+        summary = ingestion_reports.finalize_ingestion_report(conn, "ws-a")
 
         assert summary.complete is True
         assert summary.nonparsed_files == 1
@@ -245,7 +244,7 @@ def test_parsed_discovered_entry_requires_an_input_hash(tmp_path):
     conn = _connection(tmp_path)
     try:
         _begin(conn)
-        _ingestion_reports.upsert_ingestion_entries(
+        ingestion_reports.upsert_ingestion_entries(
             conn,
             [_admission(), replace(_parser(), input_content_sha256=None)],
         )
@@ -254,7 +253,7 @@ def test_parsed_discovered_entry_requires_an_input_hash(tmp_path):
             IngestionReportIntegrityError,
             match="incomplete ingestion evidence row",
         ):
-            _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+            ingestion_reports.finalize_ingestion_report(conn, "ws-a")
     finally:
         conn.close()
 
@@ -263,7 +262,7 @@ def test_discovered_candidate_admit_requires_parser_evidence(tmp_path):
     conn = _connection(tmp_path)
     try:
         _begin(conn)
-        _ingestion_reports.upsert_ingestion_entries(
+        ingestion_reports.upsert_ingestion_entries(
             conn,
             [replace(_admission(), source_name="")],
         )
@@ -272,7 +271,7 @@ def test_discovered_candidate_admit_requires_parser_evidence(tmp_path):
             IngestionReportIntegrityError,
             match="admitted discovery candidate has no parser evidence",
         ):
-            _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+            ingestion_reports.finalize_ingestion_report(conn, "ws-a")
     finally:
         conn.close()
 
@@ -281,7 +280,7 @@ def test_report_rejects_parser_evidence_without_a_disposition(tmp_path):
     conn = _connection(tmp_path)
     try:
         _begin(conn)
-        _ingestion_reports.upsert_ingestion_entries(
+        ingestion_reports.upsert_ingestion_entries(
             conn,
             [
                 _admission(),
@@ -293,7 +292,7 @@ def test_report_rejects_parser_evidence_without_a_disposition(tmp_path):
             IngestionReportIntegrityError,
             match="incomplete ingestion evidence row",
         ):
-            _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+            ingestion_reports.finalize_ingestion_report(conn, "ws-a")
     finally:
         conn.close()
 
@@ -302,15 +301,15 @@ def test_tampered_entry_is_rejected_by_report_readback(tmp_path):
     conn = _connection(tmp_path)
     try:
         _begin(conn)
-        _ingestion_reports.upsert_ingestion_entries(conn, [_admission(), _parser()])
-        _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+        ingestion_reports.upsert_ingestion_entries(conn, [_admission(), _parser()])
+        ingestion_reports.finalize_ingestion_report(conn, "ws-a")
         conn.execute(
             "UPDATE ingestion_report_entries SET reason = 'tampered' "
             "WHERE workspace_id = 'ws-a' AND entry_kind = 'parser'"
         )
 
         with pytest.raises(IngestionReportIntegrityError, match="report hash"):
-            _ingestion_reports.verify_ingestion_report(conn, "ws-a")
+            ingestion_reports.verify_ingestion_report(conn, "ws-a")
     finally:
         conn.close()
 
@@ -319,20 +318,20 @@ def test_path_delete_and_refinalize_removes_stale_explanation(tmp_path):
     conn = _connection(tmp_path)
     try:
         _begin(conn)
-        _ingestion_reports.upsert_ingestion_entries(conn, [_admission(), _parser()])
-        _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+        ingestion_reports.upsert_ingestion_entries(conn, [_admission(), _parser()])
+        ingestion_reports.finalize_ingestion_report(conn, "ws-a")
 
-        _ingestion_reports.delete_ingestion_entries_for_path(
+        ingestion_reports.delete_ingestion_entries_for_path(
             conn,
             workspace_id="ws-a",
             source_path="docs/guide.md",
             admitted_only=True,
         )
-        summary = _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+        summary = ingestion_reports.finalize_ingestion_report(conn, "ws-a")
 
         assert summary.admission_candidates == 0
         assert summary.parser_files == 0
-        assert _ingestion_reports.read_ingestion_report_entries(
+        assert ingestion_reports.read_ingestion_report_entries(
             conn, workspace_id="ws-a"
         ) == []
     finally:
@@ -362,14 +361,14 @@ def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch, tmp
                     digest=digest,
                 ),
             ))
-        _ingestion_reports.upsert_ingestion_entries(conn, entries)
-        _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+        ingestion_reports.upsert_ingestion_entries(conn, entries)
+        ingestion_reports.finalize_ingestion_report(conn, "ws-a")
         conn.commit()
-        previous = _ingestion_reports.verify_ingestion_report_summary(conn, "ws-a")
+        previous = ingestion_reports.verify_ingestion_report_summary(conn, "ws-a")
 
         target_path = "docs/25.md"
         replacement_digest = "f" * 64
-        _ingestion_reports.upsert_ingestion_entries(conn, [
+        ingestion_reports.upsert_ingestion_entries(conn, [
             _admission(
                 source="source-25",
                 path=target_path,
@@ -394,7 +393,7 @@ def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch, tmp
             "_recompute_report_state",
             _unexpected_rescan,
         )
-        summary = _ingestion_reports.finalize_ingestion_report(
+        summary = ingestion_reports.finalize_ingestion_report(
             conn,
             "ws-a",
             changed_paths=(target_path,),
@@ -408,7 +407,7 @@ def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch, tmp
 
         assert summary.complete is True
         assert summary.emitted_chunks == 101
-        assert _ingestion_reports.verify_ingestion_report(conn, "ws-a") == summary
+        assert ingestion_reports.verify_ingestion_report(conn, "ws-a") == summary
 
         reference_dir = tmp_path / 'reference'
         reference_dir.mkdir()
@@ -438,8 +437,8 @@ def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch, tmp
                     chunks=3,
                 ),
             ))
-            _ingestion_reports.upsert_ingestion_entries(reference, reference_entries)
-            reference_summary = _ingestion_reports.finalize_ingestion_report(reference, "ws-a")
+            ingestion_reports.upsert_ingestion_entries(reference, reference_entries)
+            reference_summary = ingestion_reports.finalize_ingestion_report(reference, "ws-a")
         finally:
             reference.close()
 
@@ -456,9 +455,9 @@ def test_single_path_finalization_rejects_the_wrong_preflight_hash(tmp_path):
     conn = _connection(tmp_path)
     try:
         _begin(conn)
-        _ingestion_reports.upsert_ingestion_entries(conn, [_admission(), _parser()])
-        _ingestion_reports.finalize_ingestion_report(conn, "ws-a")
-        _ingestion_reports.upsert_ingestion_entries(
+        ingestion_reports.upsert_ingestion_entries(conn, [_admission(), _parser()])
+        ingestion_reports.finalize_ingestion_report(conn, "ws-a")
+        ingestion_reports.upsert_ingestion_entries(
             conn,
             [replace(_parser(), chunk_count=3)],
         )
@@ -467,7 +466,7 @@ def test_single_path_finalization_rejects_the_wrong_preflight_hash(tmp_path):
             IngestionReportIntegrityError,
             match="changed after its delta preflight",
         ):
-            _ingestion_reports.finalize_ingestion_report(
+            ingestion_reports.finalize_ingestion_report(
                 conn,
                 "ws-a",
                 changed_paths=("docs/guide.md",),

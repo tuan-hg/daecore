@@ -30,7 +30,6 @@ from daecore.retrieval import delta, freshness, workspace_resolution
 from daecore.retrieval.build import facets, global_build
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import connections, metadata, model_policy
-from daecore.storage.index import connections as _connections
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -94,7 +93,7 @@ def _seed(cfg: Config) -> dict:
 
 def _chunk_count(db_path: Path) -> int:
     # Resolve the encrypted, generation-addressed serving index.
-    conn = _connections.open_db(db_path)
+    conn = connections.open_db(db_path)
     try:
         return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     finally:
@@ -104,7 +103,7 @@ def _chunk_count(db_path: Path) -> int:
 def _meta(db_path: Path, key: str) -> str | None:
     # open_db installs its own (sqlcipher-compatible) row factory; the stdlib
     # sqlite3.Row cannot wrap a sqlcipher cursor.
-    conn = _connections.open_db(db_path)
+    conn = connections.open_db(db_path)
     try:
         return metadata.get_meta(conn, key)
     finally:
@@ -188,7 +187,7 @@ class DeltaUpdateTests:
 
     def test_startup_change_sweep_does_not_rebase_another_workspace(self) -> None:
         """Another workspace's missing path belongs under its own root."""
-        conn = _connections.open_db(self.cfg.index_path)
+        conn = connections.open_db(self.cfg.index_path)
         try:
             conn.execute(
                 "UPDATE chunks SET workspace_id = 'ws-b', "
@@ -204,7 +203,7 @@ class DeltaUpdateTests:
         assert (self.repo / "foreign" / "missing.md").resolve() not in changed
 
     def test_startup_change_sweep_with_unknown_scope_returns_no_index_inventory(self) -> None:
-        conn = _connections.open_db(self.cfg.index_path)
+        conn = connections.open_db(self.cfg.index_path)
         try:
             conn.execute(
                 "UPDATE chunks SET workspace_id = 'ws-b', "
@@ -253,7 +252,7 @@ class DeltaUpdateTests:
         assert empty.resolve() not in freshness.files_changed_since_indexed(self.cfg).paths
 
         for disposition in ("unreadable", "malformed", "unsupported"):
-            conn = _connections.open_db(self.cfg.index_path)
+            conn = connections.open_db(self.cfg.index_path)
             try:
                 conn.execute(
                     "UPDATE ingestion_report_entries SET parser_disposition = ? "
@@ -359,7 +358,7 @@ class PathRoundTripTests:
             _seed(cfg)
 
             # What's stored in the DB?
-            conn = _connections.open_db(cfg.index_path)
+            conn = connections.open_db(cfg.index_path)
             stored = conn.execute(
                 "SELECT DISTINCT source_path FROM chunks"
             ).fetchall()[0][0]
@@ -391,7 +390,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
         return f"---\ndate: {date}\n{status}---\n\n{self._BODY}"
 
     def _h2_row(self, db_path: Path):
-        conn = _connections.open_db(db_path)
+        conn = connections.open_db(db_path)
         try:
             # The H2 'Note' section chunk — stable across the frontmatter edit.
             return conn.execute(
@@ -683,7 +682,7 @@ class DeltaStampReuseTests:
         self._tmp.cleanup()
 
     def _stamped_versions(self) -> set[str | None]:
-        conn = _connections.open_db(self.cfg.index_path)
+        conn = connections.open_db(self.cfg.index_path)
         try:
             rows = conn.execute(
                 "SELECT classifier_version FROM chunks WHERE source_path = ?",

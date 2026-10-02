@@ -32,8 +32,8 @@ def _count_rows(conn: sqlite3.Connection, table: str) -> int:
 def _geometry_contract_faults(conn: sqlite3.Connection) -> list[str]:
     """Return malformed or non-current persistent passage-geometry markers."""
 
-    # Lazy import avoids making the storage package initialize the chunking
-    # package while storage itself is still loading.
+    # Imported when called: chunking imports the index schema at module level,
+    # so a module-level import here would close a loop between the packages.
     from daecore.chunking.contract import (
         CHUNKING_CONTRACT_VERSION,
         GEOMETRY_VERSION,

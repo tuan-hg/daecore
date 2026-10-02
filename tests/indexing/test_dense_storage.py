@@ -139,4 +139,3 @@ class DenseStorageIntegrationTests:
             assert [r['source_path'] for r in results] == ['docs/chunk_4.md']
         finally:
             searcher.close()
-
