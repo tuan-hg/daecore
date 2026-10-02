@@ -167,7 +167,7 @@ def test_projection_commits_before_releasing_the_generation_lease(serving, monke
 
 
 def test_absent_index_keeps_the_obligation_until_a_valid_generation_exists(serving, monkeypatch):
-    from daecore.daemon.maintenance import quiescence
+    from daecore.daemon import quiescence
 
     base = serving.config().index_path
     completed_attempt = threading.Event()

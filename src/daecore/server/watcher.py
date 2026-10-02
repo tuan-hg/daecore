@@ -1434,7 +1434,7 @@ class WatcherService:
                 return QueueOutcome.DEFER
             self._consume_replay_claim(abs_path)
             return QueueOutcome.DROP
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
 
         with background_mutation_unit('live-reindex-watcher') as admitted:
             if not admitted:
@@ -1451,7 +1451,7 @@ class WatcherService:
     def _apply_native_queued_event(self, abs_path: str, scope: str, source):
         """Apply one native path under canonical-store authority, never index authority."""
         del scope
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
         from daecore.server.change_queue import QueueOutcome
 
         with background_mutation_unit('native-memory-sync') as admitted:
@@ -1465,7 +1465,7 @@ class WatcherService:
 
 
     def _recover_corpus_scope(self, scope: str, payload: Config | _CorpusRecoveryRequest):
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
         from daecore.server.change_queue import QueueOutcome, QueueRetry
         from daecore.server.watcher_state import read_corpus_pause
 
@@ -1603,7 +1603,7 @@ class WatcherService:
 
 
     def _recover_native_scope(self, scope: str, sources):
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
         from daecore.server.change_queue import QueueOutcome
 
         with background_mutation_unit('native-memory-sync') as admitted:
@@ -2256,7 +2256,7 @@ class WatcherService:
     @contextmanager
     def _native_import_mutation_scope(self, _source, _item):
         """Wait cooperatively for one file-sized native import mutation unit."""
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
         from daecore.sentinel.lifecycle import sentinel_state
 
         while not self._lifecycle_stopping.is_set():
@@ -2334,7 +2334,7 @@ class WatcherService:
             if startup:
                 sources = refresh_consented_native_memory_sources()
             else:
-                from daecore.daemon.maintenance.quiescence import (
+                from daecore.daemon.quiescence import (
                     background_mutation_unit,
                 )
 

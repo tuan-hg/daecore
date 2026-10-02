@@ -1298,7 +1298,7 @@ class ServingContext:
 
     def _run_automatic_index_build(self) -> bool:
         """Run one daemon-owned build only while background mutation is admitted."""
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
 
         with background_mutation_unit("automatic-index-build") as admitted:
             if not admitted:

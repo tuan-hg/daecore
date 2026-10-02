@@ -577,7 +577,7 @@ def test_a_destination_that_dies_mid_publication_recovers_and_finishes_on_the_ne
 
 
 def test_a_reopen_failure_after_the_seal_rolls_forward_on_the_next_run(homes) -> None:
-    from daecore.daemon.maintenance import fence as fence_module
+    from daecore.daemon import fence as fence_module
 
     seeded = homes.seed_source()
     homes.prepare_destination()
@@ -616,7 +616,7 @@ def test_a_reopen_failure_after_the_seal_rolls_forward_on_the_next_run(homes) ->
 def test_publication_admission_failures_keep_their_shape_under_cli_dispatch(homes) -> None:
     """A fence refusal stays typed and an interrupt stays an interrupt, even when
     the yielded CLI admission cannot resume afterwards."""
-    from daecore.daemon.maintenance import fence as fence_module
+    from daecore.daemon import fence as fence_module
     from daecore.operations import runtime as runtime_module
 
     seeded = homes.seed_source()

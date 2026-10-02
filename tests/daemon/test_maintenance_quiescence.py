@@ -12,7 +12,7 @@ from daecore.daemon.maintenance.intent import (
     maintenance_intent_path,
 )
 from daecore.daemon.maintenance.manifest import begin_maintenance_manifest
-from daecore.daemon.maintenance.quiescence import (
+from daecore.daemon.quiescence import (
     background_mutation_unit,
     get_quiescence_controller,
     reset_quiescence_controller_for_tests,
@@ -189,7 +189,7 @@ def test_failed_entry_can_reopen_background_admission() -> None:
 
 
 def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
-    from daecore.daemon.maintenance import quiescence
+    from daecore.daemon import quiescence
     from daecore.storage.index import generations as gens
 
     monkeypatch.setattr(quiescence, '_durable_gate_closed', lambda: False)
@@ -215,7 +215,7 @@ def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
 def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(
     monkeypatch,
 ):
-    from daecore.daemon.maintenance import quiescence
+    from daecore.daemon import quiescence
     from daecore.storage.index import generations as gens
 
     monkeypatch.setattr(quiescence, '_durable_gate_closed', lambda: False)

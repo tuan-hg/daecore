@@ -398,7 +398,7 @@ def test_provider_preparation_is_announced_before_any_install(installation, monk
 def test_save_between_preparation_and_fence_cannot_commit_a_different_index(installation, monkeypatch):
     import tomlkit
 
-    from daecore.daemon.maintenance import fence as fence_module
+    from daecore.daemon import fence as fence_module
 
     item = installation
     active = item.home / 'daecore.toml'

@@ -77,7 +77,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
         lambda _path: nullcontext(),
     )
     monkeypatch.setattr(
-        'daecore.daemon.maintenance.fence.enter_offline_maintenance', _enter,
+        'daecore.daemon.fence.enter_offline_maintenance', _enter,
     )
     monkeypatch.setattr(
         'daecore.operations.runtime.domain_operation_scope',

@@ -697,7 +697,7 @@ class ConfigObserver:
             return
 
     def _run_one(self, scope: str) -> bool | None:
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
 
         try:
             with background_mutation_unit(

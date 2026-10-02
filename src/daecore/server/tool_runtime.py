@@ -788,7 +788,7 @@ def run_mcp_tool(
                 if tool_name == 'health':
                     return _run_body()
 
-                from daecore.daemon.maintenance.quiescence import (
+                from daecore.daemon.quiescence import (
                     background_mutation_unit,
                 )
 

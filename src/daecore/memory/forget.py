@@ -133,7 +133,7 @@ def due_forget_mutation_unit():
     that reuse checks the operation type alone.
     """
 
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Posture
     from daecore.operations.runtime import yield_operation_admission

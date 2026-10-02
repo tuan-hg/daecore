@@ -957,7 +957,7 @@ def _relocation_identity_config(root: Path):
 
 def _relocate_home_fenced(source: Path, target: Path) -> RelocateResult:
     import daecore.cli.relocate_commands as _pkg
-    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.operations.runtime import domain_operation_scope
 

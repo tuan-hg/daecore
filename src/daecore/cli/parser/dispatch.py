@@ -512,7 +512,7 @@ def _maybe_capture_drift(args) -> None:
     try:
         from daecore.cli.common import _load_config
         from daecore.daemon.drift_state import capture_cli_preamble
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
 
         with background_mutation_unit('cli-activation-drift-capture') as admitted:
             if admitted:

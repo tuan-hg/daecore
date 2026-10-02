@@ -101,7 +101,7 @@ class WorkspaceLifecycle:
                 and root_key(sample[1].path) == root_key(entry.root_path))
 
     def _observe(self, entry, observation) -> None:
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
 
         with background_mutation_unit('workspace-availability', trace_routine_lifecycle=False) as admitted:
             if not admitted or self._stop.is_set():
@@ -182,7 +182,7 @@ class WorkspaceLifecycle:
                 and self._clock() >= entry.missing_since + MISSING_GRACE_SECONDS)
 
     def _run_actions(self) -> None:
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
         from daecore.retrieval.workspace_withdrawal import finish_removal
         from daecore.server.lifecycle import ServingClosed
         from daecore.workspace.availability import request_removal

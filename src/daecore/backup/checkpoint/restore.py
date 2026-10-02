@@ -752,7 +752,7 @@ def restore_checkpoint(
 ) -> CheckpointRestoreResult:
     """Restore one checkpoint through the installation's offline fence."""
     from daecore.assurance.access import resolve_assurance_home
-    from daecore.daemon.maintenance.fence import (
+    from daecore.daemon.fence import (
         MaintenanceFenceError,
         enter_offline_maintenance,
     )

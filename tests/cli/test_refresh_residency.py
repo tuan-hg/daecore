@@ -121,7 +121,7 @@ def _offline_seam(tmp_path, monkeypatch):
         return fence
 
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.fence.enter_offline_maintenance", _fake_enter
+        "daecore.daemon.fence.enter_offline_maintenance", _fake_enter
     )
     return captured
 
@@ -425,7 +425,7 @@ def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
     # and never runs the build — mirroring the offline migration surface.
     # Killing mutation: leaking the MaintenanceFenceError as an uncaught
     # traceback on a public v1.0.0 surface.
-    from daecore.daemon.maintenance.fence import MaintenanceFenceError
+    from daecore.daemon.fence import MaintenanceFenceError
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
 
@@ -436,7 +436,7 @@ def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
         )
 
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.fence.enter_offline_maintenance", _blocked
+        "daecore.daemon.fence.enter_offline_maintenance", _blocked
     )
     monkeypatch.setattr(
         "daecore.retrieval.build.global_build.build_global_index",
@@ -554,7 +554,7 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
     # minted journal kind, marks cutover BEFORE the pointer flip, and reopens —
     # clearing the durable intent/manifest. Killing mutation: a branch that
     # reopens without ever reaching CUTOVER, or leaves the fence armed.
-    from daecore.daemon.maintenance import fence as fence_module
+    from daecore.daemon import fence as fence_module
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import (
         MaintenancePhase,

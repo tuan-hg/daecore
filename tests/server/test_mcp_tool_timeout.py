@@ -125,7 +125,7 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon.maintenance.quiescence import (
+    from daecore.daemon.quiescence import (
         get_quiescence_controller,
         reset_quiescence_controller_for_tests,
     )

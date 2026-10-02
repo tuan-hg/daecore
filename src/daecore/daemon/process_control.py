@@ -1328,7 +1328,7 @@ def ensure_daemon_for_demand(
             f'explicit daemon endpoint {host}:{port} is unavailable'
         )
 
-    from daecore.daemon.maintenance.automatic import (
+    from daecore.daemon.automatic_recovery import (
         attempt_automatic_maintenance_recovery,
     )
 

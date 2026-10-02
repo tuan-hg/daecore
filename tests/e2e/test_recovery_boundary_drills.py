@@ -244,7 +244,7 @@ _DRIVER = textwrap.dedent(
         # The production recovery entry point the maintenance CLI wraps. A
         # drill that called the rollback helper directly would prove the helper
         # works, not that an operator can reach it.
-        from daecore.daemon.maintenance.recovery import recover_offline_maintenance
+        from daecore.daemon.recovery import recover_offline_maintenance
 
         try:
             decision = recover_offline_maintenance(_config(), apply=True)

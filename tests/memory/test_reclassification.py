@@ -658,7 +658,7 @@ def test_corpus_only_reclassify_skips_phantom_store_backup(
 ) -> None:
     from daecore import reconcile
     from daecore.daemon import drift_state
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
     from daecore.memory.canonical.location import resolve_memory_store_location
 
     args = _args(tmp_path, monkeypatch)
@@ -1031,7 +1031,7 @@ config = _config(args)
 workspace = replace(config, sources=(SourceConfig(name='docs', path='docs'),))
 reclassification._resolve_corpus_reclassify_configs = lambda _config, rows: {'ws-test': workspace}
 if sys.argv[1] == 'recover':
-    from daecore.daemon.maintenance.automatic import attempt_automatic_maintenance_recovery
+    from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     result = attempt_automatic_maintenance_recovery(config_override=config)
     print(result)
     sys.exit(0 if result.recovered else 1)

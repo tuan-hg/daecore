@@ -10,7 +10,7 @@ from daecore.daemon.maintenance.intent import (
     maintenance_intent_path,
 )
 from daecore.daemon.maintenance.manifest import begin_maintenance_manifest
-from daecore.daemon.maintenance.quiescence import MaintenanceQuiescenceController
+from daecore.daemon.quiescence import MaintenanceQuiescenceController
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.registry import policy_binding_for

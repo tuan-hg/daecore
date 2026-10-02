@@ -398,7 +398,7 @@ def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_p
 
     monkeypatch.setattr('daecore.daemon.drain.get_controller', lambda: _Controller())
     monkeypatch.setattr(
-        'daecore.daemon.maintenance.quiescence.get_quiescence_controller',
+        'daecore.daemon.quiescence.get_quiescence_controller',
         lambda: _Quiescence(),
     )
     monkeypatch.setattr(
@@ -470,7 +470,7 @@ def test_final_detach_reopens_and_retries_when_durable_work_is_active(
 
     monkeypatch.setattr('daecore.daemon.drain.get_controller', lambda: _Controller())
     monkeypatch.setattr(
-        'daecore.daemon.maintenance.quiescence.get_quiescence_controller',
+        'daecore.daemon.quiescence.get_quiescence_controller',
         lambda: _Quiescence(),
     )
     monkeypatch.setattr(

@@ -72,7 +72,7 @@ def prepare_return(
 
 def record_written(recalled: ReturnedRecall, serving) -> None:
     """Best-effort canonical write after transport success, never agent-use proof."""
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
 
     outcome, credited = "unavailable", 0
     try:

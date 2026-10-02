@@ -603,7 +603,7 @@ class OutboxDrainer:
         if not self._has_pending_work():
             return 0
 
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
 
         with background_mutation_unit("projection-outbox") as admitted:
             return self.drain_once() if admitted else 0

@@ -343,7 +343,7 @@ def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from daecore.cli import daemon_commands, exit_codes
-    from daecore.daemon.maintenance import automatic
+    from daecore.daemon import automatic_recovery as automatic
 
     recovery_calls = []
 
@@ -397,7 +397,7 @@ def test_cmd_serve_preserves_the_automatic_recovery_failure(
     isolated_control, tmp_path, monkeypatch, capsys,
 ):
     from daecore.cli import daemon_commands, exit_codes
-    from daecore.daemon.maintenance import automatic
+    from daecore.daemon import automatic_recovery as automatic
     from daecore.daemon.maintenance.intent import begin_maintenance_intent
     from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal
 

@@ -450,7 +450,7 @@ def _reset_loaded_daemon_process_state():
             ('daecore.daemon.attachments', 'reset_registry_for_tests'),
             ('daecore.daemon.drain', 'reset_controller_for_tests'),
             (
-                'daecore.daemon.maintenance.quiescence',
+                'daecore.daemon.quiescence',
                 'reset_quiescence_controller_for_tests',
             ),
         ):

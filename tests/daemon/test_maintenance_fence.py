@@ -8,8 +8,8 @@ from uuid import uuid4
 
 import pytest
 
-from daecore.daemon.maintenance import fence as fence_module
-from daecore.daemon.maintenance.fence import (
+from daecore.daemon import fence as fence_module
+from daecore.daemon.fence import (
     DaemonStopResult,
     MaintenanceFenceError,
     enter_offline_maintenance,
@@ -100,7 +100,7 @@ def test_completed_restore_reopens_while_its_reader_keeps_the_snapshot(
     isolated_control, tmp_path, monkeypatch, legacy,
 ):
     from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
-    from daecore.daemon.maintenance.recovery import collect_completed_operation_work
+    from daecore.daemon.recovery import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=legacy)
@@ -128,7 +128,7 @@ def test_cleanup_exception_keeps_completion_proof_without_stranding_the_fence(
     isolated_control, tmp_path, monkeypatch,
 ):
     from daecore.backup import core
-    from daecore.daemon.maintenance.recovery import collect_completed_operation_work
+    from daecore.daemon.recovery import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
@@ -157,7 +157,7 @@ def test_process_death_after_completion_leaves_a_collectable_rollback_copy(
     import subprocess
     import sys
 
-    from daecore.daemon.maintenance.recovery import collect_completed_operation_work
+    from daecore.daemon.recovery import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     from daecore.testing.crashpoints import CRASH_EXIT_CODE
 
@@ -166,7 +166,7 @@ def test_process_death_after_completion_leaves_a_collectable_rollback_copy(
 import contextlib, json, sys
 from pathlib import Path
 from types import SimpleNamespace
-from daecore.daemon.maintenance import fence
+from daecore.daemon import fence
 from daecore.daemon.maintenance.manifest import InstallationIdentity
 from daecore.daemon.maintenance.verification import MaintenanceVerification, installation_identity_sha256
 from daecore.operations.contract import Initiator
@@ -205,7 +205,7 @@ def test_changed_completion_proof_cannot_release_a_legacy_snapshot(
     import json
 
     from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
-    from daecore.daemon.maintenance.recovery import collect_completed_operation_work
+    from daecore.daemon.recovery import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=True)

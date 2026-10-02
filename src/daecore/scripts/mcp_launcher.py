@@ -212,7 +212,7 @@ def _route_and_run() -> None:
     # instead of appending a misleading "failed to bind" error.
     if _render_uninstall_spawn_refusal() is not None:
         sys.exit(2)
-    from daecore.daemon.maintenance.automatic import (
+    from daecore.daemon.automatic_recovery import (
         attempt_automatic_maintenance_recovery,
     )
 

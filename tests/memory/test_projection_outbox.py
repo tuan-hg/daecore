@@ -609,7 +609,7 @@ def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> N
         raise AssertionError('idle polling must not enter an operation scope')
 
     monkeypatch.setattr(
-        'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+        'daecore.daemon.quiescence.background_mutation_unit',
         unexpected_scope,
     )
 

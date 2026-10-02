@@ -1080,9 +1080,9 @@ UPDATE_RECOVERY_ADAPTER = _UpdateRecoveryAdapter()
 
 def _execute(request, directory, *, restart_service: bool = True):
     from daecore.config import ConfigError, resolve_daemon_authority
-    from daecore.daemon.maintenance.fence import enter_offline_maintenance
-    from daecore.daemon.maintenance.recovery import recover_offline_maintenance
+    from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.status import read_maintenance_status
+    from daecore.daemon.recovery import recover_offline_maintenance
     from daecore.inference.accelerator import ensure_runtime_provider, runtime_install_plan
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope

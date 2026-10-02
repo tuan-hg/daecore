@@ -212,7 +212,7 @@ class OperationRecoveryAdapter(Protocol):
 # DAECORE_HOME before adjudicating; the adapter restores the journal-bound
 # pre-move backup (`<home>.backup-<ts>` with its retired marker).
 _CONTINUATION_ADAPTER = (
-    "daecore.daemon.maintenance.continuation",
+    "daecore.daemon.continuation",
     "ATTESTED_CONTINUATION_RECOVERY_ADAPTER",
 )
 _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {

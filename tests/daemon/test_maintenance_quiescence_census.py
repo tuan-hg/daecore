@@ -102,7 +102,7 @@ def test_maintenance_quiescence_route_remains_registered():
 
 
 def test_maintenance_fence_uses_only_public_launcher_control_surface():
-    source = (ROOT / "src/daecore/daemon/maintenance/fence.py").read_text(
+    source = (ROOT / "src/daecore/daemon/fence.py").read_text(
         encoding="utf-8"
     )
 

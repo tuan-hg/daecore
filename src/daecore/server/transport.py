@@ -128,7 +128,7 @@ def _run_boot_housekeeping(profile) -> None:
 
     try:
         from daecore.daemon.drift_state import capture as _capture_drift
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
 
 
         t = time.perf_counter()
@@ -181,7 +181,7 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     # fresh encrypted homes may need a key and initial schema, while existing
     # stores are only opened and validated.
     try:
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
 
 
         with background_mutation_unit("memory-store-initialize") as admitted:
@@ -653,7 +653,7 @@ def _quiesce_for_maintenance_unlocked(
         MaintenancePhase,
         read_maintenance_manifest,
     )
-    from daecore.daemon.maintenance.quiescence import get_quiescence_controller
+    from daecore.daemon.quiescence import get_quiescence_controller
 
     drain = controller or get_controller()
     quiescence = quiescence_controller or get_quiescence_controller()
@@ -796,7 +796,7 @@ def _reopen_after_failed_maintenance_unlocked(
         MaintenancePhase,
         read_maintenance_manifest,
     )
-    from daecore.daemon.maintenance.quiescence import get_quiescence_controller
+    from daecore.daemon.quiescence import get_quiescence_controller
 
     drain = controller or get_controller()
     quiescence = quiescence_controller or get_quiescence_controller()

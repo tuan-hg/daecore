@@ -7,16 +7,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.daemon import fence as fence_module
+from daecore.daemon import recovery as recovery_module
+from daecore.daemon.fence import DaemonStopResult, MaintenanceFenceError
 from daecore.daemon.maintenance import adjudication as adjudication_module
-from daecore.daemon.maintenance import fence as fence_module
-from daecore.daemon.maintenance import recovery as recovery_module
 from daecore.daemon.maintenance.adjudication import (
     MaintenanceRecoveryAdjudicationError,
     MaintenanceRecoveryDecision,
     RecoveryDecisionKind,
     adjudicate_maintenance_recovery,
 )
-from daecore.daemon.maintenance.fence import DaemonStopResult, MaintenanceFenceError
 from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
     read_maintenance_intent,
@@ -29,14 +29,14 @@ from daecore.daemon.maintenance.manifest import (
     read_maintenance_manifest,
     transition_maintenance_manifest,
 )
-from daecore.daemon.maintenance.recovery import (
-    adopt_offline_maintenance,
-    clear_intent_only_maintenance,
-    recover_offline_maintenance,
-)
 from daecore.daemon.maintenance.verification import (
     MaintenanceVerification,
     installation_identity_sha256,
+)
+from daecore.daemon.recovery import (
+    adopt_offline_maintenance,
+    clear_intent_only_maintenance,
+    recover_offline_maintenance,
 )
 from daecore.lifecycle_gate import (
     LifecycleMode,

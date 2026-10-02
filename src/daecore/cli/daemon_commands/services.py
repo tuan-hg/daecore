@@ -12,7 +12,7 @@ def _replay_scheduler_if_due(scheduler) -> list[str]:
     if not scheduler.has_overdue():
         return []
 
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
 
     with background_mutation_unit("daemon-scheduler") as admitted:
         return scheduler.replay_overdue() if admitted else []
@@ -48,7 +48,7 @@ def _start_scheduler(
     import time as _time
 
     import daecore.cli.daemon_commands as _pkg
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
     from daecore.daemon.scheduler import Scheduler, default_state_path
     from daecore.daemon.update import (
         DEFAULT_POLL_INTERVAL_SEC,
@@ -226,7 +226,7 @@ def _start_convergence_executor(
     import time as _time
 
     from daecore.daemon.convergence import run_convergence_pass
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
 
     _log = _logging.getLogger(__name__)
 
@@ -411,7 +411,7 @@ def _start_assurance_monitor_loop(
     )
 
     def _loop() -> None:
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.daemon.quiescence import background_mutation_unit
 
         initial_pass = True
         try:
@@ -427,7 +427,7 @@ def _start_assurance_monitor_loop(
                             checkpoint_now = time.monotonic()
                             idle = False
                             try:
-                                from daecore.daemon.maintenance.quiescence import (
+                                from daecore.daemon.quiescence import (
                                     get_quiescence_controller,
                                 )
 

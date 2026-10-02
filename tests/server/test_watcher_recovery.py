@@ -189,7 +189,7 @@ def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(w
 
 @pytest.mark.parametrize('fence_at_start', [True, False])
 def test_foreground_observation_defers_inventory_work_and_can_run_between_paths(watched_corpus, monkeypatch, fence_at_start):
-    from daecore.daemon.maintenance.quiescence import get_quiescence_controller
+    from daecore.daemon.quiescence import get_quiescence_controller
 
     harness = watched_corpus
     monkeypatch.setattr(watcher, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)

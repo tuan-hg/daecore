@@ -216,17 +216,13 @@
  "daecore.daemon.attachments": [
   "_registry"
  ],
+ "daecore.daemon.automatic_recovery": [
+  "_recovery_config"
+ ],
  "daecore.daemon.drain": [
   "_global_controller"
  ],
- "daecore.daemon.identity": [
-  "_fingerprint",
-  "_source_tree_snapshot"
- ],
- "daecore.daemon.maintenance.automatic": [
-  "_recovery_config"
- ],
- "daecore.daemon.maintenance.fence": [
+ "daecore.daemon.fence": [
   "_SafeMaintenanceEntryError",
   "_admin_credential",
   "_daemon_lock_context",
@@ -234,6 +230,10 @@
   "_quiesce_and_stop_daemon",
   "_request_daemon_quiescence",
   "_restart_daemon"
+ ],
+ "daecore.daemon.identity": [
+  "_fingerprint",
+  "_source_tree_snapshot"
  ],
  "daecore.daemon.maintenance.identity": [
   "_capture_index_identity",
@@ -247,14 +247,6 @@
  "daecore.daemon.maintenance.manifest": [
   "_unlink_path"
  ],
- "daecore.daemon.maintenance.quiescence": [
-  "_durable_gate_closed"
- ],
- "daecore.daemon.maintenance.recovery": [
-  "_daemon_lock_context",
-  "_quiesce_and_stop_daemon",
-  "_restart_daemon"
- ],
  "daecore.daemon.process_control": [
   "_close_windows_handle",
   "_process_executable",
@@ -262,6 +254,14 @@
   "_terminate_pid_windows",
   "_windows_liveness_handle_with_error",
   "_windows_process_object_exited"
+ ],
+ "daecore.daemon.quiescence": [
+  "_durable_gate_closed"
+ ],
+ "daecore.daemon.recovery": [
+  "_daemon_lock_context",
+  "_quiesce_and_stop_daemon",
+  "_restart_daemon"
  ],
  "daecore.daemon.retrieval_client": [
   "_credentials",

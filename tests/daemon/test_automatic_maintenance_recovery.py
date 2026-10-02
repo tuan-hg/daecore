@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from daecore.daemon.maintenance.automatic import (
+from daecore.daemon.automatic_recovery import (
     AutomaticRecoveryState,
     attempt_automatic_maintenance_recovery,
 )
@@ -24,11 +24,11 @@ def _status(**overrides):
 
 def test_no_barrier_returns_before_config_or_recovery(monkeypatch) -> None:
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic.read_maintenance_status",
+        "daecore.daemon.automatic_recovery.read_maintenance_status",
         lambda: _status(active=False),
     )
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic._recovery_config",
+        "daecore.daemon.automatic_recovery._recovery_config",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("an open installation needs no recovery config")
         ),
@@ -41,11 +41,11 @@ def test_no_barrier_returns_before_config_or_recovery(monkeypatch) -> None:
 
 def test_live_owner_is_never_adopted(monkeypatch) -> None:
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic.read_maintenance_status",
+        "daecore.daemon.automatic_recovery.read_maintenance_status",
         lambda: _status(recovery_required=False),
     )
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic.recover_offline_maintenance",
+        "daecore.daemon.automatic_recovery.recover_offline_maintenance",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("a live owner cannot be replaced")
         ),
@@ -59,7 +59,7 @@ def test_live_owner_is_never_adopted(monkeypatch) -> None:
 
 def test_invalid_evidence_stays_closed_with_the_owner_action(monkeypatch) -> None:
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic.read_maintenance_status",
+        "daecore.daemon.automatic_recovery.read_maintenance_status",
         lambda: _status(integrity="invalid"),
     )
 
@@ -73,15 +73,15 @@ def test_exact_recovery_runs_once_and_reports_the_adjudicated_owner(monkeypatch)
     config = object()
     calls = []
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic.read_maintenance_status",
+        "daecore.daemon.automatic_recovery.read_maintenance_status",
         lambda: _status(),
     )
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic._recovery_config",
+        "daecore.daemon.automatic_recovery._recovery_config",
         lambda *_args, **_kwargs: config,
     )
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic.recover_offline_maintenance",
+        "daecore.daemon.automatic_recovery.recover_offline_maintenance",
         lambda candidate, *, apply, restart_daemon: calls.append((candidate, apply, restart_daemon))
         or SimpleNamespace(
             operation_type="daecore.cli.store.restore",
@@ -100,7 +100,7 @@ def test_exact_recovery_runs_once_and_reports_the_adjudicated_owner(monkeypatch)
 def test_boot_update_recovery_defers_service_start_to_its_caller(monkeypatch):
     calls = []
     monkeypatch.setattr(
-        'daecore.daemon.maintenance.automatic.read_maintenance_status', lambda: _status(),
+        'daecore.daemon.automatic_recovery.read_maintenance_status', lambda: _status(),
     )
     monkeypatch.setattr(
         'daecore.daemon.maintenance.manifest.read_maintenance_manifest',
@@ -118,15 +118,15 @@ def test_boot_update_recovery_defers_service_start_to_its_caller(monkeypatch):
 
 def test_failed_recovery_preserves_the_barrier_and_owner_action(monkeypatch) -> None:
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic.read_maintenance_status",
+        "daecore.daemon.automatic_recovery.read_maintenance_status",
         lambda: _status(),
     )
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic._recovery_config",
+        "daecore.daemon.automatic_recovery._recovery_config",
         lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic.recover_offline_maintenance",
+        "daecore.daemon.automatic_recovery.recover_offline_maintenance",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             RuntimeError("journal identity changed")
         ),

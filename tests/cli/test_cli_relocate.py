@@ -843,7 +843,7 @@ def test_fenced_relocation_does_not_activate_before_reopen_verifies(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.daemon.maintenance import fence as fence_module
+    from daecore.daemon import fence as fence_module
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.storage.database import FsSafetyVerdict
 
@@ -913,7 +913,7 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.daemon.maintenance import fence as fence_module
+    from daecore.daemon import fence as fence_module
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.operations.lease import acquire_operation_admission_lease
     from daecore.storage.database import FsSafetyVerdict

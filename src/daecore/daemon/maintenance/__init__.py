@@ -1,1 +1,1 @@
-"""Installation-wide maintenance coordination primitives."""
+"""Installation-wide maintenance records and the checks that read them."""

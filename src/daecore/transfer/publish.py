@@ -448,7 +448,7 @@ def publish_received_transfer(
     :class:`TransferRecoveryRequired` when rollback itself failed and the
     installation's recovery owner must finish the job.
     """
-    from daecore.daemon.maintenance.fence import (
+    from daecore.daemon.fence import (
         MaintenanceFenceError,
         enter_offline_maintenance,
     )

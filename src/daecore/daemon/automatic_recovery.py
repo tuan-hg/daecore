@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from daecore.daemon.maintenance.recovery import recover_offline_maintenance
 from daecore.daemon.maintenance.status import read_maintenance_status
+from daecore.daemon.recovery import recover_offline_maintenance
 
 
 class AutomaticRecoveryState(str, Enum):

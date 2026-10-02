@@ -225,7 +225,7 @@ def _preflight(
     report: Progress,
     started: float,
 ) -> _Session:
-    from daecore.daemon.maintenance.automatic import attempt_automatic_maintenance_recovery
+    from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.security.key_material import (
         KeyMaterialUnavailableError,

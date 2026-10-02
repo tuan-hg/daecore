@@ -9,14 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daecore.daemon.maintenance.adjudication import (
-    MaintenanceRecoveryDecision,
-    RecoveryDecisionKind,
-    adjudicate_maintenance_recovery,
-    validate_recovery_decision,
-)
-from daecore.daemon.maintenance.events import emit_maintenance_event
-from daecore.daemon.maintenance.fence import (
+from daecore.daemon.fence import (
     MAINTENANCE_RELEASE_KIND,
     MaintenanceFenceError,
     OfflineMaintenanceFence,
@@ -26,6 +19,13 @@ from daecore.daemon.maintenance.fence import (
     _restart_daemon,
     release_completed_work,
 )
+from daecore.daemon.maintenance.adjudication import (
+    MaintenanceRecoveryDecision,
+    RecoveryDecisionKind,
+    adjudicate_maintenance_recovery,
+    validate_recovery_decision,
+)
+from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.manifest import (
     MaintenancePhase,

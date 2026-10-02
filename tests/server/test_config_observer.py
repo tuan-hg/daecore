@@ -301,7 +301,7 @@ def test_expected_rebuild_admission_refusal_defers_without_latching(
 ) -> None:
     from contextlib import contextmanager
 
-    from daecore.daemon.maintenance import quiescence
+    from daecore.daemon import quiescence
 
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))

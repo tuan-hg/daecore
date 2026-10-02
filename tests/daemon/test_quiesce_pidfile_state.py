@@ -18,7 +18,7 @@ import pytest
 from daecore.daemon.drain import DrainController
 from daecore.daemon.maintenance.intent import begin_maintenance_intent
 from daecore.daemon.maintenance.manifest import begin_maintenance_manifest
-from daecore.daemon.maintenance.quiescence import MaintenanceQuiescenceController
+from daecore.daemon.quiescence import MaintenanceQuiescenceController
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.registry import policy_binding_for
 from daecore.server import transport as transport_module

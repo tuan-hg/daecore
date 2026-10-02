@@ -141,7 +141,7 @@ def cmd_serve(args):
 
     from dataclasses import replace
 
-    from daecore.daemon.maintenance.automatic import (
+    from daecore.daemon.automatic_recovery import (
         AutomaticRecoveryState,
         attempt_automatic_maintenance_recovery,
     )
@@ -1023,7 +1023,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         return False
     quiescence = None
     try:
-        from daecore.daemon.maintenance.quiescence import get_quiescence_controller
+        from daecore.daemon.quiescence import get_quiescence_controller
 
         quiescence = get_quiescence_controller()
         quiescence.request_quiescence(f'daemon shutdown: {reason}')

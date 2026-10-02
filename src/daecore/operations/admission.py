@@ -243,7 +243,7 @@ def admit_operation(
         and descriptor.idempotency is not Idempotency.READ_ONLY
         and descriptor.minimum_posture is not Posture.RESTRICTED_READ
     ):
-        from daecore.daemon.maintenance.automatic import (
+        from daecore.daemon.automatic_recovery import (
             attempt_automatic_maintenance_recovery,
         )
 

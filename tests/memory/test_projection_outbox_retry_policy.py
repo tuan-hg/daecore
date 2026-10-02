@@ -51,7 +51,7 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
 
     # The background poll stays outside an operation scope while throttled.
     monkeypatch.setattr(
-        'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+        'daecore.daemon.quiescence.background_mutation_unit',
         lambda _name: pytest.fail('throttled poll entered an operation scope'),
     )
     assert drainer._drain_if_pending() == 0

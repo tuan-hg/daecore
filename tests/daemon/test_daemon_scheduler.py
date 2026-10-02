@@ -359,7 +359,7 @@ class DaemonCommandSchedulerWiringTests:
             raise AssertionError('idle scheduler poll is not an execution')
 
         monkeypatch.setattr(
-            'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+            'daecore.daemon.quiescence.background_mutation_unit',
             unexpected_scope,
         )
 

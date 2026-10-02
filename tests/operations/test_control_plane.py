@@ -289,7 +289,7 @@ def test_deep_observation_defers_background_without_refusal_log_churn(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
 
     event_path = tmp_path / "system-home" / "daemon_events.jsonl"
     with operation_scope(
@@ -314,7 +314,7 @@ def test_deep_observation_never_advances_maintenance_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.automatic.attempt_automatic_maintenance_recovery",
+        "daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery",
         lambda: (_ for _ in ()).throw(
             AssertionError("diagnosis must not advance recovery")
         ),
@@ -332,7 +332,7 @@ def test_background_monitor_can_suppress_routine_lifecycle_churn(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
 
     event_path = tmp_path / "system-home" / "daemon_events.jsonl"
     with background_mutation_unit(
@@ -348,7 +348,7 @@ def test_suppressed_routine_lifecycle_still_records_failures(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
 
     event_path = tmp_path / "system-home" / "daemon_events.jsonl"
     with pytest.raises(RuntimeError, match="monitor failed"):
@@ -1086,7 +1086,7 @@ def test_migration_backup_requires_recovery_artifact_authority(
 def test_background_unit_uses_its_registered_operation_context(
     isolated_control: Path,
 ) -> None:
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
 
     with background_mutation_unit("due-forget-sweep") as admitted:
         assert admitted is True
@@ -1137,7 +1137,7 @@ def test_due_forget_unit_refuses_a_closed_caller(isolated_control: Path) -> None
 def test_background_unit_refuses_while_exclusive_admission_is_held(
     isolated_control: Path,
 ) -> None:
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.daemon.quiescence import background_mutation_unit
 
     exclusive = acquire_operation_admission_lease(exclusive=True)
     assert exclusive is not None

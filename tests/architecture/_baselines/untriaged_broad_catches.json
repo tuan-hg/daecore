@@ -59,24 +59,24 @@
  "src/daecore/daemon/assurance_provider.py": {
   "BackgroundServicesProvider._observe: except Exception": 1
  },
- "src/daecore/daemon/maintenance/automatic.py": {
+ "src/daecore/daemon/automatic_recovery.py": {
   "attempt_automatic_maintenance_recovery: except Exception as exc": 1
  },
- "src/daecore/daemon/maintenance/events.py": {
-  "emit_maintenance_event: except Exception": 1
- },
- "src/daecore/daemon/maintenance/fence.py": {
+ "src/daecore/daemon/fence.py": {
   "OfflineMaintenanceFence._close_completion: except Exception": 1,
   "_finish_verified_maintenance: except Exception": 1,
   "_mark_entry_recovery: except Exception": 1,
   "enter_offline_maintenance: except Exception": 1
  },
- "src/daecore/daemon/maintenance/recovery.py": {
-  "collect_completed_operation_work: except Exception as exc": 1
+ "src/daecore/daemon/maintenance/events.py": {
+  "emit_maintenance_event: except Exception": 1
  },
  "src/daecore/daemon/process_control.py": {
   "_current_protocol_version: except Exception": 1,
   "_expected_runtime_fingerprint: except Exception": 1
+ },
+ "src/daecore/daemon/recovery.py": {
+  "collect_completed_operation_work: except Exception as exc": 1
  },
  "src/daecore/daemon/scheduler.py": {
   "Scheduler.replay_overdue: except Exception as exc": 1
