@@ -129,8 +129,8 @@ def due_forget_mutation_unit():
     so it temporarily yields that caller's admission lease, runs the child,
     and restores the caller before returning; maintenance-safe work holds no
     lease and yields nothing, and a closed caller is refused. When the current
-    operation is the sweep itself, it is reused rather than admitted twice, and
-    that reuse checks the operation type alone.
+    operation is the sweep itself, it is reused rather than admitted twice
+    while it is still active; an inactive sweep is not admitted.
     """
 
     from daecore.daemon.quiescence import background_mutation_unit

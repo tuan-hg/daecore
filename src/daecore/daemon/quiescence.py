@@ -234,6 +234,11 @@ def background_mutation_unit(
         raise RuntimeError(f"background operation initiator is invalid: {operation_type}")
     current = current_operation_context()
     if current is not None and current.descriptor.operation_type == operation_type:
+        # The operation already in scope is reused only while it is active: a
+        # closed or suspended context has given up its admission.
+        if not current.active:
+            yield False
+            return
         with get_quiescence_controller().mutation_unit(name) as admitted:
             yield admitted
         return

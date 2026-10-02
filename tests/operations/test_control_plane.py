@@ -1134,6 +1134,24 @@ def test_due_forget_unit_refuses_a_closed_caller(isolated_control: Path) -> None
                 pass
 
 
+@pytest.mark.parametrize('give_up', ['close', 'suspend_admission_lease'])
+def test_a_sweep_in_scope_is_reused_only_while_active(
+    isolated_control: Path, give_up: str,
+) -> None:
+    from daecore.daemon.quiescence import background_mutation_unit
+    from daecore.memory.forget import due_forget_mutation_unit
+
+    with background_mutation_unit('due-forget-sweep') as admitted:
+        assert admitted is True
+        sweep = current_operation_context()
+        with due_forget_mutation_unit() as reused:
+            assert reused is True
+            assert current_operation_context() is sweep
+        getattr(sweep, give_up)()
+        with due_forget_mutation_unit() as reused:
+            assert reused is False
+
+
 def test_background_unit_refuses_while_exclusive_admission_is_held(
     isolated_control: Path,
 ) -> None:
