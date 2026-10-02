@@ -312,7 +312,7 @@ def test_restore_recovery_adapter_restores_only_its_bound_snapshot(tmp_path) -> 
     with backup_core._RESTORE_ROLLBACK_FAMILY.allocate(config.memory_root.parent, journal_id) as work:
         rollback = work.payload
         rollback.mkdir()
-        backup_core._snapshot_restore_targets(config, rollback, journal_id=journal_id)
+        backup_core.snapshot_restore_targets(config, rollback, journal_id=journal_id)
         work.retain('resumable', reason='restore recovery is pending', reference=journal_id)
     request = OperationRecoveryRequest(
         operation_type="daecore.cli.store.restore",

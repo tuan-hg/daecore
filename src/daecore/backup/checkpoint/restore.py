@@ -669,7 +669,7 @@ def _restore_checkpoint_owned(
             stage = stage_work.payload
             with backup_core._store_access_for(config, operation="store restore"):
                 try:
-                    backup_core._snapshot_restore_targets(
+                    backup_core.snapshot_restore_targets(
                         config,
                         rollback_dir,
                         journal_id=journal_id,
@@ -707,7 +707,7 @@ def _restore_checkpoint_owned(
                             fence.begin_rollback(
                                 reason=f"{type(exc).__name__}: restore did not commit"
                             )
-                            backup_core._restore_rollback(
+                            backup_core.restore_rollback(
                                 config,
                                 rollback_dir,
                                 journal_id=journal_id,

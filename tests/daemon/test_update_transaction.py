@@ -564,7 +564,7 @@ def test_failed_preparation_reopens_unchanged_predecessor(installation, monkeypa
         def partial_snapshot(config, staging, **kw):
             (staging / 'partial').write_bytes(b'incomplete snapshot')
             fail()
-        monkeypatch.setattr(core, "_snapshot_restore_targets", partial_snapshot)
+        monkeypatch.setattr(core, "snapshot_restore_targets", partial_snapshot)
     else:
         write = transaction._write
         def fail_seal(path, value):

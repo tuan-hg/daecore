@@ -44,9 +44,6 @@
   "_enforce_erasure_authority",
   "_rebuild_derived_index"
  ],
- "daecore.backup.core": [
-  "_snapshot_restore_targets"
- ],
  "daecore.chunking.structural": [
   "_markdown_table_cells"
  ],

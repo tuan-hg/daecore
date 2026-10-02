@@ -404,7 +404,7 @@ def _capture_preimage(config, request, directory, state, fence) -> None:
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir()
-    core._snapshot_restore_targets(config, staging, journal_id=request["id"], family=_FAMILY)
+    core.snapshot_restore_targets(config, staging, journal_id=request["id"], family=_FAMILY)
     if (directory / "preimage").exists():
         shutil.rmtree(directory / "preimage")
     from daecore.storage.index.snapshots import protect_snapshot_move
@@ -660,7 +660,7 @@ def _rollback(config, request, directory, state, fence) -> None:
         raise RuntimeError("update predecessor snapshot failed its byte verification")
     if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
         fence.begin_rollback(reason="normal update did not complete before reopening")
-    core._restore_rollback(config, directory / "preimage", journal_id=request["id"], family=_FAMILY)
+    core.restore_rollback(config, directory / "preimage", journal_id=request["id"], family=_FAMILY)
     crashpoint("update-predecessor-data-restored")
     old = Path(request["old_runtime"]) if request["old_runtime"] else None
     runtime.restore_current_target(old)

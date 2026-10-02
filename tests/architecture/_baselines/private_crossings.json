@@ -1,18 +1,4 @@
 {
- "daecore.backup.core": {
-  "_restore_rollback": {
-   "seam": "daemon",
-   "consumers": [
-    "daecore.daemon.update_transaction"
-   ]
-  },
-  "_snapshot_restore_targets": {
-   "seam": "daemon",
-   "consumers": [
-    "daecore.daemon.update_transaction"
-   ]
-  }
- },
  "daecore.term": {
   "_consume_interrupt_receipt": {
    "seam": "term",

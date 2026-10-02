@@ -146,7 +146,7 @@ def _load_restore_rollback_manifest(
     return manifest
 
 
-def _snapshot_restore_targets(
+def snapshot_restore_targets(
     config,
     rollback_dir: Path,
     *,
@@ -235,7 +235,7 @@ def _snapshot_restore_targets(
     return manifest_path
 
 
-def _restore_rollback(
+def restore_rollback(
     config, rollback_dir: Path, *, journal_id: str,
     family: RollbackSnapshotFamily = _RESTORE_ROLLBACK_FAMILY,
 ) -> None:
@@ -339,7 +339,7 @@ class _StoreRestoreRecoveryAdapter:
                 plan.request.journal_id,
             )
             with _store_access_for(config, operation='store restore recovery'), _RESTORE_ROLLBACK_FAMILY.read(_daecore_home(config), plan.request.journal_id):
-                _restore_rollback(
+                restore_rollback(
                     config,
                     rollback_dir,
                     journal_id=plan.request.journal_id,
