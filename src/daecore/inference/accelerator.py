@@ -484,12 +484,24 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
 
     status = status or detect_accelerator_status()
     plan = choose_runtime_install(status)
+    repair = (
+        format_runtime_install_hint(plan) if plan is not None
+        else "run `daecore update --accelerator auto`"
+    )
+    if status.import_error:
+        return f"ONNX Runtime is not importable ({status.import_error}), so refresh will fail; {repair}."
     if "DmlExecutionProvider" in status.providers:
-        repair = (
-            format_runtime_install_hint(plan) if plan is not None
-            else "run `daecore update --accelerator auto`"
-        )
         return f"The installed ONNX Runtime offers DirectML, which is not supported; {repair}."
+    if plan is not None and not status.gpu_hardware_detected:
+        shadowed = (
+            f" ({status.shadowed_provider_package} is installed but its provider did not load)"
+            if status.shadowed_provider_package
+            else ""
+        )
+        return (
+            f"The installed ONNX Runtime does not match the {plan.label} runtime this "
+            f"machine needs{shadowed}; {repair}."
+        )
     if plan is not None:
         detail = f" ({status.gpu_hardware_detail})" if status.gpu_hardware_detail else ""
         current = (
@@ -497,11 +509,10 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
             if status.accelerated_providers
             else ""
         )
-        effect = "Indexing will use CPU. Reranking is off in the CPU runtime."
+        effect = "Indexing will use CPU. Reranking is off in the CPU runtime"
         return (
             f"GPU hardware detected{detail}, but the required {plan.label} "
-            f"runtime is unavailable.{current} {effect} "
-            f"{format_runtime_install_hint(plan)}"
+            f"runtime is unavailable.{current} {effect}; {repair}."
         )
     if status.accelerated_providers:
         labels = [
@@ -511,11 +522,6 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
         ready = f"GPU acceleration ready ({', '.join(labels)})"
         mode = "cuda" if "CUDAExecutionProvider" in status.accelerated_providers else "vulkan"
         return f"{ready}. {model_runtime_notice(mode, gpu_detail=status.gpu_hardware_detail)}"
-    if status.import_error:
-        return (
-            f"ONNX Runtime not importable ({status.import_error}); refresh will fail. "
-            f"{format_runtime_install_hint(runtime_install_plan('cpu'))}."
-        )
     return None
 
 

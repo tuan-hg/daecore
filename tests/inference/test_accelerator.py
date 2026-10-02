@@ -201,19 +201,40 @@ def test_a_directml_runtime_gets_the_repair_on_any_hardware(providers, gpu_detai
     )
 
 
-def test_missing_cpu_runtime_notice_names_the_managed_repair():
+@pytest.mark.parametrize('gpu_detail, mode', [(None, 'cpu'), ('NVIDIA GeForce RTX 3060 Ti', 'cuda')])
+def test_a_runtime_that_cannot_import_says_refresh_will_fail(gpu_detail, mode):
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 
     notice = accelerator_notice(AcceleratorStatus(
         providers=(),
-        gpu_hardware_detected=False,
-        gpu_hardware_detail=None,
+        gpu_hardware_detected=gpu_detail is not None,
+        gpu_hardware_detail=gpu_detail,
         platform="linux",
         import_error="module missing",
     ))
 
-    assert notice is not None
-    assert "daecore update --accelerator cpu" in notice
+    assert notice == (
+        "ONNX Runtime is not importable (module missing), so refresh will fail; "
+        f"run `daecore update --accelerator {mode}`."
+    )
+
+
+def test_a_host_without_a_gpu_is_not_told_it_has_one():
+    from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
+
+    notice = accelerator_notice(AcceleratorStatus(
+        providers=("CPUExecutionProvider",),
+        gpu_hardware_detected=False,
+        gpu_hardware_detail=None,
+        platform="linux",
+        shadowed_provider_package="onnxruntime-gpu",
+    ))
+
+    assert notice == (
+        "The installed ONNX Runtime does not match the CPU runtime this machine needs "
+        "(onnxruntime-gpu is installed but its provider did not load); "
+        "run `daecore update --accelerator cpu`."
+    )
 
 
 def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
