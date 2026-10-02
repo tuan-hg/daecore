@@ -26,7 +26,8 @@ daecore update
 accelerated runtime explicitly:
 
 ```bash
-daecore update --accelerator dml
+# AMD or Intel GPUs
+daecore update --accelerator vulkan
 # or, for NVIDIA CUDA
 daecore update --accelerator cuda
 ```
