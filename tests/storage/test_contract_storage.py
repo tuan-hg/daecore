@@ -17,20 +17,9 @@ Defect class 4 — ROW-SHAPE PARITY (contract):
 """
 from __future__ import annotations
 
-import shutil
-import sys
-import tempfile
-import unittest
-from pathlib import Path
-
 import pytest
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 
 # ---------------------------------------------------------------------------
@@ -38,21 +27,15 @@ if str(SRC) not in sys.path:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.property
-class IdempotentOpenTests(unittest.TestCase):
+class IdempotentOpenTests:
     """Opening the same database twice and reinitializing it are no-ops."""
 
-    def setUp(self) -> None:
-        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-idempotent-'))
-
-    def tearDown(self) -> None:
-        shutil.rmtree(self._tmp, ignore_errors=True)
-
-    def test_open_db_twice_no_error(self) -> None:
+    def test_open_db_twice_no_error(self, tmp_path) -> None:
         """open_db on an existing file succeeds without error on second open."""
         from daecore.storage.index import connections
         from tests._helpers.crypto import TEST_KEY
 
-        db = self._tmp / 'twice.db'
+        db = tmp_path / 'twice.db'
         conn1 = connections.open_db(db, encryption_key=TEST_KEY)
         try:
             conn1.execute('CREATE TABLE IF NOT EXISTS t (x INTEGER)')
@@ -66,7 +49,7 @@ class IdempotentOpenTests(unittest.TestCase):
             rows = conn2.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='t'"
             ).fetchall()
-            self.assertTrue(rows, 'table created in first open must persist')
+            assert rows, 'table created in first open must persist'
         finally:
             conn2.close()
 
@@ -75,15 +58,15 @@ class IdempotentOpenTests(unittest.TestCase):
         from daecore.storage.index import connections
         from tests._helpers.crypto import TEST_KEY
 
-        with self.assertRaisesRegex(ValueError, 'file-backed index descriptor'):
+        with pytest.raises(ValueError, match='file-backed index descriptor'):
             connections.open_db(':memory:', encryption_key=TEST_KEY)
 
-    def test_init_schema_twice_no_duplicate_tables(self) -> None:
+    def test_init_schema_twice_no_duplicate_tables(self, tmp_path) -> None:
         """init_schema called twice must not duplicate any table or raise."""
         from daecore.storage.index import chunk_projection, connections
         from tests._helpers.crypto import TEST_KEY
 
-        db = self._tmp / 'schema2x.db'
+        db = tmp_path / 'schema2x.db'
         conn = connections.open_db(db, encryption_key=TEST_KEY)
         try:
             chunk_projection.init_schema(conn)
@@ -101,22 +84,22 @@ class IdempotentOpenTests(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 ).fetchall()
             }
-            self.assertEqual(tables_before, tables_after, 'init_schema must not add tables on re-run')
+            assert tables_before == tables_after, 'init_schema must not add tables on re-run'
         finally:
             conn.close()
 
-    def test_schema_version_meta_stable_after_second_init(self) -> None:
+    def test_schema_version_meta_stable_after_second_init(self, tmp_path) -> None:
         """schema_version meta written by init_schema reads back SCHEMA_VERSION after second call."""
         from daecore.storage.index import chunk_projection, connections, metadata, schema
         from tests._helpers.crypto import TEST_KEY
 
-        db = self._tmp / 'ver_stable.db'
+        db = tmp_path / 'ver_stable.db'
         conn = connections.open_db(db, encryption_key=TEST_KEY)
         try:
             chunk_projection.init_schema(conn)
             chunk_projection.init_schema(conn)
             stored = metadata.get_meta(conn, 'schema_version')
-            self.assertEqual(stored, str(schema.SCHEMA_VERSION))
+            assert stored == str(schema.SCHEMA_VERSION)
         finally:
             conn.close()
 
@@ -126,7 +109,7 @@ class IdempotentOpenTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.contract
-class SchemaVersionContractTests(unittest.TestCase):
+class SchemaVersionContractTests:
     """SCHEMA_VERSION constant and verify_schema/SchemaMismatchError contract."""
 
     def test_schema_version_is_positive_number(self) -> None:
@@ -136,8 +119,8 @@ class SchemaVersionContractTests(unittest.TestCase):
         """
         from daecore.storage.index import schema
 
-        self.assertIsInstance(schema.SCHEMA_VERSION, int)
-        self.assertGreater(schema.SCHEMA_VERSION, 0)
+        assert isinstance(schema.SCHEMA_VERSION, int)
+        assert schema.SCHEMA_VERSION > 0
 
     def test_verify_schema_raises_on_version_below_current(self) -> None:
         """A DB stamped with SCHEMA_VERSION - 1 must raise SchemaMismatchError."""
@@ -162,10 +145,10 @@ class SchemaVersionContractTests(unittest.TestCase):
             metadata.set_meta(conn, 'schema_version', old_version)
             conn.commit()
 
-            with self.assertRaises(errors.SchemaMismatchError) as ctx:
+            with pytest.raises(errors.SchemaMismatchError) as ctx:
                 profiles.verify_schema(conn)
-            msg = str(ctx.exception)
-            self.assertIn('daecore refresh', msg)
+            msg = str(ctx.value)
+            assert 'daecore refresh' in msg
         finally:
             conn.close()
 
@@ -192,7 +175,7 @@ class SchemaVersionContractTests(unittest.TestCase):
             metadata.set_meta(conn, 'schema_version', future_version)
             conn.commit()
 
-            with self.assertRaises(errors.SchemaMismatchError):
+            with pytest.raises(errors.SchemaMismatchError):
                 profiles.verify_schema(conn)
         finally:
             conn.close()
@@ -219,7 +202,7 @@ class SchemaVersionContractTests(unittest.TestCase):
             metadata.set_meta(conn, 'schema_version', '-1')
             conn.commit()
 
-            with self.assertRaises(errors.SchemaMismatchError):
+            with pytest.raises(errors.SchemaMismatchError):
                 profiles.verify_schema(conn)
         finally:
             conn.close()
@@ -228,15 +211,15 @@ class SchemaVersionContractTests(unittest.TestCase):
         """ENCRYPTED_META_SCHEMA_VERSION must be a positive integer."""
         from daecore.storage.encrypted_meta_schema import ENCRYPTED_META_SCHEMA_VERSION
 
-        self.assertIsInstance(ENCRYPTED_META_SCHEMA_VERSION, int)
-        self.assertGreater(ENCRYPTED_META_SCHEMA_VERSION, 0)
+        assert isinstance(ENCRYPTED_META_SCHEMA_VERSION, int)
+        assert ENCRYPTED_META_SCHEMA_VERSION > 0
 
     def test_encrypted_schema_version_constant_is_positive_int(self) -> None:
         """ENCRYPTED_SCHEMA_VERSION must be a positive integer."""
         from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 
-        self.assertIsInstance(ENCRYPTED_SCHEMA_VERSION, int)
-        self.assertGreater(ENCRYPTED_SCHEMA_VERSION, 0)
+        assert isinstance(ENCRYPTED_SCHEMA_VERSION, int)
+        assert ENCRYPTED_SCHEMA_VERSION > 0
 
 
 # ---------------------------------------------------------------------------
@@ -244,7 +227,7 @@ class SchemaVersionContractTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.contract
-class RowShapeParityTests(unittest.TestCase):
+class RowShapeParityTests:
     """MetaStore read method row shapes match the documented consumer key set.
 
     The expected key sets are cross-validated against MetaStore.append_*
@@ -257,13 +240,10 @@ class RowShapeParityTests(unittest.TestCase):
     all non-None / len assertions immediately.
     """
 
-    def setUp(self) -> None:
-        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-rowshape-'))
+    @pytest.fixture(autouse=True)
+    def _directory(self, tmp_path) -> None:
+        self._tmp = tmp_path
         self._master = b'\xbb' * 32
-
-    def tearDown(self) -> None:
-        # Ensure no open handles remain before rmtree on Windows.
-        shutil.rmtree(self._tmp, ignore_errors=True)
 
     # Expected fields are derived from the public read models and
     # cross-checked against their writers.
@@ -304,14 +284,9 @@ class RowShapeParityTests(unittest.TestCase):
                 correlation_id='corr-shape',
             )
             rows = store.assurance_ledger().events()
-            self.assertEqual(len(rows), 1)
+            assert len(rows) == 1
             actual_keys = frozenset(field.name for field in fields(rows[0]))
-            self.assertEqual(
-                actual_keys,
-                self._ASSURANCE_EVENT_FIELDS,
-                f'Extra fields: {actual_keys - self._ASSURANCE_EVENT_FIELDS}; '
-                f'Missing fields: {self._ASSURANCE_EVENT_FIELDS - actual_keys}',
-            )
+            assert actual_keys == self._ASSURANCE_EVENT_FIELDS, f'Extra fields: {actual_keys - self._ASSURANCE_EVENT_FIELDS}; ' f'Missing fields: {self._ASSURANCE_EVENT_FIELDS - actual_keys}'
         finally:
             store.close()
 
@@ -328,9 +303,8 @@ class RowShapeParityTests(unittest.TestCase):
                 correlation_id='corr-payload',
             )
             rows = store.assurance_ledger().events()
-            self.assertIsInstance(rows[0].payload, dict,
-                                   'payload must be deserialized dict, not JSON string')
-            self.assertEqual(rows[0].payload['decision_kind'], 'payload_test')
+            assert isinstance(rows[0].payload, dict), 'payload must be deserialized dict, not JSON string'
+            assert rows[0].payload['decision_kind'] == 'payload_test'
         finally:
             store.close()
 
@@ -341,7 +315,7 @@ class RowShapeParityTests(unittest.TestCase):
         store = open_meta_store(self._tmp, self._master)
         try:
             result = store.read_merkle_root('does-not-exist-at-all')
-            self.assertIsNone(result)
+            assert result is None
         finally:
             store.close()
 
@@ -368,22 +342,16 @@ class RowShapeParityTests(unittest.TestCase):
                 checkpoint_id='ckpt-shape-001',
             )
             root = store.read_merkle_root('assurance_ledger')
-            self.assertIsNotNone(root)
-            self.assertEqual(frozenset(root), self._MERKLE_ROOT_KEYS)
+            assert root is not None
+            assert frozenset(root) == self._MERKLE_ROOT_KEYS
             checkpoint = store.latest_checkpoint()
-            self.assertEqual(
-                frozenset(checkpoint),
-                frozenset({
-                    'checkpoint_id', 'timestamp', 'segment_hashes',
-                    'previous_checkpoint_hash', 'signature',
-                }),
-            )
-            self.assertIsInstance(checkpoint['segment_hashes'], dict)
-            self.assertIn('assurance_ledger', checkpoint['segment_hashes'])
+            assert frozenset(checkpoint) == frozenset({'checkpoint_id', 'timestamp', 'segment_hashes', 'previous_checkpoint_hash', 'signature'})
+            assert isinstance(checkpoint['segment_hashes'], dict)
+            assert 'assurance_ledger' in checkpoint['segment_hashes']
         finally:
             store.close()
 
-    def test_encrypted_meta_schema_version_written_to_daecore_meta(self) -> None:
+    def test_encrypted_meta_schema_version_written_to_daecore_meta(self, tmp_path) -> None:
         """init_encrypted_meta_schema stamps encrypted_meta_schema_version in daecore_meta."""
         from daecore.storage.database import open_encrypted_db
         from daecore.storage.encrypted_meta_schema import (
@@ -391,23 +359,13 @@ class RowShapeParityTests(unittest.TestCase):
             init_encrypted_meta_schema,
         )
 
-        tmp = Path(tempfile.mkdtemp(prefix='daecore-metaschema-'))
-        key = b'\xcc' * 32
-        path = tmp / 'meta.enc'
+        conn = open_encrypted_db(tmp_path / 'meta.enc', b'\xcc' * 32)
         try:
-            conn = open_encrypted_db(path, key)
-            try:
-                init_encrypted_meta_schema(conn)
-                row = conn.execute(
-                    "SELECT value FROM daecore_meta WHERE key='encrypted_meta_schema_version'"
-                ).fetchone()
-                self.assertIsNotNone(row)
-                self.assertEqual(row[0], str(ENCRYPTED_META_SCHEMA_VERSION))
-            finally:
-                conn.close()
+            init_encrypted_meta_schema(conn)
+            row = conn.execute(
+                "SELECT value FROM daecore_meta WHERE key='encrypted_meta_schema_version'"
+            ).fetchone()
+            assert row is not None
+            assert row[0] == str(ENCRYPTED_META_SCHEMA_VERSION)
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()
+            conn.close()

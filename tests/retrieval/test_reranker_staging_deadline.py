@@ -5,16 +5,10 @@ import threading
 
 import pytest
 
-from daecore.inference.profile import circuit
 from daecore.inference.profile.registry import CUDA_PROFILE
 from daecore.retrieval.searcher import SemanticSearcher
 
-
-@pytest.fixture(autouse=True)
-def _fresh_breaker():
-    circuit.reset_all_for_tests()
-    yield
-    circuit.reset_all_for_tests()
+pytestmark = pytest.mark.usefixtures('fresh_circuit_breakers')
 
 
 def test_recall_initializes_the_reranker_without_waiting(monkeypatch) -> None:

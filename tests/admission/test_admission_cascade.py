@@ -54,6 +54,8 @@ from tests.admission._support import (
     _write,
 )
 
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
+
 # ---------------------------------------------------------------------------
 # Stage-1: data-dump sniff
 # ---------------------------------------------------------------------------
@@ -853,7 +855,6 @@ def test_build_config_empty_when_nothing_admitted():
     assert data["sources"] == []
 
 
-
 # The source-name pattern the config loader enforces.
 _SOURCE_NAME = r'[a-z][a-z0-9_]{0,31}'
 
@@ -1209,15 +1210,6 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
         "path; the signature/recall/watcher hot paths must never trigger an embed"
     )
     assert {s.path for s in cfg.sources}, "fail-open admission must still yield sources"
-
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    """Run every test in this module under the registered store+index
-    write capability; index builds and store seeding reach guarded
-    writers that refuse without an admitted operation."""
-    yield
 
 
 def test_an_unqualified_embedder_stops_the_build_instead_of_skipping_the_workspace(tmp_path):

@@ -14,19 +14,12 @@ from __future__ import annotations
 
 import os
 import shutil
-import sys
 import tempfile
-import unittest
 from pathlib import Path
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 _PROFILE = settings(max_examples=40, deadline=2000)
 
@@ -44,7 +37,7 @@ def _fresh_tmp() -> Path:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.property
-class EncryptionRoundTripTests(unittest.TestCase):
+class EncryptionRoundTripTests:
     """Any payload written under key K reads back identically under key K."""
 
     @_PROFILE
@@ -77,8 +70,8 @@ class EncryptionRoundTripTests(unittest.TestCase):
             conn2 = open_encrypted_db(path, key)
             try:
                 row = conn2.execute('SELECT v FROM kv WHERE k=?', ('test_key',)).fetchone()
-                self.assertIsNotNone(row, 'row disappeared after reopen')
-                self.assertEqual(row[0], text_value)
+                assert row is not None, 'row disappeared after reopen'
+                assert row[0] == text_value
             finally:
                 conn2.close()
         finally:
@@ -107,8 +100,8 @@ class EncryptionRoundTripTests(unittest.TestCase):
             conn2 = open_encrypted_db(path, key)
             try:
                 row = conn2.execute('SELECT data FROM blobs').fetchone()
-                self.assertIsNotNone(row)
-                self.assertEqual(bytes(row[0]), blob)
+                assert row is not None
+                assert bytes(row[0]) == blob
             finally:
                 conn2.close()
         finally:
@@ -120,7 +113,7 @@ class EncryptionRoundTripTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.property
-class WrongKeyNeverSilentTests(unittest.TestCase):
+class WrongKeyNeverSilentTests:
     """A one-byte-flipped key must raise EncryptedDbUnavailable, not return
     garbage data or an empty result set — that would be the 'silent garbage'
     defect the task spec explicitly targets."""
@@ -151,7 +144,7 @@ class WrongKeyNeverSilentTests(unittest.TestCase):
             if wrong_key == key:
                 wrong_key = bytes([key[0] ^ 0x01]) + key[1:]
 
-            with self.assertRaises(EncryptedDbUnavailable):
+            with pytest.raises(EncryptedDbUnavailable):
                 open_encrypted_db(path, wrong_key)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -175,11 +168,7 @@ class WrongKeyNeverSilentTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            with self.assertRaises(EncryptedDbUnavailable):
+            with pytest.raises(EncryptedDbUnavailable):
                 open_encrypted_db(path, bad)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-
-
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()

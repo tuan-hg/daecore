@@ -14,7 +14,7 @@ from tests.indexing.test_global_build import (
     _sync_stanzas,
 )
 
-pytestmark = pytest.mark.usefixtures('controlled_embedder_assets')
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'controlled_embedder_assets')
 
 
 def test_global_build_persists_complete_report_for_each_workspace(
@@ -55,8 +55,3 @@ def test_global_build_persists_complete_report_for_each_workspace(
     assert all(report.complete for report in reports)
     assert all(report.parser_files == 1 for report in reports)
     assert all(report.emitted_chunks >= 1 for report in reports)
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(index_and_store_write_authority):
-    yield

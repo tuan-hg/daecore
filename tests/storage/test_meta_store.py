@@ -1,31 +1,18 @@
 """Tests for the daemon-global encrypted meta-store (``meta.enc``)."""
 from __future__ import annotations
 
-import sys
-import tempfile
-import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
 pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]
 
 
-class MetaStoreTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
-        self.addCleanup(self._cleanup)
+class MetaStoreTests:
+    @pytest.fixture(autouse=True)
+    def _directory(self, tmp_path) -> None:
+        self._tmp = tmp_path
         self._master = b'\xaa' * 32
-
-    def _cleanup(self) -> None:
-        import shutil
-        shutil.rmtree(self._tmp, ignore_errors=True)
 
     # ------------------------------------------------------------------
     # Key derivation + schema
@@ -36,8 +23,8 @@ class MetaStoreTests(unittest.TestCase):
         from daecore.security.key_material import derive_meta_key
         k1 = derive_meta_key(self._master)
         k2 = derive_meta_key(self._master)
-        self.assertEqual(k1, k2)
-        self.assertEqual(len(k1), 32)
+        assert k1 == k2
+        assert len(k1) == 32
 
     def test_existing_v1_meta_store_uses_immutable_key_derivation(self) -> None:
         """A vocabulary rename must not change the persisted v1 key."""
@@ -62,7 +49,7 @@ class MetaStoreTests(unittest.TestCase):
 
         store = open_meta_store(self._tmp, self._master)
         try:
-            self.assertEqual(store.assurance_ledger().events(), ())
+            assert store.assurance_ledger().events() == ()
         finally:
             store.close()
 
@@ -80,7 +67,7 @@ class MetaStoreTests(unittest.TestCase):
         # Project id 'meta-store' is deliberately chosen to maximize
         # collision risk in case a future refactor reused the salt.
         project_key = derive_project_key(self._master, 'meta-store')
-        self.assertNotEqual(meta_key, project_key)
+        assert meta_key != project_key
 
     def test_open_meta_store_creates_meta_enc(self) -> None:
         """``open_meta_store`` materializes ``meta.enc`` on first access."""
@@ -89,12 +76,9 @@ class MetaStoreTests(unittest.TestCase):
         try:
             # Force connection open + schema init.
             store.assurance_ledger().head()
-            self.assertEqual(store._connection().execute('PRAGMA synchronous').fetchone()[0], 2)
+            assert store._connection().execute('PRAGMA synchronous').fetchone()[0] == 2
             store_path = self._tmp / META_STORE_FILENAME
-            self.assertTrue(
-                store_path.exists(),
-                f'expected {store_path} to exist after first read',
-            )
+            assert store_path.exists(), f'expected {store_path} to exist after first read'
         finally:
             store.close()
 
@@ -107,9 +91,9 @@ class MetaStoreTests(unittest.TestCase):
             allow_provision=False,
         )
         try:
-            with self.assertRaises(FileNotFoundError):
+            with pytest.raises(FileNotFoundError):
                 store.assurance_ledger().head()
-            self.assertFalse((self._tmp / "meta.enc").exists())
+            assert not (self._tmp / "meta.enc").exists()
         finally:
             store.close()
 
@@ -126,7 +110,7 @@ class MetaStoreTests(unittest.TestCase):
 
         store = open_meta_store(self._tmp, self._master)
         try:
-            self.assertEqual(store.assurance_ledger().events(), ())
+            assert store.assurance_ledger().events() == ()
         finally:
             store.close()
 
@@ -159,7 +143,7 @@ class MetaStoreTests(unittest.TestCase):
 
         drifted = open_meta_store(self._tmp, self._master)
         try:
-            with self.assertRaises(EncryptedMetaSchemaMismatchError):
+            with pytest.raises(EncryptedMetaSchemaMismatchError):
                 drifted.assurance_ledger().head()
         finally:
             drifted.close()
@@ -174,7 +158,7 @@ class MetaStoreTests(unittest.TestCase):
                 "SELECT value FROM daecore_meta "
                 "WHERE key = 'encrypted_meta_schema_version'"
             ).fetchone()
-            self.assertEqual(str(row[0]), '99')
+            assert str(row[0]) == '99'
         finally:
             verify.close()
 
@@ -189,13 +173,10 @@ class MetaStoreTests(unittest.TestCase):
             side_effect=StoreFsUnsafeError('rule=drive-remote'),
         ):
             store = meta_store.MetaStore(unsafe_home, b'k' * 32)
-            with self.assertRaisesRegex(
-                StoreFsUnsafeError,
-                'meta-store.*rule=drive-remote',
-            ):
+            with pytest.raises(StoreFsUnsafeError, match='meta-store.*rule=drive-remote'):
                 store.assurance_ledger().head()
 
-        self.assertFalse(unsafe_home.exists())
+        assert not unsafe_home.exists()
 
     def test_signed_checkpoint_and_merkle_boundary_round_trip(self) -> None:
         from daecore.assurance.events import AssuranceEventType
@@ -220,14 +201,11 @@ class MetaStoreTests(unittest.TestCase):
                 checkpoint_id='ckpt-001',
             )
 
-            self.assertEqual(store.latest_checkpoint(), checkpoint)
+            assert store.latest_checkpoint() == checkpoint
             root = store.read_merkle_root('assurance_ledger')
-            self.assertIsNotNone(root)
-            self.assertEqual(root['row_count'], 1)
-            self.assertEqual(
-                root['merkle_root'],
-                checkpoint['segment_hashes']['assurance_ledger'],
-            )
+            assert root is not None
+            assert root['row_count'] == 1
+            assert root['merkle_root'] == checkpoint['segment_hashes']['assurance_ledger']
         finally:
             store.close()
 
@@ -261,8 +239,8 @@ class MetaStoreTests(unittest.TestCase):
             merkle_root="a" * 64,
         )
 
-        self.assertTrue(lock_owned)
-        self.assertTrue(all(lock_owned))
+        assert lock_owned
+        assert all(lock_owned)
         store._conn = None
 
     # ------------------------------------------------------------------
@@ -296,10 +274,6 @@ class MetaStoreTests(unittest.TestCase):
         # Now try to open with a project key derived from the SAME master.
         wrong_key = derive_project_key(self._master, 'isolation-test')
         meta_path = self._tmp / META_STORE_FILENAME
-        self.assertTrue(meta_path.exists())
-        with self.assertRaises(EncryptedDbUnavailable):
+        assert meta_path.exists()
+        with pytest.raises(EncryptedDbUnavailable):
             open_encrypted_db(meta_path, wrong_key)
-
-
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()

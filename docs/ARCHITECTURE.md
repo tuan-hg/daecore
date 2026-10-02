@@ -686,6 +686,17 @@ There is no plaintext application backend or write queue. If the master key is
 missing or rejects an existing encrypted artifact, the daemon starts a locked
 health/control plane and refuses all content-bearing tools and resources.
 
+In code, storage has three layers, each importing only the ones below it:
+`storage.database`, one deep module whose interface in its `__init__` opens
+encrypted databases and checks where they may live; `storage.index`, one
+module per concern of the retrieval index; and the modules at storage's root,
+for the metadata store and its schema, store integrity, assurance and
+recovery cleanup. Code outside storage, tests and eval included, imports only
+the modules storage publishes, and the database only through its interface.
+A short list in `tests/architecture/test_public_modules.py` names the
+implementation tests that may reach a storage internal to fake what no test
+machine produces, each with that failure.
+
 ## Operation control and maintenance
 
 Every mutating CLI command enters through a validated operation registry. Its

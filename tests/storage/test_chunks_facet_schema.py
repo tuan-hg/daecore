@@ -18,6 +18,11 @@ from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.index import chunk_projection, connections, errors, metadata, profiles, schema
 from daecore.storage.index.schema import PROJECTION_VERSION
 
+
+@pytest.fixture(autouse=True)
+def _index_directory(instance_index_path):
+    """Give each test ``self.db_path`` before its class's setup_method reads it."""
+
 FACET_COLUMNS = {
     'content_type', 'content_types', 'facet_confidence', 'facet_posteriors',
     'classifier_version', 'tau_version',
@@ -85,12 +90,6 @@ def _project(chunks):
         updated_at=stamp,
     ).project_source(chunks, SourceConfig(name='lessons', path='docs'))
     return chunks
-
-
-@pytest.fixture(autouse=True)
-def _index_directory(request, tmp_path):
-    if request.instance is not None:
-        request.instance.db_path = tmp_path / 'index.db'
 
 
 class ChunksFacetSchemaTests:

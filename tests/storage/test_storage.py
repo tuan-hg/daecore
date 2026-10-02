@@ -16,16 +16,15 @@ from daecore.storage.index.search_atoms import code_table_ddl, init_search_schem
 from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
 
+@pytest.fixture(autouse=True)
+def _index_directory(instance_index_path):
+    """Give each test ``self.db_path`` before its class's setup_method reads it."""
+
+
 def _current_chunks_ddl() -> str:
     from daecore.storage.index.schema import chunks_ddl
 
     return chunks_ddl('chunks') + ';' + chunks_ddl('chunk_parents')
-
-
-@pytest.fixture(autouse=True)
-def _index_directory(request, tmp_path):
-    if request.instance is not None:
-        request.instance.db_path = tmp_path / 'index.db'
 
 
 class ChunkIdTests:

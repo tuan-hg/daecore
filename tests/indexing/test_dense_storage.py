@@ -1,10 +1,9 @@
 """Encrypted vector storage and exact retrieval with deterministic synthetic inputs."""
 from __future__ import annotations
 
-import tempfile
 import time
-import unittest
-from pathlib import Path
+
+import pytest
 
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.storage.index import chunk_projection, connections, metadata, model_policy, schema
@@ -32,15 +31,12 @@ def _unit_vec(seed: int) -> list[float]:
     return [x / norm for x in raw]
 
 
-class DenseStorageIntegrationTests(unittest.TestCase):
+class DenseStorageIntegrationTests:
     """End-to-end: init_schema → insert_chunk → SemanticSearcher.search."""
 
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.db_path = Path(self._tmp.name) / "test_index.db"
-
-    def tearDown(self):
-        self._tmp.cleanup()
+    @pytest.fixture(autouse=True)
+    def _index_path(self, tmp_path):
+        self.db_path = tmp_path / "test_index.db"
 
     def _build_corpus(self) -> None:
         """Build a 5-chunk corpus with deterministic synthetic embeddings."""
@@ -79,7 +75,7 @@ class DenseStorageIntegrationTests(unittest.TestCase):
                     embedding=_unit_vec(seed),
                     now_epoch=now,
                 )
-                self.assertGreater(rowid, 0)
+                assert rowid > 0
             conn.commit()
         finally:
             conn.close()
@@ -94,7 +90,7 @@ class DenseStorageIntegrationTests(unittest.TestCase):
             reranker_model="test/synthetic-reranker",
         )
         try:
-            self.assertEqual(searcher.chunk_count, 5)
+            assert searcher.chunk_count == 5
 
             # Query with the exact embedding for seed=3 — that chunk should
             # be the top hit (cosine sim = 1.0 to itself).
@@ -104,20 +100,17 @@ class DenseStorageIntegrationTests(unittest.TestCase):
                 threshold=-1.0,  # accept all; this checks ordering, not filtering
                 max_results=5,
             )
-            self.assertEqual(len(results), 5)
+            assert len(results) == 5
 
             # Top result must be the seed=3 chunk: same source_path.
-            self.assertEqual(results[0]["source_path"], "docs/chunk_3.md")
+            assert results[0]["source_path"] == "docs/chunk_3.md"
             # Score for an exact-match query is monotonic with cosine sim;
             # for a unit vector, that's ~1.0. Allow float tolerance.
-            self.assertGreater(results[0]["score"], 0.99)
+            assert results[0]["score"] > 0.99
 
             # Scores must be monotonically non-increasing.
             for i in range(len(results) - 1):
-                self.assertGreaterEqual(
-                    results[i]["score"], results[i + 1]["score"],
-                    f"results[{i}].score < results[{i+1}].score — ordering broken",
-                )
+                assert results[i]["score"] >= results[i + 1]["score"], f"results[{i}].score < results[{i + 1}].score — ordering broken"
         finally:
             searcher.close()
 
@@ -143,11 +136,7 @@ class DenseStorageIntegrationTests(unittest.TestCase):
                 threshold=-1.0,
                 max_results=1,
             )
-            self.assertEqual([r['source_path'] for r in results], ['docs/chunk_4.md'])
+            assert [r['source_path'] for r in results] == ['docs/chunk_4.md']
         finally:
             searcher.close()
 
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -10,6 +10,7 @@ import pytest
 from daecore.documents import locate_citation, locate_records_file, outline_document
 from daecore.storage.index import connections
 from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView
+from daecore.storage.index.document_state import IndexLinkView
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from tests._helpers.serving_index import create_index
 
@@ -204,10 +205,11 @@ def test_hidden_move_candidates_do_not_change_results_or_make_lookup_scan_them(c
 @pytest.mark.parametrize('history', [False, True])
 @pytest.mark.parametrize('folded', [False, True])
 def test_document_eligibility_agrees_in_queries_cache_reads_and_integrity_checks(conn, history, folded):
-    from daecore.storage.index.document_visibility import DocumentVisibility
-
-    policy = DocumentVisibility('corpus', history, folded, ('private',))
-    assert DocumentVisibility.from_key(policy.key) == policy
+    # A workspace registered at `private` keeps that folder out of the enclosing scope.
+    view = IndexLinkView(conn, ['workspace'], history=history, fold_case=folded,
+                         roots={'workspace': '/work', 'nested': '/work/private'})
+    policy = view.visibility('workspace')
+    assert type(policy).from_key(policy.key) == policy
     for origin, state, path, expected in (
         ('corpus', 'live', 'guide.md', True),
         ('corpus', 'sealed', 'guide.md', history),

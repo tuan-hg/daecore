@@ -11,26 +11,20 @@ the production candidate-generation code rather than a stub of it.
 """
 from __future__ import annotations
 
-import sys
-import tempfile
 import time
-import unittest
-from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[2] / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+import pytest
 
-from daecore.retrieval.channel_fusion import RerankChannel  # noqa: E402
-from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
-from daecore.storage.index import (  # noqa: E402
+from daecore.retrieval.channel_fusion import RerankChannel
+from daecore.retrieval.searcher import SemanticSearcher
+from daecore.storage.index import (
     chunk_projection,
     connections,
     errors,
     metadata,
     schema,
 )
-from tests._helpers.chunk_geometry import (  # noqa: E402
+from tests._helpers.chunk_geometry import (
     character_geometry,
     stamp_build_contract_meta,
 )
@@ -47,19 +41,18 @@ def _unit_vec(seed: int) -> list[float]:
     return [x / norm for x in raw]
 
 
-class LexicalOnlyLaneTests(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.db_path = Path(self._tmp.name) / "index.db"
+class LexicalOnlyLaneTests:
+    @pytest.fixture(autouse=True)
+    def _searcher(self, tmp_path):
+        self.db_path = tmp_path / "index.db"
         self._build_corpus()
         self.searcher = SemanticSearcher(
             str(self.db_path),
             embedder_model=EMBEDDER_LABEL,
             reranker_model="test/synthetic-reranker",
         )
-        # LIFO: the searcher's connection must close before the directory goes.
-        self.addCleanup(self._tmp.cleanup)
-        self.addCleanup(self.searcher.close)
+        yield
+        self.searcher.close()
 
     def _build_corpus(self) -> None:
         from tests._helpers.chunks import make_chunk, project_chunks
@@ -94,20 +87,17 @@ class LexicalOnlyLaneTests(unittest.TestCase):
     def test_dense_lane_skips_a_missing_query_vector(self):
         # The vector lane cannot run without a vector; it must return nothing
         # rather than fail on serializing None.
-        self.assertEqual(self.searcher._dense_retrieve(None, top_n=10), [])
+        assert self.searcher._dense_retrieve(None, top_n=10) == []
 
     def test_hybrid_search_serves_bm25_without_an_embedding(self):
         with_dense = self.searcher.hybrid_search(
             "rollback runbook", _unit_vec(1), top_k=5,
         )
-        self.assertTrue(with_dense, "sanity: the corpus answers with an embedding")
+        assert with_dense, "sanity: the corpus answers with an embedding"
         lexical_only = self.searcher.hybrid_search(
             "rollback runbook", None, top_k=5,
         )
-        self.assertTrue(
-            lexical_only,
-            "a vocabulary-matching query must still answer from BM25 alone",
-        )
+        assert lexical_only, "a vocabulary-matching query must still answer from BM25 alone"
 
     def test_fused_channel_search_serves_bm25_without_an_embedding(self):
         # The default facet recall federates memory, so this — not
@@ -115,7 +105,7 @@ class LexicalOnlyLaneTests(unittest.TestCase):
         from daecore.retrieval.selection import ChunkSelection
 
         selection = ChunkSelection.corpus()
-        self.assertTrue(selection.exists(self.searcher.conn))
+        assert selection.exists(self.searcher.conn)
         ranked = self.searcher.fused_channel_search(
             "rollback runbook",
             None,
@@ -126,10 +116,7 @@ class LexicalOnlyLaneTests(unittest.TestCase):
                         ),
             ],
         )
-        self.assertTrue(
-            ranked.get('corpus'),
-            "the fused pass must deliver BM25 rows when dense is unavailable",
-        )
+        assert ranked.get('corpus'), "the fused pass must deliver BM25 rows when dense is unavailable"
 
     def test_dense_threshold_does_not_cut_rows_that_have_no_dense_score(self):
         # A BM25-only row carries no cosine. Treating a missing score as zero
@@ -137,7 +124,7 @@ class LexicalOnlyLaneTests(unittest.TestCase):
         results = self.searcher.hybrid_search(
             "rollback runbook", None, top_k=5,
         )
-        self.assertTrue(results, "a missing cosine is not a failing cosine")
+        assert results, "a missing cosine is not a failing cosine"
 
     def test_pre_geometry_generation_refuses_to_serve(self):
         # Only the current schema serves. A pre-geometry generation (schema 14)
@@ -151,15 +138,11 @@ class LexicalOnlyLaneTests(unittest.TestCase):
         finally:
             conn.close()
 
-        with self.assertRaises(errors.SchemaMismatchError) as ctx:
+        with pytest.raises(errors.SchemaMismatchError) as ctx:
             SemanticSearcher(
                 str(self.db_path),
                 embedder_model=EMBEDDER_LABEL,
                 reranker_model="test/synthetic-reranker",
                 announce_drift=False,
             ).close()
-        self.assertIn("refresh --all", str(ctx.exception))
-
-
-if __name__ == "__main__":
-    unittest.main()
+        assert "refresh --all" in str(ctx.value)

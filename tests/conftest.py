@@ -752,6 +752,23 @@ def index(tmp_path):
 
 
 @pytest.fixture
+def fresh_circuit_breakers():
+    """Reset every model circuit breaker before and after the test."""
+    from daecore.inference.profile import circuit
+
+    circuit.reset_all_for_tests()
+    yield
+    circuit.reset_all_for_tests()
+
+
+@pytest.fixture
+def instance_index_path(request, tmp_path):
+    """Give a class-based test ``self.db_path``, an index path under its ``tmp_path``."""
+    if request.instance is not None:
+        request.instance.db_path = tmp_path / 'index.db'
+
+
+@pytest.fixture
 def isolated_daemon_endpoint(monkeypatch):
     """Report the daemon endpoint as down, so a test never reaches the operator's daemon."""
     from daecore import relay

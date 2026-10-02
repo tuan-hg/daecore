@@ -11,11 +11,7 @@ import daecore.server.search.clamps as server_search_clamps
 from daecore.server.lifecycle import get_context as serving_context
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
-
-@pytest.fixture(autouse=True)
-def _index_directory(request, tmp_path):
-    if request.instance is not None:
-        request.instance.db_path = tmp_path / 'index.db'
+pytestmark = pytest.mark.usefixtures('instance_index_path')
 
 
 class BackgroundRebuildEmptySwapGuardTests:

@@ -73,16 +73,6 @@ def _revision(content_hash: str = "5" * 64) -> SourceRevision:
     )
 
 
-@pytest.fixture
-def conn() -> sqlite3.Connection:
-    db = sqlite3.connect(":memory:")
-    db.row_factory = sqlite3.Row
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 def _init(conn: sqlite3.Connection) -> None:
     initialize_build_state(
         conn,

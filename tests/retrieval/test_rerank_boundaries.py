@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import io
 import threading
-import unittest
 from unittest import mock
 
 import pytest
@@ -14,7 +13,7 @@ from daecore.storage.index import chunk_projection, connections
 from tests.retrieval.test_searcher import searcher
 
 
-class RegisteredRerankerBoundaryTests(unittest.TestCase):
+class RegisteredRerankerBoundaryTests:
     @pytest.fixture(autouse=True)
     def _index_directory(self, tmp_path):
         self.db_path = tmp_path / 'index.db'
@@ -68,31 +67,31 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
         instance._reranker_warmed = False
         instance.prepare_reranker = lambda: None
 
-        self.assertTrue(instance.warm_reranker())
+        assert instance.warm_reranker()
         query, passages, batch_size = calls[0]
-        self.assertEqual(query, 'registered long-shape query')
-        self.assertEqual(passages, ['registered long-shape passage'] * 4)
-        self.assertEqual(batch_size, 4)
+        assert query == 'registered long-shape query'
+        assert passages == ['registered long-shape passage'] * 4
+        assert batch_size == 4
 
-    def test_query_overflow_bypasses_only_the_reranker(self):
+    def test_query_overflow_bypasses_only_the_reranker(self, request):
         instance = self._searcher_with_overflow('bypass')
-        self.addCleanup(instance.close)
+        request.addfinalizer(instance.close)
         with mock.patch.object(searcher, '_profile_recall') as profile, \
                 mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
             scores, degradation = instance._score_passages(
                 'private query body', [1], reranker=instance._reranker,
             )
 
-        self.assertIsNone(scores)
-        self.assertEqual(degradation.code, 'rerank-query-overflow')
+        assert scores is None
+        assert degradation.code == 'rerank-query-overflow'
         profile.assert_called_once_with('search_rerank_query_overflow')
         message = stderr.getvalue()
-        self.assertIn('129 content tokens', message)
-        self.assertIn('fusion-order candidates', message)
-        self.assertNotIn('private query body', message)
+        assert '129 content tokens' in message
+        assert 'fusion-order candidates' in message
+        assert 'private query body' not in message
 
-    def test_query_overflow_refusal_is_not_converted_to_bypass(self):
+    def test_query_overflow_refusal_is_not_converted_to_bypass(self, request):
         instance = self._searcher_with_overflow('refuse')
-        self.addCleanup(instance.close)
-        with self.assertRaises(RerankQueryOverflow):
+        request.addfinalizer(instance.close)
+        with pytest.raises(RerankQueryOverflow):
             instance._score_passages('private query body', [1], reranker=instance._reranker)

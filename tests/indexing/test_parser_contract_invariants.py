@@ -22,20 +22,12 @@ auto's internal dispatch targets. This suite calls them directly.
 """
 from __future__ import annotations
 
-import sys
-import tempfile
-import unittest
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore import parsers  # noqa: E402
-from daecore.parsers import builtin  # noqa: E402
+from daecore import parsers
+from daecore.parsers import builtin
 
 # shape_name -> (extractor_fn, filename, file body). Each body is the minimal
 # representative input that clears the extractor's own content floors.
@@ -97,50 +89,44 @@ _REPRESENTATIVE_INPUTS: dict[str, tuple] = {
 
 
 @pytest.mark.contract
-class BuiltinParserChunkContractTests(unittest.TestCase):
-    def _run(self, shape_name: str, extractor_fn, filename: str, body: str):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            path = repo / filename
-            path.write_text(body, encoding='utf-8')
-            chunks = extractor_fn(path, shape_name, {}, repo)
-            expected_rel = parsers.relpath(path, repo)
-        return chunks, expected_rel
+class BuiltinParserChunkContractTests:
+    def _run(self, repo: Path, shape_name: str, extractor_fn, filename: str, body: str):
+        repo.mkdir()
+        path = repo / filename
+        path.write_text(body, encoding='utf-8')
+        chunks = extractor_fn(path, shape_name, {}, repo)
+        return chunks, parsers.relpath(path, repo)
 
-    def test_every_chunk_satisfies_the_universal_contract(self) -> None:
+    def test_every_chunk_satisfies_the_universal_contract(self, subtests, tmp_path) -> None:
         for shape_name, (extractor_fn, filename, body) in _REPRESENTATIVE_INPUTS.items():
-            with self.subTest(parser=shape_name):
-                chunks, expected_rel = self._run(shape_name, extractor_fn, filename, body)
-                self.assertTrue(chunks, f'{shape_name} produced no chunks for valid input')
+            with subtests.test(parser=shape_name):
+                chunks, expected_rel = self._run(tmp_path / shape_name, shape_name, extractor_fn, filename, body)
+                assert chunks, f'{shape_name} produced no chunks for valid input'
                 for chunk in chunks:
-                    self.assertIsInstance(chunk, dict)
-                    self.assertEqual(chunk['source'], shape_name)
-                    self.assertEqual(chunk['source_path'], expected_rel)
-                    self.assertNotIn('\\', chunk['source_path'])
-                    self.assertFalse(Path(chunk['source_path']).is_absolute())
-                    self.assertIsInstance(chunk['content'], str)
-                    self.assertTrue(chunk['content'].strip())
+                    assert isinstance(chunk, dict)
+                    assert chunk['source'] == shape_name
+                    assert chunk['source_path'] == expected_rel
+                    assert '\\' not in chunk['source_path']
+                    assert not Path(chunk['source_path']).is_absolute()
+                    assert isinstance(chunk['content'], str)
+                    assert chunk['content'].strip()
                     for opt in ('date', 'title', 'type', 'section_path'):
                         if opt in chunk and chunk[opt] is not None:
-                            self.assertIsInstance(chunk[opt], str)
+                            assert isinstance(chunk[opt], str)
 
-    def test_parsing_is_deterministic(self) -> None:
+    def test_parsing_is_deterministic(self, subtests, tmp_path) -> None:
         for shape_name, (extractor_fn, filename, body) in _REPRESENTATIVE_INPUTS.items():
-            with self.subTest(parser=shape_name):
-                first, _ = self._run(shape_name, extractor_fn, filename, body)
-                second, _ = self._run(shape_name, extractor_fn, filename, body)
-                self.assertEqual(first, second)
+            with subtests.test(parser=shape_name):
+                # Two separate folders: the result must not depend on where the file lives.
+                first, _ = self._run(tmp_path / f'{shape_name}-1', shape_name, extractor_fn, filename, body)
+                second, _ = self._run(tmp_path / f'{shape_name}-2', shape_name, extractor_fn, filename, body)
+                assert first == second
 
     def test_auto_is_the_sole_registered_name(self) -> None:
         # Post-cutover: only 'auto' is registered in the parsers registry.
         # Named extractors are auto's internal dispatch targets, not user-facing
         # registry entries. Verify that no leaf extractor is accidentally re-exposed.
         registered = set(parsers.names())
-        self.assertEqual(registered, {'auto'},
-            f'expected only "auto" in registry, found: {registered - {"auto"}}')
+        assert registered == {'auto'}, f'expected only "auto" in registry, found: {registered - {"auto"}}'
         # And auto is callable.
-        self.assertIsNotNone(parsers.get('auto'))
-
-
-if __name__ == '__main__':
-    unittest.main()
+        assert parsers.get('auto') is not None

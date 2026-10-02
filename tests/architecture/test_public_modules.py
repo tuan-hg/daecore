@@ -8,7 +8,11 @@ that only shrinks, since an entry nothing there reaches any more must leave it.
 Memory publishes the modules other packages use and grants its tests nothing
 more. Its native import is listed on its own, one deep module whose interface
 lives in its ``__init__``: a package listed inside another keeps its parts
-private from the rest of that package too.
+private from the rest of that package too. Storage publishes the modules other
+packages use, and its database is one deep module listed the same way. A few
+storage internals are reached only by named implementation tests that fake
+conditions no test machine produces; ``FAULT_TEST_INTERNALS`` names each test
+with the failure it fakes, and it only shrinks.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
 the package and the attributes read through them, calls of ``getattr``,
@@ -129,6 +133,36 @@ PUBLIC_MODULES = {
         'daecore.retrieval.workspace_resolution',
         'daecore.retrieval.workspace_withdrawal',
     }),
+    'daecore.storage': frozenset({
+        'daecore.storage',
+        'daecore.storage.database',
+        'daecore.storage.encrypted_meta_schema',
+        'daecore.storage.index',
+        'daecore.storage.index.chunk_projection',
+        'daecore.storage.index.citation_reading',
+        'daecore.storage.index.connections',
+        'daecore.storage.index.document_state',
+        'daecore.storage.index.document_writers',
+        'daecore.storage.index.errors',
+        'daecore.storage.index.generations',
+        'daecore.storage.index.ingestion_reports',
+        'daecore.storage.index.key',
+        'daecore.storage.index.lexical',
+        'daecore.storage.index.metadata',
+        'daecore.storage.index.model_policy',
+        'daecore.storage.index.payloads',
+        'daecore.storage.index.pointer',
+        'daecore.storage.index.profiles',
+        'daecore.storage.index.schema',
+        'daecore.storage.index.search_atoms',
+        'daecore.storage.index.shared_generations',
+        'daecore.storage.index.snapshots',
+        'daecore.storage.index.vector_encoding',
+        'daecore.storage.integrity',
+        'daecore.storage.janitor',
+        'daecore.storage.meta_store',
+    }),
+    'daecore.storage.database': frozenset({'daecore.storage.database'}),
 }
 # Package -> the internals its tests and the eval harness may also reach.
 TEST_INTERNALS = {
@@ -158,6 +192,30 @@ TEST_INTERNALS = {
     }),
 }
 TEST_IMPORTERS = ('tests/', 'eval/')
+# Internal module -> the implementation tests that may reach it, each with the failure it fakes. Nothing else
+# reaches these modules, and a test that no longer does leaves the list.
+FAULT_TEST_INTERNALS = {
+    'daecore.storage.database.fs_safety': {
+        'tests/storage/test_fs_safety.py':
+            'drive types, reparse points, mount evidence and the cache clock a test machine cannot produce',
+        'tests/setup/test_install_boundary.py':
+            'an install that reprobes a filesystem after approval',
+        'tests/storage/test_encrypted_open.py':
+            "the opener's own guard: active opens refuse, read-only opens bypass",
+    },
+    'daecore.storage.database.fs_probe': {
+        'tests/storage/test_encrypted_open.py':
+            "the opener's own read of the virtualization acknowledgement",
+    },
+    'daecore.storage.index.shared_objects': {
+        'tests/storage/test_shared_objects.py':
+            'damaged catalog rows and allocations before any descriptor exists',
+        'tests/storage/test_shared_generations.py':
+            'catalog handles held while descriptors are damaged or gone',
+        'tests/storage/test_snapshot_digest_layout.py':
+            "reclamation after a snapshot's source owner is deleted",
+    },
+}
 PLUGIN_MODULES = frozenset({'assurance', 'assurance_provider'})
 PLUGIN_IMPORTERS = ('src/daecore/assurance/', 'tests/assurance/')
 # A frozen copy of an older probe that runs inside the previous release, whose
@@ -190,6 +248,8 @@ def _refusal(rel: str, module: str) -> str | None:
         if submodule in PLUGIN_MODULES and rel.startswith(PLUGIN_IMPORTERS):
             continue
         if rel.startswith(TEST_IMPORTERS) and module in TEST_INTERNALS.get(package, frozenset()):
+            continue
+        if rel in FAULT_TEST_INTERNALS.get(module, {}):
             continue
         return f'{rel}: {module} is private to {package}; import a module it publishes'
     return None
@@ -653,6 +713,12 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         assert not internals & PUBLIC_MODULES[package]
         assert all(_is_module(module) for module in internals), sorted(internals)
         assert internals <= reached, f'no longer reached, remove from the list: {sorted(internals - reached)}'
+    reaches = _repository_reaches()
+    for module, tests in FAULT_TEST_INTERNALS.items():
+        assert _is_module(module) and not any(module in listed for listed in PUBLIC_MODULES.values()), module
+        for rel, failure in tests.items():
+            assert rel.startswith('tests/') and failure, rel
+            assert module in reaches.get(rel, ()), f'{rel} no longer reaches {module}; remove it from the list'
 
 
 @pytest.mark.parametrize(
@@ -725,6 +791,16 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         ('src/daecore/memory/example.py', 'from daecore.memory.native_import.mapping import body_signal\n'),
         ('src/daecore/memory/example.py', 'def f():\n    from .native_import import discovery\n'),
         ('tests/transfer/test_example.py', 'from daecore.memory.assurance_provider import MemoryLifecycleProvider\n'),
+        ('src/daecore/cli/example.py', 'from daecore.storage.database.encrypted import open_encrypted_db\n'),
+        ('src/daecore/storage/index/example.py', 'from daecore.storage.database.encrypted import open_encrypted_db\n'),
+        ('eval/example.py', 'from daecore.storage.database import encrypted\n'),
+        ('tests/memory/test_example.py', 'from daecore.storage.database import fs_safety\n'),
+        ('tests/storage/test_fs_safety.py', 'from daecore.storage.database import read_pool\n'),
+        ('tests/storage/test_example.py', 'from daecore.storage.index.shared_objects import SharedObjects\n'),
+        ('src/daecore/memory/example.py', 'from daecore.storage.index.shared_objects import SharedObjects\n'),
+        ('tests/memory/test_example.py',
+         "monkeypatch.setattr('daecore.storage.database.fs_safety.ensure_active_store_fs', f)\n"),
+        ('tests/cli/test_example.py', "CODE = 'from daecore.storage.database import encrypted'\n"),
     ],
 )
 def test_a_private_module_reach_is_refused(rel, source):
@@ -776,6 +852,11 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('src/daecore/memory/native_import/example.py', 'from daecore.memory.native_import.mapping import body_signal\n'),
         ('src/daecore/memory/example.py', 'from daecore.memory.native_import import import_native_memory_sources\n'),
         ('tests/assurance/test_example.py', 'from daecore.memory.assurance_provider import MemoryLifecycleProvider\n'),
+        ('src/daecore/cli/example.py', 'from daecore.storage.database import open_encrypted_db\n'),
+        ('src/daecore/storage/database/example.py', 'from daecore.storage.database.encrypted import open_encrypted_db\n'),
+        ('src/daecore/cli/example.py', 'from daecore.storage.index.connections import open_db\n'),
+        ('tests/storage/test_fs_safety.py', 'from daecore.storage.database import fs_safety\n'),
+        ('tests/storage/test_shared_objects.py', 'from daecore.storage.index.shared_objects import SharedObjects\n'),
     ],
 )
 def test_the_interface_and_plugins_stay_reachable(rel, source):

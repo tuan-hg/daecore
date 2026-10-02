@@ -99,7 +99,6 @@ def test_explicit_readonly_owner_refuses_staging_and_flush(generation):
 
 def test_reuse_across_encryption_keys_copies_into_the_new_catalog(generation, tmp_path):
     from daecore.storage.database import EncryptedDbUnavailable
-    from daecore.storage.index.shared_objects import SharedObjects
 
     _, source = generation
     value = b'exact bytes survive a key change'
@@ -117,7 +116,13 @@ def test_reuse_across_encryption_keys_copies_into_the_new_catalog(generation, tm
             catalog_path = owner.catalog.path
     finally:
         target.close()
-    with SharedObjects(catalog_path, new_key, readonly=True) as catalog:
-        assert catalog.identity != source.catalog.identity
+    # The new catalog opens only under the new key, and its owner reopens bound to it.
     with pytest.raises(EncryptedDbUnavailable):
-        SharedObjects(catalog_path, KEY, readonly=True)
+        open_encrypted_db(catalog_path, KEY, mode='recovery-ro')
+    reopened = open_encrypted_db(target_path, new_key, mode='recovery-ro')
+    try:
+        with IndexPayloads(reopened, target_path, new_key, readonly=True) as owner:
+            assert owner.catalog.path == catalog_path
+            assert owner.catalog.identity != source.catalog.identity
+    finally:
+        reopened.close()

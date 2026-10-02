@@ -160,4 +160,8 @@ class WorkspaceAwareDeltaTests:
 
 @pytest.fixture(autouse=True)
 def _ambient_operation_authority(index_and_store_write_authority):
+    """Run every test in this module under the registered store+index
+    write capability; index builds and store seeding reach guarded
+    writers that refuse without an admitted operation. Autouse, so it is
+    active before each class's setup_method seeds its index."""
     yield

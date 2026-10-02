@@ -12,12 +12,7 @@ from daecore.inference.profile import circuit
 from daecore.inference.profile.registry import CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE
 from tests.retrieval.test_searcher import searcher
 
-
-@pytest.fixture(autouse=True)
-def _reset_circuit():
-    circuit.reset_all_for_tests()
-    yield
-    circuit.reset_all_for_tests()
+pytestmark = pytest.mark.usefixtures('fresh_circuit_breakers')
 
 
 def _empty_searcher():

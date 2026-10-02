@@ -14,12 +14,7 @@ from daecore.inference.profile import ModelRole, circuit
 from daecore.retrieval import delta, embedders, freshness
 from daecore.storage.index import metadata
 
-
-@pytest.fixture(autouse=True)
-def _fresh_breaker():
-    circuit.reset_all_for_tests()
-    yield
-    circuit.reset_all_for_tests()
+pytestmark = pytest.mark.usefixtures('fresh_circuit_breakers')
 
 
 @pytest.fixture()

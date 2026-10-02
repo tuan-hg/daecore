@@ -357,9 +357,6 @@
  "tests/setup/test_bootstrap_ordering.py": {
   "test_pidfile_written_after_bind: except Exception": 1
  },
- "tests/test_backup_encrypted.py": {
-  "BackupEncryptedTests.test_backup_during_active_write.writer: except Exception as exc": 1
- },
  "scripts/installation_verifier/runner.py": {
   "free_memory_mb: except Exception": 1
  },
