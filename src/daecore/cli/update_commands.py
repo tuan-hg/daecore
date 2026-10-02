@@ -6,10 +6,11 @@ already current, invokes the one owning transition interface —
 ``daecore.daemon.activation`` — with the resolved plan, and renders its typed
 outcome. Activation stages and proves the candidate; the candidate's journaled
 update transaction then owns the maintenance fence, daemon stop, the runtime
-pointer flip, daemon verification, commit, and automatic predecessor
-restoration. Convergence that follows a committed update — host templates, the
-stable pipx launcher, package-data migrations, and assurance intents — remains
-here because it is installation currency, not transaction state.
+pointer flip, verification, commit, automatic predecessor restoration before
+commit, and the daemon restart after it. Convergence that follows a committed
+update — host templates, the stable pipx launcher, package-data migrations,
+and assurance intents — remains here because it is installation currency, not
+transaction state.
 Schema and embedder changes run the normal cache-aware ``refresh --all``
 path; classifier changes run ``memory reclassify``. ``update`` never
 chooses ``refresh --all --cold`` because only the operator may request a

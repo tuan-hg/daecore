@@ -28,7 +28,7 @@ _OUTCOME_DETAIL = {
     'committed': 'the candidate pair is active and verified',
     'committed-incomplete': 'stored data is committed; startup or cleanup remains incomplete',
     'failed': 'candidate staging failed; the runtime pointer was not promoted',
-    'failed-restored': 'daemon verification failed after the pointer moved',
+    'failed-restored': 'RuntimeError: selected profile does not match the update candidate',
     'restoration-failed': 'the runtime pointer could not be returned',
     'refused-downgrade': (
         'the running daemon is 9.9.9 and the candidate runtime is 9.9.8'

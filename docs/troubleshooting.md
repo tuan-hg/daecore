@@ -114,31 +114,24 @@ WebGPU plugin, explicitly configured for Vulkan. An unavailable plugin is also
 reported as an unfinished accelerator setup; use the same managed update to
 repair it.
 
-### Doctor shows a pending profile transition, or dense results disappeared after an accelerator change
+### Doctor shows a pending profile transition
 
-**Cause:** a requested execution profile changes corpus embedding execution, so
-its candidate runtime was staged and verified but deliberately not
-activated against the existing index — one generation must never mix corpus
-vectors from different realizations. Until the rebuild, the complete old
-runtime/index pair keeps serving. Pointer changes happen only after the new
-vectors are ready and while the daemon is stopped.
+**Cause:** an update stopped after it recorded the new execution profile as
+pending and before it committed. A profile that changes corpus embedding
+execution rebuilds the index inside the update, before the runtime pointer
+moves, so one generation never mixes corpus vectors from different
+realizations; until the update commits, the previous runtime and index keep
+serving.
 
 **Fix:**
 
 ```bash
-daecore refresh
+daecore update
 ```
 
-That completes the transition: existing chunks are re-embedded through the
-staged candidate, then runtime, profile record, and rebuilt index activate
-together with the stable relay under one journal. Failed daemon verification
-restores both prior pointers, the predecessor relay, and the exact prior active
-and pending update provenance; crash recovery always
-restores or abandons an uncommitted transition and never completes it forward.
-Re-running the command converges. The staged
-candidate is protected from runtime and model garbage collection while the
-transition is pending; cancelling it (activating any other profile) releases
-that protection.
+The update recovers its interrupted transaction, finishing it or restoring the
+previous runtime, profile record and index; re-running it converges.
+`daecore refresh` refuses while a transition is pending and names this command.
 
 ### Update refuses an encrypted-state schema
 

@@ -161,8 +161,9 @@ daecore update --accelerator cpu   # decline acceleration
 Bare `daecore update` preserves the recorded profile. An explicit
 `--accelerator` builds a fresh candidate runtime, verifies the provider with
 a real execution check, prepares the models **through the candidate before
-any pointer moves**, then activates and verifies the daemon — undoing the
-activation automatically if that immediate verification fails. A change to
+any pointer moves**, then activates it under one recovery record, verifying
+the result before it commits and restoring the previous runtime
+automatically if that check fails. A change to
 corpus embedding execution never activates over the existing index: the update
 rebuilds the index through the candidate, under the same recovery record,
 before the new runtime serves. `daecore status`

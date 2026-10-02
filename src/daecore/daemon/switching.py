@@ -65,8 +65,7 @@ def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
 
     The window is generous relative to a normal boot (five polls over ~12s of
     sleep, each probe itself bounded at 30s) because a false negative here
-    triggers a full automatic restoration of a runtime that installed
-    successfully.
+    reports a finished update or restoration as incomplete.
     ``expected_profile=None`` accepts any served profile — used when the
     restored predecessor never recorded one.
     """
@@ -509,7 +508,7 @@ def _emit_rollback_event(
 
 @dataclass(frozen=True)
 class ActivationOutcome:
-    """Typed result of one runtime-activation transaction.
+    """Typed result of one runtime update.
 
     ``status`` values and their guarantees:
 
@@ -524,10 +523,11 @@ class ActivationOutcome:
     - ``failed-restored`` — the transition failed after an authoritative
       change and the exact predecessor pair was restored (and, where a daemon
       had been running, restarted and verified).
-    - ``restoration-failed`` — the transition failed AND automatic
-      restoration could not complete; the update record remains, and
-      re-running ``daecore update`` resumes recovery. This is never an
-      ordinary failure and must never be rendered as one.
+    - ``restoration-failed`` — recovery is unresolved: automatic restoration
+      could not complete, or the transaction stopped before reporting a
+      result; the update record remains, and re-running ``daecore update``
+      resumes recovery. This is never an ordinary failure and must never be
+      rendered as one.
     - ``refused-downgrade`` — the candidate is older than the running daemon;
       nothing was stopped or moved.
     - ``refused-busy`` / ``refused-maintenance`` / ``refused-state`` — the

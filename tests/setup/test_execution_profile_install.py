@@ -258,9 +258,10 @@ def test_update_origin_is_carried_or_reported_as_unfinished(
         assert "daecore update --source <local-tree> --accelerator vulkan" in result.readiness.detail
 
 
-def test_failed_pending_rebuild_preserves_the_recorded_candidate(
+def test_a_transition_left_pending_after_update_is_reported_unfinished(
     apply_install_plan, install_project, install_commands, monkeypatch
 ):
+    """Install never runs a refresh to finish an update; a pending transition is the update's to converge."""
     selected = select(monkeypatch, "vulkan.r1")
     candidate = install_project.parent / "candidate"
     monkeypatch.setattr(
@@ -275,24 +276,20 @@ def test_failed_pending_rebuild_preserves_the_recorded_candidate(
         if command[:3] != [sys.executable, "-m", "daecore.cli"]:
             return real_run(command, **kwargs)
         commands.append(command[3])
-        if command[3] == "update":
-            record(profile.FLOOR_PROFILE)
-            profile.record_pending(
-                profile=selected,
-                runtime_target=str(candidate),
-                reason="corpus-execution-change",
-                served_generation=1,
-            )
-            return subprocess.CompletedProcess(command, 0)
-        assert command[3] == "refresh"
-        return subprocess.CompletedProcess(command, 1)
+        record(profile.FLOOR_PROFILE)
+        profile.record_pending(
+            profile=selected,
+            runtime_target=str(candidate),
+            reason="runtime-transition",
+            served_generation=1,
+        )
+        return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, "run", update)
     _, result = apply_install_plan(accelerator="auto")
-    assert commands == ["update", "refresh"]
+    assert commands == ["update"]
     assert result.exit_code == 4, result.readiness
-    assert result.readiness.retry_command == "daecore refresh"
-    assert profile.load_state_strict().pending["runtime_target"] == str(candidate)
+    assert result.readiness.retry_command == "daecore update --accelerator auto"
 
 
 def test_skipped_models_do_not_resolve_or_record_a_profile(

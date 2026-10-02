@@ -99,8 +99,8 @@ def relay_script_path(daecore_home: Path | None = None) -> Path:
     configs point their launcher here — ``<home>/relay/mcp_relay.py`` — never
     into ``runtime/daecore-<ver>/…`` which ordinary runtime GC may sweep, so a host wired
     against a since-collected runtime never dangles. Setup writes this copy and
-    the activation transaction replaces it before each flip and restores it
-    when that transition does not commit. The published file keeps the
+    the update transaction replaces it before each flip and restores it when
+    the update rolls back. The published file keeps the
     ``mcp_relay.py`` name every existing host configuration points at even
     though the source module is ``daecore/relay.py``; the two names are
     deliberately independent.

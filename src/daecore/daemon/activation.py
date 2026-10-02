@@ -11,15 +11,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from packaging.version import InvalidVersion, Version
-
 from daecore import paths
 from daecore.daemon import switching
 from daecore.operations.contract import Authority, Effect
 
 #: Every authority a runtime/index pair move exercises: the runtime pointer
 #: and the index generation are replaced, and the relay and launcher seed the
-#: activation republishes are host integration.
+#: update republishes are host integration.
 TRANSITION_AUTHORITY_CLAIMS: tuple[tuple[Authority, Effect], ...] = (
     (Authority.RUNTIME, Effect.REPLACE),
     (Authority.INDEX_GENERATION, Effect.REPLACE),
@@ -40,10 +38,6 @@ def _transition_authority():
     return contextlib.nullcontext()
 
 
-class DowngradeRefusedError(RuntimeError):
-    """The running daemon refused replacement by an older candidate runtime."""
-
-
 def _paths_match(candidate: str | None, target: Path | None) -> bool:
     if not candidate or target is None:
         return False
@@ -56,22 +50,13 @@ def _paths_match(candidate: str | None, target: Path | None) -> bool:
 # === Daemon control ==========================================================
 
 
-def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
+def request_daemon_stop() -> bool:
     """Stop the daemon only after pidfile and live health prove one identity.
 
     A pidfile PID alone is not process ownership: after a crash the operating
     system may reuse it for an unrelated process. The current and
     promotion-handoff pidfile shapes therefore have to agree with a live
     Daecore health response, including the PID, before a signal is sent.
-
-    ``replacement_version`` is the validated identity of the runtime this
-    stop clears the way for. When supplied, it rides the versioned admin
-    replacement request and is checked twice: against the pidfile's recorded
-    daemon version before any drain, and by the daemon itself before it
-    honors the drain. A strictly older candidate raises
-    :class:`DowngradeRefusedError` with the daemon untouched. A restoration
-    stop passes ``None`` — recovering the journaled predecessor is transaction
-    recovery under this owner's authority, not a candidate replacement claim.
     """
     from daecore import relay
     from daecore.daemon import process_control as control
@@ -86,8 +71,8 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
         or record.pid <= 0
     ):
         # Missing metadata is harmless only when the managed endpoint is also
-        # absent. A live listener that cannot be tied to a process must block
-        # activation; status intentionally hides untrusted listeners, so the
+        # absent. A live listener that cannot be tied to a process must refuse
+        # the stop; status intentionally hides untrusted listeners, so the
         # caller's later `alive` check cannot make this distinction here.
         try:
             _url, host, port, explicit = control.resolve_endpoint()
@@ -99,7 +84,7 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
             raise RuntimeError(
                 f"{host}:{port} is live but daemon ownership cannot be proven "
                 "from the installation pidfile; stop that daemon with the "
-                "runtime that started it, then update again"
+                "runtime that started it, then try again"
             )
         return False
     try:
@@ -111,52 +96,30 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(
             "daemon pidfile does not carry a valid endpoint; run "
-            "`daecore restart` before updating"
+            "`daecore restart` and try again"
         ) from exc
     if not host or not (0 < port <= 65535):
         raise RuntimeError(
             "daemon pidfile does not carry a valid endpoint; run "
-            "`daecore restart` before updating"
+            "`daecore restart` and try again"
         )
-    recorded_version = record.fields.get("version")
-    if replacement_version:
-        try:
-            candidate_version = Version(replacement_version)
-        except InvalidVersion as exc:
-            raise RuntimeError(
-                f"candidate runtime version is invalid: {replacement_version!r}"
-            ) from exc
-        if isinstance(recorded_version, str) and recorded_version:
-            try:
-                running_version = Version(recorded_version)
-            except InvalidVersion:
-                # A partially imported daemon can publish ``unknown`` in its
-                # diagnostic pidfile.  Defer that case to the authenticated
-                # replacement endpoint instead of making repair impossible.
-                running_version = None
-            if running_version is not None and candidate_version < running_version:
-                raise DowngradeRefusedError(
-                    f"the running daemon is {recorded_version} and the candidate "
-                    f"runtime is {replacement_version}; a replacement never selects "
-                    "an older release. Publish and update to a newer release instead"
-                )
     if not relay.tcp_alive(host, port):
         if control.process_alive(record.pid):
             raise RuntimeError(
                 f"daemon pid {record.pid} is still alive without its listener; "
-                "stop it before updating"
+                "stop it and try again"
             )
         if not remove_pidfile(pidfile, expected_pid=record.pid):
             raise RuntimeError(
                 "stale daemon pidfile changed ownership during cleanup; "
-                "run `daecore restart` before updating"
+                "run `daecore restart` and try again"
             )
         return False
     health = control.daemon_health(host, port)
     if not relay.health_identifies_daecore(health):
         raise RuntimeError(
             f"{host}:{port} is live but does not prove Daecore identity; no "
-            "process was stopped and the runtime was not activated"
+            "process was stopped"
         )
     try:
         raw_health_pid = health["pid"]
@@ -165,25 +128,17 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(
             "daemon health and pidfile identify different processes; no "
-            "process was stopped and the runtime was not activated"
+            "process was stopped"
         ) from exc
-    drain = control.request_replacement(
-        host, port, expected_pid=record.pid, target_version=replacement_version,
-    )
+    drain = control.request_replacement(host, port, expected_pid=record.pid)
     if drain == "unproven":
         raise RuntimeError(
             "daemon identity could not be authenticated; no process was "
-            "stopped and the runtime was not activated"
+            "stopped"
         )
     if drain == "refused":
-        claimed = (
-            f"the older candidate runtime {replacement_version}"
-            if replacement_version
-            else "a replacement carrying no version claim"
-        )
-        raise DowngradeRefusedError(
-            f"the running daemon refused replacement by {claimed}; no "
-            "process was stopped and the runtime was not activated"
+        raise RuntimeError(
+            "the running daemon refused replacement; no process was stopped"
         )
     if not control.terminate(record.pid):
         raise RuntimeError(f"daemon pid {record.pid} did not terminate")
@@ -402,7 +357,6 @@ def run_update_transition(
 
 __all__ = [
     "ActivationSeams",
-    "DowngradeRefusedError",
     "UpdateActivationRequest",
     "request_daemon_stop",
     "run_update_transition",

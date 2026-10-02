@@ -38,7 +38,6 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
     """
     import subprocess
 
-    from daecore.cli import exit_codes
     from daecore.inference import profile as execution_profile
     from daecore.inference.hardware import inspect_runtime_identity
     from daecore.operations.runtime import yield_operation_admission
@@ -129,9 +128,9 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
     # The runtime change runs through the one update-owned transition: the
     # candidate is staged, provider-verified, and its models prepared before
     # activation. This runs after the base install work, so update also owns
-    # the real-daemon verification and automatic rollback. ``-m daecore.cli``
-    # is the private direct-dispatch boundary: the child must run THIS
-    # interpreter's update, not whatever ``runtime/current`` names.
+    # verification, rollback before commit, and the daemon restart.
+    # ``-m daecore.cli`` is the private direct-dispatch boundary: the child
+    # must run THIS interpreter's update, not whatever ``runtime/current`` names.
     command = [
         sys.executable, '-m', 'daecore.cli', 'update',
         '--accelerator', str(plan.mode),
@@ -172,32 +171,6 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
             return _unfinished(
                 f'accelerated runtime transition exited {completed.returncode}'
             )
-        # A corpus-realization change stages a candidate rather than switching
-        # it over the current index. Complete that vector rebuild through the
-        # candidate now; the paired activation owns both pointers and rollback.
-        active = execution_profile.load_state().record
-        if active is not None and active.pending is not None:
-            try:
-                with yield_operation_admission():
-                    completed = subprocess.run(
-                        [sys.executable, '-m', 'daecore.cli', 'refresh'],
-                        check=False,
-                        **no_window_kwargs(),
-                    )
-            except (OSError, subprocess.SubprocessError) as exc:
-                task.stop('fail', detail=str(exc))
-                return (
-                    'accelerated runtime is staged, but its index rebuild '
-                    f'could not start ({exc}). Repair: `daecore refresh`'
-                )
-            if completed.returncode not in (exit_codes.OK, exit_codes.DRIFT):
-                task.stop(
-                    'fail', detail=f'refresh exited {completed.returncode}',
-                )
-                return (
-                    'accelerated runtime is staged, but its index rebuild '
-                    f'exited {completed.returncode}. Repair: `daecore refresh`'
-                )
         if not _acceleration_profile_settled(plan.profile_id):
             task.stop('fail', detail='profile did not become active')
             return _unfinished('accelerated profile did not become active')

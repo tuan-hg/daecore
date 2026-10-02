@@ -131,23 +131,26 @@ that the device is full.
 
 Profile transitions separate staging from activation: the candidate runtime
 is built side-by-side, provider-verified with a real execution check, and
-its models prepared and probed before any pointer moves; one activation
-transaction then owns the rest — a durable transition journal written before
+its models prepared and probed before any pointer moves; the candidate's
+update transaction then owns the rest — a durable transition journal written before
 the first authoritative change, a proven daemon stop, the runtime flip and
 profile record (plus an index generation when required) moving with the stable
-relay and installed-source provenance as one recoverable set, immediate
-verification — the restarted daemon's
-exact install fingerprint and profile, or the pointer-and-record
-readback when no daemon restart was requested — and a commit that alone
-makes the new pair durable. Any
-failure or interruption before commit restores and verifies the exact
-predecessor pair; a restoration that cannot complete is reported distinctly
-with its journal preserved for the next attempt to resume. A transition that
+relay and installed-source provenance as one recoverable set, a readback of
+the selected runtime, profile record, provenance and stored data, and a
+commit that alone makes the new pair durable. A failure before commit
+restores and verifies the exact predecessor pair. Recovery follows the
+recorded decision, recording rollback when preparation or forward recovery
+cannot complete; a restoration that cannot complete is reported distinctly
+with its journal preserved for the next attempt to resume. Nothing after
+commit restores the predecessor: once Daecore reopens, a restarted daemon's
+exact install fingerprint and profile are verified, and a daemon that fails
+to start or verify leaves the update committed but incomplete until a
+retried update restores service. A transition that
 changes corpus embedding execution rebuilds the index through the candidate
-inside the same transaction, before the runtime pointer moves. The staged
-candidate has a separate pending-provenance record;
-commit promotes it to the active update record, while restoration puts back
-the exact prior active and pending records. The update lock remains held until
+inside the same transaction, before the runtime pointer moves. The
+candidate's provenance rides the update request; commit writes it as the
+active update record, while restoration puts back the exact prior active and
+pending records. The update lock remains held until
 host-template and required data convergence finish. A committed update clears
 the transition's predecessor marker but keeps
 its immediate predecessor directory through one later successful commit so a

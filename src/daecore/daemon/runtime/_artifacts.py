@@ -211,11 +211,11 @@ def publish_relay(root: Path) -> Path:
     """Publish the runtime root's relay to the stable path hosts launch.
 
     Requires ``Authority.HOST_INTEGRATION`` / ``Effect.MUTATE`` before anything
-    is read. The activation owner journals the replacement and publishes
-    immediately before every runtime flip, so a relay-code change ships with
-    the daemon the pointer is about to select; an uncommitted transition
-    republishes the predecessor's relay the same way; ``daecore update``
-    republishes the selected runtime's relay when the copy fell behind.
+    is read. The update transaction publishes it immediately before every
+    runtime flip, so a relay-code change ships with the daemon the pointer is
+    about to select; a rolled-back update republishes the predecessor's relay
+    the same way; ``daecore update`` republishes the selected runtime's relay
+    when the copy fell behind.
 
     The write is atomic (:func:`daecore._atomic_file.atomic_write_bytes`): a
     host reading the stable path mid-publication sees the previous file or the

@@ -203,9 +203,9 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     this runtime at all (the feature-detection gate below); once it says yes,
     the arg baked into the config is always the stable path. Runtime custody
     (``daecore.daemon.runtime.publish_relay``) publishes that stable copy:
-    ``daecore setup`` before any host file references it, and the activation
-    transaction, journaled, before every runtime flip, restoring the
-    predecessor copy on any uncommitted transition.
+    ``daecore setup`` before any host file references it, and the candidate's
+    journaled update transaction before every runtime flip, restoring the
+    predecessor copy when it rolls back.
 
     Fallback (non-venv install, or base interpreter unresolvable): the installed
     ``daecore-mcp`` console script, then the Python-module launcher. Those re-lock

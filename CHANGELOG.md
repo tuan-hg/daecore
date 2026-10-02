@@ -642,16 +642,12 @@ Notable changes to Daecore are recorded here. The format follows
 - **Fixed: reads of a served index while the daemon writes to it
   (2026-09-04).** Six probes on the served generation and the recovery
   verifier now read past the live write-ahead log; the forensic default
-  refused every read while a daemon ran, which crashed a hardware-switch
-  completion at its last step, disarmed the empty-rebuild guard, and turned a
-  re-embed into a full rebuild.
+  refused every read while a daemon ran, which disarmed the empty-rebuild guard
+  and turned a re-embed into a full rebuild.
 
-- **Fixed: an offline rebuild finishes a staged hardware switch
-  (2026-09-04).** The offline refresh lacked the host-integration authority
-  the activation needs to republish the relay and launcher seed, so the switch
-  was refused by its own maintenance fence after the rebuild. The updater also
-  reuses the candidate directory name on a re-stage and removes a failed
-  install instead of leaving it beside the active runtime.
+- **Fixed: a re-staged update reuses its candidate directory (2026-09-04).**
+  The updater reuses the candidate directory name on a re-stage and removes a
+  failed install instead of leaving it beside the active runtime.
 
 - **Changed: the adaptive expansion rerun is off by default (2026-09-04).** At
   the live corpus size it fired on most queries, doubling the candidate scan
@@ -1020,10 +1016,7 @@ Notable changes to Daecore are recorded here. The format follows
 - **Fixed: runtime activation verifies the daemon without depending on public
   status fields (2026-08-26).** Activation now reads the candidate runtime's
   internal daemon snapshot, so the intentionally compact `status --json`
-  contract can change without making every healthy update roll back. The
-  schema-4 activation journal now uses `runtime-activation.json` rather than
-  the retired `profile-transition.json` name, preventing an older predecessor
-  from trying to parse the new journal during automatic restoration.
+  contract can change without making every healthy update roll back.
 
 - **Changed: runtime selection, model repair, and update history consolidate
   behind the lifecycle owners (2026-08-26).** The `runtime` group (`runtime
@@ -1228,18 +1221,13 @@ Notable changes to Daecore are recorded here. The format follows
   visibly as fusion order.
   Profile transitions separate staging from activation: the candidate
   runtime is provider-verified and its models prepared **before** any
-  pointer moves, the runtime flip and profile record converge under a
-  durable transition journal, the activated daemon is verified immediately,
-  and a failed verification undoes the activation automatically. A
-  transition that changes corpus provider or realization stays pending —
-  protected from runtime and model garbage collection — until `daecore
-  refresh` re-embeds existing chunks through the candidate. After the daemon
-  stops, activation rechecks both corpus-source drift and the source
-  generation's change marker so a concurrent watcher write cannot be replaced
-  by an older copy. One journal binds both runtime and index pointers; crash
-  recovery and failed daemon verification restore a complete prior pair rather
-  than exposing a mixed one. Ordinary `daecore update` preserves the recorded
-  profile.
+  pointer moves. The candidate's journaled update transaction then rebuilds
+  the index when the corpus provider or realization changes, flips the
+  runtime and profile record, and verifies them before it commits; a failure
+  before commit restores the complete prior runtime and index, so a mixed
+  pair is never served. A daemon that fails to restart after commit leaves
+  the update incomplete until a retried update restores service. Ordinary
+  `daecore update` preserves the recorded profile.
   The daemon now owns one resident document-embedding session for
   watched-file deltas (no more multi-second cold load per changed file);
   only inserted or changed chunks embed, in bounded batches that release the

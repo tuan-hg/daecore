@@ -22,7 +22,7 @@ pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 
 def _stop_with_pidfile(tmp_path, monkeypatch, content, *, health_owned=True,
-                       health_pid=None, replacement_version=None,
+                       health_pid=None,
                        drain='accepted'):
     """Call the owner's stop against one pidfile document; capture its seams."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -51,9 +51,7 @@ def _stop_with_pidfile(tmp_path, monkeypatch, content, *, health_owned=True,
              'daecore.daemon.process_control.wait_for_endpoint_down', return_value=True,
          ):
         try:
-            result = activation.request_daemon_stop(
-                replacement_version=replacement_version,
-            )
+            result = activation.request_daemon_stop()
         except RuntimeError as exc:
             result = exc
     return SimpleNamespace(
@@ -130,60 +128,13 @@ def test_absent_listener_with_no_pidfile_is_a_clean_noop(tmp_path, monkeypatch):
         assert activation.request_daemon_stop() is False
 
 
-def test_recorded_daemon_version_refuses_a_downgrade_before_any_drain(
-    tmp_path, monkeypatch,
-):
-    # The pidfile already names the serving release, so an older candidate is
-    # refused while the daemon is still untouched — no drain is even asked
-    # for, let alone a signal sent.
-    raw = json.dumps({
-        'schema': PIDFILE_SCHEMA, 'state': 'running', 'pid': 4242,
-        'host': '127.0.0.1', 'port': 7424, 'version': '9.9.9',
-    })
+def test_a_refused_replacement_stops_no_process(tmp_path, monkeypatch):
     probe = _stop_with_pidfile(
-        tmp_path, monkeypatch, raw, replacement_version='9.9.8',
+        tmp_path, monkeypatch, json.dumps(_CURRENT), drain='refused',
     )
-    assert isinstance(probe.result, activation.DowngradeRefusedError)
-    assert 'the running daemon is 9.9.9' in str(probe.result)
-    probe.replace.assert_not_called()
-    probe.terminate.assert_not_called()
-    assert probe.pidfile.exists()
-
-
-def test_unknown_diagnostic_version_defers_to_the_daemon_before_draining(
-    tmp_path, monkeypatch,
-):
-    raw = json.dumps({
-        'schema': PIDFILE_SCHEMA, 'state': 'running', 'pid': 4242,
-        'host': '127.0.0.1', 'port': 7424, 'version': 'unknown',
-    })
-    probe = _stop_with_pidfile(
-        tmp_path, monkeypatch, raw, replacement_version='1.2.3',
-    )
-
-    assert probe.result is True
-    probe.replace.assert_called_once_with(
-        '127.0.0.1', 7424, expected_pid=4242, target_version='1.2.3',
-    )
-    probe.terminate.assert_called_once_with(4242)
-
-
-def test_daemon_refusal_of_the_candidate_stops_no_process(tmp_path, monkeypatch):
-    # A pidfile with no recorded version cannot pre-judge the candidate, so
-    # the daemon itself does: /admin/replace answers 409, the sender reads
-    # 'refused', and the running process is left exactly as it was.
-    raw = json.dumps(_CURRENT)
-    probe = _stop_with_pidfile(
-        tmp_path, monkeypatch, raw,
-        replacement_version='9.9.8', drain='refused',
-    )
-    assert isinstance(probe.result, activation.DowngradeRefusedError)
+    assert isinstance(probe.result, RuntimeError)
     assert 'refused replacement' in str(probe.result)
-    # The candidate identity is evidence the daemon judges, so it must ride
-    # the request that reaches it.
-    probe.replace.assert_called_once_with(
-        '127.0.0.1', 7424, expected_pid=4242, target_version='9.9.8',
-    )
+    probe.replace.assert_called_once_with('127.0.0.1', 7424, expected_pid=4242)
     probe.terminate.assert_not_called()
     assert probe.pidfile.exists()
 
