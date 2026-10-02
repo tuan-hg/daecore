@@ -17,7 +17,7 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli import update_commands as up
-from daecore.daemon import activation
+from daecore.daemon import activation, switching
 from daecore.daemon import update as daemon_update
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
@@ -71,7 +71,7 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
                  'daecore.daemon.activation.run_update_transition',
                  side_effect=lambda request, **_kw: requests.append(request) or outcome,
              ) as transition, \
-             mock.patch('daecore.daemon.update.write_update_state') as receipt, \
+             mock.patch('daecore.daemon.update_state.write_update_state') as receipt, \
              mock.patch.object(up, '_run', return_value=0), \
              mock.patch('sys.stdout', stdout), \
              mock.patch('sys.stderr', stderr):
@@ -86,7 +86,7 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
         )
 
     def test_restored_failure_says_which_runtime_is_serving_now(self):
-        result = self._render(activation.ActivationOutcome(
+        result = self._render(switching.ActivationOutcome(
             status='failed-restored',
             detail='the candidate daemon never proved its profile',
             notes=('the staged runtime directory was left in place',),
@@ -101,7 +101,7 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
         self.assertIn('staged runtime directory', result.stdout)
 
     def test_incomplete_restoration_earns_its_own_lifecycle_verdict(self):
-        result = self._render(activation.ActivationOutcome(
+        result = self._render(switching.ActivationOutcome(
             status='restoration-failed',
             detail='the runtime pointer could not be returned to daecore-9.9.8',
             notes=('the profile record still names the candidate',),
@@ -115,7 +115,7 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
         self.assertIn('the recovery record was kept', result.stdout)
 
     def test_incomplete_restoration_never_claims_the_predecessor_is_serving(self):
-        result = self._render(activation.ActivationOutcome(
+        result = self._render(switching.ActivationOutcome(
             status='restoration-failed',
             detail='the runtime pointer could not be returned to daecore-9.9.8',
         ))
@@ -129,7 +129,7 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
 
     def test_unloadable_configuration_refuses_before_any_transition(self):
         result = self._render(
-            activation.ActivationOutcome(status='committed', detail='unused'),
+            switching.ActivationOutcome(status='committed', detail='unused'),
             config_error=up._ConfigUnavailableError(
                 'AuthorityMissingError: daecore.toml is missing',
             ),

@@ -63,9 +63,8 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
 @pytest.fixture
 def wire_response(monkeypatch):
     """Supply HTTP bytes while retaining the client's read, decode and lease paths."""
-    from daecore.daemon import process_control as control
 
-    monkeypatch.setattr(control, 'ensure_daemon_for_demand',
+    monkeypatch.setattr(retrieval_client, 'ensure_daemon_for_demand',
                         lambda **_: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False))
     monkeypatch.setattr(retrieval_client, '_credentials',
                         lambda *_, **__: ('127.0.0.1', 7424, 'token'))
@@ -137,11 +136,10 @@ def test_one_shot_search_acquires_and_releases_one_operation_lease(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.daemon import process_control as control
 
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     monkeypatch.setattr(
-        control,
+        retrieval_client,
         'ensure_daemon_for_demand',
         lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )
@@ -177,11 +175,10 @@ def test_explicit_daemon_url_refuses_before_reading_attachment_credentials(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.daemon import process_control as control
 
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     monkeypatch.setattr(
-        control,
+        retrieval_client,
         'ensure_daemon_for_demand',
         lambda **_kwargs: ('https://example.test/mcp', 'example.test', 443, True),
     )
@@ -199,10 +196,9 @@ def test_explicit_daemon_url_refuses_before_reading_attachment_credentials(
 
 
 def test_deadline_expires_before_daemon_start(monkeypatch, tmp_path) -> None:
-    from daecore.daemon import process_control as control
 
     monkeypatch.setattr(
-        control,
+        retrieval_client,
         'ensure_daemon_for_demand',
         lambda **_kwargs: pytest.fail('spawn must not start after the deadline'),
     )
@@ -219,11 +215,10 @@ def test_incompatible_daemon_response_still_releases_the_lease(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.daemon import process_control as control
 
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     monkeypatch.setattr(
-        control,
+        retrieval_client,
         'ensure_daemon_for_demand',
         lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )
@@ -256,11 +251,10 @@ def test_http_status_cannot_contradict_a_success_envelope(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.daemon import process_control as control
 
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     monkeypatch.setattr(
-        control,
+        retrieval_client,
         'ensure_daemon_for_demand',
         lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )
@@ -293,12 +287,11 @@ def test_response_for_another_request_is_rejected_and_releases_the_lease(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.daemon import process_control as control
 
     request = RetrievalRequest.search('expected query', cwd=str(tmp_path))
     other = RetrievalRequest.search('different query', cwd=str(tmp_path))
     monkeypatch.setattr(
-        control,
+        retrieval_client,
         'ensure_daemon_for_demand',
         lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )
@@ -328,7 +321,6 @@ def test_response_for_another_request_is_rejected_and_releases_the_lease(
 
 
 def test_pre_execution_failure_need_not_echo_the_request(tmp_path, monkeypatch) -> None:
-    from daecore.daemon import process_control as control
 
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     refusal = RetrievalResponse.failure(
@@ -338,7 +330,7 @@ def test_pre_execution_failure_need_not_echo_the_request(tmp_path, monkeypatch) 
         code='authentication_failed',
     )
     monkeypatch.setattr(
-        control,
+        retrieval_client,
         'ensure_daemon_for_demand',
         lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )

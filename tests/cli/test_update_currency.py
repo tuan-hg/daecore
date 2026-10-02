@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 
 from daecore.cli import update_commands as up
-from daecore.daemon import update
+from daecore.daemon import update_state
 
 
 class CodeCurrencyTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class CodeCurrencyTests(unittest.TestCase):
             'source_hash': 'HASH',
         }
         values.update(over)
-        return update.UpdateState(**values)
+        return update_state.UpdateState(**values)
 
     def test_published_spec_never_current(self):
         self.assertFalse(up._code_current(None, Path('C:/rt/daecore-1')))
@@ -49,7 +49,7 @@ class CodeCurrencyTests(unittest.TestCase):
     def test_hash_mismatch_not_current(self):
         rt = Path('C:/rt/daecore-1')
         with mock.patch.object(
-            update, 'read_update_state',
+            update_state, 'read_update_state',
             return_value=self._marker(rt, source_hash='OTHER'),
         ):
             self.assertFalse(up._code_current('HASH', rt))
@@ -57,14 +57,14 @@ class CodeCurrencyTests(unittest.TestCase):
     def test_marker_from_other_runtime_not_current(self):
         rt = Path('C:/rt/daecore-1')
         with mock.patch.object(
-            update, 'read_update_state',
+            update_state, 'read_update_state',
             return_value=self._marker(Path('C:/some/other/runtime')),
         ):
             self.assertFalse(up._code_current('HASH', rt))
 
     def test_matching_marker_is_current(self):
         rt = Path('C:/rt/daecore-1')
-        with mock.patch.object(update, 'read_update_state', return_value=self._marker(rt)):
+        with mock.patch.object(update_state, 'read_update_state', return_value=self._marker(rt)):
             self.assertTrue(up._code_current('HASH', rt))
 
     def test_currency_is_code_only_and_never_probes_templates(self):
@@ -73,7 +73,7 @@ class CodeCurrencyTests(unittest.TestCase):
         # currency made every run reinstall identical code without fixing what
         # was actually stale (the perpetual-reinstall loop).
         rt = Path('C:/rt/daecore-1')
-        with mock.patch.object(update, 'read_update_state', return_value=self._marker(rt)), \
+        with mock.patch.object(update_state, 'read_update_state', return_value=self._marker(rt)), \
              mock.patch.object(up, '_templates_current') as probe:
             self.assertTrue(up._code_current('HASH', rt))
         probe.assert_not_called()

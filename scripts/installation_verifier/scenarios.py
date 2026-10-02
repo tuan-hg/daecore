@@ -1481,7 +1481,7 @@ _PREDECESSOR_LOCK_IMPORTS = (
 )
 _CANDIDATE_LOCK_IMPORTS = (
     'from daecore import paths\n'
-    'from daecore.daemon.activation import update_lock_path\n'
+    'from daecore.daemon.switching import update_lock_path\n'
     'from daecore.held_lock import acquire_held_lock\n'
     'from daecore.lifecycle_gate import (\n'
     '    LifecycleMode, acquire_host_config_lease, acquire_lifecycle_lease)\n'

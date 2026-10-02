@@ -205,10 +205,6 @@
   "_update_receipt",
   "_venv_root"
  ],
- "daecore.daemon.activation": [
-  "_candidate_exe",
-  "_profile_payload_matches"
- ],
  "daecore.daemon.assurance_provider": [
   "_legacy_relay_refusals",
   "_posture_items_in"
@@ -276,6 +272,10 @@
  ],
  "daecore.daemon.status": [
   "_fetch_health"
+ ],
+ "daecore.daemon.switching": [
+  "_candidate_exe",
+  "_profile_payload_matches"
  ],
  "daecore.daemon.update": [
   "_current_package_version",

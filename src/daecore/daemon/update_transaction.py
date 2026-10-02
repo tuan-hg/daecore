@@ -85,9 +85,9 @@ def _directory(journal_id: str) -> Path:
 
 def _validate_request(request, *, executing: bool = False) -> None:
     """The same contract gates publication and every subsequent consumption."""
-    from daecore.daemon import update
-    from daecore.daemon.activation import _same_public_version
+    from daecore.daemon import update_state
     from daecore.daemon.identity import installed_payload_sha256, runtime_fingerprint_for_install
+    from daecore.daemon.switching import _same_public_version
     from daecore.relay import is_lower_hex
     from daecore.security.key_material import home_identity
 
@@ -133,7 +133,7 @@ def _validate_request(request, *, executing: bool = False) -> None:
         raise RuntimeError("update accelerator mode is invalid")
     if request["requested_source"] not in ("auto", "explicit"):
         raise RuntimeError("update accelerator source is invalid")
-    receipt = update.update_state_from_payload(request["new_update_state"])
+    receipt = update_state.update_state_from_payload(request["new_update_state"])
     if (
         Path(receipt.runtime_target).resolve() != candidate
         or not isinstance(request["candidate_version"], str)
@@ -231,7 +231,7 @@ def _child_environment() -> dict[str, str]:
 
 def verify_protocol(candidate: Path) -> None:
     """Reject unsupported candidates before publishing a durable request."""
-    from daecore.daemon.activation import _candidate_exe
+    from daecore.daemon.switching import _candidate_exe
     from daecore.subprocesses import no_window_kwargs
 
     probe = subprocess.run(
@@ -266,7 +266,7 @@ def _progress_stage(label: str) -> None:
 def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
     """Run the selected candidate once; custody and execution use real locks."""
     from daecore import term
-    from daecore.daemon.activation import ActivationOutcome, _candidate_exe, update_lock_path
+    from daecore.daemon.switching import ActivationOutcome, _candidate_exe, update_lock_path
     from daecore.lifecycle_gate import process_start_identity
     from daecore.operations.runtime import yield_operation_admission
     from daecore.subprocesses import no_window_kwargs
@@ -330,7 +330,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
 
 def recover_pending(*, update_lock=None, restart_service: bool = True):
     """Route abandoned maintenance to its pinned package before fence adoption."""
-    from daecore.daemon.activation import update_lock_path
+    from daecore.daemon.switching import update_lock_path
     from daecore.held_lock import acquire_held_lock
 
     if not active_path().exists():
@@ -347,7 +347,7 @@ def recover_pending(*, update_lock=None, restart_service: bool = True):
 
 
 def _select_profile(request):
-    from daecore.daemon.activation import _candidate_exe
+    from daecore.daemon.switching import _candidate_exe
     from daecore.inference import profile
 
     previous = profile.load_state_strict()
@@ -362,18 +362,18 @@ def _select_profile(request):
 
 def _capture_predecessor(directory, state, fence) -> None:
     """Capture small predecessor metadata before fallible snapshot preparation."""
-    from daecore.daemon import update
+    from daecore.daemon import update_state
     from daecore.inference import profile
 
     if "previous_profile" in state:
         return
     previous = profile.load_state_strict()
-    receipt = update.read_update_state()
-    pending = update.read_pending_update_state()
+    receipt = update_state.read_update_state()
+    pending = update_state.read_pending_update_state()
     state.update(
         previous_profile=previous.payload() if previous else None,
-        previous_update=update.update_state_payload(receipt) if receipt else None,
-        previous_pending=update.update_state_payload(pending) if pending else None,
+        previous_update=update_state.update_state_payload(receipt) if receipt else None,
+        previous_pending=update_state.update_state_payload(pending) if pending else None,
         daemon_was_running=fence.daemon_was_running,
     )
     _write(directory / "state.json", state)
@@ -501,7 +501,7 @@ def _converge_data(config, fence) -> dict:
 
 
 def _converge(config, request, directory, state, fence) -> None:
-    from daecore.daemon import runtime, update
+    from daecore.daemon import runtime, update_state
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
@@ -579,8 +579,8 @@ def _converge(config, request, directory, state, fence) -> None:
         runtime.flip_to(Path(request["candidate"]))
     crashpoint("update-runtime-selected")
     profile.restore_record(record)
-    update.write_update_state(update.update_state_from_payload(request["new_update_state"]))
-    update.clear_pending_update_state()
+    update_state.write_update_state(update_state.update_state_from_payload(request["new_update_state"]))
+    update_state.clear_pending_update_state()
     _progress_stage("Verifying runtime, models and stored data")
     _verify_candidate(config, request, state)
     state["data_verified"] = True
@@ -589,8 +589,8 @@ def _converge(config, request, directory, state, fence) -> None:
 
 
 def _verify_candidate(config, request, state, *, check_data: bool = True) -> None:
-    from daecore.daemon import runtime, update
-    from daecore.daemon.activation import _profile_payload_matches
+    from daecore.daemon import runtime, update_state
+    from daecore.daemon.switching import _profile_payload_matches
     from daecore.inference import profile
     from daecore.reconcile import plan_current
 
@@ -604,9 +604,9 @@ def _verify_candidate(config, request, state, *, check_data: bool = True) -> Non
         or record.pending is not None
     ):
         raise RuntimeError("selected profile does not match the update candidate")
-    receipt = update.read_update_state()
-    if receipt is None or not update.same_update_provenance(
-        receipt, update.update_state_from_payload(request["new_update_state"])
+    receipt = update_state.read_update_state()
+    if receipt is None or not update_state.same_update_provenance(
+        receipt, update_state.update_state_from_payload(request["new_update_state"])
     ):
         raise RuntimeError("selected runtime provenance is not the candidate receipt")
     if check_data:
@@ -628,7 +628,7 @@ def _verify_candidate(config, request, state, *, check_data: bool = True) -> Non
 def _rollback(config, request, directory, state, fence) -> None:
     _progress_stage("Restoring the previous runtime and data")
     from daecore.backup import core
-    from daecore.daemon import runtime, update
+    from daecore.daemon import runtime, update_state
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.inference import profile
     from daecore.testing.crashpoints import crashpoint
@@ -670,14 +670,14 @@ def _rollback(config, request, directory, state, fence) -> None:
     else:
         profile.restore_record(profile.record_from_payload(previous))
     if state["previous_update"] is None:
-        update.restore_update_state(None)
+        update_state.restore_update_state(None)
     else:
-        update.write_update_state(update.update_state_from_payload(state["previous_update"]))
+        update_state.write_update_state(update_state.update_state_from_payload(state["previous_update"]))
     if state["previous_pending"] is None:
-        update.clear_pending_update_state()
+        update_state.clear_pending_update_state()
     else:
-        update.write_pending_update_state(
-            update.update_state_from_payload(state["previous_pending"])
+        update_state.write_pending_update_state(
+            update_state.update_state_from_payload(state["previous_pending"])
         )
     predecessor = old or (
         Path(request["predecessor_exe"]).parent.parent if request["predecessor_exe"] else None
@@ -690,8 +690,8 @@ def _rollback(config, request, directory, state, fence) -> None:
 
 
 def _verify_predecessor(request, state) -> None:
-    from daecore.daemon import runtime, update
-    from daecore.daemon.activation import _profile_payload_matches
+    from daecore.daemon import runtime, update_state
+    from daecore.daemon.switching import _profile_payload_matches
     from daecore.inference import profile
 
     expected_runtime = Path(request["old_runtime"]) if request["old_runtime"] else None
@@ -704,15 +704,15 @@ def _verify_predecessor(request, state) -> None:
     ):
         raise RuntimeError("predecessor profile did not read back after restoration")
     for read, name in (
-        (update.read_update_state, "previous_update"),
-        (update.read_pending_update_state, "previous_pending"),
+        (update_state.read_update_state, "previous_update"),
+        (update_state.read_pending_update_state, "previous_pending"),
     ):
         actual = read()
         expected_receipt = state[name]
         if (actual is None) != (expected_receipt is None) or (
             actual is not None
-            and not update.same_update_provenance(
-                actual, update.update_state_from_payload(expected_receipt)
+            and not update_state.same_update_provenance(
+                actual, update_state.update_state_from_payload(expected_receipt)
             )
         ):
             raise RuntimeError("predecessor provenance did not read back after restoration")
@@ -727,7 +727,7 @@ def _finalize(directory: Path, state: dict) -> None:
 
 def _cleanup_committed(request, directory, state):
     from daecore._exclusive_lock import LockHeldError
-    from daecore.daemon.activation import _emit_flip_event, _emit_rollback_event, gc_runtimes
+    from daecore.daemon.switching import _emit_flip_event, _emit_rollback_event, gc_runtimes
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect, Initiator
     from daecore.operations.runtime import operation_scope
@@ -965,7 +965,7 @@ def _next_completed_order(home, directory):
 def collect_update_artifacts(home: Path):
     """Keep five successful results after their final process reader has left."""
     from daecore._exclusive_lock import LockHeldError
-    from daecore.daemon.activation import update_lock_path
+    from daecore.daemon.switching import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
@@ -1182,12 +1182,12 @@ def _execute(request, directory, *, restart_service: bool = True):
     state = _state(directory)
     # A completed reopening can accept new writes. Nothing below may restore
     # the pre-update checkpoint, including a daemon startup or cleanup failure.
-    from daecore.daemon.activation import (
+    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+    from daecore.daemon.switching import (
         _candidate_exe,
         restart_runtime_daemon,
         verify_activated_daemon,
     )
-    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
 
     if state["decision"] == "forward":
         _verify_candidate(config, request, state, check_data=False)
@@ -1258,7 +1258,7 @@ def _execute(request, directory, *, restart_service: bool = True):
 
 def main(argv=None) -> int:
     from daecore import term
-    from daecore.daemon.activation import update_lock_path
+    from daecore.daemon.switching import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.lifecycle_gate import process_start_identity
     from daecore.relay import read_lock_state

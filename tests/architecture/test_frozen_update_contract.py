@@ -216,7 +216,7 @@ def test_update_continuation_accepts_live_custody_from_its_arguments(tmp_path, d
     names another request here.
     """
     from daecore import paths
-    from daecore.daemon.activation import update_lock_path
+    from daecore.daemon.switching import update_lock_path
     from daecore.daemon.update_transaction import active_path
     from daecore.held_lock import acquire_held_lock
     from daecore.lifecycle_gate import process_start_identity

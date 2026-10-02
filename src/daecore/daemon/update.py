@@ -4,9 +4,10 @@ Only ``daecore update`` may install code. The daemon may refresh a bounded
 release notice in the background, but that path can only update
 ``~/.daecore/update-state.json``; it cannot build, flip, restart, or otherwise
 change a runtime. This module owns candidate construction — the side-by-side
-staging primitive and its validation probes — while the journaled
-pointer/record activation is owned by ``daecore.daemon.activation`` and the
-stable relay copy and pipx seed launcher by ``daecore.daemon.runtime``.
+staging primitive and its validation probes — while the candidate's journaled
+update transaction (``daecore.daemon.update_transaction``) moves the runtime
+pointer, and ``daecore.daemon.runtime`` owns the stable relay copy and pipx
+seed launcher.
 
 In-place ``pipx upgrade`` would overwrite the running venv on disk;
 Python's lazy module loading means the running daemon would hit
@@ -31,16 +32,13 @@ from pathlib import Path
 from typing import Any
 
 from daecore import relay
-from daecore._atomic_file import atomic_write_bytes
+from daecore.daemon import update_state
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.held_lock import (
     HeldFileLock,
     acquire_held_lock,
 )
-from daecore.operations.context import require_operation_authority
-from daecore.operations.contract import Authority, Effect
 from daecore.subprocesses import no_window_kwargs
-from daecore.work import sync_parent
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
 """PyPI's per-project JSON metadata endpoint for daecore."""
@@ -52,36 +50,7 @@ not stall the daemon's bootstrap path."""
 DEFAULT_POLL_INTERVAL_SEC: float = 24 * 3600
 """Minimum interval between passive release checks and human notices."""
 
-UPDATE_STATE_SCHEMA_VERSION = 1
 CHANGELOG_URL = 'https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md'
-
-
-class UpdateStateError(ValueError):
-    """The sole persisted update-state record is malformed or unsupported."""
-
-
-@dataclass(frozen=True)
-class UpdateState:
-    """Installed-source provenance plus passive notice timing.
-
-    ``source_hash`` includes dirty local-tree bytes and is used only by an
-    explicit update's exact no-op check. ``source_revision`` is the committed
-    Git revision used by passive notices, so uncommitted edits are never
-    advertised as a release.
-    """
-
-    source_kind: str
-    installed_version: str
-    runtime_target: str
-    source_path: str | None = None
-    source_hash: str | None = None
-    source_revision: str | None = None
-    checked_at: float | None = None
-    latest_version: str | None = None
-    latest_revision: str | None = None
-    check_error: str | None = None
-    human_notified_at: float | None = None
-    human_notified_target: str | None = None
 
 
 def acquire_update_lock(lock_path: Path, *, notice_only: bool = False) -> HeldFileLock | None:
@@ -194,136 +163,6 @@ def poll_pypi_latest(
     return VersionPollResult(latest_version=max(candidates)[1])
 
 
-_UPDATE_STATE_FIELDS = frozenset({
-    'schema_version',
-    'source_kind',
-    'installed_version',
-    'runtime_target',
-    'source_path',
-    'source_hash',
-    'source_revision',
-    'checked_at',
-    'latest_version',
-    'latest_revision',
-    'check_error',
-    'human_notified_at',
-    'human_notified_target',
-})
-
-
-def update_state_path(home: Path | None = None) -> Path:
-    if home is None:
-        from daecore.paths import home as daecore_home
-
-        home = daecore_home()
-    return home / 'update-state.json'
-
-
-def pending_update_state_path(home: Path | None = None) -> Path:
-    """Provenance for a verified candidate awaiting paired index activation."""
-    if home is None:
-        from daecore.paths import home as daecore_home
-
-        home = daecore_home()
-    return home / 'pending-update-state.json'
-
-
-def _optional_string(value: object, *, field: str) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value:
-        raise UpdateStateError(f'update state {field} must be a non-empty string or null')
-    return value
-
-
-def _optional_timestamp(value: object, *, field: str) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
-        raise UpdateStateError(f'update state {field} must be a non-negative number or null')
-    return float(value)
-
-
-def _state_from_mapping(value: object) -> UpdateState:
-    if not isinstance(value, dict) or set(value) != _UPDATE_STATE_FIELDS:
-        raise UpdateStateError('update state has an unsupported shape')
-    if value.get('schema_version') != UPDATE_STATE_SCHEMA_VERSION:
-        raise UpdateStateError('update state schema is unsupported')
-    source_kind = value.get('source_kind')
-    if source_kind not in {'published', 'local'}:
-        raise UpdateStateError('update state source_kind must be published or local')
-    installed_version = _optional_string(
-        value.get('installed_version'), field='installed_version',
-    )
-    runtime_target = _optional_string(value.get('runtime_target'), field='runtime_target')
-    if installed_version is None or runtime_target is None:
-        raise UpdateStateError(
-            'update state installed_version and runtime_target are required'
-        )
-    state = UpdateState(
-        source_kind=source_kind,
-        installed_version=installed_version,
-        runtime_target=runtime_target,
-        source_path=_optional_string(value.get('source_path'), field='source_path'),
-        source_hash=_optional_string(value.get('source_hash'), field='source_hash'),
-        source_revision=_optional_string(
-            value.get('source_revision'), field='source_revision',
-        ),
-        checked_at=_optional_timestamp(value.get('checked_at'), field='checked_at'),
-        latest_version=_optional_string(
-            value.get('latest_version'), field='latest_version',
-        ),
-        latest_revision=_optional_string(
-            value.get('latest_revision'), field='latest_revision',
-        ),
-        check_error=_optional_string(value.get('check_error'), field='check_error'),
-        human_notified_at=_optional_timestamp(
-            value.get('human_notified_at'), field='human_notified_at',
-        ),
-        human_notified_target=_optional_string(
-            value.get('human_notified_target'), field='human_notified_target',
-        ),
-    )
-    if source_kind == 'local':
-        if state.source_path is None or state.source_hash is None:
-            raise UpdateStateError('local update state requires source_path and source_hash')
-        if state.latest_version is not None:
-            raise UpdateStateError('local update state cannot carry latest_version')
-    elif any((state.source_path, state.source_hash, state.source_revision, state.latest_revision)):
-        raise UpdateStateError('published update state cannot carry local-source fields')
-    return state
-
-
-def _state_mapping(state: UpdateState) -> dict[str, object]:
-    return {
-        'schema_version': UPDATE_STATE_SCHEMA_VERSION,
-        'source_kind': state.source_kind,
-        'installed_version': state.installed_version,
-        'runtime_target': state.runtime_target,
-        'source_path': state.source_path,
-        'source_hash': state.source_hash,
-        'source_revision': state.source_revision,
-        'checked_at': state.checked_at,
-        'latest_version': state.latest_version,
-        'latest_revision': state.latest_revision,
-        'check_error': state.check_error,
-        'human_notified_at': state.human_notified_at,
-        'human_notified_target': state.human_notified_target,
-    }
-
-
-def update_state_payload(state: UpdateState) -> dict[str, object]:
-    """Validated journal-safe representation of one update-state record."""
-    payload = _state_mapping(state)
-    _state_from_mapping(payload)
-    return payload
-
-
-def update_state_from_payload(payload: object) -> UpdateState:
-    """Validate a journal/pending payload through the canonical state parser."""
-    return _state_from_mapping(payload)
-
-
 def direct_artifact_origin(dist_name: str = 'daecore') -> str | None:
     """Name the exact artifact this distribution came from, or ``None`` when a
     package index resolved it.
@@ -372,94 +211,6 @@ def direct_artifact_origin(dist_name: str = 'daecore') -> str | None:
     return url if isinstance(url, str) and url else 'an unnamed local artifact'
 
 
-def read_update_state(path: Path | None = None) -> UpdateState | None:
-    target = path or update_state_path()
-    try:
-        raw = target.read_text(encoding='utf-8')
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise UpdateStateError(f'update state is unreadable: {exc}') from exc
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise UpdateStateError(f'update state is invalid JSON: {exc}') from exc
-    return _state_from_mapping(value)
-
-
-def write_update_state(state: UpdateState, path: Path | None = None) -> None:
-    """Atomically publish the one update-state record under config authority."""
-    # Validate caller-constructed values through the same strict reader path.
-    payload = _state_mapping(state)
-    _state_from_mapping(payload)
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-
-    with domain_authority_scope(
-        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION,
-        effect=Effect.MUTATE,
-    ):
-        require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
-        target = path or update_state_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        encoded = (
-            json.dumps(payload, sort_keys=True, separators=(',', ':')) + '\n'
-        ).encode('utf-8')
-        if not atomic_write_bytes(target, encoded):
-            raise OSError(f'could not atomically publish {target}')
-
-
-def read_pending_update_state(home: Path | None = None) -> UpdateState | None:
-    return read_update_state(pending_update_state_path(home))
-
-
-def write_pending_update_state(
-    state: UpdateState, home: Path | None = None,
-) -> None:
-    write_update_state(state, pending_update_state_path(home))
-
-
-def clear_pending_update_state(home: Path | None = None) -> None:
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-
-    with domain_authority_scope(
-        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION,
-        effect=Effect.MUTATE,
-    ):
-        target = pending_update_state_path(home)
-        try:
-            target.unlink()
-        except FileNotFoundError:
-            return
-        sync_parent(target)
-
-
-def restore_update_state(
-    state: UpdateState | None, home: Path | None = None,
-) -> None:
-    """Restore active update provenance during journal-led compensation."""
-    if state is not None:
-        write_update_state(state, update_state_path(home))
-        return
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-
-    with domain_authority_scope(
-        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION,
-        effect=Effect.MUTATE,
-    ):
-        target = update_state_path(home)
-        try:
-            target.unlink()
-        except FileNotFoundError:
-            return
-        sync_parent(target)
-
-
 def committed_revision(source_path: str | Path) -> str | None:
     """Return a local source tree's committed Git revision, never dirty bytes."""
     try:
@@ -494,26 +245,6 @@ def version_is_newer(target: str, current: str) -> bool:
         return False
 
 
-def _provenance_key(state: UpdateState | None) -> tuple[object, ...] | None:
-    if state is None:
-        return None
-    return (
-        state.source_kind,
-        state.installed_version,
-        state.runtime_target,
-        state.source_path,
-        state.source_hash,
-        state.source_revision,
-    )
-
-
-def same_update_provenance(
-    left: UpdateState | None, right: UpdateState | None,
-) -> bool:
-    """Whether two receipts identify the same installed artifact and source."""
-    return _provenance_key(left) == _provenance_key(right)
-
-
 def _newer_committed_revision(
     source_path: str | Path,
     installed_revision: str | None,
@@ -545,11 +276,11 @@ def _newer_committed_revision(
     return None, 'installed local source revision is unavailable in the source tree'
 
 
-def _initial_published_state() -> UpdateState:
+def _initial_published_state() -> update_state.UpdateState:
     from daecore.daemon import runtime
 
     target = runtime.current_target() or Path(sys.executable).resolve().parent.parent
-    return UpdateState(
+    return update_state.UpdateState(
         source_kind='published',
         installed_version=_current_package_version(),
         runtime_target=str(target),
@@ -571,8 +302,8 @@ def refresh_release_notice(
         return False
     observed_at = time.time() if now is None else float(now)
     try:
-        prior = read_update_state()
-    except UpdateStateError:
+        prior = update_state.read_update_state()
+    except update_state.UpdateStateError:
         return False
     state = prior or _initial_published_state()
     if state.checked_at is not None and observed_at - state.checked_at < DEFAULT_POLL_INTERVAL_SEC:
@@ -609,22 +340,22 @@ def refresh_release_notice(
         return False
     try:
         try:
-            current = read_update_state()
-        except UpdateStateError:
+            current = update_state.read_update_state()
+        except update_state.UpdateStateError:
             return False
-        if _provenance_key(current) != _provenance_key(prior):
+        if not update_state.same_update_provenance(current, prior):
             return False
-        write_update_state(candidate)
+        update_state.write_update_state(candidate)
         return True
     finally:
         lock.release()
 
 
-def _notice_target(state: UpdateState) -> str | None:
+def _notice_target(state: update_state.UpdateState) -> str | None:
     return state.latest_revision if state.source_kind == 'local' else state.latest_version
 
 
-def _release_notice_text(state: UpdateState, *, agent: bool) -> str | None:
+def _release_notice_text(state: update_state.UpdateState, *, agent: bool) -> str | None:
     target = _notice_target(state)
     if target is None:
         return None
@@ -653,8 +384,8 @@ def claim_human_release_notice(*, now: float | None = None) -> str | None:
         return None
     observed_at = time.time() if now is None else float(now)
     try:
-        state = read_update_state()
-    except UpdateStateError:
+        state = update_state.read_update_state()
+    except update_state.UpdateStateError:
         return None
     if state is None or _notice_target(state) is None:
         return None
@@ -670,10 +401,10 @@ def claim_human_release_notice(*, now: float | None = None) -> str | None:
         return None
     try:
         try:
-            current = read_update_state()
-        except UpdateStateError:
+            current = update_state.read_update_state()
+        except update_state.UpdateStateError:
             return None
-        if current is None or _provenance_key(current) != _provenance_key(state):
+        if current is None or not update_state.same_update_provenance(current, state):
             return None
         target = _notice_target(current)
         if target is None:
@@ -684,7 +415,7 @@ def claim_human_release_notice(*, now: float | None = None) -> str | None:
         ):
             return None
         message = _release_notice_text(current, agent=False)
-        write_update_state(replace(
+        update_state.write_update_state(replace(
             current,
             human_notified_at=observed_at,
             human_notified_target=target,
@@ -750,9 +481,9 @@ def install_side_by_side(
 
     Staging only: the candidate is built (or an existing complete build is
     reused) and fully validated, and the ``current`` pointer never moves.
-    Activation — the journaled pointer/record pair swap — is owned by
-    ``daecore.daemon.activation``, which is also where an interrupted
-    activation recovers.
+    The candidate's journaled update transaction
+    (``daecore.daemon.update_transaction``) moves the pointer and recovers an
+    interrupted update.
 
     ``target_version`` names the runtime DIRECTORY; ``requirement_version``
     is what pip is asked to resolve, defaulting to the same string. They
@@ -1066,10 +797,7 @@ __all__ = [
     'InstallOutcome',
     'POLL_TIMEOUT_SEC',
     'PYPI_JSON_URL',
-    'UPDATE_STATE_SCHEMA_VERSION',
     'UPDATE_CONVERGENCE_ENV_VAR',
-    'UpdateState',
-    'UpdateStateError',
     'VersionPollResult',
     'acquire_update_lock',
     'claim_human_release_notice',
@@ -1078,23 +806,12 @@ __all__ = [
     'install_side_by_side',
     'parse_version_tuple',
     'passive_update_checks_enabled',
-    'pending_update_state_path',
     'poll_pypi_latest',
-    'read_update_state',
-    'read_pending_update_state',
     'refresh_release_notice',
     'remove_runtime_tree',
-    'restore_update_state',
-    'same_update_provenance',
     'start_release_notice_refresh',
     'update_in_progress',
-    'update_state_path',
-    'update_state_from_payload',
-    'update_state_payload',
     'validate_runtime_candidate',
     'validate_runtime_state_compatibility',
     'version_is_newer',
-    'write_update_state',
-    'write_pending_update_state',
-    'clear_pending_update_state',
 ]

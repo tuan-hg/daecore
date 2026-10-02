@@ -4,12 +4,12 @@ This module is the update command's adapter: it resolves what should be
 installed (a local source tree or the newest stable release), probes what is
 already current, invokes the one owning transition interface —
 ``daecore.daemon.activation`` — with the resolved plan, and renders its typed
-outcome. The transition owner controls the complete journaled sequence:
-authority acquisition, candidate staging and proof, daemon stop, the atomic
-pointer/record pair swap, daemon verification, commit, and automatic
-predecessor restoration. Convergence that follows a committed pair — host
-templates, the stable pipx launcher, package-data migrations, and assurance
-intents — remains here because it is installation currency, not pair state.
+outcome. Activation stages and proves the candidate; the candidate's journaled
+update transaction then owns the maintenance fence, daemon stop, the runtime
+pointer flip, daemon verification, commit, and automatic predecessor
+restoration. Convergence that follows a committed update — host templates, the
+stable pipx launcher, package-data migrations, and assurance intents — remains
+here because it is installation currency, not transaction state.
 Schema and embedder changes run the normal cache-aware ``refresh --all``
 path; classifier changes run ``memory reclassify``. ``update`` never
 chooses ``refresh --all --cold`` because only the operator may request a
@@ -87,12 +87,12 @@ def resolve_source(source: str | None) -> str:
     index resolved this installation; without it the update refuses and names
     the source the operator must supply."""
     if not source:
-        from daecore.daemon import update
+        from daecore.daemon import update, update_state
         try:
-            state = update.read_update_state()
-        except update.UpdateStateError as exc:
+            state = update_state.read_update_state()
+        except update_state.UpdateStateError as exc:
             raise ValueError(
-                f'{exc}; remove {update.update_state_path()} and rerun '
+                f'{exc}; remove {update_state.update_state_path()} and rerun '
                 '`daecore update` to use PyPI, or pass '
                 '`--source <local-tree>` to record a local source'
             ) from exc
@@ -296,7 +296,7 @@ def _code_current(source_hash: str | None, current_rt: Path | None) -> bool:
     stale."""
     if source_hash is None:
         return False
-    from daecore.daemon.update import UpdateStateError, read_update_state
+    from daecore.daemon.update_state import UpdateStateError, read_update_state
     try:
         state = read_update_state()
     except UpdateStateError:
@@ -458,11 +458,11 @@ def _converge_data_migrations(
         return True, None
     from types import SimpleNamespace
 
-    from daecore.daemon import update, update_transaction
+    from daecore.daemon import update_state, update_transaction
     from daecore.inference import profile
 
     candidate = Path(new_exe).resolve().parent.parent
-    receipt = update.read_update_state()
+    receipt = update_state.read_update_state()
     record = profile.load_state_strict()
     if receipt is None or record is None or expected_version is None:
         return False, 'installed runtime provenance is required before data migration'
@@ -470,7 +470,7 @@ def _converge_data_migrations(
         candidate_version=expected_version, predecessor_exe=new_exe,
         requested_mode=record.requested_mode, requested_source=record.requested_source,
         skip_models=skip_models, restart_daemon=restart_daemon,
-        new_update_state=update.update_state_payload(receipt),
+        new_update_state=update_state.update_state_payload(receipt),
     )
     update_transaction.verify_protocol(candidate)
     journal_id = update_transaction.prepare_request(request, candidate)
@@ -921,9 +921,9 @@ def _reconcile_assurance_intents() -> str | None:
 
 def _pending_update_target() -> Path | None:
     """The runtime dir a pending update record still names, if any."""
-    from daecore.daemon import update
+    from daecore.daemon import update_state
 
-    state = update.read_pending_update_state()
+    state = update_state.read_pending_update_state()
     if state is None or not state.runtime_target:
         return None
     return Path(state.runtime_target)
@@ -983,7 +983,7 @@ def _resolve_candidate_target(
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
     from daecore.cli import exit_codes
-    from daecore.daemon import activation, update
+    from daecore.daemon import switching, update
 
     rail = None
     preflight = ExitStack()
@@ -992,7 +992,7 @@ def cmd_update(args) -> int:
     # change runtime/profile/host state between planning and activation. This
     # is never a background poll: passive release awareness uses its own short
     # read-compare-write lock and cannot enter this command.
-    update_lock = update.acquire_update_lock(activation.update_lock_path())
+    update_lock = update.acquire_update_lock(switching.update_lock_path())
     if update_lock is None:
         term.step(
             'fail',
@@ -1082,7 +1082,7 @@ def _cmd_update(
         term.summary('update request refused', ok=False, stream=sys.stderr)
         return exit_codes.USAGE
 
-    from daecore.daemon import runtime, update
+    from daecore.daemon import runtime, update, update_state
 
     current_rt = runtime.current_target()
     adopting_runtime = current_rt is None and _is_pipx_venv(plan.venv_root)
@@ -1107,7 +1107,7 @@ def _cmd_update(
     source_hash = source_tree_hash(plan.install_spec)
     accelerator = getattr(args, 'accelerator', None)
     pre_python = str(_exe(pre_venv, 'python'))
-    from daecore.daemon import activation
+    from daecore.daemon import activation, switching
     from daecore.inference import profile as execution_profile
     from daecore.inference.accelerator import (
         runtime_install_plan,
@@ -1484,7 +1484,7 @@ def _cmd_update(
         protected = [
             target
             for target in (
-                activation.durable_pending_target(),
+                switching.durable_pending_target(),
                 _pending_update_target(),
             )
             if target is not None
@@ -1514,7 +1514,7 @@ def _cmd_update(
             term.step('info', label, detail=detail, stream=sys.stdout)
 
     candidate_target = runtime_root / f'daecore-{target_version}'
-    candidate_update_state = update.UpdateState(
+    candidate_update_state = update_state.UpdateState(
         source_kind='local' if source_hash is not None else 'published',
         installed_version=candidate_version,
         runtime_target=str(candidate_target),
@@ -1540,7 +1540,7 @@ def _cmd_update(
             and not remains_disabled
         ),
         predecessor_exe=daecore_exe_pre,
-        new_update_state=update.update_state_payload(candidate_update_state),
+        new_update_state=update_state.update_state_payload(candidate_update_state),
         pip_install=pip_install,
         explicit_accelerator=bool(accelerator),
     )
@@ -1722,16 +1722,16 @@ def _cmd_update(
         state_error = 'the promoted runtime identity could not be read'
     else:
         try:
-            state = update.read_update_state()
-        except (OSError, update.UpdateStateError, ValueError) as exc:
+            state = update_state.read_update_state()
+        except (OSError, update_state.UpdateStateError, ValueError) as exc:
             state_error = str(exc)
         else:
-            expected_state = update.update_state_from_payload(
+            expected_state = update_state.update_state_from_payload(
                 request.new_update_state,
             )
             if (
                 state is None
-                or not update.same_update_provenance(state, expected_state)
+                or not update_state.same_update_provenance(state, expected_state)
                 or Path(state.runtime_target).resolve() != current_after.resolve()
                 or version_after != state.installed_version
             ):

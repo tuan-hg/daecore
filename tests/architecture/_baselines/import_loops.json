@@ -25,20 +25,12 @@
   "daecore.config.loader"
  ],
  "daemon": [
-  "daecore.daemon.activation",
-  "daecore.daemon.automatic_recovery",
-  "daecore.daemon.fence",
-  "daecore.daemon.identity",
   "daecore.daemon.maintenance.adjudication",
   "daecore.daemon.maintenance.identity",
   "daecore.daemon.maintenance.manifest",
   "daecore.daemon.maintenance.verification",
-  "daecore.daemon.process_control",
-  "daecore.daemon.recovery",
   "daecore.daemon.runtime",
-  "daecore.daemon.runtime._artifacts",
-  "daecore.daemon.update",
-  "daecore.daemon.update_transaction"
+  "daecore.daemon.runtime._artifacts"
  ],
  "inference": [
   "daecore.inference.profile",

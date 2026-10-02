@@ -188,15 +188,15 @@ class ServingVersionTests:
         assert control.serving_version() == "2.0.0"
 
     def test_uses_the_exact_active_receipt_when_metadata_is_unreadable(self, home, monkeypatch):
-        from daecore.daemon import update
+        from daecore.daemon import update_state
 
         target = self._pointed_target(home, monkeypatch)
         monkeypatch.setattr(
             "daecore.daemon.identity.runtime_version_for_install", lambda _root: None,
         )
         monkeypatch.setattr(
-            update, "read_update_state",
-            lambda: update.UpdateState(
+            update_state, "read_update_state",
+            lambda: update_state.UpdateState(
                 source_kind="published", installed_version="2.0.0",
                 runtime_target=str(target),
             ),
@@ -205,15 +205,15 @@ class ServingVersionTests:
         assert control.serving_version() == "2.0.0"
 
     def test_a_receipt_for_another_target_proves_nothing(self, home, monkeypatch):
-        from daecore.daemon import update
+        from daecore.daemon import update_state
 
         self._pointed_target(home, monkeypatch)
         monkeypatch.setattr(
             "daecore.daemon.identity.runtime_version_for_install", lambda _root: None,
         )
         monkeypatch.setattr(
-            update, "read_update_state",
-            lambda: update.UpdateState(
+            update_state, "read_update_state",
+            lambda: update_state.UpdateState(
                 source_kind="published", installed_version="2.0.0",
                 runtime_target=str(home / "runtime" / "daecore-other"),
             ),

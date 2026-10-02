@@ -628,7 +628,7 @@ def serving_version() -> str | None:
         # temporarily unreadable; a receipt for any other target proves
         # nothing about what restart would spawn.
         try:
-            from daecore.daemon.update import read_update_state
+            from daecore.daemon.update_state import read_update_state
 
             receipt = read_update_state()
             receipt_target = (
@@ -1298,81 +1298,6 @@ def spawn_and_wait(
     return False
 
 
-def ensure_daemon_for_demand(
-    *,
-    budget_sec: float | None = None,
-) -> tuple[str, str, int, bool]:
-    """Return one trusted endpoint, demand-starting or replacing if needed.
-
-    This is the package-backed counterpart of the native-free relay's route.
-    CLI retrieval uses it so process identity, stale-runtime replacement, and
-    startup budgeting keep one owner. An explicit endpoint belongs to its
-    operator: an unreachable remote URL never becomes authority to start a
-    local process.
-    """
-    total_budget = (
-        float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
-        if budget_sec is None
-        else max(0.0, float(budget_sec))
-    )
-    deadline = time.monotonic() + total_budget
-
-    def remaining() -> float:
-        return max(0.0, deadline - time.monotonic())
-
-    url, host, port, explicit_url = resolve_endpoint()
-    if daemon_trusted(host, port, explicit_url=explicit_url):
-        return url, host, port, explicit_url
-    if explicit_url:
-        raise RuntimeError(
-            f'explicit daemon endpoint {host}:{port} is unavailable'
-        )
-
-    from daecore.daemon.automatic_recovery import (
-        attempt_automatic_maintenance_recovery,
-    )
-
-    attempt_automatic_maintenance_recovery()
-    if daemon_trusted(host, port, explicit_url=False):
-        return url, host, port, explicit_url
-
-    lock_timeout = min(5.0, remaining())
-    if lock_timeout <= 0:
-        raise RuntimeError('daemon demand-start deadline expired before spawn')
-    with spawn_lock(timeout_sec=lock_timeout) as held:
-        if not held:
-            wait_budget = min(peer_spawn_wait_timeout(), remaining())
-            if wait_budget > 0 and wait_for_daemon(
-                host,
-                port,
-                timeout_sec=wait_budget,
-                explicit_url=False,
-            ):
-                return url, host, port, explicit_url
-            raise RuntimeError(
-                'daemon spawn lock was unavailable and no peer daemon became ready'
-            )
-        # The first probe preceded lock acquisition. Recheck under the lock so
-        # concurrent CLI and MCP demand-starts converge on one process.
-        if daemon_trusted(host, port, explicit_url=False):
-            return url, host, port, explicit_url
-        if relay.tcp_alive(host, port) and not recover_untrusted_daemon(host, port):
-            raise RuntimeError(
-                f'daemon at {host}:{port} is live but could not be replaced safely'
-            )
-        spawn_budget = remaining()
-        if spawn_budget <= 0:
-            raise RuntimeError('daemon demand-start deadline expired before spawn')
-        if not spawn_and_wait(
-            host,
-            port,
-            False,
-            budget_sec=spawn_budget,
-        ):
-            raise RuntimeError(f'daemon did not become ready at {host}:{port}')
-        return url, host, port, explicit_url
-
-
 __all__ = [
     'DaemonInterpreter',
     'daemon_health',
@@ -1380,7 +1305,6 @@ __all__ = [
     'daemon_python_executable',
     'daemon_spawn_env',
     'daemon_trusted',
-    'ensure_daemon_for_demand',
     'owned_daemon_pid',
     'peer_spawn_wait_timeout',
     'pidfile_path',

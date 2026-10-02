@@ -10,7 +10,7 @@ from unittest import mock
 import pytest
 
 from daecore.cli import update_commands as up
-from daecore.daemon import update
+from daecore.daemon import update_state
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
@@ -50,26 +50,26 @@ class ResolveSourceTests(unittest.TestCase):
     def test_no_source_reuses_recorded_local_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-            state = update.UpdateState(
+            state = update_state.UpdateState(
                 source_kind="local",
                 installed_version="1.0.0",
                 runtime_target="C:/runtime",
                 source_path=tmp,
                 source_hash="a" * 64,
             )
-            with mock.patch.object(update, "read_update_state", return_value=state):
+            with mock.patch.object(update_state, "read_update_state", return_value=state):
                 self.assertEqual(up.resolve_source(None), str(Path(tmp).resolve()))
 
     def test_no_source_refuses_a_missing_recorded_local_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
-            state = update.UpdateState(
+            state = update_state.UpdateState(
                 source_kind="local",
                 installed_version="1.0.0",
                 runtime_target="C:/runtime",
                 source_path=str(Path(tmp) / "missing"),
                 source_hash="a" * 64,
             )
-            with mock.patch.object(update, "read_update_state", return_value=state):
+            with mock.patch.object(update_state, "read_update_state", return_value=state):
                 with self.assertRaisesRegex(ValueError, "recorded local update source"):
                     up.resolve_source(None)
 

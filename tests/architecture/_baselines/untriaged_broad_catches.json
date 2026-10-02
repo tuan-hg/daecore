@@ -52,8 +52,6 @@
   "cmd_unregister: except Exception as exc": 1
  },
  "src/daecore/daemon/activation.py": {
-  "_emit_flip_event: except Exception": 1,
-  "_emit_rollback_event: except Exception": 1,
   "run_update_transition: except Exception as exc": 1
  },
  "src/daecore/daemon/assurance_provider.py": {
@@ -87,6 +85,10 @@
  "src/daecore/daemon/status.py": {
   "build_snapshot: except Exception": 1,
   "build_snapshot: except Exception as exc": 1
+ },
+ "src/daecore/daemon/switching.py": {
+  "_emit_flip_event: except Exception": 1,
+  "_emit_rollback_event: except Exception": 1
  },
  "src/daecore/daemon/update.py": {
   "_validation_error: except Exception as exc": 1,

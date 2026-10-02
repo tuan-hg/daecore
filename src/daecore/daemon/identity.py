@@ -93,7 +93,7 @@ def runtime_fingerprint_for_install(runtime_root: Path) -> str | None:
     if package_root is None:
         return None
     try:
-        from daecore.daemon.update import read_update_state
+        from daecore.daemon.update_state import read_update_state
 
         receipt = read_update_state()
         receipt_target = (

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from daecore import paths
-from daecore.daemon import activation, runtime
+from daecore.daemon import activation, runtime, switching, update_state
 from daecore.daemon import update as daemon_update
 from daecore.daemon.update import InstallOutcome
 from daecore.inference import profile as execution_profile
@@ -61,7 +61,7 @@ def _write_cpu_record(runtime_target: Path | None):
 
 
 def _update_payload(target: Path, version: str) -> dict:
-    return daemon_update.update_state_payload(daemon_update.UpdateState(
+    return update_state.update_state_payload(update_state.UpdateState(
         source_kind="published", installed_version=version,
         runtime_target=str(target), checked_at=1.0,
     ))
@@ -128,7 +128,7 @@ def _request(
     )
 
 
-def _run(request, seams: _Seams, **kwargs) -> activation.ActivationOutcome:
+def _run(request, seams: _Seams, **kwargs) -> switching.ActivationOutcome:
     return activation.run_update_transition(request, seams=seams.build(), **kwargs)
 
 
@@ -154,7 +154,7 @@ class TestCandidateStaging:
             assert update_lock.is_held
             assert journal_id == 'a' * 32
             calls.append('dispatch')
-            return activation.ActivationOutcome('committed', 'candidate proof', target_dir=_runtime_root() / 'daecore-9.9.9')
+            return switching.ActivationOutcome('committed', 'candidate proof', target_dir=_runtime_root() / 'daecore-9.9.9')
         monkeypatch.setattr(update_transaction, 'prepare_request', prepare)
         monkeypatch.setattr(update_transaction, 'dispatch', dispatch)
         if reused:
@@ -189,7 +189,7 @@ class TestCandidateStaging:
         assert not update_transaction.active_path().exists()
 
     def test_real_update_lock_refuses_competing_owner(self):
-        held = daemon_update.acquire_update_lock(activation.update_lock_path())
+        held = daemon_update.acquire_update_lock(switching.update_lock_path())
         assert held is not None
         try:
             assert _run(_request(), _Seams()).status == 'refused-busy'
@@ -228,5 +228,3 @@ def _write_pointer_for_test(target: Path) -> None:
     """Seed the runtime pointer directly; tests own their starting state."""
     current = _runtime_root() / "current"
     current.write_text(str(target))
-
-

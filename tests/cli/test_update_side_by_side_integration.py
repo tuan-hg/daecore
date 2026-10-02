@@ -34,13 +34,13 @@ def test_committed_update_keeps_one_predecessor_and_records_the_selected_runtime
 def test_collection_failure_keeps_the_verified_result_and_completion_event(
     installation, monkeypatch
 ):
-    from daecore.daemon import activation
+    from daecore.daemon import switching
 
     item = installation
     def fail(*args, **kwargs):
         raise OSError("collection unavailable")
 
-    monkeypatch.setattr(activation, "gc_runtimes", fail)
+    monkeypatch.setattr(switching, "gc_runtimes", fail)
     transaction._execute(item.payload, item.directory)
     assert runtime.current_target() == item.candidate
     assert not transaction.active_path().exists()

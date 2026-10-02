@@ -11,17 +11,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import update
+from daecore.daemon import update, update_state
 from daecore.daemon.update import (
     DEFAULT_POLL_INTERVAL_SEC,
-    UpdateState,
-    UpdateStateError,
     committed_revision,
     install_side_by_side,
     parse_version_tuple,
     poll_pypi_latest,
     remove_runtime_tree,
 )
+from daecore.daemon.update_state import UpdateState, UpdateStateError
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
@@ -129,9 +128,9 @@ class UpdateStateTests:
             latest_revision="c" * 40,
         )
 
-        update.write_update_state(state, path)
+        update_state.write_update_state(state, path)
 
-        assert update.read_update_state(path) == state
+        assert update_state.read_update_state(path) == state
         assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 1
 
     def test_notice_fields_do_not_change_installed_provenance(self, tmp_path):
@@ -144,7 +143,7 @@ class UpdateStateTests:
             human_notified_at=3.0, human_notified_target="1.1.0",
         )
 
-        assert update.same_update_provenance(state, refreshed)
+        assert update_state.same_update_provenance(state, refreshed)
 
     def test_legacy_or_partial_shapes_are_rejected(self, tmp_path):
         path = tmp_path / "update-state.json"
@@ -154,11 +153,11 @@ class UpdateStateTests:
         )
 
         with pytest.raises(UpdateStateError, match="unsupported shape"):
-            update.read_update_state(path)
+            update_state.read_update_state(path)
 
     def test_local_state_requires_exact_source_provenance(self, tmp_path):
         with pytest.raises(UpdateStateError, match="requires source_path and source_hash"):
-            update.write_update_state(
+            update_state.write_update_state(
                 UpdateState(
                     source_kind="local",
                     installed_version="0.2.0",
@@ -218,7 +217,7 @@ class UpdateStateTests:
 
     def test_passive_refresh_records_notice_and_never_installs(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
-        monkeypatch.setattr(update, "update_state_path", lambda: path)
+        monkeypatch.setattr(update_state, "update_state_path", lambda: path)
         monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
         monkeypatch.setattr(
@@ -242,7 +241,7 @@ class UpdateStateTests:
             urlopen=lambda *_a, **_k: response,
         ) is True
 
-        state = update.read_update_state(path)
+        state = update_state.read_update_state(path)
         assert state is not None
         assert state.latest_version == "1.1.0"
         assert state.checked_at == 100.0
@@ -256,7 +255,7 @@ class UpdateStateTests:
 
     def test_in_flight_probe_cannot_overwrite_new_provenance(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
-        monkeypatch.setattr(update, "update_state_path", lambda: path)
+        monkeypatch.setattr(update_state, "update_state_path", lambda: path)
         monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
         original = UpdateState(
@@ -269,17 +268,17 @@ class UpdateStateTests:
             installed_version="1.1.0",
             runtime_target=str(tmp_path / "runtime-2"),
         )
-        update.write_update_state(original, path)
+        update_state.write_update_state(original, path)
 
         def poll_then_replace(*_args, **_kwargs):
-            update.write_update_state(replacement, path)
+            update_state.write_update_state(replacement, path)
             return _pypi_response({"2.0.0": [{"yanked": False}]})
 
         assert update.refresh_release_notice(
             now=200.0,
             urlopen=poll_then_replace,
         ) is False
-        assert update.read_update_state(path) == replacement
+        assert update_state.read_update_state(path) == replacement
 
 
 class UpdateNoticeTests:
@@ -288,14 +287,14 @@ class UpdateNoticeTests:
         self, tmp_path, monkeypatch, action,
     ):
         path = tmp_path / "update-state.json"
-        monkeypatch.setattr(update, "update_state_path", lambda: path)
+        monkeypatch.setattr(update_state, "update_state_path", lambda: path)
         monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
-        update.write_update_state(UpdateState(
+        update_state.write_update_state(UpdateState(
             source_kind="published", installed_version="1.0.0",
             runtime_target=str(tmp_path / "runtime"), latest_version="1.1.0",
         ), path)
-        write = update.write_update_state
+        write = update_state.write_update_state
         observed = []
 
         def guarded_write(*args, **kwargs):
@@ -307,7 +306,7 @@ class UpdateNoticeTests:
             observed.append(True)
             return write(*args, **kwargs)
 
-        monkeypatch.setattr(update, "write_update_state", guarded_write)
+        monkeypatch.setattr(update_state, "write_update_state", guarded_write)
         if action == "refresh":
             response = _pypi_response({"1.1.0": [{"yanked": False}]})
             assert update.refresh_release_notice(
@@ -319,10 +318,10 @@ class UpdateNoticeTests:
 
     def test_human_notice_is_claimed_at_most_daily(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
-        monkeypatch.setattr(update, "update_state_path", lambda: path)
+        monkeypatch.setattr(update_state, "update_state_path", lambda: path)
         monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
-        update.write_update_state(
+        update_state.write_update_state(
             UpdateState(
                 source_kind="published",
                 installed_version="1.0.0",
@@ -428,9 +427,9 @@ class RemoveRuntimeTreeTests:
 class InstallPrimitiveTests:
     """The install primitive stages a candidate; it never moves the pointer.
 
-    Activation -- the journaled pointer/record swap and its `update.installed`
-    event -- belongs to `daecore.daemon.activation`, so every case here also
-    pins that `current` is exactly where it was before the call.
+    The pointer flip and its `update.installed` event belong to the
+    candidate's update transaction, so every case here also pins that
+    `current` is exactly where it was before the call.
     """
 
     @staticmethod

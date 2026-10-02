@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon import activation, update
+from daecore.daemon import switching, update
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease
@@ -159,7 +159,7 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
         })
         return SimpleNamespace(returncode=0, stdout='', stderr='')
     monkeypatch.setattr(transaction.subprocess, 'run', child)
-    lock = update.acquire_update_lock(activation.update_lock_path())
+    lock = update.acquire_update_lock(switching.update_lock_path())
     assert lock is not None
     try:
         with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
@@ -208,7 +208,7 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(transaction.subprocess, 'run', child)
-    lock = update.acquire_update_lock(activation.update_lock_path())
+    lock = update.acquire_update_lock(switching.update_lock_path())
     assert lock is not None
     try:
         with operation_scope('daecore.cli.serve', initiator=Initiator.CLI) as parent:
@@ -227,7 +227,7 @@ def test_live_update_lock_admits_its_marked_child_through_the_disabled_gate(
     home = Path(os.environ['DAECORE_HOME'])
     home.mkdir(parents=True, exist_ok=True)
     (home / 'disabled').write_text('{}', encoding='utf-8')
-    lock = update.acquire_update_lock(activation.update_lock_path())
+    lock = update.acquire_update_lock(switching.update_lock_path())
     assert lock is not None
     try:
         result = _run_disabled_update_child()

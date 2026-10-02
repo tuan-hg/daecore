@@ -1,4 +1,4 @@
-"""Runtime staging for updates, and the daemon and runtime steps around it.
+"""The update flow before the candidate takes over: staging and the daemon stop.
 
 Normal update stages an inert candidate here, then synchronously dispatches its
 versioned request to ``update_transaction``. The candidate owns the maintenance
@@ -7,12 +7,6 @@ fence, canonical checkpoint, data convergence, decision, and reopening.
 from __future__ import annotations
 
 import contextlib
-import json
-import os
-import re
-import stat
-import subprocess
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -20,6 +14,7 @@ from pathlib import Path
 from packaging.version import InvalidVersion, Version
 
 from daecore import paths
+from daecore.daemon import switching
 from daecore.operations.contract import Authority, Effect
 
 #: Every authority a runtime/index pair move exercises: the runtime pointer
@@ -49,19 +44,6 @@ class DowngradeRefusedError(RuntimeError):
     """The running daemon refused replacement by an older candidate runtime."""
 
 
-def update_lock_path(home: Path | None = None) -> Path:
-    """The update lock every runtime transition serializes on.
-
-    Host launchers and relays refuse to spawn daemons while a live process
-    owns this lock, so a transition never races a demand start against a
-    half-moved runtime. The lock is OS-held for the owner's lifetime, which
-    also makes it the liveness authority for the transition journal: a
-    journal whose lock is free was left by a dead owner, regardless of
-    whether its recorded pid has been recycled.
-    """
-    return (home if home is not None else paths.home()) / "update.lock"
-
-
 def _paths_match(candidate: str | None, target: Path | None) -> bool:
     if not candidate or target is None:
         return False
@@ -69,18 +51,6 @@ def _paths_match(candidate: str | None, target: Path | None) -> bool:
         return Path(candidate).resolve() == Path(target).resolve()
     except OSError:
         return False
-
-
-# === Profile records ==========================================================
-
-
-def _profile_payload_matches(actual: dict, expected: dict) -> bool:
-    """Compare profile authority while allowing recovery's write timestamp."""
-    left = dict(actual)
-    right = dict(expected)
-    left.pop("updated_at", None)
-    right.pop("updated_at", None)
-    return left == right
 
 
 # === Daemon control ==========================================================
@@ -227,482 +197,20 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
     return True
 
 
-def _same_public_version(actual: str, expected: str) -> bool:
-    """Compare installed package releases while ignoring build-local labels."""
-    try:
-        return Version(Version(actual).public) == Version(Version(expected).public)
-    except InvalidVersion:
-        return False
-
-
 def _current_runtime_version(seams: ActivationSeams, target: Path) -> str | None:
     """Read package metadata, then the exact-target committed update receipt."""
     observed = seams.runtime_version(target)
     if observed is not None:
         return observed
-    from daecore.daemon import update as daemon_update
+    from daecore.daemon import update_state
 
     try:
-        receipt = daemon_update.read_update_state()
-    except (OSError, daemon_update.UpdateStateError, ValueError):
+        receipt = update_state.read_update_state()
+    except (OSError, update_state.UpdateStateError, ValueError):
         return None
     if receipt is None or not _paths_match(receipt.runtime_target, target):
         return None
     return receipt.installed_version
-
-
-def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
-    """Prove a freshly started daemon serves the activated pair.
-
-    Bounded to a few internal-snapshot polls — the restart command already
-    verified liveness; this confirms the REALIZED state: the reported
-    execution profile matches what was activated and the health snapshot
-    (which carries generation and per-role state) is being served. The public
-    ``status --json`` contract deliberately omits runtime fingerprints and
-    drain internals, so activation must never depend on that product surface.
-    The snapshot is produced through the candidate interpreter, preserving
-    the installed-runtime boundary without publishing activation internals.
-
-    The window is generous relative to a normal boot (five polls over ~12s of
-    sleep, each probe itself bounded at 30s) because a false negative here
-    triggers a full automatic restoration of a runtime that installed
-    successfully.
-    ``expected_profile=None`` accepts any served profile — used when the
-    restored predecessor never recorded one.
-    """
-    from daecore.daemon.identity import runtime_fingerprint_for_install
-    from daecore.subprocesses import no_window_kwargs
-
-    try:
-        candidate_root = Path(exe).resolve().parent.parent
-    except OSError:
-        return False
-    expected_fingerprint = runtime_fingerprint_for_install(candidate_root)
-    if expected_fingerprint is None:
-        return False
-    candidate_python = _candidate_exe(candidate_root, "python")
-    probe_code = (
-        "import json\n"
-        "from daecore.daemon.status import build_snapshot\n"
-        "print(json.dumps(build_snapshot(), sort_keys=True))\n"
-    )
-    env = {**os.environ}
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
-
-    for attempt in range(5):
-        if attempt:
-            time.sleep(3.0)
-        try:
-            probe = subprocess.run(
-                [candidate_python, "-c", probe_code],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                timeout=30.0,
-                check=False,
-                **no_window_kwargs(),
-            )
-            payload = json.loads(probe.stdout) if probe.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError, ValueError):
-            payload = None
-        if not isinstance(payload, dict) or not payload.get("alive"):
-            continue
-        if payload.get("health_error"):
-            continue
-        if payload.get("drain_state") in {"draining", "drained", "forced"}:
-            continue
-        if payload.get("runtime_fingerprint") != expected_fingerprint:
-            continue
-        if expected_profile is None:
-            return True
-        reported = payload.get("execution_profile")
-        if (
-            isinstance(reported, dict)
-            and reported.get("active_profile") == expected_profile
-        ):
-            return True
-    return False
-
-
-_RUNTIME_RETIREMENT_SCHEMA_VERSION = 1
-_RUNTIME_GROUP_SIZE = 16
-
-
-def gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
-    """Remove stale ``runtime/daecore-*`` dirs, keeping ``keep``.
-
-    Retired directories share one leased work group, so deletion has one
-    bounded pass even when several old installations remain. Windows may refuse a rename while a
-    process still imports from that runtime; POSIX permits it, so the
-    transaction separately retains its immediate predecessor for one later
-    successful commit. Residue from a prior rename-then-crash is retried on
-    every collection. Returns paths that could not be reclaimed."""
-    from daecore.daemon.runtime import pointer_target
-    from daecore.work import WorkError
-
-    runtime_root = Path(runtime_root).absolute()
-    try:
-        root_info = runtime_root.lstat()
-    except FileNotFoundError:
-        return []
-    except OSError as exc:
-        return [f'{runtime_root}: {exc}']
-    try:
-        if not stat.S_ISDIR(root_info.st_mode) or getattr(root_info, 'st_file_attributes', 0) & 0x400:
-            return [str(runtime_root)]
-        keep_resolved = {p.resolve() for p in keep if p is not None}
-        selected = pointer_target(runtime_root)
-        if selected is None and os.path.lexists(runtime_root / 'current'):
-            raise WorkError('runtime pointer is unreadable; retirement is deferred')
-        pending = durable_pending_target(runtime_root.parent)
-        keep_resolved.update(path.resolve() for path in (selected, pending) if path is not None)
-        deadline = time.monotonic() + 2.0
-        results, pending_names, complete = _retry_runtime_retirements(runtime_root.parent, deadline)
-        candidates = []
-        if complete:
-            with os.scandir(runtime_root) as children:
-                for count, child in enumerate(children):
-                    if count >= 4096 or time.monotonic() >= deadline:
-                        from daecore.work import WorkResult
-
-                        results.append(WorkResult(runtime_root, 'deferred', 'runtime inventory budget exhausted'))
-                        break
-                    path = runtime_root / child.name
-                    if (child.name.startswith('daecore-') and child.name not in pending_names
-                            and path.resolve() not in keep_resolved):
-                        candidates.append(path)
-        results.extend(_release_runtime_trees(
-            runtime_root.parent, tuple(candidates), root_identity=(root_info.st_dev, root_info.st_ino),
-            deadline=deadline,
-        ))
-        return [str(result.path) for result in results if result.status not in {'removed', 'absent'}]
-    except (OSError, RuntimeError) as exc:
-        # Protection uncertainty prevents deletion, not the reporting of a
-        # successfully committed activation. Scheduled collection retries saved
-        # intents; a later successful update can authorize new retirements.
-        return [f'{runtime_root}: {exc}']
-
-
-def _release_runtime_trees(home: Path, paths: tuple[Path, ...], *, root_identity: tuple[int, int], deadline: float):
-    from daecore._exclusive_lock import LockHeldError
-    from daecore.inference.profile import ProfileStateError
-    from daecore.work import WorkArea, WorkError, WorkResult
-
-    root = home / 'runtime'
-    results = []
-    if not paths:
-        return ()
-    jobs = []
-    try:
-        area = WorkArea.for_publication(home, root / 'current')
-        for start in range(0, len(paths), _RUNTIME_GROUP_SIZE):
-            if time.monotonic() >= deadline:
-                results.append(WorkResult(root, 'deferred', 'runtime retirement budget reached'))
-                break
-            members = []
-            for path in paths[start:start + _RUNTIME_GROUP_SIZE]:
-                try:
-                    info = path.lstat()
-                    if (path.parent != root or not _runtime_retirement_name(path.name) or not stat.S_ISDIR(info.st_mode)
-                            or getattr(info, 'st_file_attributes', 0) & 0x400):
-                        results.append(WorkResult(path, 'retained', 'runtime entry is outside its physical owner boundary'))
-                        continue
-                    members.append([path.name, info.st_dev, info.st_ino])
-                except FileNotFoundError:
-                    results.append(WorkResult(path, 'absent', 'runtime was already removed'))
-                except OSError as exc:
-                    results.append(WorkResult(path, 'failed', str(exc)))
-            if not members:
-                continue
-            selected = _runtime_retirement_selection(root)
-            reference = json.dumps({'schema': _RUNTIME_RETIREMENT_SCHEMA_VERSION, 'root': root_identity,
-                                    'selected': selected, 'members': members})
-            with area.allocate('runtime-prune', state='resumable', reason='runtime retirement is awaiting its final rename',
-                               reference=reference, cleanup_on_exit=False, timeout=0) as work:
-                jobs.append(work.path)
-                results.extend(_retire_runtime_group(home, work, deadline=deadline))
-        for path in jobs:
-            if time.monotonic() >= deadline:
-                results.append(WorkResult(path, 'deferred', 'runtime removal budget reached'))
-                break
-            results.append(area.collect_released(path, seconds=deadline - time.monotonic()))
-    except (OSError, WorkError, LockHeldError, ProfileStateError) as exc:
-        results.append(WorkResult(root, 'deferred' if isinstance(exc, LockHeldError) else 'failed', str(exc)))
-    return tuple(results)
-
-
-def _runtime_retirement_name(name):
-    return isinstance(name, str) and len(name) <= 240 and re.fullmatch(r'daecore-[A-Za-z0-9](?:[A-Za-z0-9._+-]*[A-Za-z0-9])?', name) is not None
-
-
-def _runtime_retirement_selection(root):
-    """Distinguish an unchanged selection from leaving it and selecting it again."""
-    from daecore.daemon.runtime import pointer_target
-    from daecore.work import WorkError
-
-    pointer = root / 'current'
-    try:
-        before = pointer.lstat()
-    except FileNotFoundError:
-        if pointer_target(root) is None:
-            return None
-        raise WorkError('runtime selection changed during retirement') from None
-    selected = pointer_target(root)
-    after = pointer.lstat()
-    identity = (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_size)
-    if selected is None or identity != (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size):
-        raise WorkError('runtime selection is unreadable or changed during retirement')
-    return [str(selected), *identity]
-
-
-def _runtime_retirement_intent(group):
-    from daecore.work import WorkError
-
-    try:
-        intent = json.loads(group.reference)
-    except (ValueError, TypeError) as exc:
-        raise WorkError('runtime retirement reference is unreadable') from exc
-    if (not isinstance(intent, dict) or set(intent) != {'schema', 'root', 'selected', 'members'}
-            or type(intent['schema']) is not int or intent['schema'] != _RUNTIME_RETIREMENT_SCHEMA_VERSION
-            or not isinstance(intent['root'], list) or len(intent['root']) != 2
-            or any(type(value) is not int or value < 0 for value in intent['root'])
-            or intent['selected'] is not None and (
-                not isinstance(intent['selected'], list) or len(intent['selected']) != 5
-                or not isinstance(intent['selected'][0], str) or not Path(intent['selected'][0]).is_absolute()
-                or any(type(value) is not int or value < 0 for value in intent['selected'][1:]))
-            or not isinstance(intent['members'], list) or not 0 < len(intent['members']) <= _RUNTIME_GROUP_SIZE):
-        raise WorkError('runtime retirement reference has an invalid format')
-    names = set()
-    for member in intent['members']:
-        if (not isinstance(member, list) or len(member) != 3 or not _runtime_retirement_name(member[0])
-                or member[0] in names or any(type(value) is not int or value < 0 for value in member[1:])):
-            raise WorkError('runtime retirement contains an invalid file identity')
-        names.add(member[0])
-    return intent
-
-
-def _retire_runtime_group(home, group, *, deadline):
-    """Retry exact directory identities recorded before the first rename."""
-    from daecore.testing.crashpoints import crashpoint
-    from daecore.work import WorkError, WorkResult
-
-    intent = _runtime_retirement_intent(group)
-    group.payload.mkdir(exist_ok=True)
-    payload_info = group.payload.lstat()
-    if not stat.S_ISDIR(payload_info.st_mode) or getattr(payload_info, 'st_file_attributes', 0) & 0x400:
-        raise WorkError('runtime retirement payload was replaced or linked')
-    root = home / 'runtime'
-    results = []
-    remaining = []
-    for name, device, inode in intent['members']:
-        path, destination = root / name, group.payload / name
-        try:
-            selected = _runtime_retirement_selection(root)
-            if selected != intent['selected']:
-                group.release(reason='a later runtime selection cancelled the remaining retirements')
-                return (*results, WorkResult(root, 'retained', 'a later runtime selection owns the remaining directories'))
-            pending = durable_pending_target(home)
-            if (selected is not None and path.resolve() == Path(selected[0]).resolve()
-                    or pending is not None and path.resolve() == pending.resolve()):
-                results.append(WorkResult(path, 'retained', 'the current or pending activation cancelled this retirement'))
-                continue
-            if os.path.lexists(destination):
-                info = destination.lstat()
-                if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
-                        or (info.st_dev, info.st_ino) != (device, inode)):
-                    raise WorkError('staged runtime identity changed')
-                continue
-            try:
-                parent = root.lstat()
-            except FileNotFoundError:
-                results.append(WorkResult(path, 'absent', 'the released runtime directory is already absent'))
-                continue
-            if (not stat.S_ISDIR(parent.st_mode) or getattr(parent, 'st_file_attributes', 0) & 0x400
-                    or (parent.st_dev, parent.st_ino) != tuple(intent['root'])):
-                raise WorkError('runtime directory changed during retirement')
-            try:
-                info = path.lstat()
-            except FileNotFoundError:
-                results.append(WorkResult(path, 'absent', 'the released runtime is already absent'))
-                continue
-            if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
-                    or (info.st_dev, info.st_ino) != (device, inode)):
-                results.append(WorkResult(path, 'changed', 'the retired directory was replaced; its successor is preserved'))
-                continue
-            if time.monotonic() >= deadline:
-                remaining.append([name, device, inode])
-                results.append(WorkResult(path, 'deferred', 'runtime retirement budget reached'))
-                continue
-            path.rename(destination)
-            crashpoint('runtime-prune-detached')
-        except (OSError, WorkError) as exc:
-            remaining.append([name, device, inode])
-            results.append(WorkResult(path, 'failed', str(exc)))
-    if remaining:
-        group.retain('resumable', reason='runtime retirement is awaiting its final rename',
-                     reference=json.dumps({**intent, 'members': remaining}))
-    else:
-        group.release(reason='runtime retirement finished; the detached installations are disposable')
-    return tuple(results)
-
-
-def _retry_runtime_retirements(home, deadline):
-    """Retry existing intents before allocating more work for the same files."""
-    from daecore._exclusive_lock import LockHeldError
-    from daecore.inference.profile import ProfileStateError
-    from daecore.work import WorkArea, WorkError, WorkResult
-
-    primary = WorkArea(home)
-    results, pending_names = [], set()
-    complete = True
-    try:
-        for area in (primary, *primary.publication_areas()):
-            if not area.root.exists():
-                continue
-            with os.scandir(area.root) as groups:
-                for entry in groups:
-                    if time.monotonic() >= deadline:
-                        results.append(WorkResult(area.root, 'deferred', 'runtime retirement retry budget reached'))
-                        return results, pending_names, False
-                    if not re.fullmatch(r'runtime-prune-[0-9a-f]{32}', entry.name):
-                        continue
-                    path = area.root / entry.name
-                    try:
-                        if area.retention(path) == 'ready':
-                            results.append(area.collect_released(path, seconds=deadline - time.monotonic()))
-                            continue
-                        with area.open(path, timeout=0) as group:
-                            intent = _runtime_retirement_intent(group)
-                            results.extend(_retire_runtime_group(home, group, deadline=deadline))
-                            # A partially detached batch may still name files
-                            # at the source. Never allocate duplicate intents.
-                            pending_names.update(member[0] for member in intent['members'])
-                        if group.cleanup is not None:
-                            results.append(group.cleanup)
-                    except FileNotFoundError:
-                        continue
-                    except (OSError, WorkError, LockHeldError, ProfileStateError) as exc:
-                        complete = False
-                        results.append(WorkResult(path, 'deferred' if isinstance(exc, LockHeldError) else 'failed', str(exc)))
-    except (OSError, WorkError) as exc:
-        complete = False
-        results.append(WorkResult(primary.root, 'failed', f'runtime retirement inspection: {exc}'))
-    return results, pending_names, complete
-
-
-def collect_runtime_artifacts(home: Path):
-    """Retry retired runtime removal; selecting live predecessors stays in update."""
-    from daecore.held_lock import acquire_held_lock
-    from daecore.operations.context import require_operation_authority
-    from daecore.work import WorkResult
-
-    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-    home = Path(home).absolute()
-    root = home / 'runtime'
-    try:
-        root_info = root.lstat()
-    except FileNotFoundError:
-        root_info = None
-        if not (home / 'work').exists():
-            return ()
-    except OSError as exc:
-        return (WorkResult(root, 'failed', str(exc)),)
-    if root_info is not None and (not stat.S_ISDIR(root_info.st_mode) or getattr(root_info, 'st_file_attributes', 0) & 0x400):
-        return (WorkResult(root, 'failed', 'runtime directory was replaced or linked'),)
-    with contextlib.ExitStack() as locks:
-        for path in (update_lock_path(home), home / 'runtime-update.lock'):
-            lock = acquire_held_lock(path, purpose='retired-runtime-cleanup')
-            if lock is None:
-                return (WorkResult(root, 'deferred', 'a runtime transition is active'),)
-            locks.enter_context(lock)
-        if any(os.path.lexists(path) for path in (home / 'runtime-update.json', root / 'current.rollback')):
-            return (WorkResult(root, 'retained', 'a runtime transition still has recovery references'),)
-        from daecore.daemon.runtime import pointer_target
-
-        selected = pointer_target(root)
-        if selected is None and os.path.lexists(root / 'current'):
-            return (WorkResult(root, 'failed', 'runtime pointer is unreadable'),)
-        deadline = time.monotonic() + 2.0
-        results, pending_names, complete = _retry_runtime_retirements(home, deadline)
-        if not complete or root_info is None:
-            return tuple(results)
-        candidates = []
-        try:
-            with os.scandir(root) as children:
-                for count, child in enumerate(children):
-                    if count >= 4096 or time.monotonic() >= deadline:
-                        results.append(WorkResult(root, 'deferred', 'runtime inventory budget exhausted'))
-                        break
-                    if (child.name.startswith('daecore-') and child.name.endswith('.gc-tmp')
-                            and child.name not in pending_names):
-                        path = root / child.name
-                        if selected is not None and path.resolve() == selected.resolve():
-                            results.append(WorkResult(path, 'retained', 'the current pointer still selects this runtime'))
-                            continue
-                        candidates.append(path)
-        except OSError as exc:
-            results.append(WorkResult(root, 'failed', str(exc)))
-        results.extend(_release_runtime_trees(home, tuple(candidates), root_identity=(root_info.st_dev, root_info.st_ino), deadline=deadline))
-        return tuple(results)
-
-
-def _emit_flip_event(
-    *,
-    target_version: str,
-    target_dir: Path,
-    prior_dir: Path | None,
-) -> None:
-    """Record a runtime promotion to daemon_events.jsonl.
-
-    Best-effort: a failed write does not roll back the flip — the on-disk
-    pointer is the durable artifact. ``prior_dir`` surfaces the replaced
-    target on the event record.
-    """
-    try:
-        from daecore.observability.event_log import append_daemon_event
-
-        append_daemon_event(
-            "update.installed",
-            "info",
-            target_version=target_version,
-            target_dir=str(target_dir),
-            prior_dir=str(prior_dir) if prior_dir is not None else None,
-        )
-    except Exception:  # noqa: BLE001 untriaged
-        pass
-
-
-def _emit_rollback_event(
-    *,
-    target_dir: object,
-    prior_dir: object,
-) -> None:
-    """Record a verified predecessor restoration to daemon_events.jsonl.
-
-    Best-effort diagnostic evidence, like :func:`_emit_flip_event`: the
-    restored pointer is the durable artifact, and a failed write never
-    changes the restoration outcome. ``target_dir`` is the predecessor the
-    installation returned to; ``prior_dir`` is the abandoned candidate.
-    Nothing fires when no predecessor target is recorded (a first adoption
-    has nothing to return to).
-    """
-    if target_dir is None:
-        return
-    try:
-        from daecore.observability.event_log import append_daemon_event
-
-        append_daemon_event(
-            "update.rollback",
-            "info",
-            target_version=None,
-            target_dir=str(target_dir),
-            prior_dir=str(prior_dir) if prior_dir is not None else None,
-        )
-    except Exception:  # noqa: BLE001 untriaged
-        pass
 
 
 # === Transactions =============================================================
@@ -728,43 +236,6 @@ class UpdateActivationRequest:
     new_update_state: dict
     pip_install: Callable[[Path, str], None] | None = None
     explicit_accelerator: bool = False
-
-
-@dataclass(frozen=True)
-class ActivationOutcome:
-    """Typed result of one runtime-activation transaction.
-
-    ``status`` values and their guarantees:
-
-    - ``committed`` — the new pair is active, verified, and durable; every
-      transition-only artifact (the update record, the rollback marker) is
-      cleared. Ordinary collection runs afterward while retaining the
-      immediate predecessor for one later successful commit.
-    - ``committed-incomplete`` — data is committed and admission reopened;
-      startup or cleanup needs a forward retry. It cannot restore old data.
-    - ``failed`` — the transition stopped before any authoritative change;
-      the active pair never moved.
-    - ``failed-restored`` — the transition failed after an authoritative
-      change and the exact predecessor pair was restored (and, where a daemon
-      had been running, restarted and verified).
-    - ``restoration-failed`` — the transition failed AND automatic
-      restoration could not complete; the update record remains, and
-      re-running ``daecore update`` resumes recovery. This is never an
-      ordinary failure and must never be rendered as one.
-    - ``refused-downgrade`` — the candidate is older than the running daemon;
-      nothing was stopped or moved.
-    - ``refused-busy`` / ``refused-maintenance`` / ``refused-state`` — the
-      transition could not begin (concurrent transition, lifecycle
-      maintenance, or invalid current state); nothing changed.
-    """
-
-    status: str
-    detail: str
-    target_dir: Path | None = None
-    reused_existing: bool = False
-    daemon_restarted: bool = False
-    maintenance_payload: dict | None = None
-    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -801,29 +272,6 @@ def _guarded_notify(notify):
     return _notify
 
 
-def restart_runtime_daemon(exe: str) -> bool:
-    """Start a verified daemon through ``exe restart``; True on success."""
-    from daecore.subprocesses import no_window_kwargs
-
-    env = {**os.environ}
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
-    try:
-        return (
-            subprocess.run(
-                [exe, "restart"],
-                capture_output=True,
-                env=env,
-                timeout=120.0,
-                check=False,
-                **no_window_kwargs(),
-            ).returncode
-            == 0
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
 def _resolved_seams(seams: ActivationSeams | None) -> ActivationSeams:
     from daecore.daemon import update as daemon_update
     from daecore.daemon.identity import runtime_version_for_install
@@ -836,12 +284,6 @@ def _resolved_seams(seams: ActivationSeams | None) -> ActivationSeams:
         ),
         runtime_version=seams.runtime_version or runtime_version_for_install,
     )
-
-
-def _candidate_exe(candidate: Path, name: str = "daecore") -> str:
-    sub = "Scripts" if os.name == "nt" else "bin"
-    suffix = ".exe" if os.name == "nt" else ""
-    return str(candidate / sub / f"{name}{suffix}")
 
 
 def _classify_current_pointer(runtime_root: Path) -> tuple[Path | None, str | None]:
@@ -892,20 +334,20 @@ def run_update_transition(
     notify: Callable[[str, str, str | None], None] | None = None,
     seams: ActivationSeams | None = None,
     update_lock=None,
-) -> ActivationOutcome:
+) -> switching.ActivationOutcome:
     """Stage only, then let the exact candidate own fenced activation and data."""
     from daecore.daemon import update as daemon_update
-    from daecore.daemon import update_transaction
+    from daecore.daemon import update_state, update_transaction
 
     notify = _guarded_notify(notify or _noop_notify)
     resolved = _resolved_seams(seams)
     owns_lock = update_lock is None
-    lock = update_lock or daemon_update.acquire_update_lock(update_lock_path())
+    lock = update_lock or daemon_update.acquire_update_lock(switching.update_lock_path())
     if lock is None:
-        return ActivationOutcome('refused-busy', 'another update holds update.lock')
+        return switching.ActivationOutcome('refused-busy', 'another update holds update.lock')
     try:
-        if not lock.is_held or not _paths_match(str(lock.path), update_lock_path()):
-            return ActivationOutcome('refused-state', 'the supplied update lock is not held')
+        if not lock.is_held or not _paths_match(str(lock.path), switching.update_lock_path()):
+            return switching.ActivationOutcome('refused-state', 'the supplied update lock is not held')
         if update_transaction.active_path().exists():
             return update_transaction.recover_pending(update_lock=lock)
         with _transition_authority():
@@ -913,25 +355,25 @@ def run_update_transition(
 
             load_state_strict()
             if request.runtime_root.resolve() != (paths.home() / 'runtime').resolve():
-                return ActivationOutcome('refused-state', 'candidate runtime root is outside this installation')
+                return switching.ActivationOutcome('refused-state', 'candidate runtime root is outside this installation')
             current, refusal = _classify_current_pointer(request.runtime_root)
             if refusal:
-                return ActivationOutcome('refused-state', refusal)
+                return switching.ActivationOutcome('refused-state', refusal)
             if current is not None and current.exists():
                 from daecore.daemon.version_policy import is_downgrade
                 version = _current_runtime_version(resolved, current)
                 if version is None:
-                    return ActivationOutcome('refused-state', 'active package identity is unreadable')
+                    return switching.ActivationOutcome('refused-state', 'active package identity is unreadable')
                 if is_downgrade(request.candidate_version, version):
-                    return ActivationOutcome('refused-downgrade', f'the active runtime is {version}; candidate {request.candidate_version} is older')
+                    return switching.ActivationOutcome('refused-downgrade', f'the active runtime is {version}; candidate {request.candidate_version} is older')
 
             def validate(candidate):
                 resolved.validate_candidate(candidate)
                 version = resolved.runtime_version(candidate)
-                if version is None or not _same_public_version(version, request.candidate_version):
+                if version is None or not switching._same_public_version(version, request.candidate_version):
                     raise RuntimeError('candidate package version does not match the selected artifact')
-                provenance = daemon_update.update_state_from_payload(request.new_update_state)
-                if not _paths_match(provenance.runtime_target, candidate) or not _same_public_version(provenance.installed_version, version):
+                provenance = update_state.update_state_from_payload(request.new_update_state)
+                if not _paths_match(provenance.runtime_target, candidate) or not switching._same_public_version(provenance.installed_version, version):
                     raise RuntimeError('candidate provenance does not match its installed payload')
                 update_transaction.verify_protocol(candidate)
 
@@ -941,7 +383,7 @@ def run_update_transition(
                 runtime_root=request.runtime_root, pip_install=request.pip_install, validate=validate,
             )
             if staged.status == 'error' or staged.target_dir is None:
-                return ActivationOutcome('failed', staged.detail)
+                return switching.ActivationOutcome('failed', staged.detail)
             journal_id = update_transaction.prepare_request(
                 request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
             )
@@ -949,7 +391,7 @@ def run_update_transition(
         outcome = update_transaction.dispatch(update_lock=lock, journal_id=journal_id)
         return replace(outcome, reused_existing=staged.reused_existing)
     except Exception as exc:  # noqa: BLE001 untriaged
-        return ActivationOutcome(
+        return switching.ActivationOutcome(
             'restoration-failed' if update_transaction.active_path().exists() else 'failed',
             f'{type(exc).__name__}: {exc}',
         )
@@ -958,35 +400,10 @@ def run_update_transition(
             lock.release()
 
 
-# === Pending runtime protection ===============================================
-
-
-def durable_pending_target(home: Path | None = None) -> Path | None:
-    """The staged pending candidate's runtime dir, protected from collection.
-
-    Raises when the pending state cannot be read: collection is the one
-    destructive step of a commit, so an unreadable protection list must skip
-    collection rather than proceed without it.
-    """
-    from daecore.inference import profile as execution_profile
-
-    record = execution_profile.load_state(home).record
-    if record is None or record.pending is None:
-        return None
-    target = record.pending.get("runtime_target")
-    return Path(str(target)) if target else None
-
-
 __all__ = [
-    "ActivationOutcome",
     "ActivationSeams",
     "DowngradeRefusedError",
     "UpdateActivationRequest",
-    "durable_pending_target",
-    "gc_runtimes",
     "request_daemon_stop",
-    "restart_runtime_daemon",
     "run_update_transition",
-    "update_lock_path",
-    "verify_activated_daemon",
 ]

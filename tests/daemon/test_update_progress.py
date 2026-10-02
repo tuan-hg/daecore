@@ -41,8 +41,8 @@ def worker(command, **kwargs):
     assert '-u' in command
     return run([sys.executable, '-u', '-c', sys.argv[2], str(directory), tx._sha(request)], **kwargs)
 with patch.object(tx, '_read_request', return_value=(request, directory)), \
-     patch('daecore.daemon.activation.update_lock_path', return_value=directory/'update.lock'), \
-     patch('daecore.daemon.activation._candidate_exe', return_value=sys.executable), \
+     patch('daecore.daemon.switching.update_lock_path', return_value=directory/'update.lock'), \
+     patch('daecore.daemon.switching._candidate_exe', return_value=sys.executable), \
      patch('daecore.operations.runtime.yield_operation_admission', contextlib.nullcontext), \
      patch.object(tx.subprocess, 'run', worker):
     result = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=directory/'update.lock'))
@@ -112,14 +112,14 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
     import contextlib
     from types import SimpleNamespace
 
-    from daecore.daemon import activation
+    from daecore.daemon import switching
     from daecore.daemon import update_transaction as tx
     from daecore.operations import runtime
 
     request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
     monkeypatch.setattr(tx, '_read_request', lambda _: (request, tmp_path))
-    monkeypatch.setattr(activation, 'update_lock_path', lambda: tmp_path/'update.lock')
-    monkeypatch.setattr(activation, '_candidate_exe', lambda *args: sys.executable)
+    monkeypatch.setattr(switching, 'update_lock_path', lambda: tmp_path/'update.lock')
+    monkeypatch.setattr(switching, '_candidate_exe', lambda *args: sys.executable)
     monkeypatch.setattr(runtime, 'yield_operation_admission', contextlib.nullcontext)
     monkeypatch.setattr(sys.stdout, 'isatty', lambda: interactive)
     monkeypatch.setattr(sys.stderr, 'isatty', lambda: False)

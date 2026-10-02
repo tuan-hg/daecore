@@ -1021,7 +1021,7 @@ def test_update_state_writer_uses_configuration_coordinator(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from daecore.daemon import update
+    from daecore.daemon import update_state
 
     marker = tmp_path / "update-state.json"
     observed_operation_types: list[str] = []
@@ -1035,9 +1035,9 @@ def test_update_state_writer_uses_configuration_coordinator(
         assert payload.endswith(b"\n")
         return True
 
-    monkeypatch.setattr(update, "atomic_write_bytes", _capture_write)
-    update.write_update_state(
-        update.UpdateState(
+    monkeypatch.setattr(update_state, "atomic_write_bytes", _capture_write)
+    update_state.write_update_state(
+        update_state.UpdateState(
             source_kind="published",
             installed_version="1.0.0",
             runtime_target="C:/runtime/daecore-1.0.0",

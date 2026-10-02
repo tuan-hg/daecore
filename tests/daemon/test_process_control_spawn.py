@@ -1,5 +1,5 @@
 """Spawning the daemon: interpreter selection, the spawn lock, readiness, backoff,
-and demand-start convergence through the process-control owner."""
+and the retrieval client's demand start, which converges on those primitives."""
 from __future__ import annotations
 
 import contextlib
@@ -14,6 +14,7 @@ import pytest
 
 from daecore import relay
 from daecore.daemon import process_control as control
+from daecore.daemon import retrieval_client
 from daecore.paths import home as daecore_home
 
 HOST, PORT = "127.0.0.1", 7424
@@ -567,7 +568,7 @@ class DemandStartTests:
             lambda *_a, **kwargs: spawned.append(kwargs["budget_sec"]) or True,
         )
 
-        endpoint = control.ensure_daemon_for_demand(budget_sec=10)
+        endpoint = retrieval_client.ensure_daemon_for_demand(budget_sec=10)
 
         assert endpoint == ENDPOINT
         assert len(spawned) == 1 and 0 < spawned[0] <= 10
@@ -583,7 +584,7 @@ class DemandStartTests:
             lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("the peer owns spawning")),
         )
 
-        assert control.ensure_daemon_for_demand(budget_sec=10)[-1] is False
+        assert retrieval_client.ensure_daemon_for_demand(budget_sec=10)[-1] is False
 
     def test_never_spawns_for_an_explicit_remote_endpoint(self, monkeypatch):
         monkeypatch.setattr(
@@ -598,4 +599,4 @@ class DemandStartTests:
         )
 
         with pytest.raises(RuntimeError, match="explicit daemon endpoint"):
-            control.ensure_daemon_for_demand(budget_sec=10)
+            retrieval_client.ensure_daemon_for_demand(budget_sec=10)

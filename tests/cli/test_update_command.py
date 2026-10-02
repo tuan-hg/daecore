@@ -17,7 +17,7 @@ import pytest
 
 from daecore.cli import core_wheels
 from daecore.cli import update_commands as up
-from daecore.daemon import activation, runtime, update
+from daecore.daemon import activation, runtime, switching, update, update_state
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 _REFRESH_ACTION = up._ReconcileAction('schema', ('refresh', '--all'))
@@ -41,15 +41,15 @@ _OUTCOME_DETAIL = {
 def _outcome(status, **kw):
     """Build one typed activation outcome with a status-appropriate detail."""
     kw.setdefault('detail', _OUTCOME_DETAIL[status])
-    return activation.ActivationOutcome(status=status, **kw)
+    return switching.ActivationOutcome(status=status, **kw)
 
 
 def _committed_transition(requests, promoted):
     def commit(request, **_kwargs):
         requests.append(request)
-        state = update.update_state_from_payload(request.new_update_state)
+        state = update_state.update_state_from_payload(request.new_update_state)
         promoted[0] = Path(state.runtime_target)
-        update.write_update_state(state)
+        update_state.write_update_state(state)
         return _outcome('committed', target_dir=promoted[0])
     return commit
 
@@ -175,15 +175,15 @@ class CmdUpdateFlowTests:
             def _transition(request, **_kwargs):
                 requests.append(request)
                 transition_target = Path(
-                    update.update_state_from_payload(
+                    update_state.update_state_from_payload(
                         request.new_update_state,
                     ).runtime_target,
                 )
                 if status == 'committed':
                     promoted_target[0] = transition_target
                     committed_targets.append(transition_target)
-                    update.write_update_state(
-                        update.update_state_from_payload(request.new_update_state),
+                    update_state.write_update_state(
+                        update_state.update_state_from_payload(request.new_update_state),
                     )
                 extra = {}
                 if status == 'committed':
@@ -258,8 +258,8 @@ class CmdUpdateFlowTests:
                     ),
                 ))
                 marker_mock = patches.enter_context(mock.patch(
-                    'daecore.daemon.update.write_update_state',
-                    wraps=update.write_update_state,
+                    'daecore.daemon.update_state.write_update_state',
+                    wraps=update_state.write_update_state,
                 ))
                 probe_values = (
                     [remaining, to_actions(post_remaining_rules)]
@@ -521,12 +521,12 @@ class CmdUpdateFlowTests:
         def transition(request, **_kwargs):
             if status == 'failed':
                 return _outcome(status)
-            state = update.update_state_from_payload(request.new_update_state)
+            state = update_state.update_state_from_payload(request.new_update_state)
             promoted[0] = Path(state.runtime_target)
             promoted[0].mkdir(parents=True, exist_ok=True)
             if recorded is not None:
                 core_wheels.record_core_identity(promoted[0], recorded)
-            update.write_update_state(state)
+            update_state.write_update_state(state)
             return _outcome(status, target_dir=promoted[0], reused_existing=reused)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -819,7 +819,7 @@ class CmdUpdateFlowTests:
         assert result.rc == 0
         assert result.order[:2] == ['lock', 'currency']
         assert result.order[-1] == 'release'
-        result.acquire.assert_called_once_with(activation.update_lock_path())
+        result.acquire.assert_called_once_with(switching.update_lock_path())
         result.transition.assert_not_called()
 
     def test_command_lock_spans_post_commit_convergence(self):
@@ -936,7 +936,7 @@ class CmdUpdateFlowTests:
         assert 'Daecore is already up to date' in out.getvalue()
         assert 'Success!' not in out.getvalue()
         poll.assert_called_once_with()
-        update_lock.assert_called_once_with(activation.update_lock_path())
+        update_lock.assert_called_once_with(switching.update_lock_path())
         update_lock.return_value.release.assert_called_once_with()
         transition.assert_not_called()
         run.assert_not_called()

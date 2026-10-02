@@ -15,7 +15,7 @@ from unittest import mock
 import pytest
 
 from daecore import paths
-from daecore.daemon import activation, update
+from daecore.daemon import activation, switching, update_state
 from daecore.daemon.pidfile import PIDFILE_SCHEMA
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
@@ -208,7 +208,7 @@ def test_daemon_verification_requires_the_candidate_runtime_fingerprint(
         lambda root: 'candidate-fingerprint',
     )
     monkeypatch.setattr(
-        activation.subprocess,
+        switching.subprocess,
         'run',
         lambda *args, **kwargs: SimpleNamespace(
             returncode=0,
@@ -221,7 +221,7 @@ def test_daemon_verification_requires_the_candidate_runtime_fingerprint(
         ),
     )
 
-    assert activation.verify_activated_daemon(str(exe), 'cpu.r3') is False
+    assert switching.verify_activated_daemon(str(exe), 'cpu.r3') is False
 
 
 def test_daemon_verification_reads_the_candidate_internal_snapshot(
@@ -245,9 +245,9 @@ def test_daemon_verification_reads_the_candidate_internal_snapshot(
             'execution_profile': {'active_profile': 'cpu.r3'},
         }),
     ))
-    monkeypatch.setattr(activation.subprocess, 'run', run)
+    monkeypatch.setattr(switching.subprocess, 'run', run)
 
-    assert activation.verify_activated_daemon(str(exe), 'cpu.r3') is True
+    assert switching.verify_activated_daemon(str(exe), 'cpu.r3') is True
 
     command = run.call_args.args[0]
     assert command[0] == str(candidate / 'Scripts' / 'python.exe')
@@ -292,7 +292,7 @@ def test_offline_transition_refuses_an_older_candidate_before_staging(
         runtime_root=runtime_root, requested_mode='cpu',
         requested_source='explicit',
         skip_models=True, restart_daemon=False, predecessor_exe=None,
-        new_update_state=update.update_state_payload(update.UpdateState(
+        new_update_state=update_state.update_state_payload(update_state.UpdateState(
             source_kind='published', installed_version='1.0.0',
             runtime_target=str(runtime_root / 'daecore-1.0.0'),
             checked_at=1.0,

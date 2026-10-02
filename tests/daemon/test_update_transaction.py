@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import runtime, update
+from daecore.daemon import runtime, update_state
 from daecore.daemon import update_transaction as transaction
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.inference import profile
@@ -56,8 +56,8 @@ def installation(tmp_path, monkeypatch):
             selection_reason="test predecessor",
             verification_detail="test native boundary",
         )
-        receipt = update.UpdateState("published", "0.2.0", str(old), checked_at=1.0)
-        update.write_update_state(receipt)
+        receipt = update_state.UpdateState("published", "0.2.0", str(old), checked_at=1.0)
+        update_state.write_update_state(receipt)
     requested = SimpleNamespace(
         candidate_version="0.2.0",
         predecessor_exe=str(old / "Scripts" / "daecore.exe"),
@@ -65,8 +65,8 @@ def installation(tmp_path, monkeypatch):
         requested_source="explicit",
         skip_models=True,
         restart_daemon=False,
-        new_update_state=update.update_state_payload(
-            update.UpdateState("published", "0.2.0", str(candidate), checked_at=2.0)
+        new_update_state=update_state.update_state_payload(
+            update_state.UpdateState("published", "0.2.0", str(candidate), checked_at=2.0)
         ),
     )
     journal_id = transaction.prepare_request(requested, candidate, explicit_accelerator=False)
@@ -111,7 +111,7 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
 
 @pytest.mark.parametrize('unowned_receipt', [False, True])
 def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch, unowned_receipt):
-    from daecore.daemon.activation import update_lock_path
+    from daecore.daemon.switching import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
@@ -469,7 +469,7 @@ def test_current_package_data_convergence_preserves_options_and_probes_before_ha
     installation, monkeypatch, skip_models, restart_daemon,
 ):
     from daecore.cli import update_commands
-    from daecore.daemon.activation import ActivationOutcome, _candidate_exe
+    from daecore.daemon.switching import ActivationOutcome, _candidate_exe
 
     item = installation
     order, requests = [], []
@@ -511,10 +511,10 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
     state = transaction._state(item.directory)
     assert state["rolled_back"] and state["decided"]
     assert runtime.current_target() == item.old
-    from daecore.daemon.activation import _profile_payload_matches
+    from daecore.daemon.switching import _profile_payload_matches
 
     assert _profile_payload_matches(profile.load_state_strict().payload(), item.record.payload())
-    assert update.read_update_state() == item.receipt
+    assert update_state.read_update_state() == item.receipt
     assert not read_maintenance_status().active
     result = json.loads((item.directory / "result.json").read_text())
     assert result["status"] == "failed-restored"
@@ -578,7 +578,7 @@ def test_failed_preparation_reopens_unchanged_predecessor(installation, monkeypa
     assert state["rolled_back"] and state["decided"]
     assert not state.get("preimage_sha256")
     assert runtime.current_target() == item.old
-    assert update.read_update_state() == item.receipt
+    assert update_state.read_update_state() == item.receipt
     assert not read_maintenance_status().active
     assert not transaction.active_path().exists()
     assert not (item.directory / ".preimage-stage").exists()
@@ -636,7 +636,7 @@ def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp
 
     import packaging
 
-    from daecore.daemon.activation import _candidate_exe
+    from daecore.daemon.switching import _candidate_exe
 
     candidate = tmp_path / "candidate"
     venv.EnvBuilder(with_pip=False).create(candidate)
@@ -685,7 +685,7 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
     disabled,
     restart_service,
 ):
-    from daecore.daemon import activation
+    from daecore.daemon import switching
 
     item = installation
     item.payload["restart_daemon"] = restart
@@ -717,12 +717,12 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
         starts.append(exe)
         return False
 
-    monkeypatch.setattr(activation, "restart_runtime_daemon", cannot_start)
+    monkeypatch.setattr(switching, "restart_runtime_daemon", cannot_start)
     transaction._execute(item.payload, item.directory, restart_service=restart_service)
     expected_target = item.old if rollback else item.candidate
     assert runtime.current_target() == expected_target
     should_start = restart_service and (restart or rollback) and not disabled
-    assert starts == ([activation._candidate_exe(expected_target)] if should_start else [])
+    assert starts == ([switching._candidate_exe(expected_target)] if should_start else [])
     result = json.loads((item.directory / "result.json").read_text())
     expected_status = (
         ("restoration-failed" if rollback else "committed-incomplete")

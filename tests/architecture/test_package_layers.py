@@ -19,6 +19,15 @@ provider selection, whose paths are frozen; the managed-model substrate and
 the build-time placement decision; the sessions that run models; the three
 model roles; and the flows above them: model preparation, status and progress,
 and the assurance plug-ins.
+
+Daemon: the pidfile, daemon identity, drain, the update state record and the
+version helpers; the maintenance records, runtime custody and the uninstall
+transaction, whose loops stay inside them; the runtime switch steps, the update's
+staging, status and the spawn guard; process control; the maintenance drivers
+above it (the fence, recovery, quiescence and the continuation adapter); the
+update transaction; the flows that start it, activation and automatic recovery;
+and the retrieval client, which demand-starts the daemon. The daemon's services
+take the top layer together, since no layered module imports them.
 """
 from __future__ import annotations
 
@@ -28,6 +37,47 @@ from tests.architecture import _import_graph
 
 # Package -> its layers, lowest first. Each package's own module holds only its purpose sentence.
 LAYERS = {
+    'daecore.daemon': {
+        'state': (
+            'daecore.daemon._version_util',
+            'daecore.daemon.drain',
+            'daecore.daemon.identity',
+            'daecore.daemon.pidfile',
+            'daecore.daemon.update_state',
+            'daecore.daemon.version_policy',
+        ),
+        'custody': (
+            'daecore.daemon.maintenance',
+            'daecore.daemon.runtime',
+            'daecore.daemon.uninstall_transaction',
+        ),
+        'switching': (
+            'daecore.daemon.spawn_guard',
+            'daecore.daemon.status',
+            'daecore.daemon.switching',
+            'daecore.daemon.update',
+        ),
+        'process_control': ('daecore.daemon.process_control',),
+        'maintenance': (
+            'daecore.daemon.continuation',
+            'daecore.daemon.fence',
+            'daecore.daemon.quiescence',
+            'daecore.daemon.recovery',
+        ),
+        'update_transaction': ('daecore.daemon.update_transaction',),
+        'flows': ('daecore.daemon.activation', 'daecore.daemon.automatic_recovery'),
+        'retrieval_client': ('daecore.daemon.retrieval_client',),
+        'services': (
+            'daecore.daemon.assurance',
+            'daecore.daemon.assurance_provider',
+            'daecore.daemon.attachments',
+            'daecore.daemon.convergence',
+            'daecore.daemon.drift_state',
+            'daecore.daemon.scheduler',
+            'daecore.daemon.sync_policy',
+            'daecore.daemon.ticket_auth',
+        ),
+    },
     'daecore.inference': {
         'hardware': (
             'daecore.inference.device_memory',
@@ -113,6 +163,9 @@ def test_imports_point_down_the_layers(package):
 @pytest.mark.parametrize(
     ('source', 'target', 'kind'),
     [
+        ('daecore.daemon.identity', 'daecore.daemon.update', 'deferred'),
+        ('daecore.daemon.process_control', 'daecore.daemon.automatic_recovery', 'deferred'),
+        ('daecore.daemon.update_transaction', 'daecore.daemon.activation', 'deferred'),
         ('daecore.inference.hardware', 'daecore.inference.accelerator', 'module'),
         ('daecore.inference.profile.state', 'daecore.inference.model.registry', 'deferred'),
         ('daecore.inference.model.cache', 'daecore.inference.sessions.accelerator_worker', 'deferred'),
