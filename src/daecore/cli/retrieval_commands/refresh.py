@@ -547,10 +547,9 @@ def _cmd_refresh(
         config = getattr(args, '_daecore_resolved_config', None)
         if config is None:
             config = _pkg._load_config(args)
-    if not cold:
-        pending_rc = _refuse_pending_profile_transition()
-        if pending_rc is not None:
-            return pending_rc
+    pending_rc = _refuse_pending_profile_transition()
+    if pending_rc is not None:
+        return pending_rc
     # Install has already approved one exact workspace, authority revision,
     # registry, and source snapshot, and hands them here as overrides. A missing
     # first generation is expected on that path and must not widen the approved

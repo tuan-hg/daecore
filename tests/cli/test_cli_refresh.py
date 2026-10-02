@@ -1338,15 +1338,17 @@ def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_pa
     assert rc == 0
 
 
-def _refresh_with_config(tmp_path) -> int:
+def _refresh_with_config(tmp_path, *, cold: bool = False) -> int:
     return retrieval.cmd_refresh(
-        SimpleNamespace(),
+        SimpleNamespace(rebuild_global=True, cold=True) if cold else SimpleNamespace(),
         config_override=SimpleNamespace(index_path=tmp_path / 'index.db'),
     )
 
 
-def test_a_pending_profile_transition_blocks_refresh_and_points_at_update(tmp_path, capsys):
-    # Refresh never builds over an interrupted update's transition; the update converges it.
+@pytest.mark.parametrize('cold', [False, True], ids=['refresh', 'cold-rebuild'])
+def test_a_pending_profile_transition_blocks_refresh_and_points_at_update(tmp_path, capsys, cold):
+    # No refresh, a cold rebuild included, builds over an interrupted update's transition; the update
+    # converges it.
     from daecore.cli import exit_codes
     from daecore.inference import profile
 
@@ -1361,14 +1363,15 @@ def test_a_pending_profile_transition_blocks_refresh_and_points_at_update(tmp_pa
         reason='runtime-transition', served_generation=None,
     )
 
-    assert _refresh_with_config(tmp_path) == exit_codes.FAILED
+    assert _refresh_with_config(tmp_path, cold=cold) == exit_codes.FAILED
     err = capsys.readouterr().err
     assert 'pending profile transition cannot be completed' in err
     assert "'runtime-transition'" in err
     assert 'daecore update' in err
 
 
-def test_unreadable_profile_state_blocks_refresh(tmp_path, capsys):
+@pytest.mark.parametrize('cold', [False, True], ids=['refresh', 'cold-rebuild'])
+def test_unreadable_profile_state_blocks_refresh(tmp_path, capsys, cold):
     from daecore.cli import exit_codes
     from daecore.inference import profile
 
@@ -1376,5 +1379,5 @@ def test_unreadable_profile_state_blocks_refresh(tmp_path, capsys):
     profile.state_path().write_text('{broken', encoding='utf-8')
     profile.invalidate_cache()
 
-    assert _refresh_with_config(tmp_path) == exit_codes.FAILED
+    assert _refresh_with_config(tmp_path, cold=cold) == exit_codes.FAILED
     assert 'execution-profile state is unreadable' in capsys.readouterr().err
