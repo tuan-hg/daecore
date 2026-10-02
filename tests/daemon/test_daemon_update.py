@@ -16,7 +16,6 @@ from daecore.daemon.update import (
     DEFAULT_POLL_INTERVAL_SEC,
     committed_revision,
     install_side_by_side,
-    parse_version_tuple,
     poll_pypi_latest,
     remove_runtime_tree,
 )
@@ -622,8 +621,19 @@ class InstallPrimitiveTests:
         assert not (runtime_root / 'current').exists()
 
 
-class VersionParsingTests:
-    def test_parse_strips_non_numeric(self):
-        assert parse_version_tuple('0.1.0') == (0, 1, 0)
-        assert parse_version_tuple('1.2.3a4') == (1, 2, 3)
-        assert parse_version_tuple('10.0.0-rc1') == (10, 0, 0)
+# Versions outside the stable grammar order by each part's leading number, part by part: a suffix ends a part's
+# number, a part with no leading digit counts as 0 (so a fourth part orders after three, even `dev`), and a
+# leading `v` is not stripped.
+@pytest.mark.parametrize(('target', 'current', 'newer'), [
+    ('1.2.3a4', '1.2.3', False),
+    ('1.2.3rc1', '1.2.3', False),
+    ('1.2.4rc1', '1.2.3', True),
+    ('10.0.0-rc1', '9.9.9', True),
+    ('1.2.3.post1', '1.2.3rc1', True),
+    ('1.2.3.dev4', '1.2.3', True),
+    ('1.3rc1', '1.2.9', True),
+    ('3rc1', '2.9', True),
+    ('v1.2.4', '1.2.3', False),
+])
+def test_versions_outside_the_stable_grammar_order_by_their_leading_numbers(target, current, newer):
+    assert update.version_is_newer(target, current) is newer

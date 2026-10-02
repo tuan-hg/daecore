@@ -15,6 +15,8 @@ import pytest
 from tests.architecture import _census
 
 PURPOSE_ONLY = (
+    'daemon',
+    'daemon/maintenance',
     'inference',
     'inference/model',
     'inference/roles',

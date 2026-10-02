@@ -15,7 +15,10 @@ conditions no test machine produces; ``FAULT_TEST_INTERNALS`` names each test
 with the failure it fakes, and it only shrinks. Inference publishes the modules
 other packages use, and its execution profile is one deep module listed the
 same way; the same list names the implementation tests that may reach an
-inference internal, each with the hardware or failure it fakes.
+inference internal, each with the hardware or failure it fakes. Daemon
+publishes the modules other packages use, and its runtime custody is one deep
+module listed the same way; the same list names the implementation tests that
+may reach a daemon internal, each with the failure it fakes.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
 the package and the attributes read through them, calls of ``getattr``,
@@ -57,6 +60,42 @@ from tests.architecture import _census
 # Package -> the modules code outside it may import.
 PUBLIC_MODULES = {
     'daecore.config': frozenset({'daecore.config'}),
+    'daecore.daemon': frozenset({
+        'daecore.daemon',
+        'daecore.daemon.activation',
+        'daecore.daemon.attachments',
+        'daecore.daemon.automatic_recovery',
+        'daecore.daemon.continuation',
+        'daecore.daemon.convergence',
+        'daecore.daemon.drain',
+        'daecore.daemon.drift_state',
+        'daecore.daemon.fence',
+        'daecore.daemon.identity',
+        'daecore.daemon.maintenance',
+        'daecore.daemon.maintenance.identity',
+        'daecore.daemon.maintenance.intent',
+        'daecore.daemon.maintenance.manifest',
+        'daecore.daemon.maintenance.status',
+        'daecore.daemon.maintenance.verification',
+        'daecore.daemon.pidfile',
+        'daecore.daemon.process_control',
+        'daecore.daemon.quiescence',
+        'daecore.daemon.recovery',
+        'daecore.daemon.retrieval_client',
+        'daecore.daemon.runtime',
+        'daecore.daemon.scheduler',
+        'daecore.daemon.spawn_guard',
+        'daecore.daemon.status',
+        'daecore.daemon.switching',
+        'daecore.daemon.sync_policy',
+        'daecore.daemon.ticket_auth',
+        'daecore.daemon.uninstall_transaction',
+        'daecore.daemon.update',
+        'daecore.daemon.update_state',
+        'daecore.daemon.update_transaction',
+        'daecore.daemon.version_policy',
+    }),
+    'daecore.daemon.runtime': frozenset({'daecore.daemon.runtime'}),
     'daecore.inference': frozenset({
         'daecore.inference',
         'daecore.inference.accelerator',
@@ -223,6 +262,15 @@ TEST_IMPORTERS = ('tests/', 'eval/')
 # Internal module -> the implementation tests that may reach it, each with the hardware or failure it fakes.
 # Nothing else reaches these modules, and a test that no longer does leaves the list.
 FAULT_TEST_INTERNALS = {
+    'daecore.daemon.assurance_provider': {
+        'tests/doctor/test_standard_doctor_session.py': 'a daemon that is not listening after a failed cleanup task',
+    },
+    'daecore.daemon.maintenance.adjudication': {
+        'tests/daemon/test_maintenance_manifest.py':
+            "a dead coordinator's barrier, with the installation identity recovery captures faked",
+        'tests/daemon/test_maintenance_recovery.py':
+            'installation identities and operation-recovery evidence that disagree with the crashed fence',
+    },
     'daecore.inference.assurance_provider': {
         'tests/inference/test_execution_profile_preparation.py':
             'accelerated corpus routes beside CPU query and write proofs, on a machine without that hardware',
@@ -302,7 +350,7 @@ EXEMPT_FILES = frozenset({'scripts/installation_verifier/predecessor_probe.py'})
 DATA_STRING_FILES = frozenset({
     # Rename-map fixtures: module paths as input for the baseline writer.
     'tests/architecture/test_baseline_renames.py',
-    # The layer tables of storage and inference, and their upward-import examples.
+    # The layer tables of daemon, storage and inference, and their upward-import examples.
     'tests/architecture/test_package_layers.py',
     # This guard's own refusal examples.
     'tests/architecture/test_public_modules.py',
@@ -890,6 +938,12 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         ('tests/inference/test_vulkan.py', 'from daecore.inference.batch_geometry import RealizationGeometry\n'),
         ('eval/example.py', 'from daecore.inference.vulkan import registered_devices\n'),
         ('tests/inference/test_example.py', 'from daecore.inference.assurance_provider import placement_failure\n'),
+        ('src/daecore/cli/example.py', 'from daecore.daemon.maintenance import events\n'),
+        ('tests/daemon/test_example.py',
+         'from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery\n'),
+        ('src/daecore/cli/example.py', 'from daecore.daemon.runtime._artifacts import publish_relay\n'),
+        ('src/daecore/daemon/example.py', 'from daecore.daemon.runtime import _artifacts\n'),
+        ('tests/doctor/test_example.py', 'from daecore.daemon.assurance_provider import ServiceProbe\n'),
     ],
 )
 def test_a_private_module_reach_is_refused(rel, source):
@@ -952,6 +1006,13 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('src/daecore/inference/roles/example.py', 'from daecore.inference.batch_geometry import plan_batches\n'),
         ('tests/inference/test_vulkan.py', 'from daecore.inference import vulkan\n'),
         ('tests/assurance/test_example.py', 'from daecore.inference.assurance_provider import placement_failure\n'),
+        ('src/daecore/cli/example.py', 'from daecore.daemon import process_control\n'),
+        ('src/daecore/cli/example.py', 'from daecore.daemon.runtime import current_target\n'),
+        ('src/daecore/daemon/example.py', 'from daecore.daemon.maintenance import events\n'),
+        ('tests/daemon/test_maintenance_recovery.py',
+         'from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery\n'),
+        ('tests/assurance/test_example.py',
+         'from daecore.daemon.assurance_provider import BackgroundServicesProvider\n'),
     ],
 )
 def test_the_interface_and_plugins_stay_reachable(rel, source):

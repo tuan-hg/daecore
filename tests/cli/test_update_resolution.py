@@ -2,8 +2,6 @@
 
 import contextlib
 import io
-import tempfile
-import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -15,66 +13,62 @@ from daecore.daemon import update_state
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
 
-class VenvDetectionTests(unittest.TestCase):
+class VenvDetectionTests:
     def test_pipx_layout_detected(self):
         root = (
             Path("C:/Users/u/pipx/venvs/daecore")
             if up.os.name == "nt"
             else Path("/home/u/.local/pipx/venvs/daecore")
         )
-        self.assertTrue(up._is_pipx_venv(root))
+        assert up._is_pipx_venv(root)
 
     def test_plain_venv_rejected(self):
-        self.assertFalse(up._is_pipx_venv(Path("C:/Users/u/.venvs/daecore")))
+        assert not up._is_pipx_venv(Path("C:/Users/u/.venvs/daecore"))
 
     def test_venv_root_is_grandparent_of_executable(self):
         exe = Path("C:/x/pipx/venvs/daecore/Scripts/python.exe")
-        self.assertEqual(up._venv_root(exe), Path("C:/x/pipx/venvs/daecore"))
+        assert up._venv_root(exe) == Path("C:/x/pipx/venvs/daecore")
 
 
-class ResolveSourceTests(unittest.TestCase):
-    def test_local_tree_with_pyproject_resolves_absolute(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-            self.assertEqual(up.resolve_source(tmp), str(Path(tmp).resolve()))
+class ResolveSourceTests:
+    def test_local_tree_with_pyproject_resolves_absolute(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+        assert up.resolve_source(str(tmp_path)) == str(tmp_path.resolve())
 
     def test_published_version_pin_is_not_a_source_tree(self):
-        with self.assertRaisesRegex(ValueError, "local source tree"):
+        with pytest.raises(ValueError, match="local source tree"):
             up.resolve_source("daecore==2.0.0")
 
-    def test_local_tree_without_pyproject_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ValueError):
-                up.resolve_source(tmp)
+    def test_local_tree_without_pyproject_rejected(self, tmp_path):
+        with pytest.raises(ValueError):
+            up.resolve_source(str(tmp_path))
 
-    def test_no_source_reuses_recorded_local_source(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-            state = update_state.UpdateState(
-                source_kind="local",
-                installed_version="1.0.0",
-                runtime_target="C:/runtime",
-                source_path=tmp,
-                source_hash="a" * 64,
-            )
-            with mock.patch.object(update_state, "read_update_state", return_value=state):
-                self.assertEqual(up.resolve_source(None), str(Path(tmp).resolve()))
+    def test_no_source_reuses_recorded_local_source(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+        state = update_state.UpdateState(
+            source_kind="local",
+            installed_version="1.0.0",
+            runtime_target="C:/runtime",
+            source_path=str(tmp_path),
+            source_hash="a" * 64,
+        )
+        with mock.patch.object(update_state, "read_update_state", return_value=state):
+            assert up.resolve_source(None) == str(tmp_path.resolve())
 
-    def test_no_source_refuses_a_missing_recorded_local_tree(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            state = update_state.UpdateState(
-                source_kind="local",
-                installed_version="1.0.0",
-                runtime_target="C:/runtime",
-                source_path=str(Path(tmp) / "missing"),
-                source_hash="a" * 64,
-            )
-            with mock.patch.object(update_state, "read_update_state", return_value=state):
-                with self.assertRaisesRegex(ValueError, "recorded local update source"):
-                    up.resolve_source(None)
+    def test_no_source_refuses_a_missing_recorded_local_tree(self, tmp_path):
+        state = update_state.UpdateState(
+            source_kind="local",
+            installed_version="1.0.0",
+            runtime_target="C:/runtime",
+            source_path=str(tmp_path / "missing"),
+            source_hash="a" * 64,
+        )
+        with mock.patch.object(update_state, "read_update_state", return_value=state):
+            with pytest.raises(ValueError, match="recorded local update source"):
+                up.resolve_source(None)
 
 
-class ReconcilePlanProbeTests(unittest.TestCase):
+class ReconcilePlanProbeTests:
     """The active runtime owns one global, plan-only fingerprint decision."""
 
     def test_exact_runtime_probe_threads_cwd(self):
@@ -93,23 +87,16 @@ class ReconcilePlanProbeTests(unittest.TestCase):
                 expected_version='9.9.9',
             )
 
-        self.assertEqual(result, [up._ReconcileAction('schema', ('refresh', '--all'))])
+        assert result == [up._ReconcileAction('schema', ('refresh', '--all'))]
         run.assert_called_once()
         command, = run.call_args.args
         kwargs = run.call_args.kwargs
         env = kwargs.pop('env')
-        self.assertEqual(command, ['C:/runtime/daecore.exe', '_drift-plan'])
-        self.assertEqual(kwargs, {
-            'capture_output': True,
-            'text': True,
-            'encoding': 'utf-8',
-            'errors': 'replace',
-            'cwd': 'C:/unregistered-cwd',
-            'timeout': up._DRIFT_PLAN_TIMEOUT_SEC,
-        })
-        self.assertNotIn('PYTHONPATH', env)
-        self.assertNotIn('PYTHONHOME', env)
-        self.assertEqual(env['DAECORE_UPDATE_CONVERGENCE'], '1')
+        assert command == ['C:/runtime/daecore.exe', '_drift-plan']
+        assert kwargs == {'capture_output': True, 'text': True, 'encoding': 'utf-8', 'errors': 'replace', 'cwd': 'C:/unregistered-cwd', 'timeout': up._DRIFT_PLAN_TIMEOUT_SEC}
+        assert 'PYTHONPATH' not in env
+        assert 'PYTHONHOME' not in env
+        assert env['DAECORE_UPDATE_CONVERGENCE'] == '1'
 
     def _probe(self, *, returncode=3, stdout=None, expected_version='9.9.9'):
         completed = mock.Mock(
@@ -127,13 +114,11 @@ class ReconcilePlanProbeTests(unittest.TestCase):
             )
 
     def test_probe_fails_closed_on_a_wrong_runtime_answer(self):
-        self.assertIsNone(self._probe(expected_version='1.0.0'))
+        assert self._probe(expected_version='1.0.0') is None
 
     def test_probe_fails_closed_when_expected_runtime_identity_is_unreadable(self):
         with mock.patch.object(up.subprocess, 'run') as run:
-            self.assertIsNone(up._remaining_reconcile_rules(
-                'C:/runtime/daecore.exe', 'C:/cwd', expected_version=None,
-            ))
+            assert up._remaining_reconcile_rules('C:/runtime/daecore.exe', 'C:/cwd', expected_version=None) is None
         run.assert_not_called()
 
     def test_probe_accepts_pep440_equivalent_version_spellings(self):
@@ -148,69 +133,41 @@ class ReconcilePlanProbeTests(unittest.TestCase):
             ),
             expected_version='0.3.0-rc1',
         )
-        self.assertEqual(
-            result, [up._ReconcileAction('schema', ('refresh', '--all'))],
-        )
+        assert result == [up._ReconcileAction('schema', ('refresh', '--all'))]
 
     def test_probe_fails_closed_on_unparseable_version_strings(self):
-        self.assertIsNone(self._probe(
-            stdout=(
-                '{"ok":true,"schema_version":2,"runtime_version":"not-a-version",'
-                '"drift":false,"planned":[]}'
-            ),
-            expected_version='also!bad',
-        ))
+        assert self._probe(stdout='{"ok":true,"schema_version":2,"runtime_version":"not-a-version",' '"drift":false,"planned":[]}', expected_version='also!bad') is None
 
     def test_probe_fails_closed_on_an_unexpected_protocol_version(self):
-        self.assertIsNone(self._probe(stdout=(
-            '{"ok":true,"schema_version":1,"runtime_version":"9.9.9",'
-            '"drift":false,"planned":[]}'
-        )))
+        assert self._probe(stdout='{"ok":true,"schema_version":1,"runtime_version":"9.9.9",' '"drift":false,"planned":[]}') is None
 
     def test_probe_fails_closed_on_a_nonzero_non_drift_exit(self):
-        self.assertIsNone(self._probe(returncode=1))
+        assert self._probe(returncode=1) is None
 
     def test_probe_fails_closed_on_noisy_stdout(self):
-        self.assertIsNone(self._probe(stdout=(
-            'warming up...\n'
-            '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
-            '"drift":false,"planned":[]}'
-        )))
+        assert self._probe(stdout='warming up...\n' '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",' '"drift":false,"planned":[]}') is None
 
     def test_probe_fails_closed_on_an_unknown_planned_command(self):
-        self.assertIsNone(self._probe(stdout=(
-            '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
-            '"drift":true,'
-            '"planned":[{"name":"schema","command":["rm","-rf"]}]}'
-        )))
+        assert self._probe(stdout='{"ok":true,"schema_version":2,"runtime_version":"9.9.9",' '"drift":true,' '"planned":[{"name":"schema","command":["rm","-rf"]}]}') is None
 
     def test_probe_fails_closed_when_exit_and_payload_disagree(self):
-        self.assertIsNone(self._probe(returncode=0))
+        assert self._probe(returncode=0) is None
 
     def test_probe_fails_closed_when_drift_and_plan_disagree(self):
-        self.assertIsNone(self._probe(stdout=(
-            '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
-            '"drift":false,'
-            '"planned":[{"name":"schema","command":["refresh","--all"]}]}'
-        )))
+        assert self._probe(stdout='{"ok":true,"schema_version":2,"runtime_version":"9.9.9",' '"drift":false,' '"planned":[{"name":"schema","command":["refresh","--all"]}]}') is None
 
     def test_probe_accepts_a_consistent_clean_answer(self):
-        self.assertEqual(self._probe(returncode=0, stdout=(
-            '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
-            '"drift":false,"planned":[]}'
-        )), [])
+        assert self._probe(returncode=0, stdout='{"ok":true,"schema_version":2,"runtime_version":"9.9.9",' '"drift":false,"planned":[]}') == []
 
     def test_probe_fails_closed_on_timeout(self):
         with mock.patch.object(
             up.subprocess, 'run',
             side_effect=up.subprocess.TimeoutExpired(cmd='x', timeout=1),
         ):
-            self.assertIsNone(up._remaining_reconcile_rules(
-                'C:/runtime/daecore.exe', 'C:/cwd', expected_version='9.9.9',
-            ))
+            assert up._remaining_reconcile_rules('C:/runtime/daecore.exe', 'C:/cwd', expected_version='9.9.9') is None
 
 
-class CwdWorkspaceLabelTests(unittest.TestCase):
+class CwdWorkspaceLabelTests:
     def test_probe_failure_returns_none_and_diagnoses_on_stderr(self):
         err = io.StringIO()
         with (
@@ -220,72 +177,68 @@ class CwdWorkspaceLabelTests(unittest.TestCase):
             ),
             contextlib.redirect_stderr(err),
         ):
-            self.assertIsNone(up._cwd_workspace_label())
-        self.assertIn("workspace probe failed", err.getvalue())
-        self.assertIn("daecore doctor", err.getvalue())
+            assert up._cwd_workspace_label() is None
+        assert "workspace probe failed" in err.getvalue()
+        assert "daecore doctor" in err.getvalue()
 
 
-class SourceHashTests(unittest.TestCase):
+class SourceHashTests:
     def test_source_hash_none_for_published_spec(self):
-        self.assertIsNone(up.source_tree_hash("daecore"))
+        assert up.source_tree_hash("daecore") is None
 
-    def test_source_hash_of_fixed_inputs_is_pinned(self):
+    def test_source_hash_of_fixed_inputs_is_pinned(self, tmp_path):
         # The fingerprint names installed runtime directories and update
         # receipts; a change to the walk or digest must not move it.
         from tests._helpers.fingerprint_tree import SOURCE_TREE_HASH, write_fingerprint_tree
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = write_fingerprint_tree(Path(tmp) / 'tree')
-            self.assertEqual(up.source_tree_hash(str(root)), SOURCE_TREE_HASH)
+        root = write_fingerprint_tree(tmp_path / 'tree')
+        assert up.source_tree_hash(str(root)) == SOURCE_TREE_HASH
 
-    def test_native_source_changes_invalidate_update_without_build_noise(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'src/daecore').mkdir(parents=True)
-            (root / 'pyproject.toml').write_text('[project]\n')
-            native = root / 'native'
-            (native / 'src').mkdir(parents=True)
-            code = native / 'src/lib.rs'
-            code.write_text('pub fn value() -> u8 { 1 }')
-            before = up.source_tree_hash(str(root))
-            code.write_text('pub fn value() -> u8 { 2 }')
-            changed = up.source_tree_hash(str(root))
-            self.assertNotEqual(before, changed)
-            (native / 'target').mkdir()
-            (native / 'target/build-output').write_bytes(b'generated bytes')
-            (native / '__pycache__').mkdir()
-            (native / '__pycache__/backend.pyc').write_bytes(b'bytecode')
-            self.assertEqual(changed, up.source_tree_hash(str(root)))
+    def test_native_source_changes_invalidate_update_without_build_noise(self, tmp_path):
+        root = tmp_path
+        (root / 'src/daecore').mkdir(parents=True)
+        (root / 'pyproject.toml').write_text('[project]\n')
+        native = root / 'native'
+        (native / 'src').mkdir(parents=True)
+        code = native / 'src/lib.rs'
+        code.write_text('pub fn value() -> u8 { 1 }')
+        before = up.source_tree_hash(str(root))
+        code.write_text('pub fn value() -> u8 { 2 }')
+        changed = up.source_tree_hash(str(root))
+        assert before != changed
+        (native / 'target').mkdir()
+        (native / 'target/build-output').write_bytes(b'generated bytes')
+        (native / '__pycache__').mkdir()
+        (native / '__pycache__/backend.pyc').write_bytes(b'bytecode')
+        assert changed == up.source_tree_hash(str(root))
 
-    def test_source_hash_stable_then_content_and_rename_sensitive(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "src" / "daecore").mkdir(parents=True)
-            leaf = root / "src" / "daecore" / "a.py"
-            leaf.write_text("x = 1\n", encoding="utf-8")
-            (root / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-            h1 = up.source_tree_hash(str(root))
-            self.assertEqual(h1, up.source_tree_hash(str(root)))
-            leaf.write_text("x = 2\n", encoding="utf-8")
-            self.assertNotEqual(h1, up.source_tree_hash(str(root)))
-            leaf.write_text("x = 1\n", encoding="utf-8")
-            restored = up.source_tree_hash(str(root))
-            self.assertEqual(h1, restored)
-            leaf.rename(root / "src" / "daecore" / "b.py")
-            self.assertNotEqual(restored, up.source_tree_hash(str(root)))
+    def test_source_hash_stable_then_content_and_rename_sensitive(self, tmp_path):
+        root = tmp_path
+        (root / "src" / "daecore").mkdir(parents=True)
+        leaf = root / "src" / "daecore" / "a.py"
+        leaf.write_text("x = 1\n", encoding="utf-8")
+        (root / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+        h1 = up.source_tree_hash(str(root))
+        assert h1 == up.source_tree_hash(str(root))
+        leaf.write_text("x = 2\n", encoding="utf-8")
+        assert h1 != up.source_tree_hash(str(root))
+        leaf.write_text("x = 1\n", encoding="utf-8")
+        restored = up.source_tree_hash(str(root))
+        assert h1 == restored
+        leaf.rename(root / "src" / "daecore" / "b.py")
+        assert restored != up.source_tree_hash(str(root))
 
-    def test_source_hash_covers_non_python_package_data(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            templates = root / "src" / "daecore" / "setup" / "templates"
-            templates.mkdir(parents=True)
-            (root / "src" / "daecore" / "__init__.py").write_text(
-                "x = 1\n",
-                encoding="utf-8",
-            )
-            template = templates / "AGENTS.md"
-            template.write_text("v1\n", encoding="utf-8")
-            (root / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-            before = up.source_tree_hash(str(root))
-            template.write_text("v2\n", encoding="utf-8")
-            self.assertNotEqual(before, up.source_tree_hash(str(root)))
+    def test_source_hash_covers_non_python_package_data(self, tmp_path):
+        root = tmp_path
+        templates = root / "src" / "daecore" / "setup" / "templates"
+        templates.mkdir(parents=True)
+        (root / "src" / "daecore" / "__init__.py").write_text(
+            "x = 1\n",
+            encoding="utf-8",
+        )
+        template = templates / "AGENTS.md"
+        template.write_text("v1\n", encoding="utf-8")
+        (root / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+        before = up.source_tree_hash(str(root))
+        template.write_text("v2\n", encoding="utf-8")
+        assert before != up.source_tree_hash(str(root))

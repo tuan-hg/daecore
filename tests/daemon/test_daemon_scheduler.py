@@ -14,29 +14,22 @@ directory is touched.
 from __future__ import annotations
 
 import json
-import sys
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.daemon.scheduler import (  # noqa: E402
+from daecore.daemon.scheduler import (
     SCHEDULER_STATE_VERSION,
     Scheduler,
     default_state_path,
 )
-from daecore.operations.contract import Initiator  # noqa: E402
-from daecore.operations.registry import (  # noqa: E402
+from daecore.operations.contract import Initiator
+from daecore.operations.registry import (
     BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
 )
-from daecore.operations.runtime import operation_scope  # noqa: E402
+from daecore.operations.runtime import operation_scope
 
 pytestmark = pytest.mark.usefixtures('daemon_scheduler_authority')
 
@@ -203,39 +196,49 @@ class BootstrapReplayTests:
 
 class ConcurrentBootstrapTests:
     def test_concurrent_replay_does_not_double_fire(self, tmp_path):
-        """Two threads calling replay_overdue see the task fire exactly once."""
-        state = tmp_path / 'scheduler_state.json'
-        s = Scheduler(state)
-        fire_count = [0]
-        fire_lock = threading.Lock()
+        """A replay while another replay's callback runs neither waits for it nor fires the task again."""
+        s = Scheduler(tmp_path / 'scheduler_state.json')
+        fired: list[str] = []
+        running = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
 
         def callback():
-            # Add a tiny delay so threads have a real chance to race the mark_run.
-            time.sleep(0.01)
-            with fire_lock:
-                fire_count[0] += 1
+            fired.append('hit')
+            running.set()
+            release.wait(timeout=10.0)
+            finished.set()
 
         s.register('release_notice_refresh', interval_sec=3600.0, callback=callback)
+        results: dict[str, list[str]] = {}
+        errors: list[BaseException] = []
 
-        results: list[list[str]] = [[], []]
+        def replay(name: str) -> None:
+            try:
+                results[name] = _under_scheduler_authority(lambda: s.replay_overdue(now=1000.0))
+            except BaseException as exc:  # noqa: BLE001 - the thread hands its failure to the test
+                errors.append(exc)
 
-        def runner(idx: int):
-            results[idx] = _under_scheduler_authority(
-                lambda: s.replay_overdue(now=1000.0),
-            )
+        first = threading.Thread(target=replay, args=('first',))
+        second = threading.Thread(target=replay, args=('second',))
+        first.start()
+        try:
+            assert running.wait(timeout=5.0)
+            second.start()
+            second.join(timeout=5.0)
+            # The second replay returned while the first callback was still held.
+            assert not second.is_alive()
+            assert not finished.is_set()
+        finally:
+            release.set()
+            first.join(timeout=5.0)
+            if second.ident is not None:
+                second.join(timeout=5.0)
 
-        t1 = threading.Thread(target=runner, args=(0,))
-        t2 = threading.Thread(target=runner, args=(1,))
-        t1.start()
-        t2.start()
-        t1.join()
-        t2.join()
-
-        # Exactly one of the two threads observed the task as overdue.
-        assert fire_count[0] == 1
-        fired_lists = [r for r in results if r]
-        assert len(fired_lists) == 1
-        assert fired_lists[0] == ['release_notice_refresh']
+        assert not first.is_alive()
+        assert errors == []
+        assert results == {'first': ['release_notice_refresh'], 'second': []}
+        assert fired == ['hit']
 
     def test_last_run_is_safe_during_concurrent_mark_run(self, tmp_path):
         """Concurrent readers must not observe torn state or propagate I/O errors."""
@@ -250,7 +253,7 @@ class ConcurrentBootstrapTests:
                         s.mark_run('release_notice_refresh', ts=float(idx))
 
                 _under_scheduler_authority(write_all)
-            except BaseException as exc:  # noqa: BLE001 untriaged  # pragma: no cover - asserted via errors
+            except BaseException as exc:  # noqa: BLE001 - the thread hands its failure to the test  # pragma: no cover
                 errors.append(exc)
 
         def reader():
@@ -258,7 +261,7 @@ class ConcurrentBootstrapTests:
                 for _ in range(100):
                     ts = s.last_run('release_notice_refresh')
                     assert ts is None or isinstance(ts, float)
-            except BaseException as exc:  # noqa: BLE001 untriaged  # pragma: no cover - asserted via errors
+            except BaseException as exc:  # noqa: BLE001 - the thread hands its failure to the test  # pragma: no cover
                 errors.append(exc)
 
         threads = [

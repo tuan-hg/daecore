@@ -346,10 +346,6 @@
   "_cross_process_exclusive_worker: except BaseException as exc": 1,
   "_cross_process_publish_worker: except BaseException as exc": 1
  },
- "tests/daemon/test_daemon_scheduler.py": {
-  "ConcurrentBootstrapTests.test_last_run_is_safe_during_concurrent_mark_run.reader: except BaseException as exc": 1,
-  "ConcurrentBootstrapTests.test_last_run_is_safe_during_concurrent_mark_run.writer: except BaseException as exc": 1
- },
  "tests/daemon/test_pidfile_contract.py": {
   "WriterTests.test_concurrent_publishers_never_expose_partial_json._writer: except BaseException as exc": 1
  },

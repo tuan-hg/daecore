@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -23,15 +22,16 @@ from daecore.daemon import update as daemon_update
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 
-class RenderedTransitionOutcomeTests(unittest.TestCase):
-    def setUp(self):
+class RenderedTransitionOutcomeTests:
+    @pytest.fixture(autouse=True)
+    def _execution_profile(self):
         from daecore.inference import profile as execution_profile
-
-        execution_profile.invalidate_cache()
-        self.addCleanup(execution_profile.invalidate_cache)
         from tests._helpers.execution_profile import write_execution_profile
 
+        execution_profile.invalidate_cache()
         write_execution_profile()
+        yield
+        execution_profile.invalidate_cache()
 
     def _render(self, outcome, *, served=None, config_error=None):
         """Run one update whose transition returns `outcome`; capture output.
@@ -92,13 +92,13 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
             notes=('the staged runtime directory was left in place',),
         ))
 
-        self.assertEqual(result.rc, exit_codes.FAILED)
-        self.assertIn('the previous version was restored', result.stderr)
-        self.assertIn('never proved its profile', result.stderr)
+        assert result.rc == exit_codes.FAILED
+        assert 'the previous version was restored' in result.stderr
+        assert 'never proved its profile' in result.stderr
         # Cleanup notes are advisory next to a healthy predecessor, so they
         # ride the ordinary output stream, not the failure stream.
-        self.assertIn('recovery', result.stdout)
-        self.assertIn('staged runtime directory', result.stdout)
+        assert 'recovery' in result.stdout
+        assert 'staged runtime directory' in result.stdout
 
     def test_incomplete_restoration_earns_its_own_lifecycle_verdict(self):
         result = self._render(switching.ActivationOutcome(
@@ -107,12 +107,12 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
             notes=('the profile record still names the candidate',),
         ))
 
-        self.assertEqual(result.rc, exit_codes.FAILED)
-        self.assertIn('previous version was not fully restored', result.stderr)
-        self.assertIn('the profile record still names the candidate', result.stderr)
+        assert result.rc == exit_codes.FAILED
+        assert 'previous version was not fully restored' in result.stderr
+        assert 'the profile record still names the candidate' in result.stderr
         # The lifecycle rail must close on the preserved journal, because the
         # next `daecore update` resumes recovery instead of starting fresh.
-        self.assertIn('the recovery record was kept', result.stdout)
+        assert 'the recovery record was kept' in result.stdout
 
     def test_incomplete_restoration_never_claims_the_predecessor_is_serving(self):
         result = self._render(switching.ActivationOutcome(
@@ -121,11 +121,11 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
         ))
 
         rendered = result.stderr
-        self.assertIn('previous version was not fully restored', rendered)
-        self.assertNotIn('the previous version was restored', rendered)
-        self.assertNotIn('could not switch to the new version', rendered)
-        self.assertIn('fix: daecore update', rendered)
-        self.assertIn('fix: daecore doctor', rendered)
+        assert 'previous version was not fully restored' in rendered
+        assert 'the previous version was restored' not in rendered
+        assert 'could not switch to the new version' not in rendered
+        assert 'fix: daecore update' in rendered
+        assert 'fix: daecore doctor' in rendered
 
     def test_unloadable_configuration_refuses_before_any_transition(self):
         result = self._render(
@@ -135,9 +135,9 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(result.rc, exit_codes.FAILED)
-        self.assertIn('configuration could not be loaded', result.stderr)
-        self.assertIn('daecore.toml is missing', result.stderr)
+        assert result.rc == exit_codes.FAILED
+        assert 'configuration could not be loaded' in result.stderr
+        assert 'daecore.toml is missing' in result.stderr
         result.transition.assert_not_called()
         result.receipt.assert_not_called()
 
@@ -158,7 +158,3 @@ def _args(**kw):
     }
     base.update(kw)
     return Namespace(**base)
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -1,9 +1,4 @@
-"""Shared version-string parser for runtime version comparisons.
-
-The explicit updater and the ``/admin/replace`` downgrade guard must agree on
-what "older" means. Keeping the numeric parsing here gives those two policy
-owners one comparison primitive without exposing an updater compatibility API.
-"""
+"""Numeric version ordering for the update's release check and runtime custody's seed check."""
 from __future__ import annotations
 
 

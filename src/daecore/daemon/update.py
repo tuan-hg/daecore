@@ -800,7 +800,6 @@ __all__ = [
     'committed_revision',
     'default_runtime_root',
     'install_side_by_side',
-    'parse_version_tuple',
     'passive_update_checks_enabled',
     'poll_pypi_latest',
     'refresh_release_notice',
