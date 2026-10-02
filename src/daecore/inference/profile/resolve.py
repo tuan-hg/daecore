@@ -175,33 +175,18 @@ def select_update_target(accelerator, profile_record, pre_python):
     machine supports (``auto`` re-resolves from hardware). An ordinary update
     preserves the recorded accelerator and selects this release's models.
     The persisted record is the authority, never a fresh hardware probe.
-    DirectML intent from a supported predecessor maps to Vulkan here; it is
-    not an option accepted by the current CLI or ordinary profile resolver.
-    Without a record the
-    mode the active runtime realizes is adopted once, as an explicit
-    migration, after which the record is authoritative.
+    Without a record the mode the active runtime realizes is adopted once,
+    as an explicit migration, after which the record is authoritative.
     """
     from daecore.inference import profile as execution_profile
     from daecore.inference.hardware import detect_runtime_mode
 
     if accelerator:
-        if accelerator == 'dml':
-            accelerator = 'vulkan'
         resolution = execution_profile.resolve_requested(accelerator)
         return resolution.profile, accelerator, 'explicit', resolution.reason
     if profile_record is not None:
-        requested_mode = (
-            'vulkan' if profile_record.requested_mode == 'dml'
-            else profile_record.requested_mode
-        )
+        requested_mode = profile_record.requested_mode
         requested_source = profile_record.requested_source
-        if profile_record.mode == 'dml':
-            target = execution_profile.profile_for_mode('vulkan')
-            return (
-                target, requested_mode,
-                requested_source,
-                f'{profile_record.active_profile} replaced by {target.profile_id}; DirectML retired',
-            )
         target_profile = execution_profile.get_profile(
             profile_record.active_profile,
         )
@@ -217,11 +202,6 @@ def select_update_target(accelerator, profile_record, pre_python):
             profile_record.selection_reason,
         )
     adopted_mode = detect_runtime_mode(pre_python)
-    if adopted_mode == 'dml':
-        return (
-            execution_profile.profile_for_mode('vulkan'), 'auto', 'auto',
-            'adopted the DirectML predecessor as Vulkan; DirectML retired',
-        )
     return (
         execution_profile.profile_for_mode(adopted_mode), 'auto', 'auto',
         f'adopted from the active runtime ({adopted_mode})',

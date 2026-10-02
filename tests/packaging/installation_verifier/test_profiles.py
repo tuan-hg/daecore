@@ -1202,20 +1202,17 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
 
 
 @pytest.mark.parametrize(
-    'accelerator,baseline_accelerator,reported_before,reported_after,failure',
+    'accelerator,reported_before,reported_after,failure',
     [
-        ('cpu', None, 'cpu', 'cpu', None),
-        ('cuda', None, 'cpu', 'cpu', 'baseline_pipeline_snapshot'),
-        ('vulkan', 'dml', 'dml', 'vulkan', None),
-        ('vulkan', 'dml', 'vulkan', 'vulkan', 'baseline_pipeline_snapshot'),
-        ('vulkan', 'dml', 'dml', 'dml', 'candidate_pipeline_convergence'),
+        ('cpu', 'cpu', 'cpu', None),
+        ('cuda', 'cpu', 'cpu', 'baseline_pipeline_snapshot'),
+        ('cpu', 'cpu', 'cuda', 'candidate_pipeline_convergence'),
     ],
 )
 def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     tmp_path,
     monkeypatch,
     accelerator,
-    baseline_accelerator,
     reported_before,
     reported_after,
     failure,
@@ -1407,9 +1404,8 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         candidate_version="0.2.0",
         candidate_source=tmp_path,
         accelerator=accelerator,
-        baseline_accelerator=baseline_accelerator,
     )
-    assert seeded_modes == [baseline_accelerator or accelerator]
+    assert seeded_modes == [accelerator]
     # The baseline snapshot is read in the predecessor's managed runtime.
     assert readers[0] == predecessor
     if failure:

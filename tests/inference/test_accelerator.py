@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
@@ -250,3 +252,24 @@ def test_cpu_notice_explains_the_nvidia_recommendation_without_changing_selectio
     assert "Embedding: CPU. Classification: CPU. Reranking: off." in notice
     assert "CUDA is recommended" in notice
     assert profile_for_mode("cpu").mode == "cpu"
+
+
+@pytest.mark.parametrize('vendor,mode', [('0x1002', 'vulkan'), ('0x8086', 'vulkan'), ('0x10de', 'cuda'), ('0xffff', 'cpu')])
+def test_linux_drm_vendor_detection_feeds_profile_resolution(tmp_path, monkeypatch, vendor, mode):
+    from daecore.inference import hardware, profile
+
+    identity = tmp_path / 'vendor'
+    identity.write_text(vendor + '\n', encoding='ascii')
+    monkeypatch.setattr(hardware.sys, 'platform', 'linux')
+    monkeypatch.setattr(hardware.shutil, 'which', lambda _name: None)
+    original = Path.glob
+    def glob(path, pattern):
+        if str(path).replace('\\', '/') == '/sys/class/drm':
+            assert pattern == 'renderD*/device/vendor'
+            return iter([identity])
+        return original(path, pattern)
+    monkeypatch.setattr(Path, 'glob', glob)
+    detected, detail = hardware.detect_gpu_hardware()
+    snapshot = profile.HardwareSnapshot('linux', 'X86_64', detected, detail,
+        profile.classify_gpu_vendor(detail))
+    assert profile.resolve_auto(snapshot).profile.mode == mode

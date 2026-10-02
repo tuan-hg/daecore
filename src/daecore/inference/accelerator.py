@@ -61,7 +61,7 @@ class AcceleratorStatus:
         # AzureExecutionProvider, a cloud endpoint client) in the default
         # provider list; counting "anything != CPU" mislabels those as GPU
         # acceleration, which both prints a false "GPU ready" notice AND makes
-        # `choose_runtime_install` skip the real DirectML/CUDA install.
+        # `choose_runtime_install` skip the real CUDA or Vulkan install.
         return tuple(p for p in self.providers if p in _ACCEL_PROVIDER_LABELS)
 
     @property
@@ -283,8 +283,6 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
     )
     if active.record is not None:
         requested = active.record.requested_mode
-        if requested == 'dml':
-            requested = 'vulkan'
     else:
         # Without a record the mode a healthy accelerated runtime already
         # realizes is adopted — the same rule the updater applies — so an
@@ -356,18 +354,11 @@ def verify_runtime_provider(
         "    assert actual == expected, (package, actual, expected)",
         "discover = getattr(runtime_accelerator, 'available_provider_names', None)",
         "arguments = getattr(runtime_providers, 'session_arguments', None)",
-        # This verifier also probes supported predecessor interpreters before
-        # an update. Their core-provider API predates the Vulkan helpers.
-        # Retire this read-only branch with those upgrade baselines.
-        "predecessor = discover is None and arguments is None",
-        "if predecessor:",
-        f"    assert target_provider != {VULKAN_PROVIDER!r}, 'Vulkan helpers are unavailable'",
-        "    available = ort.get_available_providers()",
-        "else:",
-        "    assert callable(discover) and callable(arguments), 'Incomplete provider helpers'",
-        "    available = discover()",
+        "assert callable(discover) and callable(arguments), 'Incomplete provider helpers'",
+        "available = discover()",
+        "assert 'DmlExecutionProvider' not in available, 'DirectML runtimes are not supported'",
         "selected = next((provider for provider in (",
-        f"    'CUDAExecutionProvider', {VULKAN_PROVIDER!r}, 'DmlExecutionProvider', 'CPUExecutionProvider'",
+        f"    'CUDAExecutionProvider', {VULKAN_PROVIDER!r}, 'CPUExecutionProvider'",
         ") if provider in available), None)",
         "assert selected == target_provider, (available, target_provider)",
         "preload = getattr(ort, 'preload_dlls', None)",
@@ -377,8 +368,7 @@ def verify_runtime_provider(
         "options = ort.SessionOptions()",
         "if target_provider != 'CPUExecutionProvider':",
         "    options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')",
-        "session_kwargs = ({'sess_options': options, 'providers': [target_provider]} if predecessor",
-        "                  else arguments([target_provider], options=options))",
+        "session_kwargs = arguments([target_provider], options=options)",
         "session = ort.InferenceSession(",
         "    get_example('sigmoid.onnx'),",
         "    **session_kwargs,",

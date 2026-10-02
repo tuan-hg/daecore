@@ -76,14 +76,11 @@ _SUSPECT_TOKENS = frozenset(
     {role.value for role in ModelRole} | {"profile"}
 )
 
-# DirectML records remain readable only for predecessor update and rollback.
-# No current profile or install plan can serve that mode.
-_MODES = ("auto", "cpu", "dml", "cuda", "vulkan")
+_MODES = ("auto", "cpu", "cuda", "vulkan")
 _SOURCES = ("auto", "explicit")
 
 _DISTRIBUTION_BY_MODE = {
     "cpu": "onnxruntime",
-    "dml": "onnxruntime-directml",
     "cuda": "onnxruntime-gpu",
     "vulkan": "onnxruntime-ep-webgpu",
 }
@@ -227,7 +224,7 @@ def _validate(payload: object) -> ProfileRecord:
             if role != ModelRole.RERANKING.value or realization is not None:
                 raise ValueError(f"roles[{role}] cannot be unserved")
         elif (
-            provider not in (CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER, "DmlExecutionProvider")
+            provider not in (CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER)
             or not isinstance(realization, str) or not realization
         ):
             raise ValueError(f"roles[{role}] has an invalid provider or realization")

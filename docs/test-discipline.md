@@ -198,9 +198,7 @@ the matching profile through `scripts/verify_installation.py`:
   parents intentionally have none. Canonical memory requires complete facet
   evidence as well as current version labels.
   `--accelerator cpu|cuda|vulkan` states the expected candidate mode (default
-  CPU). The predecessor uses the same mode unless `--baseline-accelerator`
-  names another one; `--baseline-accelerator dml --accelerator vulkan` checks
-  retirement through ordinary update without forcing a successor override.
+  CPU), which the predecessor runs too.
   A pass does not establish untested hardware. `--update-crash-at` can
   interrupt checkpoint, projection, runtime selection, data verification,
   selected-identity publication or reopening. Each fresh sandbox must then

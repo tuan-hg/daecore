@@ -112,7 +112,7 @@ the profile record remain active and untouched.
 Vulkan uses the CPU ONNX Runtime package plus a separately versioned native
 WebGPU plugin, explicitly configured for Vulkan. An unavailable plugin is also
 reported as an unfinished accelerator setup; use the same managed update to
-repair it. Existing DirectML installations migrate to Vulkan during update.
+repair it.
 
 ### Doctor shows a pending profile transition, or dense results disappeared after an accelerator change
 

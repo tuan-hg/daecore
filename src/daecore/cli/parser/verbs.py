@@ -237,8 +237,7 @@ def _wire_versioning_verbs(sub):
              'The candidate runtime is built, provider-verified, and its '
              'models prepared before activation. Update rebuilds incompatible '
              'vectors and verifies convergence before completing. Without this '
-             'flag the recorded mode is preserved, except that retired '
-             'DirectML installations migrate to Vulkan.',
+             'flag the recorded mode is preserved.',
     )
     update_p.add_argument(
         '--no-restart', action='store_true', dest='no_restart',

@@ -286,10 +286,6 @@ def main(argv: list[str] | None = None) -> int:
         help='Expected candidate mode after normal update (default: cpu).',
     )
     parser.add_argument(
-        '--baseline-accelerator', choices=('cpu', 'cuda', 'dml', 'vulkan'),
-        help='Predecessor mode to install; defaults to --accelerator. Use dml to qualify its retirement.',
-    )
-    parser.add_argument(
         '--repeats',
         type=_positive_int,
         default=5,
@@ -302,8 +298,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.error('--update-crash-at requires --profile update')
     if args.accelerator != 'cpu' and profile.name != profiles.UPDATE:
         parser.error('--accelerator requires --profile update for accelerated qualification')
-    if args.baseline_accelerator is not None and profile.name != profiles.UPDATE:
-        parser.error('--baseline-accelerator requires --profile update')
     args.measurement_obligations = profile.measurements
     if profile.requires_baseline and args.baseline_manifest is None:
         parser.error('--profile update requires --baseline-manifest')
@@ -386,7 +380,6 @@ def main(argv: list[str] | None = None) -> int:
         verifier_closure_sha256=_verifier_closure_sha256(),
         update_crash_boundary=args.update_crash_at,
         requested_accelerator=args.accelerator,
-        baseline_accelerator=args.baseline_accelerator or args.accelerator,
         candidate_manifest=str(manifest.name),
         candidate_wheel=wheel.name,
         candidate_sdist=sdist.name,
@@ -593,7 +586,6 @@ def _exercise_update(
         candidate_source=args.candidate_source,
         crash_at=args.update_crash_at,
         accelerator=args.accelerator,
-        baseline_accelerator=args.baseline_accelerator,
         candidate_dependency_wheels=args.dependency_wheel if args.baseline_dependency_wheel else None,
     )
 

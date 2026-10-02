@@ -129,7 +129,7 @@ def detect_gpu_hardware() -> tuple[bool, str | None]:
 def _nvidia_smi_vram_gb() -> float | None:
     """Total VRAM of the first NVIDIA GPU in GiB via ``nvidia-smi``, or None.
 
-    Exact and the common case for discrete cards (incl. NVIDIA-on-DirectML).
+    Exact and the common case for discrete NVIDIA cards.
     Non-NVIDIA machines have no ``nvidia-smi`` and fall through to the registry.
     """
     exe = shutil.which("nvidia-smi")
@@ -158,7 +158,7 @@ def _nvidia_smi_vram_gb() -> float | None:
 
 def _windows_registry_vram_gb() -> float | None:
     """Largest adapter's dedicated VRAM (GiB) from the Windows display-class
-    registry, or None. Cross-vendor (AMD/Intel/NVIDIA on DirectML) where
+    registry, or None. Cross-vendor (AMD, Intel and NVIDIA) where
     ``nvidia-smi`` is absent; reads ``HardwareInformation.qwMemorySize`` — a
     qword that is accurate above 4 GB, unlike ``Win32_VideoController.AdapterRAM``
     (a uint32 that wraps). Takes the max across adapters so a discrete GPU wins
@@ -386,18 +386,14 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
 
     Distribution metadata is deliberately ignored. The ONNX packages share an
     import namespace, so installed metadata can describe a wheel that a later
-    install has already shadowed. CUDA wins over DirectML, matching serving.
+    install has already shadowed. CUDA wins over Vulkan, matching serving, and a
+    DirectML build is refused rather than read as CPU.
     """
 
     probe = (
         "import json\n"
         "import onnxruntime as ort\n"
-        # Supported DirectML predecessors do not contain the plugin loader.
-        # This read-only capability fallback ends when those upgrade baselines retire.
-        "try:\n"
-        "    from daecore.inference.accelerator import available_provider_names\n"
-        "except ImportError:\n"
-        "    available_provider_names = ort.get_available_providers\n"
+        "from daecore.inference.accelerator import available_provider_names\n"
         "print(json.dumps({\n"
         "    'providers': list(available_provider_names()),\n"
         "    'version': ort.__version__,\n"
@@ -437,7 +433,7 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
     if VULKAN_PROVIDER in providers:
         return "vulkan", version
     if "DmlExecutionProvider" in providers:
-        return "dml", version
+        raise RuntimeError("the active ONNX runtime is a DirectML build, which is not supported")
     if CPU_PROVIDER in providers:
         return "cpu", version
     raise RuntimeError(f"active ONNX runtime exposes no supported provider: {providers}")

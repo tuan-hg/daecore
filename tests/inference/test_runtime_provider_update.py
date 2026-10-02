@@ -121,8 +121,16 @@ def test_provider_verifier_checks_version_and_disables_cpu_fallback():
     assert "assert selected == target_provider" in script
 
 
-@pytest.mark.parametrize('mode,partial', [('cpu', False), ('cuda', False), ('vulkan', False), ('vulkan', False), ('cpu', True)])
-def test_verifier_executes_against_predecessor_exports_and_refuses_unsupported_vulkan(monkeypatch, mode, partial):
+HELPERS = ('available_provider_names', 'session_arguments')
+
+
+@pytest.mark.parametrize('mode,exports,offered,refusal', [
+    ('cuda', (), (), 'Incomplete provider helpers'),
+    ('cpu', HELPERS[:1], (), 'Incomplete provider helpers'),
+    ('vulkan', HELPERS, ('DmlExecutionProvider',), 'DirectML runtimes are not supported'),
+    ('vulkan', HELPERS, (), None),
+], ids=['no-helpers', 'partial-helpers', 'directml', 'complete'])
+def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, mode, exports, offered, refusal):
     import importlib.metadata
 
     import numpy as np
@@ -145,27 +153,29 @@ def test_verifier_executes_against_predecessor_exports_and_refuses_unsupported_v
 
     runtime = ModuleType('onnxruntime')
     runtime.__version__ = '1.24.4'
-    runtime.get_available_providers = lambda: [plan.provider, 'CPUExecutionProvider']
     runtime.SessionOptions = lambda: options
     runtime.InferenceSession = construct
     runtime.preload_dlls = lambda **_: None
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime.datasets', SimpleNamespace(get_example=lambda _: 'sigmoid.onnx'))
     monkeypatch.setattr(importlib.metadata, 'version', lambda name: '0.4.0' if name == 'onnxruntime-ep-webgpu' else '1.24.4')
-    for name in ('accelerator', 'providers'):
-        old = ModuleType(f'daecore.inference.{name}')
-        if partial and name == 'accelerator':
-            old.available_provider_names = runtime.get_available_providers
-        monkeypatch.setitem(sys.modules, old.__name__, old)
-        monkeypatch.setattr(inference, name, old)
-    if mode == 'vulkan' or partial:
-        message = 'Incomplete provider helpers' if partial else 'Vulkan helpers are unavailable'
-        with pytest.raises(AssertionError, match=message):
+    helpers = {
+        'available_provider_names': lambda: (plan.provider, *offered, 'CPUExecutionProvider'),
+        'session_arguments': lambda providers, *, options=None: {'sess_options': options, 'route': providers},
+    }
+    for name, export in zip(('accelerator', 'providers'), HELPERS, strict=True):
+        module = ModuleType(f'daecore.inference.{name}')
+        if export in exports:
+            setattr(module, export, helpers[export])
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        monkeypatch.setattr(inference, name, module)
+    if refusal:
+        with pytest.raises(AssertionError, match=refusal):
             exec(script, {})
         assert not native_calls
     else:
         exec(script, {})
-        assert native_calls == [{'sess_options': options, 'providers': [plan.provider]}]
+        assert native_calls == [{'sess_options': options, 'route': [plan.provider]}]
 
 
 @pytest.mark.parametrize('healthy', [False, True])

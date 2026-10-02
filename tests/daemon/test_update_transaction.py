@@ -20,7 +20,7 @@ from daecore.operations.runtime import operation_scope
 
 
 @pytest.fixture
-def installation(tmp_path, monkeypatch, request):
+def installation(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -42,8 +42,7 @@ def installation(tmp_path, monkeypatch, request):
         "daecore.inference.accelerator.ensure_runtime_provider", lambda *a, **kw: None
     )
     monkeypatch.setattr(runtime, "publish_relay", lambda _: None)
-    legacy = getattr(request, 'param', None)
-    selected = profile.profile_for_mode('vulkan' if legacy in {'ordinary', 'explicit'} else 'cpu')
+    selected = profile.profile_for_mode('cpu')
     with operation_scope(
         INTERNAL_OPERATION_TYPES["execution-profile-transition"], initiator=Initiator.INTERNAL
     ):
@@ -57,26 +56,12 @@ def installation(tmp_path, monkeypatch, request):
             selection_reason="test predecessor",
             verification_detail="test native boundary",
         )
-        if legacy:
-            previous = record.payload()
-            previous['requested_mode'] = 'dml'
-            previous['active_profile'] = 'cpu.r2' if legacy == 'cpu-floor' else 'dml.r2'
-            previous['embedding_compatibility'] = 'embeddinggemma-300m-memory-ft-v1-fp32.query-fp32.v1'
-            if legacy != 'cpu-floor':
-                previous['active_runtime']['distribution'] = 'onnxruntime-directml'
-                for placement in previous['roles'].values():
-                    if placement['provider'] == 'WebGpuExecutionProvider':
-                        placement['provider'] = 'DmlExecutionProvider'
-                        placement['realization'] = placement['realization'].replace('vulkan', 'dml')
-            record = profile.record_from_payload(previous)
-            profile.restore_record(record)
-            record = profile.load_state_strict()
         receipt = update.UpdateState("published", "0.2.0", str(old), checked_at=1.0)
         update.write_update_state(receipt)
     requested = SimpleNamespace(
         candidate_version="0.2.0",
         predecessor_exe=str(old / "Scripts" / "daecore.exe"),
-        requested_mode='dml' if legacy else 'cpu',
+        requested_mode='cpu',
         requested_source="explicit",
         skip_models=True,
         restart_daemon=False,
@@ -84,7 +69,7 @@ def installation(tmp_path, monkeypatch, request):
             update.UpdateState("published", "0.2.0", str(candidate), checked_at=2.0)
         ),
     )
-    journal_id = transaction.prepare_request(requested, candidate, explicit_accelerator=legacy == 'explicit')
+    journal_id = transaction.prepare_request(requested, candidate, explicit_accelerator=False)
     payload, directory = transaction._read_request(journal_id)
     yield SimpleNamespace(
         home=home,
@@ -98,26 +83,15 @@ def installation(tmp_path, monkeypatch, request):
     endpoint.close()
 
 
-@pytest.mark.parametrize('installation', ['ordinary', 'explicit', 'cpu-floor'], indirect=True)
-def test_directml_predecessor_handoff_migrates_without_rewriting_request(installation, monkeypatch):
-    item = installation
-    monkeypatch.setattr('daecore.inference.profile.resolve.probe_hardware', lambda: profile.HardwareSnapshot(
-        'win32', 'AMD64', True, 'AMD Radeon', 'amd',
-    ))
-    before = (item.directory / 'request.json').read_bytes()
-    payload, directory = transaction._read_request(item.payload['id'])
-    assert payload['requested_mode'] == 'dml'
-    transaction._execute(payload, directory)
-    result = json.loads((directory / 'result.json').read_bytes())
-    assert result['status'] == 'committed', result
-    assert result['request_sha256'] == transaction._sha(payload)
-    assert (directory / 'request.json').read_bytes() == before
-    assert transaction._state(directory)['previous_profile'] == item.record.payload()
-    current = profile.load_state_strict()
-    expected = 'cpu' if item.record.mode == 'cpu' else 'vulkan'
-    assert (current.mode, current.requested_mode) == (expected, 'vulkan')
+def test_a_directml_request_is_refused(installation):
+    request = SimpleNamespace(**{name: installation.payload[name] for name in (
+        'candidate_version', 'predecessor_exe', 'requested_source',
+        'skip_models', 'restart_daemon', 'new_update_state',
+    )}, requested_mode='dml')
+    transaction.active_path().unlink()
+    with pytest.raises(RuntimeError, match='accelerator mode is invalid'):
+        transaction.prepare_request(request, installation.candidate)
     assert not transaction.active_path().exists()
-    assert not read_maintenance_status().active
 
 
 def test_empty_installation_update_checkpoints_before_selecting_and_reopens(installation):
