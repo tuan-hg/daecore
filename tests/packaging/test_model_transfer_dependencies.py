@@ -13,9 +13,9 @@ def test_huggingface_hub_window_carries_xet_and_the_evaluation_toolchain() -> No
     """Model staging downloads through hf_hub_download. The hub range must
     admit the 1.x line and the 0.32+ releases that integrate hf-xet on
     supported platforms, while STAYING open below 1.0 because the evaluation
-    training scripts use transformers 4.57.x, which requires hub<1.0
-    (eval/README.md). hf-xet itself must stay transitive — pinning it directly
-    would freeze an implementation detail of the hub client.
+    retriever and classifier trainers pin transformers 4.57.6, which requires
+    hub<1.0 (eval/README.md). hf-xet itself must stay transitive — pinning it
+    directly would freeze an implementation detail of the hub client.
     """
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 

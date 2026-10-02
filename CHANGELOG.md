@@ -1333,8 +1333,8 @@ Notable changes to Daecore are recorded here. The format follows
   remains a storage-location override, not a model selector.
   `huggingface-hub` 1.x is now supported and is what a fresh install resolves
   to, so downloads use the hub's Xet-backed transfer path on supported
-  platforms; the window stays open below 1.0 because the `training` extra's
-  pinned transformers requires it. Existing installs re-download their
+  platforms; the window stays open below 1.0 for the evaluation retriever and
+  classifier trainers' pinned transformers. Existing installs re-download their
   bundles into the new layout on the first preparation (roughly 750 MB–1.3 GB
   depending on the reranker realization): the old flat
   locations are not adopted, because they carry no per-file manifests to
