@@ -6,10 +6,43 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: DirectML runtimes are refused (2026-10-02).** DirectML, which
+  0.1.0 offered through its `gpu-directml` extra and development builds used
+  until Vulkan replaced it, is no longer read as a mode anywhere. A profile
+  record naming it is unreadable, so serving holds the CPU floor until
+  `daecore update --accelerator auto` repairs it; an update request naming it
+  is invalid; and runtime identity, the provider verifier and the daemon's
+  boot check refuse a runtime that offers DirectML whatever else it offers,
+  while the indexing notice and doctor report it as unsupported and name the
+  update that replaces it.
+
+- **Removed: the `[training]` extra (2026-10-02).** It declared the
+  fine-tuning and ONNX export toolchain that only the evaluation scripts use,
+  and its pinned `transformers` and `sentence-transformers` releases carry
+  published advisories. `eval/README.md` lists that toolchain for rerunning
+  those scripts.
+
+- **Fixed: the indexing notice describes a broken ONNX Runtime accurately
+  (2026-10-02).** When ONNX Runtime cannot be imported, the notice says
+  refresh will fail and names the repair instead of claiming detected GPU
+  hardware and a CPU fallback, and a machine without a detected GPU is never
+  told it has one.
+
 - **Changed: a clearer classifier name (2026-09-30).**
   The public package is now `Daecore/gliclass-knowledge-classifier-v2`.
   The Hub rename preserves its history; the pinned model, five labels,
   calibration and thresholds are unchanged.
+
+- **Changed: AMD and Intel GPUs run on Vulkan (2026-09-29).** Automatic
+  resolution selects the CUDA hybrid for supported NVIDIA hardware on Windows
+  or Linux x64, the Vulkan profile for a supported AMD or Intel GPU there, and
+  the CPU profile everywhere else. Vulkan uses ONNX Runtime 1.24.4 with the
+  `onnxruntime-ep-webgpu` 0.4.0 plugin. Under it, corpus embedding, bulk
+  classification and reranking run on the GPU, while query embedding and
+  memory-write classification stay on CPU; the reranker and the classifier
+  carry Vulkan graphs beside their CUDA ones. An installed Vulkan runtime on
+  NVIDIA hardware is kept; `daecore update --accelerator cuda` switches it.
+  `--accelerator` accepts `auto`, `cpu`, `vulkan` and `cuda`.
 
 - **Changed: compact IDs in MCP responses (2026-09-26).**
   Tools show 16 hexadecimal characters after each ID's prefix, extending
@@ -134,8 +167,9 @@ Notable changes to Daecore are recorded here. The format follows
   GPU batches check current capacity before execution and use one
   row when capacity is unknown. Interactive calls share a two-second allowance
   for availability waits, with bounded priority over background work. CUDA and
-  DirectML share an isolated worker, so a stalled native operation can retire
-  the worker without taking down the daemon. Safe retrieval stages retain
+  Vulkan share an isolated worker, so a native crash or stalled operation can retire
+  the worker without taking down the daemon; the worker uses a read-only
+  model home, and CPU work stays in-process. Safe retrieval stages retain
   useful evidence with the specific GPU cause; ordinary capacity pressure
   cannot permanently suspend a model. No model weights or profiles change.
 
@@ -332,18 +366,18 @@ Notable changes to Daecore are recorded here. The format follows
   surviving winner only the citations that correction alone introduced,
   refusing atomically when the citation history no longer replays.
 - **Changed: the five-facet classifier is the GLiClass single-pass bundle,
-  qualified on CPU, CUDA, and DirectML (2026-09-06).** The shipped classifier
+  qualified on CPU and CUDA (2026-09-06).** The shipped classifier
   pin moves to `Daecore/gliclass-std-base-v3-5facet-qint8-v2` at one immutable
   revision, five checksummed files including its metadata. Its execution was
-  qualified on all three providers with posterior parity within 3e-6 of CPU
+  qualified on both providers with posterior parity within 3e-6 of CPU
   and zero stamp flips; CUDA classifies a section in about 19 ms and restamps
-  56 sections per second on an 8 GB card, DirectML 33, CPU 1.5. Every CUDA
+  56 sections per second on an 8 GB card, CPU 1.5. Every CUDA
   session now runs with TensorFloat-32 disabled because it moved posteriors
-  past the parity gate. The execution profiles that serve it (`cpu.c1`,
-  `dml.c1`, `cuda-hybrid.c1`) keep every retrieval placement of their
+  past the parity gate. The execution profiles that serve it keep every
+  retrieval placement of their
   predecessors and change only the classifier; asynchronous writes run on
   CUDA under the CUDA profile. Automatic resolution is vendor-based: NVIDIA
-  hardware selects CUDA on Windows as on Linux, AMD and Intel select DirectML.
+  hardware selects CUDA on Windows as on Linux.
   An installation recorded on a predecessor profile keeps serving and
   converges to the successor through an ordinary `daecore update`; the daemon
   reports the stale record as suspect until then. The interim classifier is
@@ -356,8 +390,9 @@ Notable changes to Daecore are recorded here. The format follows
   headroom, caps the CUDA arena at that plan, never below one full-length
   row, so an over-plan is refused instead of silently paged, halves a length
   bucket the device refuses or pages, and falls back to a qualified floor
-  when no budget can be read. DirectML reads the Windows budget alone and
-  never wakes the CUDA runtime. Batch sizes are
+  when no budget can be read. Vulkan reads the Windows process budget,
+  bounded by NVML on a single NVIDIA adapter, and never initializes CUDA.
+  Batch sizes are
   no longer a constant swept on one machine. The CPU realization serves one
   row per pass: at real section lengths a 48-row batch ran 1.9× slower per
   section than single rows and peaked at 8.5 GiB of process memory against
@@ -376,7 +411,7 @@ Notable changes to Daecore are recorded here. The format follows
   minutes a half-open campaign of 25 batches must pass to close it, with a
   doubled cooldown on failure. Incidents persist in `provider-circuits.json`,
   are re-read when another process wrote them, and render in the status
-  snapshot. CUDA and DirectML each fall through to CPU only; no second
+  snapshot. CUDA and Vulkan each fall through to CPU only; no second
   accelerator runtime is ever installed beside the first.
 - **Changed: the strict-role cue table is read from the classifier pin
   (2026-09-06).** The pin carries its contract threshold table in source; the
@@ -583,7 +618,7 @@ Notable changes to Daecore are recorded here. The format follows
 - **Fixed: the CUDA reranker is served, and the placement proof names the
   real fault (2026-09-04).** The CUDA reranker realization declared no CPU
   allowance, but ONNX Runtime keeps a graph's shape-assembly and mask nodes on
-  CPU under CUDA as it does under DirectML, so the accelerated session refused
+  CPU under CUDA, so the accelerated session refused
   to build and every recall served fusion order with the reranker marked
   degraded. Both realizations now declare the same small CPU shape/control
   allowance. The proof that guards it bounds every CPU node by the values it
@@ -972,24 +1007,6 @@ Notable changes to Daecore are recorded here. The format follows
   predecessor or the complete successor. A matching remote is never evidence
   that a folder is a moved workspace.
 
-- **Fixed: a DirectML native crash no longer tears down the daemon or fails
-  the first recall (2026-08-27).** DirectML reranking, corpus embedding, and
-  bulk classification now execute in one serialized child process. An ONNX
-  Runtime access violation closes the private worker pipe instead of the MCP
-  connection. Interactive reranking never rebuilds that child inside the user
-  call: each native operation has a 10-second ceiling and failure returns the
-  already-computed fusion order. Background corpus embedding and bulk
-  classification retain one pure-inference retry. CPU and CUDA remain
-  in-process. The worker opens only already-published model bundles and cannot
-  download, stage, or own model files during startup.
-
-- **Fixed: the DirectML placement proof accepts bounded shape arithmetic
-  (2026-08-26).** Classifier graphs may execute scalar or tiny-vector integer
-  `Add`, `Div`, and `Mul` nodes on CPU while all model-tensor work remains on
-  DirectML. The proof now admits those shape-only nodes under the existing
-  dtype and element-count ceiling while continuing to reject floating-point
-  or large-tensor CPU computation.
-
 - **Fixed: Windows MCP hosts no longer kill the demand-lived daemon when the
   relay exits (2026-08-26).** A relay contained by a host-owned Job Object now
   asks `Win32_Process.Create` to run a short native-free broker outside that
@@ -1181,7 +1198,7 @@ Notable changes to Daecore are recorded here. The format follows
 
 - **Added: one release-governed execution-profile authority for the three
   fixed model roles (2026-08-21).** Each installation now runs exactly one
-  release-registered execution profile — CPU, DirectML, or the CUDA hybrid —
+  release-registered execution profile — CPU, Vulkan, or the CUDA hybrid —
   recorded in a content-free `~/.daecore/execution-profile.json` and answered
   by `daecore.inference.profile` for install, update, indexing, watched-file
   deltas, query embedding, reranking, classification, health, Doctor, and
@@ -1191,19 +1208,19 @@ Notable changes to Daecore are recorded here. The format follows
   record serves a deterministic CPU floor with the fault and its one repair
   command (`daecore update --accelerator auto`) visible everywhere.
   New installations default to automatic acceleration, headless included:
-  deterministic rules (Windows x64 with a supported NVIDIA/AMD/Intel GPU →
-  DirectML; Linux x64 with supported NVIDIA hardware → the CUDA hybrid;
-  everything else, Windows ARM and macOS today included → CPU) followed by a
+  deterministic rules (Windows or Linux x64 with supported NVIDIA hardware →
+  the CUDA hybrid; with a supported AMD or Intel GPU → Vulkan; everything
+  else, Windows ARM and macOS today included → CPU) followed by a
   real-model execution check. Every required bundle downloads, verifies, and
   probes before install reports ready — first use never starts a hidden
   download — and a failed accelerated setup keeps the safe active profile
   (CPU on a new install), exits partial (`4`), keeps resumable downloads, and records the
   unfinished target with its exact repair. `daecore install --accelerator`
-  and `daecore update --accelerator` accept `auto|cpu|dml|cuda`; explicit
+  and `daecore update --accelerator` accept `auto|cpu|vulkan|cuda`; explicit
   overrides refuse unsupported machines with the supported list. Profiles
   place five roles separately (corpus embedding, query embedding, reranking,
   bulk classification, asynchronous write classification): the CPU-query /
-  DirectML-corpus pairing is now an explicit release-owned
+  Vulkan-corpus pairing is now an explicit release-owned
   embedding-compatibility contract bound into the build contract and served
   generation and re-verified on the query and delta paths; the bulk
   classifier may use only providers registered for its exact artifact; the
@@ -1226,7 +1243,7 @@ Notable changes to Daecore are recorded here. The format follows
   The daemon now owns one resident document-embedding session for
   watched-file deltas (no more multi-second cold load per changed file);
   only inserted or changed chunks embed, in bounded batches that release the
-  DirectML device between batches so interactive reranking is never held
+  GPU between batches so interactive reranking is never held
   behind a long file update. Steady-state accelerator failures share one
   bounded retry/circuit-breaker: the failed session retires, remaining
   retrieval stages continue, and the response, `/health`, `daecore status`,
@@ -1308,7 +1325,7 @@ Notable changes to Daecore are recorded here. The format follows
   streamed verification, cross-process locking, resumable staging in a stable
   sibling directory, and sentinel-last atomic publication. Managed bundles
   live under `~/.daecore/models/managed/<bundle>/<revision>-<manifest>/`, so a
-  new revision stages beside the previous one, CUDA and DirectML reranker
+  new revision stages beside the previous one, CUDA and Vulkan reranker
   realizations coexist instead of overwriting each other, two runtimes can pin
   different revisions, and rollback serves the retained older bundle offline.
   The source-checkout repository-models fallback is removed: source and
@@ -1644,27 +1661,15 @@ Notable changes to Daecore are recorded here. The format follows
   so stored config remains valid. The unused package-root `Daecore` alias is
   also removed; programmatic store users import `MemoryStore` from its owner.
 
-- **Changed: the registered reranker now supports one verified DirectML path
-  as well as CUDA (2026-08-09).** CUDA uses the fixed upstream FP16 graph;
-  DirectML uses the fixed upstream FP32 graph under ONNX Runtime 1.24.4. Both
-  preserve original candidate order. CUDA disables CPU fallback. DirectML
-  explicitly binds DirectML first plus CPU for the fixed graph's shape/control
-  nodes; the required DirectML provider owns the substantive compute. DirectML
-  FP16 and dynamic INT8 remain rejected. Three consecutive slow 50-candidate
-  DirectML calls emit one advisory without disabling reranking. Wrong-version
-  or shadowed DirectML installs name the exact managed repair, `daecore update
-  --accelerator dml`. The local qualification command, receipts, portability
-  inventory, packaged panel, and isolated worker were one-time release
-  machinery with no production owner and are removed. The unsafe
-  `gpu-directml` and `gpu-cuda` package extras are removed too; managed update
-  is the one provider-install path because it verifies a fresh runtime before
-  activation.
+- **Removed: the `gpu-directml` and `gpu-cuda` package extras (2026-08-09).**
+  Managed update is the one provider-install path, because it verifies a
+  fresh runtime before activation.
 
 - **Fixed: runtime updates preserve the provider the active runtime actually
-  serves (2026-08-09).** Explicit updates use the fixed CPU/CUDA/DirectML
+  serves (2026-08-09).** Explicit updates use the fixed CPU/CUDA/Vulkan
   plans and one provider-execution gate before the atomic switch. A healthy
-  DirectML install is not replaced by CUDA unless the operator requests a
-  provider change with `daecore update --accelerator dml|cuda|cpu`.
+  Vulkan install is not replaced by CUDA unless the operator requests a
+  provider change with `daecore update --accelerator vulkan|cuda|cpu`.
 
 - **Changed: runtime installation is explicit and passive update awareness
   cannot install code (2026-08-09).** `daecore update` is the single public
@@ -1877,12 +1882,13 @@ Notable changes to Daecore are recorded here. The format follows
   every already-classified row's stamp instead of erasing it.
 
 - **Fixed: `doctor --fix` preserves a working accelerated provider
-  (2026-08-09).** DirectML and CUDA are both valid serving runtimes, so the
-  automatic repair no longer treats a healthy DirectML provider on NVIDIA as
+  (2026-08-09).** Vulkan and CUDA are both valid serving runtimes, so the
+  automatic repair no longer treats a healthy Vulkan provider on NVIDIA as
   permission to switch it. Provider changes use the explicit managed update
   command. Doctor also detects a shadowed accelerated runtime — a plain
-  `onnxruntime` installed after `onnxruntime-directml`/`-gpu` silently drops
-  indexing to CPU — and names the package and the fix.
+  `onnxruntime` installed after `onnxruntime-gpu` silently drops indexing to
+  CPU, as does a WebGPU plugin whose provider did not register — and names
+  the package and the fix.
 
 - **Removed: the three-state doctor rendering and its handoff-prompt templates
   (2026-08-07).** Doctor now has one humanized surface for every home; the
@@ -2927,7 +2933,7 @@ Notable changes to Daecore are recorded here. The format follows
   (fastembed exposes no session-options seam, so the cap bounds its worst case).
   Dispatch-latency cost is microseconds at these batch sizes. On a CPU-only box
   with many cores this also caps bulk-ingest embed to 4 threads — raise
-  `DAECORE_ORT_INTRA_OP_THREADS` there; GPU/DML boxes are unaffected (their CPU
+  `DAECORE_ORT_INTRA_OP_THREADS` there; GPU boxes are unaffected (their CPU
   pool only runs fallback nodes).
 
 - **`daecore update` self-reconciles; new `daecore reconcile` verb (2026-07-02).**
@@ -4166,7 +4172,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   running a CPU-only ONNX Runtime and surface the exact remediation
   before a cold rebuild silently falls back to CPU. `daecore install`
   now prompts before the refresh step (or auto-applies under `--yes`),
-  installs the metadata-safe DirectML/CUDA runtime layout, and restarts
+  installs the metadata-safe accelerated runtime layout, and restarts
   itself before indexing so the fresh ONNX provider is loaded. `doctor
   --fix --yes` exposes the same remediation for existing installs.
 
