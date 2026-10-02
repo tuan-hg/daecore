@@ -4,7 +4,7 @@ from contextlib import closing
 
 import pytest
 
-from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.database import open_encrypted_db
 from daecore.storage.index import connections, errors
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import IndexPayloads, reference_batches, unreferenced_payloads

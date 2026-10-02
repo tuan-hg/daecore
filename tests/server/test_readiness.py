@@ -919,7 +919,7 @@ def test_breach_protected_model_free_read_does_not_wait_for_readiness(
     monkeypatch.setattr(tool_runtime, '_assert_recall_breach_gate', lambda _name: None)
     monkeypatch.setattr(tool_runtime, '_assert_tool_store_unlocked', lambda _name: None)
     monkeypatch.setattr(
-        'daecore.storage.database.fs_safety.ensure_active_config_filesystems',
+        'daecore.storage.database.ensure_active_config_filesystems',
         lambda _config: None,
     )
     monkeypatch.setattr(serving_context(), 'config', lambda: object())

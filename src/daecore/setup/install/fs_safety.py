@@ -9,12 +9,12 @@ from daecore.setup.install.types import (
     FsInstallPlan,
     InstallOptions,
 )
-from daecore.storage.database import fs_probe
+from daecore.storage import database
 
 
 def _resolve_fs_install_plan(opts: InstallOptions) -> FsInstallPlan:
     """Resolve filesystem safety without persisting the advisory acknowledgement."""
-    from daecore.storage.database.fs_safety import probe_path_safety
+    from daecore.storage.database import probe_path_safety
 
     verdict = probe_path_safety(home())
     if verdict.status == 'safe':
@@ -38,7 +38,7 @@ def _resolve_fs_install_plan(opts: InstallOptions) -> FsInstallPlan:
             '`daecore store relocate --to <local path>`.'
         ))
 
-    finding = fs_probe.detect_virtualized_path(verdict.final_path)
+    finding = database.detect_virtualized_path(verdict.final_path)
     if finding is None:
         return FsInstallPlan(refusal=(
             '  Refusing install: filesystem probe returned an overridable '
@@ -56,7 +56,7 @@ def _resolve_fs_install_plan(opts: InstallOptions) -> FsInstallPlan:
 
 def _validate_fs_install_plan(plan: FsInstallPlan, opts: InstallOptions) -> str | None:
     """Recheck properties after approval rather than trusting a cached verdict."""
-    from daecore.storage.database.fs_safety import invalidate_path
+    from daecore.storage.database import invalidate_path
 
     invalidate_path(home())
     current = _resolve_fs_install_plan(opts)
@@ -80,7 +80,7 @@ def _apply_fs_install_plan(plan: FsInstallPlan) -> int | None:
     if plan.finding is None:
         return None
     try:
-        ack_path = fs_probe.write_virtualization_ack(plan.finding)
+        ack_path = database.write_virtualization_ack(plan.finding)
     except OSError as exc:
         term.step('fail', 'filesystem acknowledgement could not be saved', detail=str(exc), stream=sys.stderr)
         return 1

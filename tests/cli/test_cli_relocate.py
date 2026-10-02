@@ -155,7 +155,7 @@ def test_relocate_home_refuses_virtualized_target(tmp_path):
 
 def test_relocate_plan_refuses_property_unsafe_target_with_rule(monkeypatch, tmp_path):
     from daecore.cli import relocate_commands
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     current = tmp_path / "current"
     current.mkdir()
@@ -181,7 +181,7 @@ def test_relocate_plan_refuses_property_unsafe_target_with_rule(monkeypatch, tmp
 
 def test_relocate_plan_refuses_indeterminate_target(monkeypatch, tmp_path):
     from daecore.cli import relocate_commands
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     current = tmp_path / "current"
     current.mkdir()
@@ -213,7 +213,7 @@ def test_relocate_plan_reports_exact_sealed_residual_without_deleting_it(
         publish_relocation_marker,
         relocation_staging_path,
     )
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
     source.mkdir()
@@ -253,7 +253,7 @@ def test_relocate_rerun_refuses_when_promoted_target_is_the_only_live_copy(
         payload_tree_sha256,
         publish_relocation_marker,
     )
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
     target = tmp_path / "target"
@@ -292,7 +292,7 @@ def test_relocate_rerun_refuses_when_promoted_target_is_the_only_live_copy(
 
 def test_relocate_plan_refuses_overlapping_source_and_target(monkeypatch, tmp_path):
     from daecore.cli import relocate_commands
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
     source.mkdir()
@@ -312,7 +312,7 @@ def test_relocate_plan_refuses_overlapping_source_and_target(monkeypatch, tmp_pa
 def test_relocate_plan_refuses_an_inert_source_home(monkeypatch, tmp_path):
     from daecore.cli import relocate_commands
     from daecore.cli.relocation_state import publish_relocation_marker
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
     target = tmp_path / "target"
@@ -344,7 +344,7 @@ def test_relocate_plan_normalizes_relative_paths_before_sealing(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     monkeypatch.chdir(tmp_path)
     Path("source").mkdir()
@@ -516,7 +516,7 @@ def test_sealed_residual_cleanup_runs_after_cutover_callback(
 ):
     from daecore.cli import relocate_commands
     from daecore.cli.relocation_state import publish_relocation_marker
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
     source.mkdir()
@@ -576,7 +576,7 @@ def test_relative_target_rerun_uses_the_normalized_plan_path(
         publish_relocation_marker,
         relocation_staging_path,
     )
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     monkeypatch.chdir(tmp_path)
     source = Path("source")
@@ -623,7 +623,7 @@ def test_staging_residual_rerun_removes_an_allowed_empty_target_shell(
         publish_relocation_marker,
         relocation_staging_path,
     )
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
     target = tmp_path / "target"
@@ -665,7 +665,7 @@ def test_empty_markerless_staging_rerun_completes_without_a_superseded_journal(
 ):
     from daecore.cli import relocate_commands
     from daecore.cli.relocation_state import relocation_staging_path
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
     target = tmp_path / "target"
@@ -701,7 +701,7 @@ def test_sealed_residual_changed_at_cutover_is_preserved(
         RelocationStateError,
         publish_relocation_marker,
     )
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
     source.mkdir()
@@ -756,7 +756,7 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     from daecore.cli import relocate_commands
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -807,7 +807,7 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     from daecore.cli.relocate_commands.activation import ActivationError
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / 'source-home'
     source.mkdir()
@@ -845,7 +845,7 @@ def test_fenced_relocation_does_not_activate_before_reopen_verifies(
     from daecore.cli import relocate_commands
     from daecore.daemon.maintenance import fence as fence_module
     from daecore.daemon.maintenance.manifest import MaintenancePhase
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -916,7 +916,7 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
     from daecore.daemon.maintenance import fence as fence_module
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.operations.lease import acquire_operation_admission_lease
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "source-home"
@@ -993,7 +993,7 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
 
 def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):
     from daecore.cli import relocate_commands
-    from daecore.storage.database.fs_safety import FsSafetyVerdict
+    from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "OneDrive" / "source-home"
     source.mkdir(parents=True)
@@ -1145,7 +1145,8 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
     happy-path end state.
     """
     from daecore.cli import relocate_commands
-    from daecore.storage.database import fs_safety
+    from daecore.cli.relocation_state import normalize_relocation_path
+    from daecore.storage import database
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -1169,9 +1170,12 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
     assert len(backups) == 1
     backup = backups[0]
 
-    # Marker is present + valid despite the content copy never finishing.
-    assert fs_safety.is_retired(backup) is True
-    verdict = fs_safety.probe_path_safety(backup)
+    # Marker is complete despite the content copy never finishing.
+    marker = json.loads((backup / "daecore.retired.json").read_text(encoding="utf-8"))
+    assert marker["retired"] is True
+    assert marker["reason"] == "relocate-backup"
+    assert marker["source"] == str(normalize_relocation_path(source))
+    verdict = database.probe_path_safety(backup)
     assert verdict.status == "unsafe"
     assert verdict.rule == "retired-marker"
 
@@ -1189,19 +1193,19 @@ def test_relocate_backup_with_corrupted_marker_refused_for_active_use(tmp_path):
     interrupted write under the OLD non-atomic code) must still be
     refused for active use, not silently re-admitted.
     """
-    from daecore.storage.database import fs_safety
+    from daecore.storage import database
 
     backup = tmp_path / "source-home.backup-20260101T000000Z"
     backup.mkdir()
     (backup / "records.jsonl").write_text("{}\n", encoding="utf-8")
-    fs_safety.retired_marker_path(backup).write_text(
+    (backup / "daecore.retired.json").write_text(
         '{"retired": tr',
         encoding="utf-8",
     )
 
-    verdict = fs_safety.probe_path_safety(backup)
+    verdict = database.probe_path_safety(backup)
 
     assert verdict.status == "unsafe"
     assert verdict.rule == "retired-marker"
-    with pytest.raises(fs_safety.StoreFsUnsafeError, match="retired-marker"):
-        fs_safety.ensure_active_store_fs(backup)
+    with pytest.raises(database.StoreFsUnsafeError, match="retired-marker"):
+        database.ensure_active_store_fs(backup)

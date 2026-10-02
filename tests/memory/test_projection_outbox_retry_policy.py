@@ -4,7 +4,7 @@ from contextlib import closing
 
 import pytest
 
-from daecore.storage.database.encrypted import DB_OPERATIONAL_ERRORS, open_encrypted_db
+from daecore.storage.database import DB_OPERATIONAL_ERRORS, open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
 from tests.memory.test_projection_outbox import (  # noqa: F401 -- fixture closes shared helpers
     _backend,

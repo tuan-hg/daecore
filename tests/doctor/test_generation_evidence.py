@@ -180,7 +180,7 @@ def test_replacement_cannot_hide_tampered_recorded_evidence(evidence, previous_f
 
     from daecore.assurance.ledger import LedgerIntegrityError
     from daecore.security.key_material import derive_meta_key
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     evidence.failed[0] = previous_failed
     evidence.monitor.run_health("index.retrieval.health")

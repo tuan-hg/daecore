@@ -42,7 +42,7 @@ def _events(store, record_id, kind):
 
 @pytest.mark.parametrize('fault', ['full', 'commit_denied'])
 def test_database_failure_keeps_valid_classification_queued_until_recovery(store, monkeypatch, fault):
-    from daecore.storage.database.encrypted import DB_ERRORS
+    from daecore.storage.database import DB_ERRORS
 
     record = store.remember('Valid classification must survive unavailable storage. ' * 200, now=NOW).record
     clock = [100.0]
@@ -639,7 +639,7 @@ def test_erasure_and_same_content_recreation_cannot_inherit_a_late_stamp(store):
 @pytest.mark.parametrize('binding', [(None, None), ('a' * 64, None), (None, 'b' * 64),
                                    ('bad', 'b' * 64), ('a' * 64, 'B' * 64)])
 def test_a_durable_classification_stage_requires_complete_identity_binding(store, binding):
-    from daecore.storage.database.encrypted import DB_ERRORS
+    from daecore.storage.database import DB_ERRORS
 
     record = store.remember('A stage with a complete binding.', now=NOW).record
     (stage,) = store.backend.pending_projection()

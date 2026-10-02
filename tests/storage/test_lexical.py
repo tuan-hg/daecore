@@ -7,9 +7,9 @@ import sqlite3
 
 import numpy as np
 import pytest
+from daecore_core import sqlcipher
 
 from daecore.retrieval.channel_fusion import RERANK_MAX
-from daecore.storage.database import encrypted
 from daecore.storage.index import lexical
 from daecore.storage.index.connections import open_db, open_db_readonly
 from daecore.storage.index.errors import SchemaMismatchError
@@ -148,7 +148,7 @@ def test_membership_rejects_malformed_or_repeated_blocks(catalog):
     lexical.tokenizer(conn)
     block = (0).to_bytes(8, 'little') + bytes(lexical.BLOCK_ROWS // 8)
     for value in (b'x', block + block, (2**63).to_bytes(8, 'little') + block[8:]):
-        with pytest.raises(encrypted._sqlcipher.DatabaseError):
+        with pytest.raises(sqlcipher.DatabaseError):
             conn.execute('SELECT * FROM daecore_matches(?)', (value,)).fetchall()
 
 
@@ -312,7 +312,7 @@ def test_repeated_recalls_reuse_native_pages_within_the_bound(catalog, monkeypat
     assert cold > 0 and len(reads) == 2 * cold and unbounded.cached_bytes == 0, 'without a bound every recall reads again'
 
 
-@pytest.mark.parametrize('fault', [encrypted._sqlcipher.OperationalError, MemoryError, TypeError])
+@pytest.mark.parametrize('fault', [sqlcipher.OperationalError, MemoryError, TypeError])
 def test_native_read_keeps_callback_exception_type(catalog, monkeypatch, fault):
     from daecore.retrieval.lexical import _reader
 

@@ -83,7 +83,7 @@ class SenderStaging:
     """Encrypted, bounded staging for serialized members and packed chunks."""
 
     def __init__(self, path: Path, key: bytes) -> None:
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         self.path = Path(path)
         self._conn = open_encrypted_db(self.path, key)
@@ -235,7 +235,7 @@ class SenderStaging:
 
 def _staging_refusal(exc: BaseException) -> TransferRefusal | None:
     """Translate only expected filesystem/database staging failures."""
-    from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database import EncryptedDbUnavailable
     from daecore.storage.index.connections import is_database_error
 
     if isinstance(exc, OSError | EncryptedDbUnavailable) or is_database_error(exc):

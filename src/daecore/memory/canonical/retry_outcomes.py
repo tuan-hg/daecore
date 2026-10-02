@@ -155,7 +155,7 @@ class MutationInvocation:
         self._resources = ExitStack()
 
     def __enter__(self):
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         try:
             require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)

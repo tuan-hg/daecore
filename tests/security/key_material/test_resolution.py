@@ -77,7 +77,7 @@ def test_transfer_only_home_rejects_a_wrong_candidate_key(isolated_home, keychai
 
 def _write_meta(home, master: bytes) -> None:
     """Create a real encrypted meta store under ``master``."""
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     connection = open_encrypted_db(home / 'meta.enc', km.derive_meta_key(master))
     connection.execute('CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY)')
@@ -107,11 +107,11 @@ def test_key_proof_reports_reader_contention_without_rejecting_the_key(isolated_
 
 
 def test_witness_close_failure_preserves_the_proved_key(isolated_home, keychain_only, monkeypatch, caplog):
-    from daecore.storage.database import encrypted
+    from daecore.storage import database
 
     master = km.bootstrap_master()
     _write_meta(isolated_home, master.key)
-    original = encrypted.open_encrypted_db
+    original = database.open_encrypted_db
 
     class CloseFailure:
         def __init__(self, connection):
@@ -121,7 +121,7 @@ def test_witness_close_failure_preserves_the_proved_key(isolated_home, keychain_
             self.connection.close()
             raise OSError('connection teardown failed after page verification')
 
-    monkeypatch.setattr(encrypted, 'open_encrypted_db', lambda *args, **kwargs: CloseFailure(original(*args, **kwargs)))
+    monkeypatch.setattr(database, 'open_encrypted_db', lambda *args, **kwargs: CloseFailure(original(*args, **kwargs)))
     before = len(keychain_only.writes)
     assert km.resolve_master().key == master.key
     assert len(keychain_only.writes) == before
@@ -130,7 +130,7 @@ def test_witness_close_failure_preserves_the_proved_key(isolated_home, keychain_
 
 def _write_index_generation(home, master: bytes):
     """Create a real encrypted index generation under ``master``."""
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     path = home / 'index.db.gen-0001'
     connection = open_encrypted_db(path, km.derive_index_key(master))
@@ -217,7 +217,7 @@ class TestExistingCiphertext:
     def test_an_external_index_participates_in_resolution_and_freshness(
         self, isolated_home, keychain_only, tmp_path,
     ):
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         master = km.bootstrap_master()
         index_path = tmp_path / 'external' / 'index.db'
@@ -243,7 +243,7 @@ class TestValidateMaster:
     def test_a_wrong_master_is_rejected_against_a_real_store(
         self, isolated_home, keychain_only,
     ):
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         master = km.bootstrap_master().key
         store = isolated_home / 'projects' / 'default' / 'store.enc'

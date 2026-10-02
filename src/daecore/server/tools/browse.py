@@ -67,7 +67,7 @@ def _lanes(filters, *, links: bool):
     """Open only the authorities needed by the requested population, and the
     index when ``links`` are read: citation statuses and written links live
     there whatever lanes the population reads."""
-    from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable
+    from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
     store = get_context().memory_store(prepare=False) if filters.wants_memory else None

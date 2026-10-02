@@ -4,8 +4,8 @@ import struct
 
 import numpy as np
 import pytest
+from daecore_core import sqlcipher as dbapi
 
-from daecore.storage.database.encrypted import _sqlcipher as dbapi
 from daecore.storage.index import chunk_projection, connections, vector_encoding
 
 

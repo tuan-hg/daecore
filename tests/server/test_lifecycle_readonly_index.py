@@ -163,7 +163,7 @@ def test_generation_changes_retire_the_old_reader_and_publish_the_exact_new_one(
 
 def test_generation_retirement_during_reader_acquisition_is_retryable(monkeypatch, tmp_path):
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.database.read_pool import ReadPool
+    from daecore.storage.database import ReadPool
     from tests._helpers.serving_index import publish_index
 
     base = tmp_path / 'index.db'
@@ -198,7 +198,7 @@ def test_generation_retirement_during_reader_acquisition_is_retryable(monkeypatc
 
 
 def test_reader_saturation_stays_busy_instead_of_retrying_a_generation(tmp_path):
-    from daecore.storage.database.read_pool import READ_POOL_CAPACITY, ReadPoolUnavailable
+    from daecore.storage.database import READ_POOL_CAPACITY, ReadPoolUnavailable
 
     base = tmp_path / 'index.db'
     _index(base)

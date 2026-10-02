@@ -196,7 +196,7 @@ class ChunksFacetSchemaTests:
         from daecore.retrieval.searcher import SemanticSearcher
         s = SemanticSearcher.__new__(SemanticSearcher)
         s.conn = self.conn
-        from daecore.storage.database.read_pool import ReadPool
+        from daecore.storage.database import ReadPool
 
         self.conn.commit()
         s._query_readers = ReadPool(lambda: connections.open_db_readonly(

@@ -23,20 +23,20 @@ def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(
     from contextlib import closing
 
     from daecore.memory.records.schema import MemoryEvent, MemoryEventType
-    from daecore.storage.database import encrypted
+    from daecore.storage import database
     from daecore.transfer import snapshot
     from daecore.transfer.members import MEMBER_EVENT, encode_member
     from tests._helpers.evidence_ids import mem_ref
 
     connections = []
-    open_db = encrypted.open_encrypted_db
+    open_db = database.open_encrypted_db
 
     def capture_connection(*args, **kwargs):
         connection = open_db(*args, **kwargs)
         connections.append(connection)
         return connection
 
-    monkeypatch.setattr(encrypted, 'open_encrypted_db', capture_connection)
+    monkeypatch.setattr(database, 'open_encrypted_db', capture_connection)
     first, second = mem_ref('first'), mem_ref('second')
     events = [
         MemoryEvent(record_id=second, event_type=MemoryEventType.CREATED),

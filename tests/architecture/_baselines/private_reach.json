@@ -810,9 +810,6 @@
  "daecore.status": [
   "_served_generation"
  ],
- "daecore.storage.database.encrypted": [
-  "_sqlcipher"
- ],
  "daecore.storage.database.fs_safety": [
   "_drive_type",
   "_is_windows",

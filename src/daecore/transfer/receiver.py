@@ -232,8 +232,11 @@ def _preflight(
         bootstrap_master,
         derive_transfer_key,
     )
-    from daecore.storage.database.fs_probe import read_virtualization_ack
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError, ensure_active_store_fs
+    from daecore.storage.database import (
+        StoreFsUnsafeError,
+        ensure_active_store_fs,
+        read_virtualization_ack,
+    )
 
     # Admission of the command already attempted this; the engine repeats it
     # so a resumed publication whose predecessor died mid-cutover is judged

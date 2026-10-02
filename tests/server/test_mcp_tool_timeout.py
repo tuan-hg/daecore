@@ -251,7 +251,7 @@ def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, t
 
 
 def test_guard_converts_store_fs_refusal_when_timeout_is_disabled(monkeypatch, tmp_path):
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database import StoreFsUnsafeError
 
     # Controlled handlers isolate the outer filesystem/protocol guard from
     # the separately tested durable memory coordinator.
@@ -283,7 +283,7 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database import StoreFsUnsafeError
 
     monkeypatch.setattr('daecore.server.mutations.run_memory_mutation',
                         lambda function, args, kwargs, **_context: function(*args, **kwargs))
@@ -297,12 +297,12 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
     monkeypatch.setattr('daecore.paths.home', lambda: system_home)
     monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
 
-    def guard(path, *, ack_present=False):
-        probes.append(path)
+    def guard(checked):
+        probes.append(checked)
         if len(probes) > 1:
             raise StoreFsUnsafeError('rule=drive-remote; relocate first')
 
-    monkeypatch.setattr('daecore.storage.database.fs_safety.ensure_active_store_fs', guard)
+    monkeypatch.setattr('daecore.storage.database.ensure_active_config_filesystems', guard)
     wrapped = tool_runtime.mcp_tool_guard('remember')(
         lambda ctx=None: calls.append('called') or 'ok',
     )
@@ -312,7 +312,7 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
         wrapped()
 
     assert calls == ['called']
-    assert probes == [system_home, system_home]
+    assert probes == [config, config]
     assert 'drive-remote' in exc_info.value.message
 
 
@@ -322,7 +322,7 @@ def test_health_tool_remains_available_without_active_store_preflight(
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
     monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
     monkeypatch.setattr(
-        'daecore.storage.database.fs_safety.ensure_active_store_fs',
+        'daecore.storage.database.ensure_active_config_filesystems',
         lambda *_args, **_kwargs: pytest.fail('health must remain diagnostic'),
     )
 

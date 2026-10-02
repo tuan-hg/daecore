@@ -381,14 +381,14 @@ def prepare_commit(conn) -> None:
 
 
 @cache
-def connection_factory(driver):
+def connection_factory(connection_class, cursor_class):
     """The index connection owns the sole pre-commit publication hook."""
-    class IndexCursor(driver.Cursor):
+    class IndexCursor(cursor_class):
         def executescript(self, script):
             self.connection.commit()
             return super().executescript(script)
 
-    class IndexConnection(driver.Connection):
+    class IndexConnection(connection_class):
         payloads = None
 
         def bind_payloads(self, path, key, *, readonly=False):

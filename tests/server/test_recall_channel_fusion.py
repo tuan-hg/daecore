@@ -650,7 +650,7 @@ def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallba
 def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open(
     fused_recall, monkeypatch, fault,
 ):
-    from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database import EncryptedDbUnavailable
     from daecore.storage.index.errors import SchemaMismatchError
 
     srv, reranker = fused_recall()

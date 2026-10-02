@@ -536,3 +536,18 @@ def test_is_retired_unreadable_marker_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(Path, 'read_text', raise_permission_error)
 
     assert fs_safety.is_retired(tmp_path) is True
+
+
+def test_configuration_guard_probes_the_installation_home(monkeypatch, tmp_path):
+    from daecore.storage.database import fs_safety
+
+    probed = []
+    monkeypatch.setattr('daecore.paths.home', lambda: tmp_path)
+    monkeypatch.setattr(
+        fs_safety, 'ensure_active_store_fs',
+        lambda path, *, ack_present: probed.append((path, ack_present)),
+    )
+
+    fs_safety.ensure_active_config_filesystems(object())
+
+    assert probed == [(tmp_path, False)]

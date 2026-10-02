@@ -469,7 +469,7 @@ def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(serve
 def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
     from contextlib import contextmanager
 
-    from daecore.storage.database.read_pool import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolUnavailable
 
     exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
 

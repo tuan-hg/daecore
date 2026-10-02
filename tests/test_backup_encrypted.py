@@ -35,7 +35,7 @@ def _make_tmp() -> Path:
 
 def _seed_store(path: Path, key: bytes, n: int = 5) -> list[tuple[int, str]]:
     """Create an encrypted store at *path* with *n* committed records."""
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     records = [(i, f'record-{i}') for i in range(n)]
     conn = open_encrypted_db(path, key)
@@ -51,7 +51,7 @@ def _seed_store(path: Path, key: bytes, n: int = 5) -> list[tuple[int, str]]:
 
 
 def _read_store(path: Path, key: bytes) -> list[tuple[int, str]]:
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     conn = open_encrypted_db(path, key)
     try:
@@ -180,7 +180,7 @@ class BackupEncryptedTests(unittest.TestCase):
         identity is neither required nor tested.
         """
         from daecore.backup import backup_encrypted_store
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         key = b'\xcd' * 32
         src = self._tmp / 'source2.enc'
@@ -248,7 +248,7 @@ class BackupEncryptedTests(unittest.TestCase):
         backup time, the test observes that and asserts it explicitly.
         """
         from daecore.backup import backup_encrypted_store
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         key = b'\x12' * 32
         src = self._tmp / 'source4.enc'

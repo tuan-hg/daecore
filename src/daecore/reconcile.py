@@ -282,7 +282,7 @@ def store_classifier_state(config) -> tuple[str | None, bool]:
     from daecore.memory.facet_restamp import read_store_meta
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.paths import store_presence
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database import StoreFsUnsafeError
 
     presence, _ = store_presence(config)
     if presence != 'present':

@@ -350,7 +350,7 @@ def _execute_search(
     from daecore.inference.execution import AcceleratorError
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.database.read_pool import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolUnavailable
 
     try:
         corpus_results, memory_hits, memory_rank_metadata = (

@@ -103,9 +103,9 @@ def test_rebuild_can_read_metadata_from_an_unsupported_vector_store(tmp_path):
         assert metadata.get_meta(reader, 'classifier_version') == 'stored-classifier'
         assert not pipeline._serving_vectors_compatible(reader, _contract())
         assert reader.execute('PRAGMA query_only').fetchone()[0] == 1
-        from daecore.storage.database.encrypted import _sqlcipher
+        from daecore_core import sqlcipher
 
-        with pytest.raises(_sqlcipher.OperationalError, match='readonly'):
+        with pytest.raises(sqlcipher.OperationalError, match='readonly'):
             metadata.set_meta(reader, 'classifier_version', 'changed')
     finally:
         reader.close()

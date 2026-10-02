@@ -273,8 +273,7 @@ def recall(
         )
         from daecore.memory.store import StoreNotProvisionedError
         from daecore.retrieval.context_composer import CompositionBudgetExceeded
-        from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable
-        from daecore.storage.database.read_pool import ReadPoolUnavailable
+        from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
 
         try:
             selected, outside = resolve_selected_as_of(
@@ -612,8 +611,7 @@ def _make_recent_context_tool():
         from daecore.server.scoping import CorpusWorkspaceSelection, _load_registry_or_none
         from daecore.server.search.pagination import PageError
         from daecore.server.search.recent_context import ActivityChanged, recent_context_snapshot
-        from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable
-        from daecore.storage.database.read_pool import ReadPoolUnavailable
+        from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
         from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
         started = time.perf_counter()

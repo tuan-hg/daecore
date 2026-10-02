@@ -8,7 +8,7 @@ import pytest
 
 from daecore.documents import identity, outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
-from daecore.storage.database.encrypted import DB_ERRORS
+from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import chunk_projection, connections, document_writers, errors, profiles
 from daecore.storage.index import document_state as documents
 from daecore.storage.index.payloads import reference_batches, unreferenced_payloads, verify_payloads

@@ -199,7 +199,7 @@ class CmdServeLockWiringTests:
 
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
-        from daecore.storage.database import fs_safety
+        from daecore.storage import database
 
         config = types.SimpleNamespace(memory_root=tmp_path / 'memory', daemon=types.SimpleNamespace(keep_running=False))
         monkeypatch.setattr(
@@ -209,11 +209,11 @@ class CmdServeLockWiringTests:
 
         def guard(candidate, *, ack_present=False):
             guarded.append(candidate)
-            raise fs_safety.StoreFsUnsafeError(
+            raise database.StoreFsUnsafeError(
                 'rule=drive-remote; injected unsafe installation home'
             )
 
-        monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', guard)
+        monkeypatch.setattr(database, 'ensure_active_store_fs', guard)
         monkeypatch.setattr(cli_daemon, 'read_virtualization_ack', lambda: None)
         monkeypatch.setattr(
             cli_daemon,

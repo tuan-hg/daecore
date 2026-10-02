@@ -155,7 +155,7 @@ def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path
 
 
 def test_backup_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, capsys):
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database import StoreFsUnsafeError
 
     def _refuse(*_args, **_kwargs):
         raise StoreFsUnsafeError("rule=cloud-tag; remediation: relocate first")
@@ -292,7 +292,7 @@ def test_restore_unreadable_checkpoint_refuses_before_the_prompt(
 
 
 def test_restore_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, capsys):
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database import StoreFsUnsafeError
 
     def _refuse(*_args, **_kwargs):
         raise StoreFsUnsafeError("rule=unc; remediation: relocate first")

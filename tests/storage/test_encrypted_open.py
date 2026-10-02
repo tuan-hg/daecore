@@ -58,7 +58,7 @@ def authoritative_store(request, tmp_path, canonical_store_authority):
 
 @pytest.mark.parametrize('defect', ['unsupported_version', 'partial_schema'])
 def test_authoritative_refusal_preserves_file_and_journal(authoritative_store, defect):
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     path, key, opened, stamp, error = authoritative_store
     if defect == 'unsupported_version':
@@ -88,14 +88,16 @@ def test_authoritative_refusal_preserves_file_and_journal(authoritative_store, d
 
 
 def test_authoritative_open_checks_replacement_before_writable_setup(authoritative_store, monkeypatch):
+    from daecore_core import sqlcipher
+
     from daecore.memory.canonical.errors import MemoryQueryChanged
-    from daecore.storage.database import encrypted
+    from daecore.storage import database
 
     path, key, opened, _, error = authoritative_store
     with opened() as connection:
         connection.execute('PRAGMA journal_mode=DELETE')
     replacement = path.with_name('replacement.enc')
-    connection = encrypted.open_encrypted_db(replacement, key)
+    connection = database.open_encrypted_db(replacement, key)
     try:
         connection.execute('CREATE TABLE unsupported(value TEXT)')
         connection.commit()
@@ -103,7 +105,7 @@ def test_authoritative_open_checks_replacement_before_writable_setup(authoritati
     finally:
         connection.close()
     before = replacement.read_bytes()
-    connect = encrypted._sqlcipher.connect
+    connect = sqlcipher.connect
     replaced = []
 
     def replace_before_writer(target, **kwargs):
@@ -112,7 +114,7 @@ def test_authoritative_open_checks_replacement_before_writable_setup(authoritati
             replaced.append(True)
         return connect(target, **kwargs)
 
-    monkeypatch.setattr(encrypted._sqlcipher, 'connect', replace_before_writer)
+    monkeypatch.setattr(sqlcipher, 'connect', replace_before_writer)
     with pytest.raises((error, MemoryQueryChanged)):
         with opened():
             pytest.fail('replacement escaped admission')
@@ -124,7 +126,7 @@ def test_authoritative_open_checks_replacement_before_writable_setup(authoritati
 def test_interrupted_authority_creation_retries_atomically(authoritative_store):
     import subprocess
 
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     path, key, opened, _, _ = authoritative_store
     child = subprocess.run([sys.executable, '-c', '''
@@ -135,10 +137,10 @@ from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
-from daecore.storage.database import encrypted
+from daecore_core import sqlcipher
 from daecore.storage.meta_store import MetaStore
 path = Path(sys.argv[1])
-connect = encrypted._sqlcipher.connect
+connect = sqlcipher.connect
 creates = []
 def opened(*args, **kwargs):
     connection = connect(*args, **kwargs)
@@ -149,7 +151,7 @@ def opened(*args, **kwargs):
                 os._exit(77)
     connection.set_trace_callback(interrupt)
     return connection
-encrypted._sqlcipher.connect = opened
+sqlcipher.connect = opened
 with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
     if path.name == 'store.enc':
         SqlcipherBackend(path.parent, b'a' * 32)._connection()
@@ -176,7 +178,7 @@ class OpenEncryptedDbTests:
         self._tmp = tmp_path
 
     def test_open_with_key_creates_encrypted_db(self) -> None:
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
         key = b'k' * 32
         path = self._tmp / 'first.enc'
         conn = open_encrypted_db(path, key)
@@ -200,7 +202,7 @@ class OpenEncryptedDbTests:
         # An encrypted db opened by sqlite3 (no key applied) raises on
         # the first real query — matches the canonical "file is not a
         # database" verdict SQLCipher emits.
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
         key = b'k' * 32
         path = self._tmp / 'noopen.enc'
         conn = open_encrypted_db(path, key)
@@ -217,10 +219,7 @@ class OpenEncryptedDbTests:
             plain.close()
 
     def test_open_wrong_key_fails(self) -> None:
-        from daecore.storage.database.encrypted import (
-            EncryptedDbUnavailable,
-            open_encrypted_db,
-        )
+        from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
         good = b'g' * 32
         bad = b'b' * 32
         path = self._tmp / 'wrong.enc'
@@ -234,7 +233,7 @@ class OpenEncryptedDbTests:
             open_encrypted_db(path, bad)
 
     def test_pragma_chain_applied(self) -> None:
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
         key = b'k' * 32
         path = self._tmp / 'pragma.enc'
         conn = open_encrypted_db(path, key)
@@ -252,10 +251,7 @@ class OpenEncryptedDbTests:
             conn.close()
 
     def test_page_integrity_check_passes_on_clean(self) -> None:
-        from daecore.storage.database.encrypted import (
-            open_encrypted_db,
-            verify_page_integrity,
-        )
+        from daecore.storage.database import open_encrypted_db, verify_page_integrity
         key = b'k' * 32
         path = self._tmp / 'clean.enc'
         conn = open_encrypted_db(path, key)
@@ -270,10 +266,7 @@ class OpenEncryptedDbTests:
             conn.close()
 
     def test_page_integrity_check_fails_on_corruption(self) -> None:
-        from daecore.storage.database.encrypted import (
-            open_encrypted_db,
-            verify_page_integrity,
-        )
+        from daecore.storage.database import open_encrypted_db, verify_page_integrity
         key = b'k' * 32
         path = self._tmp / 'corrupt.enc'
         conn = open_encrypted_db(path, key)
@@ -298,7 +291,7 @@ class OpenEncryptedDbTests:
         # Re-open and run integrity check; expect either False (mismatch
         # detected) or the cipher_integrity_check raising — both count
         # as "corruption surfaced", not silently passed.
-        from daecore.storage.database.encrypted import EncryptedDbUnavailable
+        from daecore.storage.database import EncryptedDbUnavailable
         try:
             conn = open_encrypted_db(path, key)
             try:
@@ -313,8 +306,7 @@ class OpenEncryptedDbTests:
 
 
 def test_active_open_refuses_unsafe_home_before_creating_parent(monkeypatch, tmp_path):
-    from daecore.storage.database import fs_probe, fs_safety
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import fs_probe, fs_safety, open_encrypted_db
 
     home = tmp_path / 'unsafe-home'
     path = home / 'projects' / 'p' / 'store.enc'
@@ -353,11 +345,13 @@ def test_encrypted_index_refuses_before_creating_parent(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize('read_mode', ['recovery-ro', 'snapshot-ro'])
 def test_read_only_open_rejects_writes(tmp_path, read_mode):
-    from daecore.storage.database import encrypted
+    from daecore_core import sqlcipher
+
+    from daecore.storage import database
 
     path = tmp_path / 'recovery.enc'
     key = b'k' * 32
-    conn = encrypted.open_encrypted_db(path, key)
+    conn = database.open_encrypted_db(path, key)
     try:
         conn.execute('CREATE TABLE t(x INTEGER)')
         conn.execute('INSERT INTO t VALUES (1)')
@@ -367,12 +361,12 @@ def test_read_only_open_rejects_writes(tmp_path, read_mode):
     finally:
         conn.close()
 
-    conn = encrypted.open_encrypted_db(path, key, mode=read_mode)
+    conn = database.open_encrypted_db(path, key, mode=read_mode)
     try:
         assert int(conn.execute('PRAGMA query_only').fetchone()[0]) == 1
         assert conn.execute('PRAGMA journal_mode').fetchone()[0].lower() == 'delete'
         assert conn.execute('SELECT x FROM t').fetchone()[0] == 1
-        with pytest.raises(encrypted._sqlcipher.DatabaseError):
+        with pytest.raises(sqlcipher.DatabaseError):
             conn.execute('INSERT INTO t VALUES (2)')
     finally:
         conn.close()
@@ -380,8 +374,7 @@ def test_read_only_open_rejects_writes(tmp_path, read_mode):
 
 @pytest.mark.parametrize('read_mode', ['recovery-ro', 'snapshot-ro'])
 def test_read_only_missing_file_never_creates(monkeypatch, tmp_path, read_mode):
-    from daecore.storage.database import fs_safety
-    from daecore.storage.database.encrypted import EncryptedDbUnavailable, open_encrypted_db
+    from daecore.storage.database import EncryptedDbUnavailable, fs_safety, open_encrypted_db
 
     path = tmp_path / 'missing-parent' / 'missing.enc'
     monkeypatch.setattr(
@@ -397,20 +390,20 @@ def test_read_only_missing_file_never_creates(monkeypatch, tmp_path, read_mode):
 
 
 def test_frozen_snapshot_refuses_committed_rows_still_in_wal(tmp_path):
-    from daecore.storage.database import encrypted
+    from daecore.storage import database
 
     path = tmp_path / 'unsettled.enc'
     key = b'k' * 32
-    writer = encrypted.open_encrypted_db(path, key)
+    writer = database.open_encrypted_db(path, key)
     try:
         writer.execute('CREATE TABLE t(x INTEGER)')
         writer.commit()
         writer.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         writer.execute('INSERT INTO t VALUES (2)')
         writer.commit()
-        with pytest.raises(encrypted.EncryptedDbUnavailable, match='uncheckpointed WAL'):
-            encrypted.open_encrypted_db(path, key, mode='snapshot-ro')
-        reader = encrypted.open_encrypted_db(path, key, mode='recovery-ro')
+        with pytest.raises(database.EncryptedDbUnavailable, match='uncheckpointed WAL'):
+            database.open_encrypted_db(path, key, mode='snapshot-ro')
+        reader = database.open_encrypted_db(path, key, mode='recovery-ro')
         try:
             assert reader.execute('SELECT x FROM t').fetchone()[0] == 2
         finally:

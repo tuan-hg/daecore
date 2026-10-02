@@ -198,7 +198,7 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
     """
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.database.read_pool import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolUnavailable
     from daecore.storage.index import metadata
 
     if direction not in ('oldest_first', 'newest_first'):

@@ -519,7 +519,7 @@ def test_private_request_state_never_stores_the_key_in_the_clear(tmp_path) -> No
             assert b'PRIVATE KEY' not in path.read_bytes(), path
             assert private_chunk not in path.read_bytes(), path
 
-    from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database import EncryptedDbUnavailable
 
     with pytest.raises(EncryptedDbUnavailable):
         ReceiveRequestState.open(home, b'w' * 32, request.request_id)

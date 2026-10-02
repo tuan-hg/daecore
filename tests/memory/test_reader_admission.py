@@ -7,8 +7,7 @@ import pytest
 from daecore import sqlite_identity
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.canonical.store_schema import EncryptedSchemaMismatchError
-from daecore.storage.database.encrypted import open_encrypted_db
-from daecore.storage.database.read_pool import ReadPool
+from daecore.storage.database import ReadPool, open_encrypted_db
 from tests._helpers.records import make_created_event, make_record
 
 pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]

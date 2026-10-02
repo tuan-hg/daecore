@@ -54,7 +54,7 @@ class EncryptionRoundTripTests(unittest.TestCase):
     )
     def test_text_payload_round_trips(self, key: bytes, text_value: str) -> None:
         """Arbitrary text stored in a k/v cell survives a close+reopen cycle."""
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         tmp = _fresh_tmp()
         path = tmp / 'rt.enc'
@@ -91,7 +91,7 @@ class EncryptionRoundTripTests(unittest.TestCase):
     )
     def test_binary_payload_round_trips(self, key: bytes, blob: bytes) -> None:
         """Binary BLOB payload survives a close+reopen cycle byte-for-byte."""
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         tmp = _fresh_tmp()
         path = tmp / 'blob.enc'
@@ -129,10 +129,7 @@ class WrongKeyNeverSilentTests(unittest.TestCase):
     @given(key=st.binary(min_size=32, max_size=32))
     def test_wrong_key_raises_not_silent_empty(self, key: bytes) -> None:
         """After writing with key K, opening with key K^flip raises, never silently opens."""
-        from daecore.storage.database.encrypted import (
-            EncryptedDbUnavailable,
-            open_encrypted_db,
-        )
+        from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
 
         tmp = _fresh_tmp()
         path = tmp / 'wrongkey.enc'
@@ -161,10 +158,7 @@ class WrongKeyNeverSilentTests(unittest.TestCase):
 
     def test_all_zeros_key_rejected_when_written_with_other_key(self) -> None:
         """A concrete wrong-key scenario: zeros cannot open a non-zeros-keyed DB."""
-        from daecore.storage.database.encrypted import (
-            EncryptedDbUnavailable,
-            open_encrypted_db,
-        )
+        from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
 
         tmp = _fresh_tmp()
         path = tmp / 'zerowrong.enc'

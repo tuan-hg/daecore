@@ -111,7 +111,7 @@ def test_open_db_readonly_can_include_committed_wal_for_live_telemetry(
 
 
 def test_open_db_readonly_never_creates_a_missing_parent(tmp_path, monkeypatch):
-    from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database import EncryptedDbUnavailable
     from daecore.storage.index import connections
 
     _install_key(monkeypatch, tmp_path / 'home')

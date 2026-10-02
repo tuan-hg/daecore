@@ -106,7 +106,7 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
 ):
     import daecore.memory.store as memory_store
     from daecore import paths
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database import StoreFsUnsafeError
 
     args = _fp_args(tmp_path, monkeypatch)
     monkeypatch.setattr(paths, 'store_presence', lambda _config: ('present', None))

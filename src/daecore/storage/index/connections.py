@@ -62,11 +62,11 @@ def open_db(
             logical_base=logical_base,
             resolved_path=resolved_path,
         )
-    from daecore.storage.database.encrypted import _sqlcipher, open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
     from daecore.storage.index.lexical import connection_factory
 
     conn = open_encrypted_db(resolved_path, encryption_key,
-                             connection_factory=connection_factory(_sqlcipher) if _sqlcipher is not None else None)
+                             connection_factory_builder=connection_factory)
     try:
         conn.execute('PRAGMA foreign_keys=ON')
         if conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
@@ -132,11 +132,11 @@ def open_db_readonly(
             logical_base=logical_base,
             resolved_path=resolved,
         )
-    from daecore.storage.database.encrypted import _sqlcipher, open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
     from daecore.storage.index.lexical import connection_factory
 
     conn = open_encrypted_db(resolved, encryption_key, mode='recovery-ro',
-                             connection_factory=connection_factory(_sqlcipher) if _sqlcipher is not None else None)
+                             connection_factory_builder=connection_factory)
     try:
         conn.execute('PRAGMA busy_timeout=5000')
         if not metadata_only:
@@ -156,16 +156,9 @@ def is_database_error(exc: BaseException) -> bool:
     against only ``sqlite3.DatabaseError``.  Key availability remains wrapped
     as ``EncryptedDbUnavailable`` and deliberately does not match.
     """
-    if isinstance(exc, sqlite3.DatabaseError):
-        return True
-    try:
-        from daecore.storage.database.encrypted import _sqlcipher
-    except ImportError:
-        return False
-    return bool(
-        _sqlcipher is not None
-        and isinstance(exc, _sqlcipher.DatabaseError)
-    )
+    from daecore.storage.database import DB_DATABASE_ERRORS
+
+    return isinstance(exc, DB_DATABASE_ERRORS)
 
 
 def snapshot_index_copy(
@@ -193,7 +186,7 @@ def snapshot_index_copy(
         raise FileExistsError(f'index snapshot target already exists: {target}')
 
     key = key_for_open(logical_base=source, resolved_path=source)
-    from daecore.storage.database.encrypted import open_encrypted_db, verify_page_integrity
+    from daecore.storage.database import open_encrypted_db, verify_page_integrity
 
     # A saved rollback descriptor is immutable evidence. Even changing its
     # journal mode would invalidate the recovery plan's snapshot digest.

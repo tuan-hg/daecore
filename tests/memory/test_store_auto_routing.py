@@ -69,7 +69,7 @@ class StoreConstructionTests(_IsolatedHome):
     def _create_encrypted_store(self, master_key: bytes) -> None:
         from daecore.memory.canonical.store_schema import init_encrypted_schema
         from daecore.security.key_material import derive_project_key
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         project_dir = self._home / 'projects' / 'default'
         project_dir.mkdir(parents=True, exist_ok=True)
@@ -229,7 +229,7 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
     def _seed_encrypted_store(self, master_key: bytes) -> None:
         from daecore.memory.canonical.store_schema import init_encrypted_schema
         from daecore.security.key_material import derive_project_key
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         project_dir = self._home / 'projects' / 'default'
         project_dir.mkdir(parents=True, exist_ok=True)
@@ -244,21 +244,22 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
         """A home the active guard refuses still opens under recovery_ro
         (bypassing the guard, mode='recovery-ro'); a write attempt through
         the resulting connection is refused."""
+        from daecore_core import sqlcipher
+
         from daecore.memory.canonical.backend import SqlcipherBackend
         from daecore.memory.store import MemoryStore
-        from daecore.storage.database import encrypted as _encrypted
-        from daecore.storage.database import fs_safety
+        from daecore.storage import database
 
         master_key = b'\x50' * 32
         self._seed_encrypted_store(master_key)
 
         def _refuse(*_args, **_kwargs):
-            raise fs_safety.StoreFsUnsafeError('synthetic: unsafe for active use')
+            raise database.StoreFsUnsafeError('synthetic: unsafe for active use')
 
         with self._patched_master(master_key):
-            with patch.object(fs_safety, 'ensure_active_store_fs', _refuse):
+            with patch.object(database, 'ensure_active_store_fs', _refuse):
                 # Active (default) construction is refused by the guard.
-                with pytest.raises(fs_safety.StoreFsUnsafeError):
+                with pytest.raises(database.StoreFsUnsafeError):
                     MemoryStore(self._config)
                 # recovery_ro bypasses the guard and opens read-only.
                 store = MemoryStore(self._config, recovery_ro=True)
@@ -266,7 +267,7 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
         try:
             assert isinstance(store.backend, SqlcipherBackend)
             assert store.backend._mode == 'recovery-ro'
-            with pytest.raises(_encrypted._sqlcipher.DatabaseError):
+            with pytest.raises(sqlcipher.DatabaseError):
                 store.backend.enqueue_projection(mem_ref('recovery_probe'))
         finally:
             store.backend.close()

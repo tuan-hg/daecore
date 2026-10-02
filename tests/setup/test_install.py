@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.setup.install import types as install_types
-from daecore.storage.database import fs_probe as install_fs_probe
+from daecore.storage import database
 
 
 def _register_root(root, workspace_id=None, *, name=None):
@@ -641,7 +641,7 @@ class FsVirtualizationInstallTests:
         capsys,
     ):
         from daecore.setup import install
-        from daecore.storage.database.fs_safety import FsSafetyVerdict
+        from daecore.storage.database import FsSafetyVerdict
 
         virtualized_home = tmp_path / "OneDrive" / ".daecore"
         verdict = FsSafetyVerdict(
@@ -651,7 +651,7 @@ class FsVirtualizationInstallTests:
             virtualized_home,
             True,
         )
-        monkeypatch.setattr("daecore.storage.database.fs_safety.probe_path_safety", lambda _path: verdict)
+        monkeypatch.setattr("daecore.storage.database.probe_path_safety", lambda _path: verdict)
         monkeypatch.setattr(
             "daecore.paths.store_presence",
             lambda: pytest.fail("memory-store detection must not run after hard refuse"),
@@ -672,8 +672,7 @@ class FsVirtualizationInstallTests:
         capsys,
     ):
         from daecore.setup import install
-        from daecore.storage.database.fs_probe import FsVirtualizationFinding
-        from daecore.storage.database.fs_safety import FsSafetyVerdict
+        from daecore.storage.database import FsSafetyVerdict, FsVirtualizationFinding
 
         virtualized_home = tmp_path / "Dropbox" / ".daecore"
         verdict = FsSafetyVerdict(
@@ -684,9 +683,9 @@ class FsVirtualizationInstallTests:
             True,
         )
         acknowledgements: list[FsVirtualizationFinding] = []
-        monkeypatch.setattr("daecore.storage.database.fs_safety.probe_path_safety", lambda _path: verdict)
+        monkeypatch.setattr("daecore.storage.database.probe_path_safety", lambda _path: verdict)
         monkeypatch.setattr(
-            install_fs_probe,
+            database,
             "write_virtualization_ack",
             lambda found: acknowledgements.append(found)
             or (found.path / "fs_virtualization_acknowledged.json"),
@@ -708,7 +707,7 @@ class FsVirtualizationInstallTests:
         capsys,
     ):
         from daecore.setup import install
-        from daecore.storage.database.fs_safety import FsSafetyVerdict
+        from daecore.storage.database import FsSafetyVerdict
 
         verdict = FsSafetyVerdict(
             "unsafe",
@@ -717,9 +716,9 @@ class FsVirtualizationInstallTests:
             tmp_path / ".daecore",
             False,
         )
-        monkeypatch.setattr("daecore.storage.database.fs_safety.probe_path_safety", lambda _path: verdict)
+        monkeypatch.setattr("daecore.storage.database.probe_path_safety", lambda _path: verdict)
         monkeypatch.setattr(
-            install_fs_probe,
+            database,
             "write_virtualization_ack",
             lambda _finding: pytest.fail("hard rules must never write an acknowledgement"),
         )
@@ -743,7 +742,7 @@ class FsVirtualizationInstallTests:
         capsys,
     ):
         from daecore.setup import install
-        from daecore.storage.database.fs_safety import FsSafetyVerdict
+        from daecore.storage.database import FsSafetyVerdict
 
         verdict = FsSafetyVerdict(
             "indeterminate",
@@ -752,7 +751,7 @@ class FsVirtualizationInstallTests:
             tmp_path / ".daecore",
             False,
         )
-        monkeypatch.setattr("daecore.storage.database.fs_safety.probe_path_safety", lambda _path: verdict)
+        monkeypatch.setattr("daecore.storage.database.probe_path_safety", lambda _path: verdict)
 
         rc = install.run_install(self._opts(tmp_path, force=True))
 

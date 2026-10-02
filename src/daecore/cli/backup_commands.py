@@ -152,7 +152,7 @@ def _component_step(label: str, included: bool) -> None:
 def _run_backup(config, destination: Path) -> BackupOutcome:
     """Create one checkpoint and describe the outcome, however it ends."""
     from daecore.backup.checkpoint.verify import load_manifest
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database import StoreFsUnsafeError
 
     try:
         result = _checkpoint_engine(config).create_explicit(destination)
@@ -270,7 +270,7 @@ def _plan_restore(config, checkpoint: Path):
 
 
 def _run_restore(config, engine, plan) -> RestoreOutcome:
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database import StoreFsUnsafeError
 
     try:
         result = engine.restore_explicit(config, plan)

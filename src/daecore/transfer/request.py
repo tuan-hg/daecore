@@ -383,7 +383,7 @@ class ReceiveRequestState:
         mode: str = 'active',
         initialize: bool = False,
     ) -> None:
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         self.path = Path(path)
         self._work_context = None

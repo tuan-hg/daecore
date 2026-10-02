@@ -655,8 +655,7 @@ def _restore_checkpoint_owned(
         # against a rendered plan before this fence is ever entered.
         replaced_existing = _canonical_state_exists(home)
 
-        from daecore.storage.database.fs_probe import read_virtualization_ack
-        from daecore.storage.database.fs_safety import ensure_active_store_fs
+        from daecore.storage.database import ensure_active_store_fs, read_virtualization_ack
 
         ensure_active_store_fs(home, ack_present=read_virtualization_ack() is not None)
         from daecore.work import WorkArea

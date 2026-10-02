@@ -453,7 +453,7 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None) -> bool:
         if fingerprint in _proved:
             return True
     from daecore._exclusive_lock import LockHeldError
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
     from daecore.work import WorkArea, WorkError
 
     unavailable = None
@@ -773,7 +773,7 @@ def validate_master(master_key: bytes, config=None, *, home: Path | None = None)
     pointer maps to the same locked posture as an unavailable key. A fresh home
     has nothing to prove and returns without creating files.
     """
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
     root = _home_root(home)
     try:
         for path, domain in _ciphertext_witnesses(root, config):

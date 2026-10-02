@@ -17,7 +17,7 @@ def _ensure_daemon_store_filesystems(_config) -> None:
     """Guard the installation home before daemon store use."""
     import daecore.cli.daemon_commands as _pkg
     from daecore.paths import home
-    from daecore.storage.database.fs_safety import ensure_active_store_fs
+    from daecore.storage.database import ensure_active_store_fs
 
     ack_present = _pkg.read_virtualization_ack() is not None
     ensure_active_store_fs(home(), ack_present=ack_present)
@@ -355,7 +355,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                     stream=sys.stderr,
                 )
                 return exit_codes.FAILED
-            from daecore.storage.database.fs_safety import StoreFsUnsafeError
+            from daecore.storage.database import StoreFsUnsafeError
             try:
                 _pkg._ensure_daemon_store_filesystems(_daemon_cfg)
             except StoreFsUnsafeError as exc:

@@ -13,7 +13,7 @@ from daecore.memory.canonical.store_schema import (
     records_ddl,
     validate_encrypted_schema,
 )
-from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.database import open_encrypted_db
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 

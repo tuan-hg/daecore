@@ -47,6 +47,13 @@ DB_OPERATIONAL_ERRORS: tuple[type[BaseException], ...] = (
     if _sqlcipher is not None
     else (sqlite3.OperationalError,)
 )
+# A failure of the database itself (corrupt, malformed, not a database), as
+# distinct from a missing key or driver, which raise EncryptedDbUnavailable.
+DB_DATABASE_ERRORS: tuple[type[BaseException], ...] = (
+    (sqlite3.DatabaseError, _sqlcipher.DatabaseError)
+    if _sqlcipher is not None
+    else (sqlite3.DatabaseError,)
+)
 
 
 class EncryptedDbUnavailable(RuntimeError):
@@ -167,7 +174,7 @@ def open_encrypted_db(
     *,
     mode: str = 'active',
     durability: str = 'normal',
-    connection_factory=None,
+    connection_factory_builder: Callable[[type, type], type] | None = None,
     before_write: Callable[[Any], None] | None = None,
 ) -> Any:
     """Open a SQLCipher database at ``path`` with the given key and access mode.
@@ -184,11 +191,20 @@ def open_encrypted_db(
     files even when SQLite would need journal recovery. It runs again on the
     writer before WAL setup, so a replacement between opens is checked too.
 
+    ``connection_factory_builder`` receives the driver's connection and cursor
+    classes and returns the connection class to open with, for a caller that
+    extends the connection without reaching the driver itself.
+
     Raises :class:`EncryptedDbUnavailable` when the driver is missing,
     the parent directory is unwritable, the key has the wrong length, or
     the supplied key cannot decrypt an existing database file.
     """
     _ensure_driver_loaded()
+    connection_factory = (
+        connection_factory_builder(_sqlcipher.Connection, _sqlcipher.Cursor)
+        if connection_factory_builder is not None
+        else None
+    )
     path = Path(path)
     if mode not in {'active', 'recovery-ro', 'snapshot-ro'}:
         raise ValueError(

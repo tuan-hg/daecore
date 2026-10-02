@@ -385,7 +385,7 @@ class RowShapeParityTests(unittest.TestCase):
 
     def test_encrypted_meta_schema_version_written_to_daecore_meta(self) -> None:
         """init_encrypted_meta_schema stamps encrypted_meta_schema_version in daecore_meta."""
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
         from daecore.storage.encrypted_meta_schema import (
             ENCRYPTED_META_SCHEMA_VERSION,
             init_encrypted_meta_schema,

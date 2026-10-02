@@ -1222,7 +1222,7 @@ class ServingContext:
     def _preload_search(self, searcher) -> None:
         """Warm sign codes, the keyword reader and resident rows before the first recall."""
         from daecore.retrieval.searcher import RetrievalStateChanged
-        from daecore.storage.database.read_pool import ReadPoolUnavailable
+        from daecore.storage.database import ReadPoolUnavailable
 
         t = time.perf_counter()
         try:

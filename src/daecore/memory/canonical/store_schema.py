@@ -488,7 +488,7 @@ class EncryptedSchemaMismatchError(RuntimeError):
 @contextmanager
 def open_store_snapshot(path: Path, key: bytes):
     """Inspect one validated, read-only store snapshot through checkpoint reads."""
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     conn = open_encrypted_db(path, key, mode='recovery-ro')
     try:

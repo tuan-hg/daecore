@@ -92,10 +92,7 @@ from daecore.memory.records.schema import (
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-from daecore.storage.database.encrypted import (
-    EncryptedDbUnavailable,
-    open_encrypted_db,
-)
+from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
 
 _RECORD_INSERT_SQL = (
     "INSERT INTO records ("
@@ -189,7 +186,7 @@ class SqlcipherBackend:
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
         from daecore.memory.canonical.admission import CanonicalAdmission
-        from daecore.storage.database.read_pool import ReadPool
+        from daecore.storage.database import ReadPool
 
         self._admission = CanonicalAdmission()
         self._pooled_admission = None
@@ -590,7 +587,7 @@ class SqlcipherBackend:
 
     def close(self) -> None:
         from daecore.memory.canonical.admission import CanonicalAdmission
-        from daecore.storage.database.read_pool import ReadPool
+        from daecore.storage.database import ReadPool
 
         with self._conn_lock:
             retired = self._query_readers
@@ -613,7 +610,7 @@ class SqlcipherBackend:
                             self._conn = None
 
     def _open_query_reader(self):
-        from daecore.storage.database.read_pool import READ_PAGE_CACHE_KIB
+        from daecore.storage.database import READ_PAGE_CACHE_KIB
 
         reader = type(self)(self.memory_dir, self._key, mode='recovery-ro')
         reader._pooled_admission = self._admission
@@ -675,7 +672,7 @@ class SqlcipherBackend:
         reader owns a pooled connection, independent of the writer's transaction.
         """
         from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
-        from daecore.storage.database.encrypted import DB_ERRORS
+        from daecore.storage.database import DB_ERRORS
 
         changed = None
         with self._query_readers.acquire() as reader:
@@ -718,8 +715,7 @@ class SqlcipherBackend:
         attribution and facet predicates cannot see newer data than hydration.
         """
         from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.database.encrypted import format_key_pragma
-        from daecore.storage.database.read_pool import READ_PAGE_CACHE_KIB
+        from daecore.storage.database import READ_PAGE_CACHE_KIB, format_key_pragma
 
         if (
             self._mode != 'recovery-ro'
@@ -754,7 +750,7 @@ class SqlcipherBackend:
         """Create a consistent same-key encrypted snapshot."""
 
         from daecore.backup.core import backup_encrypted_store
-        from daecore.storage.database.encrypted import store_home_for_db
+        from daecore.storage.database import store_home_for_db
 
         return backup_encrypted_store(
             self.store_path,

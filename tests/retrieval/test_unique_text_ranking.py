@@ -350,7 +350,7 @@ def test_incomplete_or_nonfinite_reranking_discards_every_pair_score(native_text
 
 def test_close_inside_snapshot_closes_only_the_base_handle(native_text_searcher):
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.database.encrypted import DB_ERRORS
+    from daecore.storage.database import DB_ERRORS
 
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'anchor')

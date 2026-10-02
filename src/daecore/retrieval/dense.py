@@ -31,7 +31,7 @@ from daecore.retrieval.resource_budget import (
     derive_search_budget,
 )
 from daecore.retrieval.selection import scope_matches
-from daecore.storage.database.read_pool import (
+from daecore.storage.database import (
     PAYLOAD_PAGE_CACHE_KIB,
     READ_PAGE_CACHE_KIB,
     READ_POOL_CAPACITY,

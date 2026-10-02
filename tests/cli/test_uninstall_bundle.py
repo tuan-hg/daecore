@@ -1370,7 +1370,7 @@ def test_bundle_proof_validates_counts_and_closes_connection(tmp_path, monkeypat
 
     import daecore.memory.canonical.store_schema as _schema
     import daecore.security.key_material as key_material
-    import daecore.storage.database.encrypted as _enc
+    from daecore.storage import database
 
     monkeypatch.setattr(
         key_material,
@@ -1379,7 +1379,7 @@ def test_bundle_proof_validates_counts_and_closes_connection(tmp_path, monkeypat
             b'k' * 32, key_material.ProviderId.OS_KEYCHAIN,
         ),
     )
-    monkeypatch.setattr(_enc, 'verify_page_integrity', lambda _conn: True)
+    monkeypatch.setattr(database, 'verify_page_integrity', lambda _conn: True)
     monkeypatch.setattr(
         _schema, 'validate_encrypted_schema', lambda _conn: validated.append(True),
     )
@@ -1388,7 +1388,7 @@ def test_bundle_proof_validates_counts_and_closes_connection(tmp_path, monkeypat
         modes.append(mode)
         return _FakeConn()
 
-    monkeypatch.setattr(_enc, 'open_encrypted_db', fake_open)
+    monkeypatch.setattr(database, 'open_encrypted_db', fake_open)
     proof = uninstall.prove_bundle_adoptable(home)
 
     assert proof.record_count == 5
@@ -1416,7 +1416,7 @@ def test_bundle_proof_opens_with_derived_project_key_not_master(tmp_path, monkey
 
     import daecore.memory.canonical.store_schema as _schema
     import daecore.security.key_material as key_material
-    import daecore.storage.database.encrypted as _enc
+    from daecore.storage import database
 
     monkeypatch.setattr(
         key_material,
@@ -1425,9 +1425,9 @@ def test_bundle_proof_opens_with_derived_project_key_not_master(tmp_path, monkey
             master, key_material.ProviderId.OS_KEYCHAIN,
         ),
     )
-    monkeypatch.setattr(_enc, 'verify_page_integrity', lambda _conn: True)
+    monkeypatch.setattr(database, 'verify_page_integrity', lambda _conn: True)
     monkeypatch.setattr(_schema, 'validate_encrypted_schema', lambda _conn: None)
-    monkeypatch.setattr(_enc, 'open_encrypted_db', fake_open)
+    monkeypatch.setattr(database, 'open_encrypted_db', fake_open)
     from daecore.security.key_material import derive_project_key
     assert uninstall.prove_bundle_adoptable(home).record_count == 3
     assert seen['key'] == derive_project_key(master, 'default')

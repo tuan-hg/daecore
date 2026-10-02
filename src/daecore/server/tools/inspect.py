@@ -163,7 +163,7 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, requester, cl
     from daecore.server.lifecycle import get_context
     from daecore.server.search.link_walks import WalkRootError
     from daecore.server.search.links import LinkReadError, inspect_links, reader_access
-    from daecore.storage.database.read_pool import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolUnavailable
 
     failure = None
     page = None

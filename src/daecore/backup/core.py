@@ -395,8 +395,11 @@ def backup_encrypted_store(
     snapshot/checkpoint fails, or the destination fails integrity or semantic
     verification.
     """
-    from daecore.storage.database.encrypted import open_encrypted_db, verify_page_integrity
-    from daecore.storage.database.fs_safety import StoreFsUnsafeError
+    from daecore.storage.database import (
+        StoreFsUnsafeError,
+        open_encrypted_db,
+        verify_page_integrity,
+    )
 
     source_path = Path(source_path)
     dest_path = Path(dest_path)

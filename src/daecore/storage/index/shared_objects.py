@@ -22,7 +22,7 @@ from pathlib import Path
 
 from daecore._atomic_file import publish_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_lease
-from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.database import open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
 
 _BATCH_ROWS = 512
@@ -124,7 +124,7 @@ class SharedObjects:
             self._conn = open_encrypted_db(self.path, key, durability='full',
                                            mode='recovery-ro' if readonly else 'active')
             self._lifetime.callback(self._conn.close)
-            from daecore.storage.database.read_pool import PAYLOAD_PAGE_CACHE_KIB
+            from daecore.storage.database import PAYLOAD_PAGE_CACHE_KIB
 
             self._conn.execute(f'PRAGMA cache_size=-{PAYLOAD_PAGE_CACHE_KIB}')
             self._conn.create_function('daecore_payload_hash', 1, lambda value: hashlib.sha256(value).digest(), deterministic=True)

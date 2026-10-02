@@ -30,7 +30,7 @@ def test_integrity_reads_do_not_mix_concurrent_commits(tmp_path, method):
     from daecore.assurance.events import AssuranceEventType
     from daecore.assurance.ledger import AssuranceLedger
     from daecore.security.key_material import derive_meta_key
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     store = _open(tmp_path)
     writer = store.assurance_ledger()

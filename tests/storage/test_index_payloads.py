@@ -5,7 +5,7 @@ import hashlib
 
 import pytest
 
-from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.database import open_encrypted_db
 from daecore.storage.index import payloads as index_payloads
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.payloads import IndexPayloads
@@ -98,7 +98,7 @@ def test_explicit_readonly_owner_refuses_staging_and_flush(generation):
 
 
 def test_reuse_across_encryption_keys_copies_into_the_new_catalog(generation, tmp_path):
-    from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database import EncryptedDbUnavailable
     from daecore.storage.index.shared_objects import SharedObjects
 
     _, source = generation

@@ -52,7 +52,7 @@ class ServeKeyMaterialTests:
             derive_index_key,
             validate_master,
         )
-        from daecore.storage.database.encrypted import open_encrypted_db
+        from daecore.storage.database import open_encrypted_db
 
         index_path = self._tmp / 'index.db'
         correct_master = bytes(reversed(range(32)))

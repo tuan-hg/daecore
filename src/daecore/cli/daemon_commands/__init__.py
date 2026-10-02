@@ -85,4 +85,4 @@ from daecore.security.key_material import (  # noqa: F401
     bootstrap_master,
     derive_project_key,
 )
-from daecore.storage.database.fs_probe import read_virtualization_ack  # noqa: F401
+from daecore.storage.database import read_virtualization_ack  # noqa: F401

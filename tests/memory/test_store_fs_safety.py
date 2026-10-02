@@ -11,19 +11,19 @@ def test_memory_store_refuses_unsafe_home_before_backend_use(
     tmp_path,
 ):
     from daecore.memory.store import MemoryStore
-    from daecore.storage.database import fs_probe, fs_safety
+    from daecore.storage import database
 
     repo = tmp_path / 'unsafe'
     guarded: list[tuple[Path, bool]] = []
 
     def refuse(home, *, ack_present=False):
         guarded.append((home, ack_present))
-        raise fs_safety.StoreFsUnsafeError('injected unsafe filesystem')
+        raise database.StoreFsUnsafeError('injected unsafe filesystem')
 
-    monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', refuse)
-    monkeypatch.setattr(fs_probe, 'read_virtualization_ack', lambda: None)
+    monkeypatch.setattr(database, 'ensure_active_store_fs', refuse)
+    monkeypatch.setattr(database, 'read_virtualization_ack', lambda: None)
 
-    with pytest.raises(fs_safety.StoreFsUnsafeError, match='injected unsafe'):
+    with pytest.raises(database.StoreFsUnsafeError, match='injected unsafe'):
         MemoryStore(repo)
 
     assert guarded == [(repo / '.daecore', False)]
@@ -32,18 +32,18 @@ def test_memory_store_refuses_unsafe_home_before_backend_use(
 
 def test_memory_store_create_false_still_enforces_active_guard(monkeypatch, tmp_path):
     from daecore.memory.store import MemoryStore
-    from daecore.storage.database import fs_safety
+    from daecore.storage import database
 
     repo = tmp_path / 'unsafe-existing'
     monkeypatch.setattr(
-        fs_safety,
+        database,
         'ensure_active_store_fs',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            fs_safety.StoreFsUnsafeError('active open refused')
+            database.StoreFsUnsafeError('active open refused')
         ),
     )
 
-    with pytest.raises(fs_safety.StoreFsUnsafeError, match='active open refused'):
+    with pytest.raises(database.StoreFsUnsafeError, match='active open refused'):
         MemoryStore(repo, create=False)
 
     assert not (repo / '.daecore').exists()

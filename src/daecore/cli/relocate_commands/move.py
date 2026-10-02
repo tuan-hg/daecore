@@ -72,7 +72,7 @@ from daecore.cli.relocation_state import (
     relocation_staging_path,
 )
 from daecore.paths import home as daecore_home
-from daecore.storage.database.fs_safety import invalidate_path
+from daecore.storage.database import invalidate_path
 
 _DAEMON_STOP_TIMEOUT = 5.0
 

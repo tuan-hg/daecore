@@ -263,7 +263,7 @@ def _database_retry_delay(error: BaseException, *, poll_seconds: float) -> float
     """Separate shared index failures from a record's finite retry budget."""
     import sqlite3
 
-    from daecore.storage.database.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
+    from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
     from daecore.storage.index.errors import SchemaMismatchError
 
     if isinstance(error, SchemaMismatchError):

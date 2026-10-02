@@ -16,12 +16,13 @@ _ASSURANCE_ID = memory_id(_ASSURANCE_CONTENT)
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_deep_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monkeypatch):
+    from daecore_core import sqlcipher
+
     from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
     from daecore.security.key_material import derive_memory_key
-    from daecore.storage.database import encrypted
 
     master = b'm' * 32
     writer = SqlcipherBackend(tmp_path / 'projects' / 'default', derive_memory_key(master))
@@ -35,7 +36,7 @@ def test_deep_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
 
     try:
         append('First complete transaction.')
-        connect = encrypted._sqlcipher.connect
+        connect = sqlcipher.connect
         fired = []
 
         def connected(*args, **kwargs):
@@ -49,7 +50,7 @@ def test_deep_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
             connection.set_trace_callback(trace)
             return connection
 
-        monkeypatch.setattr(encrypted._sqlcipher, 'connect', connected)
+        monkeypatch.setattr(sqlcipher, 'connect', connected)
         during = inspect_memory_lifecycle_deep(tmp_path, master)
         after = inspect_memory_lifecycle_deep(tmp_path, master)
         assert fired

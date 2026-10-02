@@ -480,7 +480,7 @@ class RetrievalProvider:
             from contextlib import closing
 
             from daecore.security.key_material import derive_index_key
-            from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable
+            from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
             from daecore.storage.index import connections, errors
 
             try:

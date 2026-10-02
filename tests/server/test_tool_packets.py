@@ -1027,7 +1027,7 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
 def test_recent_context_packets_on_every_branch(harness, monkeypatch):
     from daecore.server.search import recent_context
     from daecore.server.tools import recall as recall_tools
-    from daecore.storage.database.read_pool import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolUnavailable
 
     tool = recall_tools._make_recent_context_tool()
     item = {'reference': mem_ref('recent'), 'memory_id': mem_ref('recent'), 'kind': 'owned_memory',

@@ -384,7 +384,7 @@ def check_content_access(tool_name: str, *, breach_check: bool = False, content_
         if coordinator.begun:
             coordinator.begin()  # A repaired initial generation may now be ready.
         _assert_content_path_warm(tool_name)
-    from daecore.storage.database.fs_safety import ensure_active_config_filesystems
+    from daecore.storage.database import ensure_active_config_filesystems
 
     ensure_active_config_filesystems(get_context().config())
     _dispatch_autonomous_forget_sweep()
@@ -1188,7 +1188,7 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
     try:
         from daecore.inference.model.assets import ModelAssetsReadOnly
         from daecore.inference.model.registry import ModelStagingInProgress
-        from daecore.storage.database.fs_safety import StoreFsUnsafeError
+        from daecore.storage.database import StoreFsUnsafeError
         from daecore.storage.index import errors
     except Exception:  # noqa: BLE001 untriaged
         return None

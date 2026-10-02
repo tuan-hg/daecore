@@ -43,7 +43,7 @@ def remove_empty_catalog(path: Path, key: bytes) -> bool:
     from contextlib import closing
 
     from daecore._exclusive_lock import LockHeldError, acquire_lease
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
     from daecore.storage.index.errors import SchemaMismatchError
 
     directory = path.with_name(path.name + '.roots')
@@ -86,11 +86,7 @@ def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
     """Keep a renamed descriptor's root before the old pathname disappears."""
     from contextlib import ExitStack
 
-    from daecore.storage.database.encrypted import (
-        DB_ERRORS,
-        EncryptedDbUnavailable,
-        open_encrypted_db,
-    )
+    from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, open_encrypted_db
     from daecore.storage.index.connections import open_db_readonly
     from daecore.storage.index.key import (
         IndexKeyUnavailable,
@@ -175,7 +171,7 @@ def sweep_retained_root(root, descriptors: list[Path], key: bytes) -> tuple[int,
     from contextlib import ExitStack, closing
 
     from daecore._exclusive_lock import LockHeldError
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
     from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.payloads import BATCH_ROWS, unreferenced_payloads
 
@@ -233,11 +229,7 @@ def reconcile_files(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> Re
     report the failure; they are never inferred to be empty.
     """
     from daecore._exclusive_lock import LockHeldError
-    from daecore.storage.database.encrypted import (
-        DB_ERRORS,
-        EncryptedDbUnavailable,
-        open_encrypted_db,
-    )
+    from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, open_encrypted_db
     from daecore.storage.index.errors import SchemaMismatchError
 
     retired = 0

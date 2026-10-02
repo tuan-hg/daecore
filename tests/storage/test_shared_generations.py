@@ -64,13 +64,13 @@ def _expected(conn):
 
 
 def test_snapshot_payload_membership_uses_the_copied_database_view(generation, monkeypatch):
-    from daecore.storage.database import encrypted
+    from daecore.storage import database
 
     path, catalog_path, _ = generation
     snapshot = path.with_name('concurrent-copy.db')
     with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as source:
         expected = _expected(source)
-    open_database = encrypted.open_encrypted_db
+    open_database = database.open_encrypted_db
     committed = []
 
     class ConcurrentCopy:
@@ -93,7 +93,7 @@ def test_snapshot_payload_membership_uses_the_copied_database_view(generation, m
             return ConcurrentCopy(connection)
         return connection
 
-    monkeypatch.setattr(encrypted, 'open_encrypted_db', open_with_concurrent_edit)
+    monkeypatch.setattr(database, 'open_encrypted_db', open_with_concurrent_edit)
     connections.snapshot_index_copy(path, snapshot)
     assert committed == [True]
     with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
@@ -218,13 +218,13 @@ def test_metadata_reader_defers_collection_without_waiting_for_its_snapshot(gene
 
 
 def test_reclamation_retries_after_metadata_acknowledgement_fails(generation, monkeypatch):
-    from daecore.storage.database import encrypted
+    from daecore.storage import database
 
     path, catalog_path, identity = generation
     with closing(connections.open_db(path, encryption_key=KEY)) as conn:
         conn.execute("DELETE FROM chunks WHERE source_path='docs/remove.md'")
         conn.commit()
-    opener = encrypted.open_encrypted_db
+    opener = database.open_encrypted_db
 
     class FailedAcknowledgement:
         def __init__(self, connection):
@@ -239,7 +239,7 @@ def test_reclamation_retries_after_metadata_acknowledgement_fails(generation, mo
     with SharedObjects(catalog_path, KEY) as catalog:
         with catalog.root(identity, exclusive=True) as root:
             with monkeypatch.context() as patch:
-                patch.setattr(encrypted, 'open_encrypted_db', lambda *a, **kw: FailedAcknowledgement(opener(*a, **kw)))
+                patch.setattr(database, 'open_encrypted_db', lambda *a, **kw: FailedAcknowledgement(opener(*a, **kw)))
                 with pytest.raises(OSError, match='after catalog'):
                     sweep_retained_root(root, [path], KEY)
             # An acknowledgement failure must not require the removed bytes
@@ -357,7 +357,7 @@ def test_damaged_descriptor_does_not_pin_unrelated_roots(generation):
 
 @pytest.mark.parametrize('failure', ['corrupt_first', 'missing_key', 'second_export'])
 def test_rollback_preparation_failure_keeps_every_live_generation(generation, monkeypatch, failure):
-    from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.database import EncryptedDbUnavailable
     from daecore.storage.index import snapshots as index_snapshots
 
     first, _, _ = generation
@@ -390,7 +390,7 @@ def test_rollback_preparation_failure_keeps_every_live_generation(generation, mo
 
 @pytest.mark.parametrize('journal_mode', ['delete', 'wal'])
 def test_rollback_preserves_snapshot_and_relocates_shared_bindings(generation, journal_mode):
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
     from daecore.storage.index.snapshots import restore_families, snapshot_family
 
     path, catalog_path, _ = generation

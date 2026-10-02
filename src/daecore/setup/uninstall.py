@@ -1143,10 +1143,7 @@ def prove_bundle_adoptable(
         home_identity,
         resolve_master,
     )
-    from daecore.storage.database.encrypted import (
-        open_encrypted_db,
-        verify_page_integrity,
-    )
+    from daecore.storage.database import open_encrypted_db, verify_page_integrity
 
     target = Path(daecore_home if daecore_home is not None else home())
     store_dirs = tuple(sorted(memory_store_dirs(target)))

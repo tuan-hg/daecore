@@ -34,7 +34,7 @@ from daecore.retrieval.channel_fusion import (
 )
 from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
-from daecore.storage.database.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
+from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
 from daecore.storage.index import connections, errors, metadata, model_policy, profiles
 from daecore.storage.index.chunk_projection import decode_content_types, decode_posteriors
 from daecore.storage.index.schema import drop_digest_storage
@@ -255,7 +255,7 @@ class SemanticSearcher:
     def conn(self, connection):
         self._base_connection = connection
         self._dense_cache_owner = _DenseCacheOwner()
-        from daecore.storage.database.read_pool import ReadPool
+        from daecore.storage.database import ReadPool
 
         if connection is not None and self.__dict__.get('_query_readers') is None:
             self._query_readers = ReadPool(self._open_query_reader)
@@ -289,7 +289,7 @@ class SemanticSearcher:
             return
         from daecore._exclusive_lock import LockHeldError
         from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.database.read_pool import ReadPoolUnavailable
+        from daecore.storage.database import ReadPoolUnavailable
         from daecore.storage.index.search_atoms import search_revision, withdrawal_revision
 
         readers = self.__dict__.get('_query_readers')
@@ -489,7 +489,7 @@ class SemanticSearcher:
         # flip between those two operations must not relabel one searcher's
         # connection as a different generation.
         self.conn = connections.open_db_readonly(p, allow_wal=True)
-        from daecore.storage.database.read_pool import READ_PAGE_CACHE_KIB
+        from daecore.storage.database import READ_PAGE_CACHE_KIB
 
         self.conn.execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
         # Read-only drift classification (never mutates — an earlier version
@@ -1086,8 +1086,7 @@ class SemanticSearcher:
         )
         from daecore.memory.consent import consent_state
         from daecore.memory.policy import memory_context_filter_reason
-        from daecore.storage.database.encrypted import EncryptedDbUnavailable
-        from daecore.storage.database.read_pool import ReadPoolUnavailable
+        from daecore.storage.database import EncryptedDbUnavailable, ReadPoolUnavailable
 
         # An enclosing query owns its retry, including disclosure and hydration.
         attempts = 1 if getattr(self._query_connections, 'connection', None) is not None else 2

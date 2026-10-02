@@ -741,7 +741,7 @@ def test_code_retirement_looks_a_text_up_across_scopes_without_a_partition_scan(
 
 
 def test_a_stalled_shared_loader_cannot_hold_every_waiter(monkeypatch):
-    from daecore.storage.database.read_pool import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolUnavailable
 
     cache, owner = dense._ByteCache(1024), _DenseCacheOwner()
     entered, finish = Event(), Event()

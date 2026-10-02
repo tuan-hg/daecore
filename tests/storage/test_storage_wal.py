@@ -35,16 +35,18 @@ class _PragmaInterrupt(BaseException):
 
 
 def test_open_db_closes_its_connection_when_a_writer_pragma_fails(tmp_path, monkeypatch):
+    from daecore_core import sqlcipher
+
     from daecore.storage.index import connections, lexical
 
     opened = []
     index_connection_class = lexical.connection_factory
 
-    def failing_busy_timeout(driver):
-        class FailingConnection(index_connection_class(driver)):
+    def failing_busy_timeout(connection_class, cursor_class):
+        class FailingConnection(index_connection_class(connection_class, cursor_class)):
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, **kwargs)
-                opened.append((driver, self))
+                opened.append(self)
 
             def execute(self, sql, *args):
                 if sql.startswith('PRAGMA busy_timeout'):
@@ -56,6 +58,6 @@ def test_open_db_closes_its_connection_when_a_writer_pragma_fails(tmp_path, monk
     monkeypatch.setattr(lexical, 'connection_factory', failing_busy_timeout)
     with pytest.raises(_PragmaInterrupt):
         connections.open_db(tmp_path / 'index.db')
-    [(driver, conn)] = opened
-    with pytest.raises(driver.ProgrammingError, match='closed'):
+    [conn] = opened
+    with pytest.raises(sqlcipher.ProgrammingError, match='closed'):
         conn.execute('SELECT 1')

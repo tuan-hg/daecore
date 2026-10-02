@@ -371,11 +371,12 @@ def test_canonical_reader_failure_preserves_native_corpus_recall(
     from pathlib import Path
     from types import SimpleNamespace
 
+    from daecore_core import sqlcipher
+
     from daecore.server.lifecycle import ServingContext
     from daecore.server.scoping import CorpusWorkspaceSelection
     from daecore.server.search import recall as server_search
     from daecore.server.search.recall import MEMORY_STORE_UNAVAILABLE
-    from daecore.storage.database.encrypted import _sqlcipher
     from tests._helpers.serving_index import config_for_index
 
     record = make_record('anchor memory reader fails')
@@ -405,7 +406,7 @@ def test_canonical_reader_failure_preserves_native_corpus_recall(
         if failure_at == 'attach':
             original(owner, *args)
             connections.append(args[0])
-        raise _sqlcipher.OperationalError('canonical read interrupted')
+        raise sqlcipher.OperationalError('canonical read interrupted')
 
     if failure_at == 'open':
         monkeypatch.setattr(backend._query_readers, '_factory', lambda: fail(backend))
@@ -423,7 +424,7 @@ def test_canonical_reader_failure_preserves_native_corpus_recall(
     for connection in connections:
         # Failure retires this query handle; the canonical attachment and key
         # cannot survive in the reusable pool after a failed statement.
-        with pytest.raises(_sqlcipher.ProgrammingError, match='closed'):
+        with pytest.raises(sqlcipher.ProgrammingError, match='closed'):
             connection.execute('PRAGMA database_list')
 
 

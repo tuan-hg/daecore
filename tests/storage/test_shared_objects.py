@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from daecore._exclusive_lock import LockHeldError
-from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.database import open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.shared_generations import reconcile_files
 from daecore.storage.index.shared_objects import SharedObjects

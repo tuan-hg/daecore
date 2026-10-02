@@ -77,7 +77,7 @@ def test_engine_statistics_preserve_canonical_reopen(tmp_path, maintenance):
 
 def test_partial_canonical_schema_stays_refused(tmp_path):
     from daecore.memory.canonical.backend import SqlcipherBackend
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     path = tmp_path / 'store.enc'
     backend = SqlcipherBackend(tmp_path, b's' * 32)
@@ -104,7 +104,7 @@ def test_open_rechecks_a_schema_completed_by_another_connection(tmp_path, monkey
     from daecore.memory.canonical import backend as sqlcipher_backend
     from daecore.memory.canonical import store_schema
     from daecore.storage import meta_store
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     if store_kind == 'canonical':
         owner = store_schema
@@ -448,7 +448,7 @@ def test_pending_winner_constraint_rejects_a_closed_or_superseded_revision(tmp_p
 
     from daecore.memory.records.schema import format_time
     from daecore.memory.store import MemoryStore
-    from daecore.storage.database.encrypted import DB_ERRORS
+    from daecore.storage.database import DB_ERRORS
     from tests._helpers.evidence_ids import mem_ref
 
     with closing(MemoryStore(tmp_path, encryption_key=b'p' * 32)) as store:

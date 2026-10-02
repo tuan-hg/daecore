@@ -68,7 +68,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         from daecore.operations.errors import OperationRefusedError
         from daecore.security.key_material import KeyMaterialUnavailableError
         from daecore.security.lock_state import StoreLockedError
-        from daecore.storage.database.fs_safety import StoreFsUnsafeError
+        from daecore.storage.database import StoreFsUnsafeError
         from daecore.storage.index.generations import (
             BuildPriorityFenceError,
             GenerationCandidateExistsError,

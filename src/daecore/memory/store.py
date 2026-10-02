@@ -189,7 +189,7 @@ class MemoryStore:
         ``recovery_ro=True`` is a stronger, orthogonal read-only mode for
         callers (export, backup verification) that must be able to READ a
         store whose home has been refused for ACTIVE use by
-        :func:`daecore.storage.database.fs_safety.ensure_active_store_fs` (e.g. a
+        :func:`daecore.storage.database.ensure_active_store_fs` (e.g. a
         cloud-synced or network path). When set: the active filesystem
         guard is skipped entirely, key resolution is forced GET-ONLY
         (never mints, regardless of ``create``), and the connection opens with
@@ -207,8 +207,7 @@ class MemoryStore:
         location = resolve_memory_store_location(config_or_root)
         active_home = _active_store_home_for(config_or_root)
         if active_home is not None and not recovery_ro:
-            from daecore.storage.database.fs_probe import read_virtualization_ack
-            from daecore.storage.database.fs_safety import ensure_active_store_fs
+            from daecore.storage.database import ensure_active_store_fs, read_virtualization_ack
 
             ack_present = read_virtualization_ack() is not None
             ensure_active_store_fs(active_home, ack_present=ack_present)

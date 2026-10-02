@@ -883,10 +883,7 @@ def test_virtualized_filesystem_ack_requires_configuration_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.storage.database.fs_probe import (
-        FsVirtualizationFinding,
-        write_virtualization_ack,
-    )
+    from daecore.storage.database import FsVirtualizationFinding, write_virtualization_ack
 
     finding = FsVirtualizationFinding(
         kind='test',

@@ -6,7 +6,7 @@ pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
 def test_profile_reads_during_a_payload_catalog_write(tmp_path):
-    from daecore.storage.database.encrypted import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
     from daecore.storage.index import chunk_projection, connections, profiles
     from daecore.storage.index.key import key_for_open
 

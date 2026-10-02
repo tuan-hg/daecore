@@ -86,7 +86,7 @@ def inspect_page_integrity(
         return PageIntegrityReport(len(stores), 0, 0, 0, True, False)
 
     from daecore.security.key_material import derive_project_key
-    from daecore.storage.database.encrypted import open_encrypted_db, verify_page_integrity
+    from daecore.storage.database import open_encrypted_db, verify_page_integrity
 
     verified = 0
     breaches = 0
