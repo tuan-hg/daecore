@@ -37,12 +37,13 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     disk, never a warm daemon.
     """
     import daecore.cli.retrieval_commands as _pkg
-    from daecore import storage, term
+    from daecore import term
     from daecore.inference.model.prepare import (
         PREPARE_DEGRADED,
         PREPARE_FAILED,
         prepare_models,
     )
+    from daecore.storage.index import model_policy
 
     config = config_override if config_override is not None else _pkg._load_config(args)
     embedder = config.embedder_model
@@ -51,11 +52,11 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     # enforce at runtime (and `prepare_models` re-checks). This is defense in
     # depth for hand-built Config objects outside the authority loader.
     try:
-        storage.check_model_allowed(
-            embedder, storage.ALLOWED_EMBEDDER_MODELS, 'embedder',
+        model_policy.check_model_allowed(
+            embedder, model_policy.ALLOWED_EMBEDDER_MODELS, 'embedder',
         )
-        storage.check_model_allowed(
-            reranker, storage.ALLOWED_RERANKER_MODELS, 'reranker',
+        model_policy.check_model_allowed(
+            reranker, model_policy.ALLOWED_RERANKER_MODELS, 'reranker',
         )
     except ValueError as e:
         term.step('fail', 'model identity mismatch', detail=str(e), stream=sys.stdout)

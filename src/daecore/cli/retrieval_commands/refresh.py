@@ -89,11 +89,11 @@ def _render_refresh_preflight(
     state: RebuildPreflightState | None = None,
 ) -> RebuildPreflightState:
     """Explain what is known, unknown, reusable, and potentially expensive."""
-    from daecore import storage
     from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
     from daecore.config import effective_embedder_max_seq
     from daecore.inference.accelerator import accelerator_notice
     from daecore.retrieval import embedders
+    from daecore.storage.index import model_policy
 
     state = state or rebuild.inspect_rebuild(config)
     if reembed_only:
@@ -109,7 +109,7 @@ def _render_refresh_preflight(
     term.step("info", "scope", detail=scope, stream=sys.stdout)
 
     embedder_model = (
-        getattr(config, "embedder_model", None) or storage.EMBED_MODEL
+        getattr(config, "embedder_model", None) or model_policy.EMBED_MODEL
     )
     raw_providers: tuple[str, ...] = ()
     try:
@@ -209,7 +209,7 @@ def _render_refresh_preflight(
             shape_matches = (
                 state.served_embedder_model == str(config.embedder_model)
                 and state.served_embedder_dim
-                == str(storage.infer_embed_dim(config.embedder_model))
+                == str(model_policy.infer_embed_dim(config.embedder_model))
                 and state.served_embedder_max_seq
                 == str(effective_embedder_max_seq(config.embedder_model))
             )

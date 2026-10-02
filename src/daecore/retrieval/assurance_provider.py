@@ -69,8 +69,8 @@ def inspect_retrieval_generation(
     master_key: bytes,
 ) -> RetrievalInspection:
     """Validate one stable served generation without query-side telemetry."""
-    from daecore import storage
     from daecore.security.key_material import derive_index_key
+    from daecore.storage.index import connections, errors, model_policy, profiles
     from daecore.storage.index.generations import capture_generation_snapshot
 
     snapshot = capture_generation_snapshot(config.index_path)
@@ -79,19 +79,19 @@ def inspect_retrieval_generation(
             present=False,
         )
     try:
-        connection = storage.open_db_readonly(
+        connection = connections.open_db_readonly(
             snapshot.path,
             encryption_key=derive_index_key(bytes(master_key)),
             allow_wal=True,
         )
-    except storage.SchemaMismatchError:
+    except errors.SchemaMismatchError:
         # Shared payload ownership is necessary even before body inspection.
         # Report the failed component instead of aborting Doctor's other checks.
         return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1)
     try:
-        storage.verify_schema(
+        profiles.verify_schema(
             connection,
-            embed_dim=storage.infer_embed_dim(config.embedder_model),
+            embed_dim=model_policy.infer_embed_dim(config.embedder_model),
             embedder_model=config.embedder_model,
         )
         from daecore.storage.index.lexical import require_coverage
@@ -99,7 +99,7 @@ def inspect_retrieval_generation(
         keyword_faults = None
         try:
             require_coverage(connection)
-        except storage.SchemaMismatchError:
+        except errors.SchemaMismatchError:
             keyword_faults = 1
         expected_hash = (
             config.registry_signature
@@ -245,7 +245,6 @@ def inspect_retrieval_generation_deep(
     master_key: bytes,
 ) -> RetrievalInspection:
     """Seal publication, source coverage, and both retrieval execution lanes."""
-    from daecore import storage
     from daecore.retrieval.build.reconcile import PUBLICATION_COMPLETE
     from daecore.retrieval.build.state import (
         read_publication_inventory_json,
@@ -253,6 +252,7 @@ def inspect_retrieval_generation_deep(
     )
     from daecore.security.key_material import derive_index_key
     from daecore.sqlite_identity import require_database_integrity
+    from daecore.storage.index import connections, errors, model_policy, profiles
     from daecore.storage.index.generations import capture_generation_snapshot
     from daecore.storage.index.ingestion_reports import read_ingestion_report_summaries
 
@@ -262,20 +262,20 @@ def inspect_retrieval_generation_deep(
             present=False,
         )
     try:
-        connection = storage.open_db_readonly(
+        connection = connections.open_db_readonly(
             snapshot.path,
             encryption_key=derive_index_key(bytes(master_key)),
             allow_wal=True,
         )
-    except storage.SchemaMismatchError:
+    except errors.SchemaMismatchError:
         # Shared payload ownership is necessary even before body inspection.
         # Report the failed component instead of aborting Doctor's other checks.
         return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1)
     try:
         require_database_integrity(connection)
-        storage.verify_schema(
+        profiles.verify_schema(
             connection,
-            embed_dim=storage.infer_embed_dim(config.embedder_model),
+            embed_dim=model_policy.infer_embed_dim(config.embedder_model),
             embedder_model=config.embedder_model,
         )
         chunk_count = int(connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
@@ -287,14 +287,14 @@ def inspect_retrieval_generation_deep(
         keyword_faults = 0
         try:
             verify_integrity(connection)
-        except storage.SchemaMismatchError:
+        except errors.SchemaMismatchError:
             keyword_faults = 1
         from daecore.storage.index.payloads import verify_payloads
 
         payload_faults = 0
         try:
             verify_payloads(connection)
-        except storage.SchemaMismatchError:
+        except errors.SchemaMismatchError:
             payload_faults = 1
         expected_hash = (
             config.registry_signature
@@ -479,12 +479,12 @@ class RetrievalProvider:
         if snapshot.path.is_file():
             from contextlib import closing
 
-            from daecore import storage
             from daecore.security.key_material import derive_index_key
             from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable
+            from daecore.storage.index import connections, errors
 
             try:
-                with closing(storage.open_db_readonly(
+                with closing(connections.open_db_readonly(
                     snapshot.path, encryption_key=derive_index_key(self._master_key),
                     allow_wal=True, metadata_only=True,
                 )) as connection:
@@ -492,7 +492,7 @@ class RetrievalProvider:
                 if binding is not None:
                     payload_path = (snapshot.path.parent / binding[0]).resolve()
                     subject.update({f'payload_{name}': value for name, value in sqlite_subject_identity(payload_path).items()})
-            except (EncryptedDbUnavailable, storage.SchemaMismatchError, *DB_ERRORS):
+            except (EncryptedDbUnavailable, errors.SchemaMismatchError, *DB_ERRORS):
                 # A damaged binding is still a measurable main-file subject;
                 # the inspection records the actual ownership failure.
                 subject['payloads'] = {'state': 'unavailable'}

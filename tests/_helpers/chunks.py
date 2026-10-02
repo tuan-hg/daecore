@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 # Independent physical fixture for tests that deliberately omit other tables.
-# Healthy integration fixtures should use storage.init_schema instead.
+# Healthy integration fixtures should use chunk_projection.init_schema instead.
 VECTOR_REFERENCE_DDL = (
     'CREATE TABLE IF NOT EXISTS vec_chunks ('
     'rowid INTEGER PRIMARY KEY, embedding_ref BLOB NOT NULL '

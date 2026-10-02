@@ -20,13 +20,13 @@ import pytest
 from mcp.client import Client
 from mcp.types import Implementation
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id, heading_id
 from daecore.memory import index_projection
 from daecore.server import application
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.evidence_ids import shown, stored
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -55,7 +55,7 @@ SCENARIO_TOOLS = {
 
 
 def _write(base, text, *, path=PATH, state='live'):
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id=WS, source_path=path, corpus_state=state,
             input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
@@ -77,18 +77,18 @@ def world(monkeypatch):
     with closing(MemoryStore(serving_context().config())) as provisioned:
         provisioned.list_events()
     base = serving_context().config().index_path
-    with closing(storage.open_db(base)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         stamp_build_contract_meta(conn, character_geometry())
         stamp_embedding_execution(conn)
         (passage,) = project_chunks([make_chunk(
             'Rebuild the cache nightly.', source_path=PATH, section_path='# Cache > ## Rebuilds',
         )])
-        storage.insert_chunk(conn, chunk=passage, embedding=[1., 0., 0.], now_epoch=0)
+        chunk_projection.insert_chunk(conn, chunk=passage, embedding=[1., 0., 0.], now_epoch=0)
         conn.commit()
     _write(base, GUIDE)
     _write(base, '# Restore\n\nStop the writers, then restore the newest backup.\n', path='docs/restore.md')
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
@@ -102,7 +102,7 @@ def world(monkeypatch):
 def _project(world, reference: str) -> None:
     """Publish one written memory to the serving index, as the projector would."""
     record = world.store.get(stored(world.store, reference))
-    with closing(storage.open_db(world.base)) as conn:
+    with closing(connections.open_db(world.base)) as conn:
         index_projection.project_record(conn, record, [1., 0., 0.])
         conn.commit()
 

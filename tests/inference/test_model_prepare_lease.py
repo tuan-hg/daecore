@@ -3,18 +3,18 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from daecore import storage
 from daecore.inference import classifier, lora_reranker
 from daecore.inference.model import assets
 from daecore.inference.model import cache as cache_mod
 from daecore.inference.model import prepare as prepare_mod
 from daecore.inference.model.cache import CacheCollectionReport
+from daecore.storage.index import model_policy
 
 
 def test_prepare_leases_the_ready_release_reranker(monkeypatch) -> None:
     config = SimpleNamespace(
-        embedder_model=storage.DEFAULT_EMBED_MODEL,
-        reranker_model=storage.DEFAULT_RERANKER_MODEL,
+        embedder_model=model_policy.DEFAULT_EMBED_MODEL,
+        reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
     )
     cuda_bundle = SimpleNamespace(label="cuda")
     classifier_bundle = SimpleNamespace(label="classifier")
@@ -24,7 +24,7 @@ def test_prepare_leases_the_ready_release_reranker(monkeypatch) -> None:
     monkeypatch.setattr(
         lora_reranker,
         "RERANK_BUNDLE_SPECS",
-        {storage.DEFAULT_RERANKER_MODEL: cuda},
+        {model_policy.DEFAULT_RERANKER_MODEL: cuda},
     )
     monkeypatch.setattr(prepare_mod, "prepare_embedder", lambda _model: None)
     monkeypatch.setattr(prepare_mod, "prepare_reranker", lambda _model: None)

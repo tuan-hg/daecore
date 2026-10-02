@@ -5,7 +5,6 @@ import dataclasses
 import inspect
 import unittest
 
-from daecore import storage
 from daecore.inference import lora_reranker as reranker
 from daecore.inference.model import registry as model_registry
 from daecore.inference.sequence_budget import (
@@ -13,6 +12,7 @@ from daecore.inference.sequence_budget import (
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
     PRODUCTION_RERANK_SEQUENCE_PROFILE,
 )
+from daecore.storage.index import model_policy
 from tests._helpers.rerank_staging import _fixture_realization
 
 
@@ -35,7 +35,7 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
         self.assertNotEqual(spec.max_seq_len, DENSE_SEQUENCE_BUDGET)
 
     def test_daecore_modernbert_bundle_uses_the_active_cuda_fp16_profile(self):
-        spec = reranker.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL]
+        spec = reranker.RERANK_BUNDLE_SPECS[model_policy.DEFAULT_RERANKER_MODEL]
         self.assertEqual(
             spec.max_seq_len,
             PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
@@ -63,7 +63,7 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
 
     def test_production_profile_aligns_passage_with_embedder(self):
         embed_len = model_registry.EMBED_MODEL_SPECS[
-            storage.DEFAULT_EMBED_MODEL
+            model_policy.DEFAULT_EMBED_MODEL
         ].max_seq_len
         self.assertEqual(
             embed_len,
@@ -72,7 +72,7 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
         self.assertEqual(embed_len, DENSE_SEQUENCE_BUDGET)
 
     def test_ranking_contract_is_independent_of_serving_realization(self):
-        spec = reranker.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL]
+        spec = reranker.RERANK_BUNDLE_SPECS[model_policy.DEFAULT_RERANKER_MODEL]
         alternate_graph = dataclasses.replace(spec.artifacts[0], source_sha256="b" * 64)
         alternate = dataclasses.replace(
             spec,

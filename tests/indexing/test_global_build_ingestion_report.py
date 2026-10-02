@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from daecore import storage
 from daecore.config import load_config
+from daecore.storage.index import connections, ingestion_reports
 from daecore.workspace.registry import load_registry, register_workspace
 from tests.indexing.test_global_build import (
     _build_global,
@@ -46,9 +46,9 @@ def test_global_build_persists_complete_report_for_each_workspace(
     by_workspace = _chunks_by_workspace(config.index_path)
     assert by_workspace.get("ws-a", 0) >= 1
     assert by_workspace.get("ws-b", 0) >= 1
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        reports = storage.read_ingestion_report_summaries(conn, verify=True)
+        reports = ingestion_reports.read_ingestion_report_summaries(conn, verify=True)
     finally:
         conn.close()
     assert [report.workspace_id for report in reports] == ["ws-a", "ws-b"]

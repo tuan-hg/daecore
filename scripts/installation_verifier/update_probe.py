@@ -64,7 +64,6 @@ def snapshot(*, probe_models=False, verify_vectors=True):
 
 
 def _snapshot(*, probe_models, verify_vectors):
-    from daecore import storage
     from daecore.config import load_config
     from daecore.daemon.maintenance.status import read_maintenance_status
     from daecore.daemon.update import read_pending_update_state, read_update_state
@@ -75,6 +74,7 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore.memory.reclassification import existing_transition_store
     from daecore.paths import home
     from daecore.reconcile import plan_current, stored_fingerprints_for
+    from daecore.storage.index import connections, metadata, model_policy
     from daecore.storage.index.citation_reading import read_citation_status_keys
     from daecore.storage.index.document_state import read_memory_link_revisions
     from daecore.storage.index.generations import index_exists
@@ -89,7 +89,7 @@ def _snapshot(*, probe_models, verify_vectors):
         from daecore.storage.index.vector_encoding import encoded_vector_size, unpack_embedding
 
     config = load_config()
-    dimensions = storage.infer_embed_dim(config.embedder_model)
+    dimensions = model_policy.infer_embed_dim(config.embedder_model)
     store = existing_transition_store(config, recovery_ro=True)
     try:
         records = [] if store is None else store.list_records(include_inactive=True)
@@ -121,7 +121,7 @@ def _snapshot(*, probe_models, verify_vectors):
         memory_statuses = {}
         embedding = {}
         if index_exists(config.index_path):
-            conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+            conn = connections.open_db_readonly(config.index_path, allow_wal=True)
             try:
                 for name in (
                     "schema_version",
@@ -133,7 +133,7 @@ def _snapshot(*, probe_models, verify_vectors):
                     "geometry_version",
                     "chunking_contract_version",
                 ):
-                    embedding[name] = storage.get_meta(conn, name)
+                    embedding[name] = metadata.get_meta(conn, name)
                 from daecore.storage.index.search_atoms import chunk_vector_relation
 
                 relation = chunk_vector_relation(conn)

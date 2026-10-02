@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.inference.model import registry
 from daecore.retrieval import dense
 from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
 from daecore.server import lifecycle
+from daecore.storage.index import chunk_projection, connections, errors
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.serving_index import config_for_index, create_index
 
@@ -65,9 +65,9 @@ def test_warmup_preloads_search_state_on_a_background_worker(profile_path, tmp_p
     from tests._helpers.execution_profile import stamp_active_embedding_execution
 
     chunk = project_chunks([make_chunk('a preloaded piece of evidence', source='docs', source_path='warm.md', section_path='Warm', workspace_id='ws-test')], source_name='docs')[0]
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         stamp_active_embedding_execution(conn)
-        storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
         conn.commit()
     with lifecycle.ServingContext(config_for_index(base)) as serving:
         serving.warm()
@@ -95,9 +95,9 @@ def test_a_searcher_reopened_after_warmup_is_preloaded_again(profile_path, tmp_p
     from tests._helpers.execution_profile import stamp_active_embedding_execution
 
     chunk = project_chunks([make_chunk('evidence that survives a reopen', source='docs', source_path='warm.md', section_path='Warm', workspace_id='ws-test')], source_name='docs')[0]
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         stamp_active_embedding_execution(conn)
-        storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
         conn.commit()
 
     def preloads():
@@ -159,7 +159,7 @@ def test_preload_damage_names_explicit_refresh_without_mutating(profile_path, ca
     serving._stopping = threading.Event()
 
     def damaged(**_kwargs):
-        raise storage.SchemaMismatchError('broken vector reference')
+        raise errors.SchemaMismatchError('broken vector reference')
 
     serving._preload_search(SimpleNamespace(preload_search_state=damaged))
     assert 'search_preload_failed=SchemaMismatchError' in profile_path.read_text(encoding='utf-8')
@@ -175,8 +175,8 @@ def test_recall_records_real_ranking_stages_with_an_independent_stderr_gate(prof
     base = tmp_path / 'index.db'
     create_index(base)
     chunk = project_chunks([make_chunk('a useful piece of evidence', source='docs', source_path='proof.md', section_path='Proof', workspace_id='ws-test')], source_name='docs')[0]
-    with closing(storage.open_db(base)) as conn:
-        storage.insert_chunk(conn, chunk=chunk, embedding=[0.0] * 768, now_epoch=1)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.0] * 768, now_epoch=1)
         conn.commit()
     with SemanticSearcher(base, announce_drift=False) as searcher:
         assert searcher.hybrid_search('evidence', None)

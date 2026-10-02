@@ -4,8 +4,8 @@ from contextlib import closing
 
 import pytest
 
-from daecore import storage
 from daecore.storage.database.encrypted import open_encrypted_db
+from daecore.storage.index import connections, errors
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import IndexPayloads, reference_batches, unreferenced_payloads
 from daecore.storage.index.shared_generations import reconcile_files
@@ -17,9 +17,9 @@ KEY = b'r' * 32
 def test_recovery_refuses_ambiguous_digest_storage():
     with closing(sqlite3.connect(':memory:')) as conn:
         conn.execute('CREATE TABLE search_atoms (text_sha256 TEXT, text_sha256_bytes BLOB)')
-        with pytest.raises(storage.SchemaMismatchError, match='unambiguous'):
+        with pytest.raises(errors.SchemaMismatchError, match='unambiguous'):
             list(reference_batches(conn))
-        with pytest.raises(storage.SchemaMismatchError, match='unambiguous'):
+        with pytest.raises(errors.SchemaMismatchError, match='unambiguous'):
             unreferenced_payloads(conn, [b'x' * 32])
 
 
@@ -51,7 +51,7 @@ def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_pat
             assert {key for batch in reference_batches(conn) for key in batch} == set(keys)
             digest_column = 'text_sha256' if stored_hex else 'text_sha256_bytes'
             conn.execute(f'INSERT INTO search_atoms ({digest_column}) VALUES (NULL)')
-            with pytest.raises(storage.SchemaMismatchError, match='invalid shared-payload reference'):
+            with pytest.raises(errors.SchemaMismatchError, match='invalid shared-payload reference'):
                 list(reference_batches(conn))
             conn.rollback()
             statements = []
@@ -63,7 +63,7 @@ def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_pat
             for table in tables[:2]:
                 assert any(f'SEARCH {table} USING' in step for step in plan), plan
 
-    storage.snapshot_index_copy(source, snapshot)
+    connections.snapshot_index_copy(source, snapshot)
     source.unlink()
     with SharedObjects(catalog_path, KEY) as catalog:
         for _ in range(6):
@@ -71,6 +71,6 @@ def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_pat
             while catalog.collect() is not None:
                 pass
         assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (orphan,)).fetchone() is None
-    with closing(storage.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
+    with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
         assert {key for batch in reference_batches(copied) for key in batch} == set(keys)
         assert copied.payloads.read(keys) == bodies

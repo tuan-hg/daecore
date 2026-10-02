@@ -3,8 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from daecore import storage
 from daecore.retrieval.build.contract import BUILD_STATE_VERSION, BuildSemanticContract
+from daecore.storage.index import schema
 
 
 def install_controlled_embedder_assets(root: Path, monkeypatch) -> Path:
@@ -26,7 +26,7 @@ def install_controlled_embedder_assets(root: Path, monkeypatch) -> Path:
 def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
     values: dict[str, Any] = {
         "build_state_version": BUILD_STATE_VERSION,
-        "index_schema_version": str(storage.SCHEMA_VERSION),
+        "index_schema_version": str(schema.SCHEMA_VERSION),
         "resolved_config_sha256": "0" * 64,
         "parser_contract_version": 1,
         "chunking_contract_version": 1,

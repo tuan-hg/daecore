@@ -366,17 +366,17 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
     whose value is called with the final :class:`RolePrepareOutcome` before
     exit. No exception escapes into the observer — classification into
     outcomes happens here, once."""
-    from daecore import storage
     from daecore.inference.lora_reranker import RerankerProviderUnavailable
+    from daecore.storage.index import model_policy
 
     observe = observe or _null_observe
     embedder = str(config.embedder_model)
     reranker = str(config.reranker_model)
-    storage.check_model_allowed(
-        embedder, storage.ALLOWED_EMBEDDER_MODELS, 'embedder',
+    model_policy.check_model_allowed(
+        embedder, model_policy.ALLOWED_EMBEDDER_MODELS, 'embedder',
     )
-    storage.check_model_allowed(
-        reranker, storage.ALLOWED_RERANKER_MODELS, 'reranker',
+    model_policy.check_model_allowed(
+        reranker, model_policy.ALLOWED_RERANKER_MODELS, 'reranker',
     )
     outcomes: list[RolePrepareOutcome] = []
 

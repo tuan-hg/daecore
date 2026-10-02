@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.memory.records.coordinates import Origin
 from daecore.reports import (
     ReportError,
@@ -15,6 +14,7 @@ from daecore.reports import (
     build_telemetry_snapshot,
 )
 from daecore.reports.snapshots import _index_memory_facts
+from daecore.storage.index import chunk_projection, connections, ingestion_reports, metadata, schema
 from daecore.storage.index.ingestion_reports import IngestionReportEntry
 from tests._helpers.annotations import make_annotation
 from tests._helpers.chunks import projected_chunk
@@ -23,11 +23,11 @@ from tests._helpers.records import make_record
 
 
 def _seed_index(path) -> None:
-    connection = storage.open_db(path)
+    connection = connections.open_db(path)
     try:
-        storage.init_schema(connection, embed_dim=3)
+        chunk_projection.init_schema(connection, embed_dim=3)
         for index, workspace_id in enumerate(('ws-a', 'ws-b'), start=1):
-            storage.insert_chunk(
+            chunk_projection.insert_chunk(
                 connection,
                 chunk=projected_chunk(
                     f'workspace {index} evidence',
@@ -37,8 +37,8 @@ def _seed_index(path) -> None:
                 embedding=[0.1, 0.2, 0.3],
                 now_epoch=index,
             )
-        storage.set_meta(connection, 'schema_version', str(storage.SCHEMA_VERSION))
-        storage.set_meta(connection, 'indexed_at', '2026-08-30T00:00:00Z')
+        metadata.set_meta(connection, 'schema_version', str(schema.SCHEMA_VERSION))
+        metadata.set_meta(connection, 'indexed_at', '2026-08-30T00:00:00Z')
         connection.commit()
     finally:
         connection.close()
@@ -95,10 +95,10 @@ def test_stats_all_keeps_indexed_and_registered_empty_workspaces_distinct(
 
 def test_sources_snapshot_verifies_one_workspace(tmp_path) -> None:
     index = tmp_path / 'index.db'
-    connection = storage.open_db(index)
+    connection = connections.open_db(index)
     try:
-        storage.init_schema(connection, embed_dim=3)
-        storage.begin_ingestion_report(
+        chunk_projection.init_schema(connection, embed_dim=3)
+        ingestion_reports.begin_ingestion_report(
             connection,
             workspace_id='ws-a',
             admission_snapshot_sha256=None,
@@ -111,7 +111,7 @@ def test_sources_snapshot_verifies_one_workspace(tmp_path) -> None:
             prototype_fingerprint=None,
             embedder_fingerprint='model',
         )
-        storage.upsert_ingestion_entries(connection, (
+        ingestion_reports.upsert_ingestion_entries(connection, (
             IngestionReportEntry(
                 workspace_id='ws-a',
                 entry_kind='admission',
@@ -137,7 +137,7 @@ def test_sources_snapshot_verifies_one_workspace(tmp_path) -> None:
                 chunk_count=2,
             ),
         ))
-        storage.finalize_ingestion_report(connection, 'ws-a')
+        ingestion_reports.finalize_ingestion_report(connection, 'ws-a')
         connection.commit()
     finally:
         connection.close()
@@ -156,10 +156,10 @@ def test_sources_snapshot_verifies_one_workspace(tmp_path) -> None:
 
 def test_sources_snapshot_refuses_tampered_stored_evidence(tmp_path) -> None:
     index = tmp_path / 'index.db'
-    connection = storage.open_db(index)
+    connection = connections.open_db(index)
     try:
-        storage.init_schema(connection, embed_dim=3)
-        storage.begin_ingestion_report(
+        chunk_projection.init_schema(connection, embed_dim=3)
+        ingestion_reports.begin_ingestion_report(
             connection,
             workspace_id='ws-a',
             admission_snapshot_sha256=None,
@@ -172,7 +172,7 @@ def test_sources_snapshot_refuses_tampered_stored_evidence(tmp_path) -> None:
             prototype_fingerprint=None,
             embedder_fingerprint='model',
         )
-        storage.upsert_ingestion_entries(connection, (
+        ingestion_reports.upsert_ingestion_entries(connection, (
             IngestionReportEntry(
                 workspace_id='ws-a',
                 entry_kind='admission',
@@ -198,7 +198,7 @@ def test_sources_snapshot_refuses_tampered_stored_evidence(tmp_path) -> None:
                 chunk_count=1,
             ),
         ))
-        storage.finalize_ingestion_report(connection, 'ws-a')
+        ingestion_reports.finalize_ingestion_report(connection, 'ws-a')
         connection.execute(
             "UPDATE ingestion_report_entries SET reason = 'tampered' "
             "WHERE workspace_id = 'ws-a'",
@@ -228,10 +228,10 @@ def test_sources_snapshot_rejects_non_relative_paths(tmp_path, source_path) -> N
 
 def test_sources_snapshot_names_an_unrecorded_exact_path(tmp_path) -> None:
     index = tmp_path / 'index.db'
-    connection = storage.open_db(index)
+    connection = connections.open_db(index)
     try:
-        storage.init_schema(connection, embed_dim=3)
-        storage.begin_ingestion_report(
+        chunk_projection.init_schema(connection, embed_dim=3)
+        ingestion_reports.begin_ingestion_report(
             connection,
             workspace_id='ws-a',
             admission_snapshot_sha256=None,
@@ -244,7 +244,7 @@ def test_sources_snapshot_names_an_unrecorded_exact_path(tmp_path) -> None:
             prototype_fingerprint=None,
             embedder_fingerprint='model',
         )
-        storage.finalize_ingestion_report(connection, 'ws-a')
+        ingestion_reports.finalize_ingestion_report(connection, 'ws-a')
         connection.commit()
     finally:
         connection.close()
@@ -392,14 +392,14 @@ def test_memory_projection_facts_compare_identities_in_the_committed_wal(
     from daecore.memory.index_projection import record_to_chunk
 
     index = tmp_path / 'index.db'
-    connection = storage.open_db(index)
+    connection = connections.open_db(index)
     try:
-        storage.init_schema(connection, embed_dim=3)
+        chunk_projection.init_schema(connection, embed_dim=3)
         live = make_record('live projected memory')
         stale = make_record('stale projected memory')
         missing = make_record('missing projected memory')
         for ordinal, record in enumerate((live, stale), start=1):
-            storage.upsert_memory_chunk(
+            chunk_projection.upsert_memory_chunk(
                 connection,
                 chunk=record_to_chunk(record),
                 embedding=[0.1, 0.2, 0.3],

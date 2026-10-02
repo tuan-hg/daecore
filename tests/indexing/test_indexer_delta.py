@@ -26,11 +26,12 @@ from unittest.mock import patch
 
 import pytest
 
-from daecore import storage
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
-from daecore.storage.index import metadata
+from daecore.storage.index import chunk_projection, connections, metadata, model_policy
+from daecore.storage.index import ingestion_reports as _ingestion_reports
+from daecore.storage.index import metadata as _metadata
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 
 _EMBED_DIM = 768
@@ -66,8 +67,8 @@ def _make_config(repo: Path) -> Config:
         repo_root=repo,
         config_path=None,
         index_path=repo / "index.db",
-        embedder_model=storage.DEFAULT_EMBED_MODEL,
-        reranker_model=storage.DEFAULT_RERANKER_MODEL,
+        embedder_model=model_policy.DEFAULT_EMBED_MODEL,
+        reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
         sources=(
             SourceConfig(
                 name="docs",
@@ -88,7 +89,7 @@ def _make_config(repo: Path) -> Config:
 # empty plaintext sibling (or fail to read the encrypted generation).
 
 def _chunk_count(db_path: Path) -> int:
-    conn = storage.open_db(str(db_path))
+    conn = connections.open_db(str(db_path))
     try:
         return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     finally:
@@ -96,7 +97,7 @@ def _chunk_count(db_path: Path) -> int:
 
 
 def _source_path_count(db_path: Path, source_path: str) -> int:
-    conn = storage.open_db(str(db_path))
+    conn = connections.open_db(str(db_path))
     try:
         return conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
@@ -107,9 +108,9 @@ def _source_path_count(db_path: Path, source_path: str) -> int:
 
 
 def _meta(db_path: Path, key: str) -> str | None:
-    conn = storage.open_db(str(db_path))
+    conn = connections.open_db(str(db_path))
     try:
-        return storage.get_meta(conn, key)
+        return _metadata.get_meta(conn, key)
     finally:
         conn.close()
 
@@ -123,10 +124,10 @@ def _set_watermark(db_path: Path, epoch: float) -> None:
     mtimes it also fixes — making mid-batch-failure re-discovery
     deterministic regardless of the real wall clock.
     """
-    conn = storage.open_db(str(db_path))
+    conn = connections.open_db(str(db_path))
     try:
-        storage.set_meta(conn, "indexed_at", str(int(epoch)))
-        storage.set_meta(conn, "indexed_at_micro", repr(float(epoch)))
+        _metadata.set_meta(conn, "indexed_at", str(int(epoch)))
+        _metadata.set_meta(conn, "indexed_at_micro", repr(float(epoch)))
         conn.commit()
     finally:
         conn.close()
@@ -143,7 +144,7 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
     revision_occurrence_id, ...) legitimately differ between a delta-updated
     index and a fresh full build, so they stay out of the snapshot.
     """
-    conn = storage.open_db(str(db_path))
+    conn = connections.open_db(str(db_path))
     try:
         rows = conn.execute(
             "SELECT id, content_ref, content_type, origin, origin_subtype, "
@@ -268,9 +269,9 @@ class DeltaUpdateTests:
 
     def test_modified_replaces_chunks(self) -> None:
         """Editing a file replaces diverged chunks; shared chunks unchanged."""
-        conn = storage.open_db(str(self.cfg.index_path))
+        conn = connections.open_db(str(self.cfg.index_path))
         try:
-            report_before = storage.verify_ingestion_report(
+            report_before = _ingestion_reports.verify_ingestion_report(
                 conn, _WSID
             ).report_sha256
         finally:
@@ -290,10 +291,10 @@ class DeltaUpdateTests:
         assert len(r["inserted_ids"]) == 1
         assert len(r["deleted_ids"]) == 0
         assert _chunk_count(self.cfg.index_path) == 3
-        conn = storage.open_db(str(self.cfg.index_path))
+        conn = connections.open_db(str(self.cfg.index_path))
         try:
-            report_after = storage.verify_ingestion_report(conn, _WSID)
-            parser_rows = storage.read_ingestion_report_entries(
+            report_after = _ingestion_reports.verify_ingestion_report(conn, _WSID)
+            parser_rows = _ingestion_reports.read_ingestion_report_entries(
                 conn,
                 workspace_id=_WSID,
                 entry_kind="parser",
@@ -326,9 +327,9 @@ class DeltaUpdateTests:
             result = delta.delta_update_for_file(self.cfg, self.f)
 
         assert result["action"] == "modified"
-        conn = storage.open_db(str(self.cfg.index_path))
+        conn = connections.open_db(str(self.cfg.index_path))
         try:
-            assert storage.verify_ingestion_report(conn, _WSID).complete
+            assert _ingestion_reports.verify_ingestion_report(conn, _WSID).complete
         finally:
             conn.close()
 
@@ -348,13 +349,13 @@ class DeltaUpdateTests:
         before = _facet_snapshot(self.cfg.index_path)
         self.f.write_text(f"## Changed\n\n{BODY_C}\n", encoding="utf-8")
 
-        with _stub_embedder(), pytest.raises(storage.IngestionReportIntegrityError):
+        with _stub_embedder(), pytest.raises(_ingestion_reports.IngestionReportIntegrityError):
             delta.delta_update_for_file(discovered_cfg, self.f)
 
         assert _facet_snapshot(self.cfg.index_path) == before
-        conn = storage.open_db(str(self.cfg.index_path))
+        conn = connections.open_db(str(self.cfg.index_path))
         try:
-            assert storage.verify_ingestion_report(conn, _WSID).complete
+            assert _ingestion_reports.verify_ingestion_report(conn, _WSID).complete
         finally:
             conn.close()
 
@@ -375,7 +376,7 @@ class DeltaUpdateTests:
             _seed_via_global_core(cfg)
 
         target_path = "docs/target.md"
-        conn = storage.open_db(str(cfg.index_path))
+        conn = connections.open_db(str(cfg.index_path))
         try:
             target_ids = [
                 str(row['id'])
@@ -455,14 +456,14 @@ class DeltaUpdateTests:
         assert r["deleted"] > 0
 
         # No chunks remain for the deleted path.
-        conn = storage.open_db(str(cfg.index_path))
+        conn = connections.open_db(str(cfg.index_path))
         try:
             remaining = conn.execute(
                 "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
                 (target_path,),
             ).fetchone()[0]
-            report = storage.verify_ingestion_report(conn, _WSID)
-            deleted_evidence = storage.read_ingestion_report_entries(
+            report = _ingestion_reports.verify_ingestion_report(conn, _WSID)
+            deleted_evidence = _ingestion_reports.read_ingestion_report_entries(
                 conn,
                 workspace_id=_WSID,
                 source_path=target_path,
@@ -707,7 +708,7 @@ class DeltaDurabilityTests:
         self.a.write_text(f"## Dup\n\n{dup_body}\n\n## Dup\n\n{dup_body}\n")
         parsed = list(get_parser("auto")(self.a, "docs", {}, self.repo))
         ids = [
-            storage.chunk_id(c["content"], c.get("source_path", ""), c.get("section_path"))
+            chunk_projection.chunk_id(c["content"], c.get("source_path", ""), c.get("section_path"))
             for c in parsed
         ]
         assert len(set(ids)) < len(ids), "test corpus must produce a duplicate chunk_id for this to be meaningful"

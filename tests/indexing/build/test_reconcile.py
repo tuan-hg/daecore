@@ -27,7 +27,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.retrieval.build.contract import (
     ArtifactDigest,
     BuildSemanticContract,
@@ -54,6 +53,7 @@ from daecore.retrieval.build.state import (
     read_publication_state,
     read_source_revision,
 )
+from daecore.storage.index import chunk_projection, connections
 from tests._helpers.build_contract import make_build_semantic_contract
 
 
@@ -139,8 +139,8 @@ def _write(root: Path, name: str, body: str) -> Path:
 
 def _seal(path: Path, *cfgs) -> sqlite3.Connection:
     """Open a candidate whose sealed source revision matches the disk exactly."""
-    conn = storage.open_db(path)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(path)
+    chunk_projection.init_schema(conn, embed_dim=3)
     revision = SourceRevision.from_items(
         capture_current_inventory(list(cfgs)).as_source_revision_items()
     )

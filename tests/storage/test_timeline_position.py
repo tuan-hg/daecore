@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore import storage
+from daecore.storage.index import chunk_projection, connections
 from tests._helpers.chunks import make_chunk, project_chunks
 
 FIRST_SEEN = '2026-09-20T08:15:30.123456Z'
@@ -12,8 +12,8 @@ FIRST_SEEN = '2026-09-20T08:15:30.123456Z'
 
 @pytest.fixture
 def index(tmp_path):
-    conn = storage.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
+    chunk_projection.init_schema(conn, embed_dim=3)
     try:
         yield conn
     finally:
@@ -24,7 +24,7 @@ def _position(index, *, date=None, corpus_date=None) -> tuple:
     chunk = project_chunks([make_chunk('timeline passage', date=date)], source_name='lessons')[0]
     chunk['updated_at'] = FIRST_SEEN
     chunk['corpus_date'] = corpus_date
-    rowid = storage.insert_chunk(index, chunk=chunk, embedding=(1.0, 0.0, 0.0), now_epoch=1)
+    rowid = chunk_projection.insert_chunk(index, chunk=chunk, embedding=(1.0, 0.0, 0.0), now_epoch=1)
     index.commit()
     row = index.execute(
         'SELECT o.timeline_at, o.timeline_basis, o.timeline_precision '
@@ -62,7 +62,7 @@ def test_a_memory_row_is_positioned_when_it_was_written(index):
     from tests._helpers.records import make_record
 
     record = make_record(content='a remembered decision about timelines')
-    rowid = storage.upsert_memory_chunk(
+    rowid = chunk_projection.upsert_memory_chunk(
         index, chunk=record_to_chunk(record), embedding=(1.0, 0.0, 0.0), now_epoch=1,
     )
     index.commit()

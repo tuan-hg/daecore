@@ -5,7 +5,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.retrieval.build import vectors
 from daecore.retrieval.build.contract import (
     BuildSemanticContract,
@@ -21,6 +20,7 @@ from daecore.retrieval.build.vectors import (
     embed_missing_vectors,
     reuse_serving_vectors,
 )
+from daecore.storage.index import chunk_projection, connections, vector_encoding
 from tests._helpers.build_contract import make_build_semantic_contract
 
 
@@ -29,8 +29,8 @@ def _contract() -> BuildSemanticContract:
 
 
 def _open_candidate(path: Path):
-    conn = storage.open_db(path)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(path)
+    chunk_projection.init_schema(conn, embed_dim=3)
     initialize_build_state(
         conn,
         contract=_contract(),
@@ -80,7 +80,7 @@ def test_copied_occurrences_are_embedded_once_and_all_membership_is_sealed(tmp_p
                 'same exact passage', source='docs', source_path=f'{number}.md',
                 workspace_id='ws',
             )], source_name='docs')[0]
-            storage.stage_chunk(candidate, chunk=chunk, now_epoch=1)
+            chunk_projection.stage_chunk(candidate, chunk=chunk, now_epoch=1)
         candidate.commit()
         embedder = _Embedder()
         metrics = embed_missing_vectors(candidate, embedder, batch_size=7)
@@ -98,17 +98,17 @@ def test_copied_occurrences_are_embedded_once_and_all_membership_is_sealed(tmp_p
 def test_warm_reuse_counts_shared_vectors_and_physical_bytes(tmp_path):
     from tests._helpers.chunks import make_chunk, project_chunks
 
-    serving = storage.open_db(tmp_path / 'serving.db')
+    serving = connections.open_db(tmp_path / 'serving.db')
     candidate = _open_candidate(tmp_path / 'candidate.db')
     try:
-        storage.init_schema(serving, embed_dim=3)
+        chunk_projection.init_schema(serving, embed_dim=3)
         for number in range(80):
             chunk = project_chunks([make_chunk(
                 'one repeated passage', source='docs', source_path=f'{number}.md',
                 workspace_id='ws',
             )], source_name='docs')[0]
-            storage.insert_chunk(serving, chunk=chunk, embedding=[1.0, 2.0, 3.0], now_epoch=1)
-            storage.stage_chunk(candidate, chunk=chunk, now_epoch=1)
+            chunk_projection.insert_chunk(serving, chunk=chunk, embedding=[1.0, 2.0, 3.0], now_epoch=1)
+            chunk_projection.stage_chunk(candidate, chunk=chunk, now_epoch=1)
         serving.commit()
         candidate.commit()
 
@@ -124,13 +124,13 @@ def test_warm_reuse_counts_shared_vectors_and_physical_bytes(tmp_path):
 
 
 def test_reuse_serving_vectors_copies_packed_blobs_without_decoding(tmp_path: Path) -> None:
-    serving = storage.open_db(tmp_path / "serving.db")
+    serving = connections.open_db(tmp_path / "serving.db")
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
-        storage.init_schema(serving, embed_dim=3)
+        chunk_projection.init_schema(serving, embed_dim=3)
         for text in ("same", "new"):
-            storage.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
-        storage.insert_chunk(
+            chunk_projection.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
+        chunk_projection.insert_chunk(
             serving,
             chunk=_chunk("same"),
             embedding=[1.0, 2.0, 3.0],
@@ -142,13 +142,13 @@ def test_reuse_serving_vectors_copies_packed_blobs_without_decoding(tmp_path: Pa
         copied = reuse_serving_vectors(candidate, serving, batch_size=1)
 
         assert copied.reused == 1
-        assert copied.bytes_reused == len(storage.pack_embedding([1.0, 2.0, 3.0]))
+        assert copied.bytes_reused == len(vector_encoding.pack_embedding([1.0, 2.0, 3.0]))
         row = candidate.execute(
             "SELECT embedding_ref FROM chunk_vectors "
             "JOIN chunks ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.content_ref = ?", (candidate.payloads.stage(b'same').hex(),),
         ).fetchone()
-        assert candidate.payloads.read([row[0]]) == [storage.pack_embedding([1.0, 2.0, 3.0])]
+        assert candidate.payloads.read([row[0]]) == [vector_encoding.pack_embedding([1.0, 2.0, 3.0])]
     finally:
         serving.close()
         candidate.close()
@@ -157,10 +157,10 @@ def test_reuse_serving_vectors_copies_packed_blobs_without_decoding(tmp_path: Pa
 def test_reuse_serving_vectors_matches_byte_identical_content_after_id_change(
     tmp_path: Path,
 ) -> None:
-    serving = storage.open_db(tmp_path / "serving.db")
+    serving = connections.open_db(tmp_path / "serving.db")
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
-        storage.init_schema(serving, embed_dim=3)
+        chunk_projection.init_schema(serving, embed_dim=3)
         old = _chunk("stable bytes")
         from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -176,8 +176,8 @@ def test_reuse_serving_vectors_matches_byte_identical_content_after_id_change(
             ],
             source_name="docs",
         )[0]
-        storage.stage_chunk(candidate, chunk=new, now_epoch=2)
-        storage.insert_chunk(
+        chunk_projection.stage_chunk(candidate, chunk=new, now_epoch=2)
+        chunk_projection.insert_chunk(
             serving,
             chunk=old,
             embedding=[1.0, 2.0, 3.0],
@@ -201,12 +201,12 @@ def test_reuse_serving_vectors_matches_byte_identical_content_after_id_change(
 def test_content_reuse_never_writes_through_serving_connection(
     tmp_path: Path,
 ) -> None:
-    serving = storage.open_db(tmp_path / "serving.db")
+    serving = connections.open_db(tmp_path / "serving.db")
     candidate = _open_candidate(tmp_path / "candidate.db")
 
     try:
-        storage.init_schema(serving, embed_dim=3)
-        storage.stage_chunk(
+        chunk_projection.init_schema(serving, embed_dim=3)
+        chunk_projection.stage_chunk(
             candidate,
             chunk=_chunk("same bytes at a new identity"),
             now_epoch=2,
@@ -225,7 +225,7 @@ def test_content_reuse_never_writes_through_serving_connection(
             ],
             source_name="docs",
         )[0]
-        storage.insert_chunk(
+        chunk_projection.insert_chunk(
             serving,
             chunk=old,
             embedding=[1.0, 2.0, 3.0],
@@ -234,7 +234,7 @@ def test_content_reuse_never_writes_through_serving_connection(
         serving.commit()
         candidate.commit()
 
-        reader = storage.open_db_readonly(tmp_path / 'serving.db', allow_wal=True)
+        reader = connections.open_db_readonly(tmp_path / 'serving.db', allow_wal=True)
         try:
             copied = reuse_serving_vectors(candidate, reader, batch_size=1)
         finally:
@@ -247,14 +247,14 @@ def test_content_reuse_never_writes_through_serving_connection(
 
 
 def test_current_reuse_does_not_scan_the_serving_population(tmp_path):
-    serving = storage.open_db(tmp_path / 'serving.db')
+    serving = connections.open_db(tmp_path / 'serving.db')
     candidate = _open_candidate(tmp_path / 'candidate.db')
     try:
-        storage.init_schema(serving, embed_dim=3)
+        chunk_projection.init_schema(serving, embed_dim=3)
         for number in range(2048):
-            storage.insert_chunk(serving, chunk=_chunk(f'text {number}'),
+            chunk_projection.insert_chunk(serving, chunk=_chunk(f'text {number}'),
                                  embedding=[1.0, 2.0, 3.0], now_epoch=1)
-        storage.stage_chunk(candidate, chunk=_chunk('text 1000', path='renamed.md'), now_epoch=1)
+        chunk_projection.stage_chunk(candidate, chunk=_chunk('text 1000', path='renamed.md'), now_epoch=1)
         serving.commit()
         candidate.commit()
         steps = 0
@@ -277,13 +277,13 @@ def test_current_reuse_does_not_scan_the_serving_population(tmp_path):
 
 
 def test_current_reuse_resumes_after_a_committed_batch(tmp_path):
-    serving = storage.open_db(tmp_path / 'serving.db')
+    serving = connections.open_db(tmp_path / 'serving.db')
     candidate = _open_candidate(tmp_path / 'candidate.db')
     try:
-        storage.init_schema(serving, embed_dim=3)
+        chunk_projection.init_schema(serving, embed_dim=3)
         for text in ('one', 'two', 'three'):
-            storage.insert_chunk(serving, chunk=_chunk(text), embedding=[1.0, 2.0, 3.0], now_epoch=1)
-            storage.stage_chunk(candidate, chunk=_chunk(text, path=f'moved/{text}.md'), now_epoch=1)
+            chunk_projection.insert_chunk(serving, chunk=_chunk(text), embedding=[1.0, 2.0, 3.0], now_epoch=1)
+            chunk_projection.stage_chunk(candidate, chunk=_chunk(text, path=f'moved/{text}.md'), now_epoch=1)
         serving.commit()
         candidate.commit()
 
@@ -307,7 +307,7 @@ def test_embed_missing_vectors_commits_each_window_and_resumes(tmp_path: Path) -
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
         for text in ("a", "bb", "ccc", "dddd", "eeeee"):
-            storage.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
+            chunk_projection.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
         candidate.commit()
 
         failing = _Embedder(fail_call=2)
@@ -332,7 +332,7 @@ def test_embed_missing_vectors_reports_only_durable_progress(tmp_path: Path) -> 
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
         for text in ("a", "bb", "ccc", "dddd", "eeeee"):
-            storage.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
+            chunk_projection.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
         candidate.commit()
         progress: list[tuple[int, int]] = []
 
@@ -355,7 +355,7 @@ def test_embed_cancellation_stops_after_committed_batch_and_remains_resumable(
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
         for text in ("a", "bb", "ccc", "dddd"):
-            storage.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
+            chunk_projection.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
         candidate.commit()
         cancelled = False
 
@@ -386,7 +386,7 @@ def test_embed_missing_vectors_pages_the_pending_set(monkeypatch, tmp_path: Path
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
         for index in range(17):
-            storage.stage_chunk(candidate, chunk=_chunk(f"item-{index}"), now_epoch=1)
+            chunk_projection.stage_chunk(candidate, chunk=_chunk(f"item-{index}"), now_epoch=1)
         candidate.commit()
         observed_windows: list[int] = []
         original = vectors._hydrate_vector_window
@@ -411,7 +411,7 @@ def test_embed_missing_vectors_orders_longest_first(tmp_path: Path) -> None:
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
         for text in ("x", "l" * 40, "medium-length", "z" * 25):
-            storage.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
+            chunk_projection.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
         candidate.commit()
         embedder = _Embedder()
 
@@ -427,7 +427,7 @@ def test_embed_missing_vectors_honors_ram_governor_batch_sizes(tmp_path: Path) -
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
         for index in range(5):
-            storage.stage_chunk(candidate, chunk=_chunk("x" * (index + 1)), now_epoch=1)
+            chunk_projection.stage_chunk(candidate, chunk=_chunk("x" * (index + 1)), now_epoch=1)
         candidate.commit()
         embedder = _Embedder()
 
@@ -461,7 +461,7 @@ def test_embed_missing_vectors_closes_read_window_before_wal_checkpoint(
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
         for index in range(4):
-            storage.stage_chunk(
+            chunk_projection.stage_chunk(
                 candidate,
                 chunk=_chunk("x" * (index + 1)),
                 now_epoch=1,

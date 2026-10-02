@@ -36,11 +36,11 @@ def _install_key(monkeypatch, home) -> None:
 def test_open_db_readonly_preserves_bytes_mtime_mode_and_sidecars(
     tmp_path, monkeypatch,
 ):
-    from daecore import storage
+    from daecore.storage.index import connections
 
     _install_key(monkeypatch, tmp_path / 'home')
     db_path = tmp_path / 'index.db'
-    conn = storage.open_db(db_path)
+    conn = connections.open_db(db_path)
     conn.execute('CREATE TABLE evidence (value TEXT NOT NULL)')
     conn.execute('INSERT INTO evidence VALUES (?)', ('settled',))
     conn.commit()
@@ -53,7 +53,7 @@ def test_open_db_readonly_preserves_bytes_mtime_mode_and_sidecars(
     before_mtime = db_path.stat().st_mtime_ns
     before_names = sorted(path.name for path in tmp_path.iterdir())
 
-    probe = storage.open_db_readonly(db_path)
+    probe = connections.open_db_readonly(db_path)
     try:
         assert probe.execute('SELECT value FROM evidence').fetchone()[0] == 'settled'
         assert probe.execute('PRAGMA journal_mode').fetchone()[0] == 'delete'
@@ -70,14 +70,14 @@ def test_open_db_readonly_preserves_bytes_mtime_mode_and_sidecars(
 
 
 def test_open_db_readonly_refuses_uncheckpointed_wal(tmp_path):
-    from daecore import storage
+    from daecore.storage.index import connections
 
     db_path = tmp_path / 'index.db'
     db_path.write_bytes(b'not opened because WAL evidence is unsettled')
     db_path.with_name('index.db-wal').write_bytes(b'pending')
 
     with pytest.raises(sqlite3.OperationalError, match='uncheckpointed WAL'):
-        storage.open_db_readonly(db_path)
+        connections.open_db_readonly(db_path)
 
     assert not db_path.with_name('index.db-shm').exists()
 
@@ -86,11 +86,11 @@ def test_open_db_readonly_can_include_committed_wal_for_live_telemetry(
     tmp_path, monkeypatch,
 ):
     """Operational telemetry needs the same committed snapshot the daemon sees."""
-    from daecore import storage
+    from daecore.storage.index import connections
 
     _install_key(monkeypatch, tmp_path / 'home')
     db_path = tmp_path / 'index.db'
-    writer = storage.open_db(db_path)
+    writer = connections.open_db(db_path)
     writer.execute('PRAGMA wal_autocheckpoint=0')
     writer.execute('CREATE TABLE evidence (value TEXT NOT NULL)')
     writer.execute('INSERT INTO evidence VALUES (?)', ('committed-in-wal',))
@@ -98,7 +98,7 @@ def test_open_db_readonly_can_include_committed_wal_for_live_telemetry(
     wal_path = db_path.with_name('index.db-wal')
     assert wal_path.exists() and wal_path.stat().st_size > 0
 
-    probe = storage.open_db_readonly(db_path, allow_wal=True)
+    probe = connections.open_db_readonly(db_path, allow_wal=True)
     try:
         assert probe.execute('SELECT value FROM evidence').fetchone()[0] == (
             'committed-in-wal'
@@ -111,13 +111,13 @@ def test_open_db_readonly_can_include_committed_wal_for_live_telemetry(
 
 
 def test_open_db_readonly_never_creates_a_missing_parent(tmp_path, monkeypatch):
-    from daecore import storage
     from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.index import connections
 
     _install_key(monkeypatch, tmp_path / 'home')
     missing = tmp_path / 'missing' / 'index.db'
 
     with pytest.raises(EncryptedDbUnavailable):
-        storage.open_db_readonly(missing)
+        connections.open_db_readonly(missing)
 
     assert not missing.parent.exists()

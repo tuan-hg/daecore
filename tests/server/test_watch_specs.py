@@ -126,15 +126,15 @@ def test_derive_emits_both_path_and_path_glob_for_one_source(tmp_path):
 def _publish_config(config):
     from contextlib import closing
 
-    from daecore import storage
+    from daecore.storage.index import connections, metadata
     from daecore.storage.index import generations as gens
     from tests._helpers.serving_index import create_index
 
     staged = gens.begin_generation(config.index_path)
     create_index(staged)
-    with closing(storage.open_db(staged)) as conn:
-        storage.set_meta(conn, 'config_hash', config.registry_signature)
-        storage.set_meta(conn, 'authority_geometry_hash', config.authority_geometry_hash)
+    with closing(connections.open_db(staged)) as conn:
+        metadata.set_meta(conn, 'config_hash', config.registry_signature)
+        metadata.set_meta(conn, 'authority_geometry_hash', config.authority_geometry_hash)
         conn.commit()
     gens.commit_generation(config.index_path, staged)
 

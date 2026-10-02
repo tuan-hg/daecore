@@ -155,9 +155,9 @@ def _rowids_for(index_path, wsid):
     # Builds go generational (index.db.gen-NNNN + pointer flip); resolve the
     # logical base path to the currently-served generation before opening a
     # raw connection, or this silently connects to a nonexistent/empty file.
-    from daecore import storage
+    from daecore.storage.index import connections
 
-    conn = storage.open_db(
+    conn = connections.open_db(
         resolve_index_path(index_path),
         encryption_key=_INDEX_KEY,
     )
@@ -174,7 +174,7 @@ def _rowids_for(index_path, wsid):
 
 def _open_searcher(cfg) -> SemanticSearcher:
     # SemanticSearcher._load() pre-checks Path(db_path).exists() on the
-    # LOGICAL path before ever calling storage.open_db (which self-resolves
+    # LOGICAL path before ever calling connections.open_db (which self-resolves
     # the pointer). Under the generational layout the bare base file doesn't
     # exist once a pointer is installed, so an unresolved path here leaves
     # searcher.conn = None. Resolve first, matching the production call
@@ -220,9 +220,9 @@ class TestWorkspaceEligibility:
         cfg = _build_two_workspace_index(tmp_path)
         rows_b = _rowids_for(cfg.index_path, "ws-b")
 
-        from daecore import storage
+        from daecore.storage.index import connections
 
-        conn = storage.open_db(
+        conn = connections.open_db(
             resolve_index_path(cfg.index_path),
             encryption_key=_INDEX_KEY,
         )
@@ -245,10 +245,10 @@ class TestWorkspaceEligibility:
         # axis, not the corpus workspace filter. Exemption is by a non-NULL
         # memory_id, not by NULL workspace_id.
         cfg = _build_two_workspace_index(tmp_path)
-        from daecore import storage
+        from daecore.storage.index import connections
         from tests._helpers.evidence_ids import mem_ref
 
-        conn = storage.open_db(
+        conn = connections.open_db(
             resolve_index_path(cfg.index_path),
             encryption_key=_INDEX_KEY,
         )

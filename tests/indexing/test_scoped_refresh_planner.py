@@ -3,9 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import storage
 from daecore.config import Config
 from daecore.retrieval.build import global_build, workspace_build
+from daecore.storage.index import chunk_projection, connections, metadata
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -22,9 +22,9 @@ def _config(root: Path, db: Path) -> Config:
 
 
 def _seed_populated_index(db: Path) -> None:
-    conn = storage.open_db(db)
+    conn = connections.open_db(db)
     try:
-        storage.init_schema(conn, embed_dim=768)
+        chunk_projection.init_schema(conn, embed_dim=768)
         chunk = make_chunk(
             "content",
             source="lessons",
@@ -32,9 +32,9 @@ def _seed_populated_index(db: Path) -> None:
             section_path="One",
         )
         project_chunks([chunk], source_name="lessons")
-        storage.insert_chunk(conn, chunk=chunk, embedding=[0.0] * 768, now_epoch=0)
-        storage.set_meta(conn, "embedder_model", "BAAI/bge-base-en-v1.5")
-        storage.set_meta(conn, "embedder_dim", "768")
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.0] * 768, now_epoch=0)
+        metadata.set_meta(conn, "embedder_model", "BAAI/bge-base-en-v1.5")
+        metadata.set_meta(conn, "embedder_dim", "768")
         conn.commit()
     finally:
         conn.close()
@@ -84,7 +84,7 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
     db = tmp_path / "index.db"
     _seed_populated_index(db)
     geometry = character_geometry()
-    conn = storage.open_db(db)
+    conn = connections.open_db(db)
     try:
         stamp_build_contract_meta(conn, geometry)
     finally:
@@ -116,9 +116,9 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
 
     config = _config(tmp_path, db)
     assert workspace_build.workspace_refresh_requires_global(config, registry, "ws-a")
-    conn = storage.open_db(db)
+    conn = connections.open_db(db)
     try:
-        storage.set_meta(conn, "embedding_semantic_sha256", "e" * 64)
+        metadata.set_meta(conn, "embedding_semantic_sha256", "e" * 64)
         conn.commit()
     finally:
         conn.close()

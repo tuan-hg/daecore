@@ -287,9 +287,9 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
 
     from installation_verifier import update_probe
 
-    from daecore import storage
     from daecore.chunking import HybridChunkGeometry
     from daecore.config import load_config
+    from daecore.storage.index import chunk_projection, connections, model_policy
     from tests._authority_fixtures import write_authority
     from tests._helpers.chunks import projected_chunk
 
@@ -299,19 +299,19 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
     config = load_config()
     overflow = layout != 'single'
     chunk = projected_chunk('abcdefghijk')
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.init_schema(conn, embed_dim=storage.infer_embed_dim(config.embedder_model))
+        chunk_projection.init_schema(conn, embed_dim=model_policy.infer_embed_dim(config.embedder_model))
         if overflow:
             from types import SimpleNamespace
 
             geometry = HybridChunkGeometry(counter=SimpleNamespace(identity='characters', count_total=len), max_total_tokens=8).project([chunk])
-            storage.stage_chunk_parent(conn, chunk=geometry.overflow_parents[0], now_epoch=1)
+            chunk_projection.stage_chunk_parent(conn, chunk=geometry.overflow_parents[0], now_epoch=1)
             if layout == 'overflow_with_passages':
                 for passage in geometry.passages:
-                    storage.insert_chunk(conn, chunk=passage, embedding=[0.125] * storage.infer_embed_dim(config.embedder_model), now_epoch=1)
+                    chunk_projection.insert_chunk(conn, chunk=passage, embedding=[0.125] * model_policy.infer_embed_dim(config.embedder_model), now_epoch=1)
         else:
-            storage.insert_chunk(conn, chunk=chunk, embedding=[0.125] * storage.infer_embed_dim(config.embedder_model), now_epoch=1)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.125] * model_policy.infer_embed_dim(config.embedder_model), now_epoch=1)
         conn.commit()
     finally:
         conn.close()
@@ -340,7 +340,7 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
     if evidence['corpus_chunks']:
         import struct
 
-        conn = storage.open_db(config.index_path)
+        conn = connections.open_db(config.index_path)
         try:
             from daecore.storage.index.payloads import payloads
 
@@ -369,7 +369,6 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
 
     from installation_verifier import update_probe
 
-    from daecore import storage
     from daecore.config import load_config
     from daecore.documents import outline_document
     from daecore.documents.identity import document_id
@@ -380,6 +379,7 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
         build_citation_entry,
     )
     from daecore.memory.store import MemoryStore
+    from daecore.storage.index import chunk_projection, connections, model_policy
     from daecore.storage.index.document_state import delete_memory_links
     from daecore.time_utils import utc_now
     from tests._authority_fixtures import write_authority
@@ -403,9 +403,9 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
     )])
     with closing(MemoryStore(config)) as store:
         set_exact_record_state(store, [record])
-    with closing(storage.open_db(config.index_path)) as conn:
-        storage.init_schema(conn, embed_dim=storage.infer_embed_dim(config.embedder_model))
-        project_record(conn, record, [0.125] * storage.infer_embed_dim(config.embedder_model))
+    with closing(connections.open_db(config.index_path)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=model_policy.infer_embed_dim(config.embedder_model))
+        project_record(conn, record, [0.125] * model_policy.infer_embed_dim(config.embedder_model))
         conn.commit()
     evidence = update_probe.snapshot(verify_vectors=verify_vectors)
     assert evidence['memory_records'] == 1
@@ -426,9 +426,9 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
     if defect.startswith('orphan_'):
         with closing(MemoryStore(config)) as store:
             set_exact_record_state(store, [])
-    with closing(storage.open_db(config.index_path)) as conn:
+    with closing(connections.open_db(config.index_path)) as conn:
         if defect.startswith('orphan_'):
-            storage.delete_memory_chunk(conn, record.id)
+            chunk_projection.delete_memory_chunk(conn, record.id)
         if defect in {'links', 'orphan_statuses'}:
             delete_memory_links(conn, record.id)
         else:

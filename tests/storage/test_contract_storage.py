@@ -49,18 +49,18 @@ class IdempotentOpenTests(unittest.TestCase):
 
     def test_open_db_twice_no_error(self) -> None:
         """open_db on an existing file succeeds without error on second open."""
-        from daecore import storage
+        from daecore.storage.index import connections
         from tests._helpers.crypto import TEST_KEY
 
         db = self._tmp / 'twice.db'
-        conn1 = storage.open_db(db, encryption_key=TEST_KEY)
+        conn1 = connections.open_db(db, encryption_key=TEST_KEY)
         try:
             conn1.execute('CREATE TABLE IF NOT EXISTS t (x INTEGER)')
             conn1.commit()
         finally:
             conn1.close()
 
-        conn2 = storage.open_db(db, encryption_key=TEST_KEY)
+        conn2 = connections.open_db(db, encryption_key=TEST_KEY)
         try:
             # File-level schema is intact — table created in first open survives.
             rows = conn2.execute(
@@ -72,21 +72,21 @@ class IdempotentOpenTests(unittest.TestCase):
 
     def test_retrieval_storage_requires_a_durable_descriptor(self) -> None:
         """Shared payload retention cannot be owned by an unnamed memory DB."""
-        from daecore import storage
+        from daecore.storage.index import connections
         from tests._helpers.crypto import TEST_KEY
 
         with self.assertRaisesRegex(ValueError, 'file-backed index descriptor'):
-            storage.open_db(':memory:', encryption_key=TEST_KEY)
+            connections.open_db(':memory:', encryption_key=TEST_KEY)
 
     def test_init_schema_twice_no_duplicate_tables(self) -> None:
         """init_schema called twice must not duplicate any table or raise."""
-        from daecore import storage
+        from daecore.storage.index import chunk_projection, connections
         from tests._helpers.crypto import TEST_KEY
 
         db = self._tmp / 'schema2x.db'
-        conn = storage.open_db(db, encryption_key=TEST_KEY)
+        conn = connections.open_db(db, encryption_key=TEST_KEY)
         try:
-            storage.init_schema(conn)
+            chunk_projection.init_schema(conn)
             # Count tables before second call.
             tables_before = {
                 row[0]
@@ -94,7 +94,7 @@ class IdempotentOpenTests(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 ).fetchall()
             }
-            storage.init_schema(conn)
+            chunk_projection.init_schema(conn)
             tables_after = {
                 row[0]
                 for row in conn.execute(
@@ -107,16 +107,16 @@ class IdempotentOpenTests(unittest.TestCase):
 
     def test_schema_version_meta_stable_after_second_init(self) -> None:
         """schema_version meta written by init_schema reads back SCHEMA_VERSION after second call."""
-        from daecore import storage
+        from daecore.storage.index import chunk_projection, connections, metadata, schema
         from tests._helpers.crypto import TEST_KEY
 
         db = self._tmp / 'ver_stable.db'
-        conn = storage.open_db(db, encryption_key=TEST_KEY)
+        conn = connections.open_db(db, encryption_key=TEST_KEY)
         try:
-            storage.init_schema(conn)
-            storage.init_schema(conn)
-            stored = storage.get_meta(conn, 'schema_version')
-            self.assertEqual(stored, str(storage.SCHEMA_VERSION))
+            chunk_projection.init_schema(conn)
+            chunk_projection.init_schema(conn)
+            stored = metadata.get_meta(conn, 'schema_version')
+            self.assertEqual(stored, str(schema.SCHEMA_VERSION))
         finally:
             conn.close()
 
@@ -134,16 +134,16 @@ class SchemaVersionContractTests(unittest.TestCase):
 
         Schema versions are opaque positive integer equality tokens.
         """
-        from daecore import storage
+        from daecore.storage.index import schema
 
-        self.assertIsInstance(storage.SCHEMA_VERSION, int)
-        self.assertGreater(storage.SCHEMA_VERSION, 0)
+        self.assertIsInstance(schema.SCHEMA_VERSION, int)
+        self.assertGreater(schema.SCHEMA_VERSION, 0)
 
     def test_verify_schema_raises_on_version_below_current(self) -> None:
         """A DB stamped with SCHEMA_VERSION - 1 must raise SchemaMismatchError."""
         import sqlite3
 
-        from daecore import storage
+        from daecore.storage.index import errors, metadata, profiles, schema
 
         conn = sqlite3.connect(':memory:')
         conn.row_factory = sqlite3.Row
@@ -158,12 +158,12 @@ class SchemaVersionContractTests(unittest.TestCase):
                 CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);
             ''')
-            old_version = str(storage.SCHEMA_VERSION - 1)
-            storage.set_meta(conn, 'schema_version', old_version)
+            old_version = str(schema.SCHEMA_VERSION - 1)
+            metadata.set_meta(conn, 'schema_version', old_version)
             conn.commit()
 
-            with self.assertRaises(storage.SchemaMismatchError) as ctx:
-                storage.verify_schema(conn)
+            with self.assertRaises(errors.SchemaMismatchError) as ctx:
+                profiles.verify_schema(conn)
             msg = str(ctx.exception)
             self.assertIn('daecore refresh', msg)
         finally:
@@ -173,7 +173,7 @@ class SchemaVersionContractTests(unittest.TestCase):
         """A DB stamped with SCHEMA_VERSION + 1 must also raise (forward-compat guard)."""
         import sqlite3
 
-        from daecore import storage
+        from daecore.storage.index import errors, metadata, profiles, schema
 
         conn = sqlite3.connect(':memory:')
         conn.row_factory = sqlite3.Row
@@ -188,12 +188,12 @@ class SchemaVersionContractTests(unittest.TestCase):
                 CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);
             ''')
-            future_version = str(storage.SCHEMA_VERSION + 1)
-            storage.set_meta(conn, 'schema_version', future_version)
+            future_version = str(schema.SCHEMA_VERSION + 1)
+            metadata.set_meta(conn, 'schema_version', future_version)
             conn.commit()
 
-            with self.assertRaises(storage.SchemaMismatchError):
-                storage.verify_schema(conn)
+            with self.assertRaises(errors.SchemaMismatchError):
+                profiles.verify_schema(conn)
         finally:
             conn.close()
 
@@ -201,7 +201,7 @@ class SchemaVersionContractTests(unittest.TestCase):
         """Garbage version string (e.g. '-1') still raises SchemaMismatchError."""
         import sqlite3
 
-        from daecore import storage
+        from daecore.storage.index import errors, metadata, profiles
 
         conn = sqlite3.connect(':memory:')
         conn.row_factory = sqlite3.Row
@@ -216,11 +216,11 @@ class SchemaVersionContractTests(unittest.TestCase):
                 CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);
             ''')
-            storage.set_meta(conn, 'schema_version', '-1')
+            metadata.set_meta(conn, 'schema_version', '-1')
             conn.commit()
 
-            with self.assertRaises(storage.SchemaMismatchError):
-                storage.verify_schema(conn)
+            with self.assertRaises(errors.SchemaMismatchError):
+                profiles.verify_schema(conn)
         finally:
             conn.close()
 

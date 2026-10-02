@@ -2865,16 +2865,16 @@ class PairActivationSession:
                 "the served index has no change marker; run "
                 "`daecore refresh --all` before switching profiles"
             )
-        from daecore import storage
+        from daecore.storage.index import connections, metadata
 
         # Exclusion here comes from the daemon stop above, not from an empty
         # WAL. A predecessor that had to be terminated leaves an
         # uncheckpointed WAL behind, and refusing to read it would abandon a
         # finished rebuild over a sidecar the stop already made safe. The
         # committed snapshot is the nonce the build core compared against.
-        connection = storage.open_db_readonly(base, allow_wal=True)
+        connection = connections.open_db_readonly(base, allow_wal=True)
         try:
-            current_nonce = storage.get_meta(connection, "rebuild_nonce")
+            current_nonce = metadata.get_meta(connection, "rebuild_nonce")
         finally:
             connection.close()
         if current_nonce != expected_source_rebuild_nonce:

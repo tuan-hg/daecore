@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.inference.model.registry import embed_model_fingerprint
@@ -19,6 +18,7 @@ from daecore.memory.index_projection import converge_projection, record_to_chunk
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.store import MemoryStore
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.storage.index import chunk_projection, connections, metadata, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.execution_profile import stamp_active_embedding_execution
@@ -30,9 +30,9 @@ from tests._helpers.serving_index import config_for_index, create_index
 
 def _index(config):
     create_index(config.index_path)
-    with closing(storage.open_db(config.index_path)) as conn:
+    with closing(connections.open_db(config.index_path)) as conn:
         stamp_active_embedding_execution(conn)
-        storage.set_meta(conn, 'embedder_fingerprint', embed_model_fingerprint(config.embedder_model))
+        metadata.set_meta(conn, 'embedder_fingerprint', embed_model_fingerprint(config.embedder_model))
         conn.commit()
 
 
@@ -43,9 +43,9 @@ def test_projection_convergence_clears_obsolete_memory_metadata_without_reembedd
     record = make_record('The canonical body is the only indexed memory text.', created_at=at, updated_at=at)
     config = config_for_index(tmp_path / 'index.db')
     _index(config)
-    vector = [0.125] * storage.infer_embed_dim(config.embedder_model)
-    with closing(storage.open_db(config.index_path)) as conn:
-        storage.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
+    vector = [0.125] * model_policy.infer_embed_dim(config.embedder_model)
+    with closing(connections.open_db(config.index_path)) as conn:
+        chunk_projection.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
         conn.execute('UPDATE chunks SET metadata=? WHERE memory_id=?',
                      (json.dumps({'tags': ['obsolete'], 'annotations': [{'content': 'An obsolete attachment copy.'}]}),
                       record.id))
@@ -64,7 +64,7 @@ def test_projection_convergence_clears_obsolete_memory_metadata_without_reembedd
             assert result['memory_records'] == 1 and result['completed_obligations'] == 1
             assert converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
                                        embed_fn=unexpected_embedding)['completed_obligations'] == 0
-    with closing(storage.open_db_readonly(config.index_path)) as conn:
+    with closing(connections.open_db_readonly(config.index_path)) as conn:
         row = conn.execute('SELECT metadata FROM chunks WHERE memory_id=?', (record.id,)).fetchone()
         assert row['metadata'] is None
 
@@ -77,9 +77,9 @@ def test_offline_convergence_names_the_quarantine_that_keeps_classification_pend
     with closing(MemoryStore(config, encryption_key=b'q' * 32)) as store:
         record = store.remember('An unreadable record awaiting repair.').record
         if already_indexed:
-            with closing(storage.open_db(config.index_path)) as index:
-                storage.upsert_memory_chunk(index, chunk=record_to_chunk(record),
-                                            embedding=[0.125] * storage.infer_embed_dim(config.embedder_model),
+            with closing(connections.open_db(config.index_path)) as index:
+                chunk_projection.upsert_memory_chunk(index, chunk=record_to_chunk(record),
+                                            embedding=[0.125] * model_policy.infer_embed_dim(config.embedder_model),
                                             now_epoch=1)
                 index.commit()
         raw = json.dumps({**record.to_dict(), 'origin': 'broken-origin'})
@@ -118,10 +118,10 @@ def test_convergence_accounts_for_derived_rows_left_without_a_memory(tmp_path, s
                 ),
             ), source_quote=None, target_quote=None, now=utc_now(),
         )])
-    with closing(storage.open_db(config.index_path)) as conn:
-        project_record(conn, record, [0.125] * storage.infer_embed_dim(config.embedder_model))
+    with closing(connections.open_db(config.index_path)) as conn:
+        project_record(conn, record, [0.125] * model_policy.infer_embed_dim(config.embedder_model))
         # Each family must be accounted for even when every other family is gone.
-        storage.delete_memory_chunk(conn, record.id)
+        chunk_projection.delete_memory_chunk(conn, record.id)
         if derived == 'statuses':
             from daecore.storage.index.document_state import delete_memory_links
 
@@ -144,7 +144,7 @@ def test_convergence_accounts_for_derived_rows_left_without_a_memory(tmp_path, s
                     converge()
             else:
                 assert converge()['completed_obligations'] == 1
-                with closing(storage.open_db_readonly(config.index_path)) as conn:
+                with closing(connections.open_db_readonly(config.index_path)) as conn:
                     assert stored_memory_links(conn, record.id) == {}
                     assert conn.execute('SELECT COUNT(*) FROM citation_statuses').fetchone()[0] == 0
                 assert converge()['completed_obligations'] == 0
@@ -163,7 +163,7 @@ def test_projection_convergence_restores_citation_views(tmp_path, fault):
         scope='ws-a', path='docs/deploy.md', outline=outline_document(text, markdown=True),
         input_digest=hashlib.sha256(text.encode()).hexdigest(),
     )
-    with closing(storage.open_db(config.index_path)) as conn:
+    with closing(connections.open_db(config.index_path)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id='ws-a', source_path='docs/deploy.md', corpus_state='live',
             input_sha256=cited.input_digest, outline=cited.outline,
@@ -175,7 +175,7 @@ def test_projection_convergence_restores_citation_views(tmp_path, fault):
         target=CitationTarget(id=document_id('ws-a', 'docs/deploy.md'), content='', document=cited),
         source_quote=None, target_quote='Rebuild the index before every deploy.', now=utc_now(),
     )])
-    dimensions = storage.infer_embed_dim(config.embedder_model)
+    dimensions = model_policy.infer_embed_dim(config.embedder_model)
     with closing(MemoryStore(config, encryption_key=b'r' * 32)) as store:
         set_exact_record_state(store, [record])
         with offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
@@ -187,7 +187,7 @@ def test_projection_convergence_restores_citation_views(tmp_path, fault):
 
             assert converge() == 1
             assert converge() == 0
-            with closing(storage.open_db(config.index_path)) as conn:
+            with closing(connections.open_db(config.index_path)) as conn:
                 if fault == 'missing':
                     conn.execute('DELETE FROM citation_statuses')
                 elif fault == 'missing_history':
@@ -197,7 +197,7 @@ def test_projection_convergence_restores_citation_views(tmp_path, fault):
                 conn.commit()
             assert converge() == 1
             assert converge() == 0
-    with closing(storage.open_db_readonly(config.index_path)) as conn:
+    with closing(connections.open_db_readonly(config.index_path)) as conn:
         assert [tuple(row) for row in conn.execute('SELECT edge_id, history, status FROM citation_statuses ORDER BY history')] == [
             (record.citations[0]['edge_id'], 0, 'current'),
             (record.citations[0]['edge_id'], 1, 'current'),

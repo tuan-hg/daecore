@@ -9,10 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.inference.model import registry
 from daecore.memory import index_projection
 from daecore.server import lifecycle
+from daecore.storage.index import connections
 from daecore.storage.index import generations as gens
 from daecore.time_utils import utc_now
 from tests._helpers.records import commit_test_records, make_record
@@ -49,7 +49,7 @@ def wait_for_projection(store):
 
 
 def projected_ids(base):
-    with closing(storage.open_db_readonly(base, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(base, allow_wal=True)) as conn:
         return {row[0] for row in conn.execute('SELECT memory_id FROM chunks WHERE memory_id IS NOT NULL')}
 
 
@@ -126,7 +126,7 @@ def test_live_note_refresh_reaches_the_serving_generation_without_body_publicati
     wait_for_projection(store)
     current = store.get(record.id)
     (note,) = current.metadata['annotations']
-    with closing(storage.open_db_readonly(base, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(base, allow_wal=True)) as conn:
         assert [link.target for link in current_memory_links(conn, current)[note['event_id']]] == ['docs/guide.md']
     assert full_publications == []
 

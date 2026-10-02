@@ -7,10 +7,10 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.config import load_config
 from daecore.retrieval import embedders
 from daecore.retrieval.build import facets, global_build
+from daecore.storage.index import connections, metadata, schema
 from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import load_registry, register_workspace
 from tests.indexing.test_global_build import (
@@ -80,12 +80,12 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
     _build()
     before = read_pointer(cfg.index_path)
     assert before is not None
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         previous = {tuple(row) for row in conn.execute(
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
         counts = _chunks_by_workspace(cfg.index_path)
-        storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION - 1))
+        metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION - 1))
         conn.commit()
     finally:
         conn.close()
@@ -99,9 +99,9 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
     assert result["metrics"]["candidate_adopted"] is False
     after = read_pointer(cfg.index_path)
     assert after is not None and after.generation == before.generation + 1
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
-        assert storage.get_meta(conn, "schema_version") == str(storage.SCHEMA_VERSION)
+        assert metadata.get_meta(conn, "schema_version") == str(schema.SCHEMA_VERSION)
         current = {tuple(row) for row in conn.execute(
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
     finally:

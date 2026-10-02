@@ -10,13 +10,12 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import reembed
 from daecore.retrieval.build import reembed as reembed_module
 from daecore.retrieval.build.state import BuildStateIntegrityError
+from daecore.storage.index import chunk_projection, connections, metadata, pointer
 from daecore.storage.index import generations as gens
-from daecore.storage.index import pointer
 from tests.indexing import test_indexer as indexer_tests
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -35,7 +34,7 @@ def operation(tmp_path, monkeypatch):
 
 
 def _vectors(path):
-    conn = storage.open_db_readonly(path, allow_wal=True)
+    conn = connections.open_db_readonly(path, allow_wal=True)
     try:
         rows = conn.execute(
             'SELECT a.text_sha256, v.embedding_ref FROM search_atoms a '
@@ -50,9 +49,9 @@ def _vectors(path):
 
 
 def _checkpoint(path):
-    conn = storage.open_db_readonly(path, allow_wal=True)
+    conn = connections.open_db_readonly(path, allow_wal=True)
     try:
-        return json.loads(storage.get_meta(conn, 'reembed_checkpoint'))
+        return json.loads(metadata.get_meta(conn, 'reembed_checkpoint'))
     finally:
         conn.close()
 
@@ -87,9 +86,9 @@ def test_failed_initialization_restores_copied_vectors(operation, monkeypatch):
     assert _vectors(target) == original
     assert _vectors(base) == original
     assert pointer.read_pointer(base) is None
-    conn = storage.open_db_readonly(target, allow_wal=True)
+    conn = connections.open_db_readonly(target, allow_wal=True)
     try:
-        assert storage.get_meta(conn, 'reembed_checkpoint') is None
+        assert metadata.get_meta(conn, 'reembed_checkpoint') is None
     finally:
         conn.close()
     monkeypatch.setattr(embedders, 'make_embedder', lambda **_: Embedder())
@@ -101,12 +100,12 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
     config, base, texts = operation
     from tests._helpers.chunks import make_chunk, project_chunks
 
-    conn = storage.open_db(base)
-    storage.set_meta(conn, 'resumable_build_receipt', 'inherited full-build attestation')
+    conn = connections.open_db(base)
+    metadata.set_meta(conn, 'resumable_build_receipt', 'inherited full-build attestation')
     duplicate = project_chunks([make_chunk(
         texts[0], source='lessons', source_path='other-copy.md',
     )], source_name='lessons')[0]
-    storage.stage_chunk(conn, chunk=duplicate, now_epoch=0)
+    chunk_projection.stage_chunk(conn, chunk=duplicate, now_epoch=0)
     conn.commit()
     tables = ('chunks', 'chunk_parents', 'chunk_search_atoms', 'search_atoms', 'lexical_documents', 'lexical_terms', 'lexical_files', 'lexical_pages')
     before = {name: [tuple(row) for row in conn.execute(f'SELECT * FROM {name} ORDER BY 1')]
@@ -116,7 +115,7 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
     candidate = pointer.generation_path(base, 1)
 
     def prove_no_write_lock_during_inference():
-        writer = storage.open_db(candidate)
+        writer = connections.open_db(candidate)
         try:
             writer.execute('BEGIN IMMEDIATE')
             writer.rollback()
@@ -147,9 +146,9 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
     for text, blob in final.items():
         np.testing.assert_array_equal(unpack_embedding(blob),
                                       np.full(768, int(text.rsplit(' ', 1)[-1]) + 1))
-    conn = storage.open_db_readonly(base)
+    conn = connections.open_db_readonly(base)
     try:
-        assert storage.get_meta(conn, 'resumable_build_receipt') is None
+        assert metadata.get_meta(conn, 'resumable_build_receipt') is None
         for name in tables:
             assert [tuple(row) for row in conn.execute(f'SELECT * FROM {name} ORDER BY 1')] == before[name]
     finally:
@@ -164,14 +163,14 @@ def test_completed_vectors_resume_without_loading_model(operation, monkeypatch, 
     with monkeypatch.context() as injected:
         injected.setattr(embedders, 'make_embedder', lambda **_: model)
         if failure == 'metadata':
-            set_meta = storage.set_meta
+            set_meta = metadata.set_meta
 
             def fail_metadata(conn, key, value):
                 if key == 'embedder_model':
                     raise RuntimeError('metadata interrupted')
                 return set_meta(conn, key, value)
 
-            injected.setattr(storage, 'set_meta', fail_metadata)
+            injected.setattr(metadata, 'set_meta', fail_metadata)
         else:
             def fail_publication(*args, **kwargs):
                 raise RuntimeError('publication interrupted')
@@ -206,7 +205,7 @@ def test_changed_inputs_cannot_resume_old_vectors(operation, monkeypatch, change
     if change == 'source':
         from daecore.storage.index.search_atoms import advance_search_revision
 
-        conn = storage.open_db(base)
+        conn = connections.open_db(base)
         advance_search_revision(conn)
         conn.commit()
         conn.close()
@@ -232,7 +231,7 @@ def test_source_changes_prevent_publication(operation, monkeypatch, change_at):
     from daecore.storage.index.search_atoms import advance_search_revision
 
     def change_source():
-        conn = storage.open_db(base)
+        conn = connections.open_db(base)
         advance_search_revision(conn)
         conn.commit()
         conn.close()
@@ -290,14 +289,14 @@ def test_process_death_keeps_committed_batch_for_resume(operation, monkeypatch, 
     target = pointer.generation_path(base, 1)
     child = r'''
 import sys
-from daecore import storage
 from daecore.security import key_material
+from daecore.storage.index import connections
 from daecore.retrieval.build.vectors import embed_missing_texts
 key_material.provisioning_order = tuple
 class Embedder:
     def embed(self, texts, **kwargs):
         return [[int(text.rsplit(' ', 1)[-1]) + 1.0] * 768 for text in texts]
-connection = storage.open_db(sys.argv[1])
+connection = connections.open_db(sys.argv[1])
 embed_missing_texts(connection, Embedder(), batch_size=int(sys.argv[2]), include_memory=True)
 raise AssertionError('armed process should have exited before cleanup')
 '''

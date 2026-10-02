@@ -935,11 +935,11 @@ def make_reranker(
     """
     t_total = _time.perf_counter()
     _emit_init("entry")
-    from daecore import storage
+    from daecore.storage.index import model_policy
 
-    effective = model_id or storage.RERANKER_MODEL
+    effective = model_id or model_policy.RERANKER_MODEL
     t = _time.perf_counter()
-    storage.check_model_allowed(effective, storage.ALLOWED_RERANKER_MODELS, "reranker")
+    model_policy.check_model_allowed(effective, model_policy.ALLOWED_RERANKER_MODELS, "reranker")
     _emit_init("provider_check", (_time.perf_counter() - t) * 1000)
     spec = RERANK_BUNDLE_SPECS.get(effective)
     if spec is None:

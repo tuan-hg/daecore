@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
 from daecore.admission.cascade import AdmissionReport, FileVerdict
 from daecore.admission.discovery import CandidateFingerprint, DiscoveryInventory
 from daecore.config import (
@@ -18,6 +17,7 @@ from daecore.config import (
 from daecore.filesystem_walk import physical_path
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.retrieval.build import ingest as build_ingest
+from daecore.storage.index import chunk_projection, connections, ingestion_reports
 
 
 def _config(tmp_path: Path, *, report=None, origin="declared") -> Config:
@@ -96,10 +96,10 @@ def test_parser_evidence_names_post_filter_zero_chunks(tmp_path):
     assert parser.parser_disposition == "empty"
     assert parser.reason == "all_chunks_removed_by_security_filter"
 
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.init_schema(conn, embed_dim=3)
-        storage.begin_ingestion_report(
+        chunk_projection.init_schema(conn, embed_dim=3)
+        ingestion_reports.begin_ingestion_report(
             conn,
             workspace_id=config.workspace_id,
             admission_snapshot_sha256=None,
@@ -112,7 +112,7 @@ def test_parser_evidence_names_post_filter_zero_chunks(tmp_path):
             prototype_fingerprint=None,
             embedder_fingerprint=config.embedder_model,
         )
-        storage.upsert_ingestion_entries(conn, entries)
+        ingestion_reports.upsert_ingestion_entries(conn, entries)
         conn.commit()
     finally:
         conn.close()

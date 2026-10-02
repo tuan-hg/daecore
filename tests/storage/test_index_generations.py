@@ -46,7 +46,7 @@ from pathlib import Path
 import pytest
 
 from daecore import _durable_file as durable_file
-from daecore import storage
+from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as ig
 from daecore.storage.index import pointer as _pointer
 from daecore.storage.index.generations import commit_generation, generation_token, prune_generations
@@ -78,9 +78,9 @@ def test_generation_discovery_helpers_share_prune_and_doctor_predicates(tmp_path
 def test_served_generation_state_is_one_tolerant_pointer_observation(tmp_path):
     base = tmp_path / 'index.db'
     generation = ig.begin_generation(base)
-    conn = storage.open_db(generation)
+    conn = connections.open_db(generation)
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         conn.commit()
     finally:
         conn.close()
@@ -102,7 +102,7 @@ def _valid_db(path):
     mode is flipped off WAL before close so no -wal/-shm sidecars linger —
     several prune tests count sidecar files as their oracle.
     """
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
         conn.commit()
@@ -433,7 +433,7 @@ def test_post_replacement_readback_failure_is_committed_and_the_new_pointer_serv
     assert second.exists()
     assert read_pointer(base).generation == 2
     assert resolve_index_path(base) == second
-    storage.open_db_readonly(second).close()
+    connections.open_db_readonly(second).close()
 
 
 def test_generation_may_be_referenced_classifies_foreign_exceptions_as_safe():
@@ -846,7 +846,7 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
     assert len(candidates) == 1
     from daecore.retrieval.build.state import read_finalized_build_receipt
 
-    conn = storage.open_db(candidates[0])
+    conn = connections.open_db(candidates[0])
     try:
         assert read_finalized_build_receipt(conn) is not None
     finally:

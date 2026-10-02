@@ -697,12 +697,12 @@ def pytest_collection_modifyitems(config, items):
 
 @pytest.fixture
 def native_text_searcher(tmp_path):
-    from daecore import storage
     from daecore.retrieval.searcher import SemanticSearcher
+    from daecore.storage.index import chunk_projection, connections
 
     path = tmp_path / 'index.db'
-    conn = storage.open_db(path)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(path)
+    chunk_projection.init_schema(conn, embed_dim=3)
     instance = SemanticSearcher.__new__(SemanticSearcher)
     instance._reranker_lock = threading.RLock()
     instance._reranker_active = 0
@@ -742,12 +742,12 @@ def index(tmp_path):
     """An open connection to a serving index created under ``tmp_path``."""
     from contextlib import closing
 
-    from daecore import storage
+    from daecore.storage.index import connections
     from tests._helpers.serving_index import create_index
 
     path = tmp_path / 'index.db'
     create_index(path)
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         yield conn
 
 

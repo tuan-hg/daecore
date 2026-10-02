@@ -196,10 +196,10 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
     Recheck registry/consent plus both revisions before returning. Each database
     owns an independent read transaction; no request shares mutable handles.
     """
-    from daecore import storage
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database.read_pool import ReadPoolUnavailable
+    from daecore.storage.index import metadata
 
     if direction not in ('oldest_first', 'newest_first'):
         raise PageError('invalid_request', 'direction must be oldest_first or newest_first')
@@ -226,7 +226,7 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
                 index_revision = stack.enter_context(searcher.read_snapshot(
                     workspace_ids=selection.workspace_ids, include_memory=False, include_vectors=False,
                 ))
-                index_state = [searcher.resolved_db_path, storage.get_meta(searcher.conn, 'rebuild_nonce'),
+                index_state = [searcher.resolved_db_path, metadata.get_meta(searcher.conn, 'rebuild_nonce'),
                                index_revision]
             reader = stack.enter_context(memory_backend.query_snapshot()) if present else None
             conn = searcher.conn if searcher is not None else reader._connection() if reader else None

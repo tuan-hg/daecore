@@ -1,8 +1,8 @@
 """Current vector storage is checked before projection or dense arithmetic."""
 import pytest
 
-from daecore import storage
 from daecore.retrieval.searcher import embedding_compatibility_evidence
+from daecore.storage.index import connections, errors, metadata, profiles, vector_encoding
 from daecore.storage.index.chunk_projection import vector_schema_matches
 from daecore.storage.index.search_atoms import init_vector_view
 
@@ -13,20 +13,20 @@ def test_packed_vector_reuse_rejects_invalid_peaks(peak):
 
     for wrap in (bytes, bytearray, memoryview):
         with pytest.raises(ValueError, match='invalid peak'):
-            storage.pack_embedding(wrap(struct.pack('<f', peak) + bytes(3)))
+            vector_encoding.pack_embedding(wrap(struct.pack('<f', peak) + bytes(3)))
 
 
 def test_packed_vector_reuse_preserves_its_bytes():
     for values in ([1., -0.0001, 0.5], [0., 0., 0.]):
-        packed = storage.pack_embedding(values)
-        assert storage.pack_embedding(packed) == packed
+        packed = vector_encoding.pack_embedding(values)
+        assert vector_encoding.pack_embedding(packed) == packed
 
 
 def test_batch_decoder_checks_the_callers_width_even_within_one_code_padding_group():
-    packed = storage.pack_embedding([1.] * 768)
-    assert storage.unpack_embeddings([packed], 768).shape == (1, 768)
+    packed = vector_encoding.pack_embedding([1.] * 768)
+    assert vector_encoding.unpack_embeddings([packed], 768).shape == (1, 768)
     with pytest.raises(ValueError, match='dimensions differ'):
-        storage.unpack_embeddings([packed], 720)
+        vector_encoding.unpack_embeddings([packed], 720)
 
 
 def test_missing_code_retirement_index_is_refused(native_text_searcher):
@@ -36,7 +36,7 @@ def test_missing_code_retirement_index_is_refused(native_text_searcher):
     assert code_schema_matches(conn, 3)
     conn.execute('DROP INDEX search_scope_code_atom')
     assert not code_schema_matches(conn, 3)
-    assert not storage.check_version_drift(
+    assert not profiles.check_version_drift(
         conn, embed_dim=3, compatibility=embedding_compatibility_evidence(),
     ).dense_usable
 
@@ -45,24 +45,24 @@ def test_missing_code_retirement_index_is_refused(native_text_searcher):
 def test_old_vector_storage_refuses_writes_but_keeps_upgrade_metadata_readable(tmp_path, readonly):
     path = tmp_path / 'index.db'
     key = b'x' * 32
-    conn = storage.open_db(path, encryption_key=key)
+    conn = connections.open_db(path, encryption_key=key)
     conn.execute('CREATE VIRTUAL TABLE vec_chunks USING fts5(embedding)')
-    storage.set_meta(conn, 'schema_version', '21')
+    metadata.set_meta(conn, 'schema_version', '21')
     conn.commit()
     conn.close()
-    opener = storage.open_db_readonly if readonly else storage.open_db
+    opener = connections.open_db_readonly if readonly else connections.open_db
     if readonly:
         from daecore.storage.index.search_atoms import chunk_vector_relation
 
         conn = opener(path, encryption_key=key)
         try:
-            assert storage.get_meta(conn, 'schema_version') == '21'
-            with pytest.raises(storage.SchemaMismatchError):
+            assert metadata.get_meta(conn, 'schema_version') == '21'
+            with pytest.raises(errors.SchemaMismatchError):
                 chunk_vector_relation(conn)
         finally:
             conn.close()
     else:
-        with pytest.raises(storage.SchemaMismatchError, match='re-embedded'):
+        with pytest.raises(errors.SchemaMismatchError, match='re-embedded'):
             opener(path, encryption_key=key)
 
 
@@ -79,9 +79,9 @@ def test_missing_width_constraint_is_refused_by_both_read_guards(native_text_sea
 
     initialize_retention(conn)
     assert not vector_schema_matches(conn, 3)
-    with pytest.raises(storage.SchemaMismatchError, match='width constraint'):
-        storage.verify_schema(conn, embed_dim=3)
-    drift = storage.check_version_drift(
+    with pytest.raises(errors.SchemaMismatchError, match='width constraint'):
+        profiles.verify_schema(conn, embed_dim=3)
+    drift = profiles.check_version_drift(
         conn, embed_dim=3, compatibility=embedding_compatibility_evidence(),
     )
     assert not drift.dense_usable and drift.bm25_usable
@@ -102,5 +102,5 @@ def test_ragged_vector_bytes_fail_with_a_typed_storage_error(native_text_searche
                           (searcher.conn.payloads.stage(b'bad'),))
     searcher.conn.execute('INSERT OR REPLACE INTO vec_codes(rowid, code) VALUES ((SELECT max(rowid) FROM vec_chunks), ?)',
                           (bytes(8),))
-    with pytest.raises(storage.SchemaMismatchError, match='malformed vector'):
+    with pytest.raises(errors.SchemaMismatchError, match='malformed vector'):
         retrieve(searcher.conn, None, [[1., 0., 0.]], 2, ChunkSelection.corpus())

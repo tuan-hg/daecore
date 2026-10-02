@@ -724,7 +724,7 @@ class _Snapshot:
 
     def __init__(self, *, searcher, memory_backend, selection, policy_snapshot, stack: ExitStack,
                  wants_corpus: bool = True, wants_memory: bool = True, wants_links: bool = False) -> None:
-        from daecore import storage
+        from daecore.storage.index import metadata
 
         self.policy = policy_snapshot()
         self.degradations: list[str] = []
@@ -745,7 +745,7 @@ class _Snapshot:
             index_revision = stack.enter_context(self.searcher.read_snapshot(
                 workspace_ids=selection.workspace_ids or None, include_memory=False, include_vectors=False,
             ))
-            index_state = [self.searcher.resolved_db_path, storage.get_meta(self.searcher.conn, 'rebuild_nonce'),
+            index_state = [self.searcher.resolved_db_path, metadata.get_meta(self.searcher.conn, 'rebuild_nonce'),
                            index_revision]
         present = wants_memory and memory_backend is not None and memory_backend.store_path.exists()
         self.reader = stack.enter_context(memory_backend.query_snapshot()) if present else None

@@ -6,13 +6,13 @@ import time
 import unittest
 from pathlib import Path
 
-from daecore import storage
 from daecore.retrieval.searcher import SemanticSearcher
+from daecore.storage.index import chunk_projection, connections, metadata, model_policy, schema
 
 # Synthetic vectors exercise storage and ranking; model metadata supplies
 # the dimension contract only.
 EMBED_DIM = 768
-EMBEDDER_LABEL = storage.DEFAULT_EMBED_MODEL
+EMBEDDER_LABEL = model_policy.DEFAULT_EMBED_MODEL
 
 
 def _unit_vec(seed: int) -> list[float]:
@@ -49,13 +49,13 @@ class DenseStorageIntegrationTests(unittest.TestCase):
             stamp_build_contract_meta,
         )
         from tests._helpers.execution_profile import stamp_embedding_execution
-        conn = storage.open_db(str(self.db_path))
+        conn = connections.open_db(str(self.db_path))
         try:
-            storage.init_schema(conn, embed_dim=EMBED_DIM)
-            storage.set_meta(conn, "embedder_model", EMBEDDER_LABEL)
-            storage.set_meta(conn, "embedder_dim", str(EMBED_DIM))
-            storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
-            storage.set_meta(conn, "indexed_at", str(int(time.time())))
+            chunk_projection.init_schema(conn, embed_dim=EMBED_DIM)
+            metadata.set_meta(conn, "embedder_model", EMBEDDER_LABEL)
+            metadata.set_meta(conn, "embedder_dim", str(EMBED_DIM))
+            metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION))
+            metadata.set_meta(conn, "indexed_at", str(int(time.time())))
             stamp_build_contract_meta(conn, character_geometry())
             stamp_embedding_execution(conn)
             now = int(time.time())
@@ -73,7 +73,7 @@ class DenseStorageIntegrationTests(unittest.TestCase):
                         title=f"Chunk {seed}",
                     )
                 ], source_name="test_source")[0]
-                rowid = storage.insert_chunk(
+                rowid = chunk_projection.insert_chunk(
                     conn,
                     chunk=chunk,
                     embedding=_unit_vec(seed),
@@ -124,7 +124,7 @@ class DenseStorageIntegrationTests(unittest.TestCase):
     def test_source_filter_applies_before_the_dense_limit(self):
         """Higher-scoring foreign passages cannot displace eligible evidence."""
         self._build_corpus()
-        conn = storage.open_db(self.db_path)
+        conn = connections.open_db(self.db_path)
         try:
             conn.execute("UPDATE chunks SET source='foreign' WHERE source_path<>'docs/chunk_4.md'")
             conn.commit()

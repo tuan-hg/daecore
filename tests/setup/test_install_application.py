@@ -41,13 +41,13 @@ def test_a_current_index_with_a_live_wal_needs_no_refresh_or_new_model_work(
 ):
     from pathlib import Path
 
-    from daecore import storage
+    from daecore.storage.index import connections, metadata
     from daecore.storage.index.pointer import resolve_index_path
 
     project, config = indexed_corpus
-    writer = storage.open_db(str(config.index_path))
+    writer = connections.open_db(str(config.index_path))
     try:
-        storage.set_meta(writer, "test-live-wal", "a committed concurrent update")
+        metadata.set_meta(writer, "test-live-wal", "a committed concurrent update")
         writer.commit()
         assert Path(str(resolve_index_path(config.index_path)) + "-wal").stat().st_size > 0
         plan, result = apply(project)

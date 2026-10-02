@@ -8,7 +8,6 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
-from daecore import storage
 from daecore.retrieval.build.contract import (
     BUILD_STATE_VERSION,
     ArtifactDigest,
@@ -17,6 +16,7 @@ from daecore.retrieval.build.contract import (
     SourceSnapshotItem,
     embedding_semantic_sha256,
 )
+from daecore.storage.index import model_policy, schema
 
 
 class BuildIdentityError(ValueError):
@@ -344,7 +344,7 @@ def embedding_semantic_sha256_for_config(
     return embedding_semantic_sha256(
         contract_version=EMBEDDING_CONTRACT_VERSION,
         model=model_id,
-        dimension=storage.infer_embed_dim(model_id),
+        dimension=model_policy.infer_embed_dim(model_id),
         max_sequence=effective_embedder_max_seq(model_id),
         artifacts=artifacts,
         tokenizer_artifacts=tokenizer_artifacts,
@@ -401,7 +401,7 @@ def semantic_contract_for_build(
 
     return BuildSemanticContract(
         build_state_version=BUILD_STATE_VERSION,
-        index_schema_version=str(storage.SCHEMA_VERSION),
+        index_schema_version=str(schema.SCHEMA_VERSION),
         resolved_config_sha256=resolved_config_sha256,
         parser_contract_version=PARSER_CONTRACT_VERSION,
         chunking_contract_version=CHUNKING_CONTRACT_VERSION,
@@ -412,7 +412,7 @@ def semantic_contract_for_build(
         passage_counter_sha256=passage_counter_sha256,
         passage_total_tokens=passage_total_tokens,
         embedder_model=model_id,
-        embedder_dim=storage.infer_embed_dim(model_id),
+        embedder_dim=model_policy.infer_embed_dim(model_id),
         embedder_max_seq=effective_embedder_max_seq(model_id),
         embedder_artifacts=embedder_artifacts,
         tokenizer_artifacts=tokenizer_artifacts,

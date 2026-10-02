@@ -595,9 +595,9 @@ def test_pair_activation_refuses_a_source_generation_changed_during_reembed(
     session = pair.session()
     connection = SimpleNamespace(close=lambda: None)
     monkeypatch.setattr(
-        'daecore.storage.open_db_readonly', lambda _base, **_kwargs: connection,
+        'daecore.storage.index.connections.open_db_readonly', lambda _base, **_kwargs: connection,
     )
-    monkeypatch.setattr('daecore.storage.get_meta', lambda _conn, _key: 'newer-write')
+    monkeypatch.setattr('daecore.storage.index.metadata.get_meta', lambda _conn, _key: 'newer-write')
 
     with pytest.raises(RuntimeError, match='changed while its replacement'):
         session.activate(
@@ -639,10 +639,10 @@ def test_pair_activation_reads_the_source_nonce_past_a_left_behind_wal(
         return connection
 
     monkeypatch.setattr(
-        'daecore.storage.open_db_readonly', _open_refusing_the_forensic_default,
+        'daecore.storage.index.connections.open_db_readonly', _open_refusing_the_forensic_default,
     )
     monkeypatch.setattr(
-        'daecore.storage.get_meta', lambda _conn, _key: 'copied-write',
+        'daecore.storage.index.metadata.get_meta', lambda _conn, _key: 'copied-write',
     )
 
     installed = session.activate(
@@ -664,9 +664,9 @@ def test_pre_move_pair_failure_preserves_journal_when_service_restore_fails(
     session = pair.session(restart_daemon=lambda _exe: False)
     connection = SimpleNamespace(close=lambda: None)
     monkeypatch.setattr(
-        'daecore.storage.open_db_readonly', lambda _base, **_kwargs: connection,
+        'daecore.storage.index.connections.open_db_readonly', lambda _base, **_kwargs: connection,
     )
-    monkeypatch.setattr('daecore.storage.get_meta', lambda _conn, _key: 'newer-write')
+    monkeypatch.setattr('daecore.storage.index.metadata.get_meta', lambda _conn, _key: 'newer-write')
 
     with pytest.raises(RuntimeError, match='changed while its replacement'):
         session.activate(

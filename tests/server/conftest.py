@@ -34,9 +34,9 @@ def watched_corpus(tmp_path, monkeypatch, request):
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver
 
-    from daecore import storage
     from daecore.daemon import sync_policy
     from daecore.server.lifecycle import close_serving, get_context
+    from daecore.storage.index import connections, metadata
     from daecore.workspace.registry import load_registry
     from tests._helpers.serving_index import create_index
     from tests._helpers.watching import CorpusHarness
@@ -69,9 +69,9 @@ def watched_corpus(tmp_path, monkeypatch, request):
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
     serving = get_context()
     create_index(base)
-    with closing(storage.open_db(base)) as conn:
-        storage.set_meta(conn, 'config_hash', serving.config().registry_signature)
-        storage.set_meta(conn, 'authority_geometry_hash', serving.config().authority_geometry_hash)
+    with closing(connections.open_db(base)) as conn:
+        metadata.set_meta(conn, 'config_hash', serving.config().registry_signature)
+        metadata.set_meta(conn, 'authority_geometry_hash', serving.config().authority_geometry_hash)
         conn.commit()
     serving.watchers.start_corpus()
     assert len(observers) == 1 and observers[0].is_alive()

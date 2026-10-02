@@ -6,9 +6,9 @@ import pytest
 
 class WalModeTests:
     def test_open_db_sets_wal_journal_mode(self, tmp_path):
-        from daecore import storage
+        from daecore.storage.index import connections
         db_path = tmp_path / 'test.db'
-        conn = storage.open_db(db_path)
+        conn = connections.open_db(db_path)
         try:
             row = conn.execute('PRAGMA journal_mode').fetchone()
             assert row[0] == 'wal', f"expected 'wal', got {row[0]!r}"
@@ -16,13 +16,13 @@ class WalModeTests:
             conn.close()
 
     def test_open_db_wal_mode_persists_on_reopen(self, tmp_path):
-        from daecore import storage
+        from daecore.storage.index import connections
         db_path = tmp_path / 'persist.db'
-        conn = storage.open_db(db_path)
+        conn = connections.open_db(db_path)
         conn.close()
         # WAL is a database-level setting; a second open without pragmas
         # should still report 'wal'.
-        conn2 = storage.open_db(db_path)
+        conn2 = connections.open_db(db_path)
         try:
             row = conn2.execute('PRAGMA journal_mode').fetchone()
             assert row[0] == 'wal'
@@ -35,8 +35,7 @@ class _PragmaInterrupt(BaseException):
 
 
 def test_open_db_closes_its_connection_when_a_writer_pragma_fails(tmp_path, monkeypatch):
-    from daecore import storage
-    from daecore.storage.index import lexical
+    from daecore.storage.index import connections, lexical
 
     opened = []
     index_connection_class = lexical.connection_factory
@@ -56,7 +55,7 @@ def test_open_db_closes_its_connection_when_a_writer_pragma_fails(tmp_path, monk
 
     monkeypatch.setattr(lexical, 'connection_factory', failing_busy_timeout)
     with pytest.raises(_PragmaInterrupt):
-        storage.open_db(tmp_path / 'index.db')
+        connections.open_db(tmp_path / 'index.db')
     [(driver, conn)] = opened
     with pytest.raises(driver.ProgrammingError, match='closed'):
         conn.execute('SELECT 1')

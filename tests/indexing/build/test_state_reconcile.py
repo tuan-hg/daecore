@@ -21,7 +21,6 @@ import sqlite3
 
 import pytest
 
-from daecore import storage
 from daecore.retrieval.build.candidate import (
     CandidateCompatibility,
     assess_candidate,
@@ -50,6 +49,7 @@ from daecore.retrieval.build.state import (
     restore_finalized_build_state,
     verify_finalized_build_receipt,
 )
+from daecore.storage.index import chunk_projection, connections
 from tests._helpers.build_contract import make_build_semantic_contract
 
 
@@ -342,10 +342,10 @@ def _stage_one_row(conn: sqlite3.Connection) -> str:
         workspace_id="ws",
     )
     project_chunks([chunk], source_name="docs")
-    chunk_id = storage.chunk_id(
+    chunk_id = chunk_projection.chunk_id(
         chunk["content"], chunk["source_path"], None, workspace_id="ws"
     )
-    storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
+    chunk_projection.stage_chunk(conn, chunk=chunk, now_epoch=1)
     write_source_document(
         conn, workspace_id="ws", source_path="readme.md", text="reconcilable content",
     )
@@ -377,9 +377,9 @@ def test_finalize_drops_hints_but_preserves_publication_and_assess_ok(
     tmp_path,
 ) -> None:
     path = tmp_path / "index.db.gen-0001"
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         _init(conn)
         _stage_one_row(conn)
         append_event_hint(
@@ -426,9 +426,9 @@ def test_restore_adopts_candidate_that_lacks_the_new_tables(tmp_path) -> None:
     # (dropped at finalize), no build_publication (never created). New code must
     # adopt it without crashing -- tolerant additive reads, no version bump.
     path = tmp_path / "index.db.gen-0001"
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         _init(conn)
         _stage_one_row(conn)
         conn.commit()

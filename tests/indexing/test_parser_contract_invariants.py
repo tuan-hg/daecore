@@ -2,7 +2,7 @@
 
 The per-parser suites in test_parsers.py / test_parser_auto.py pin each
 extractor's SPECIFIC fields (type/title/date/section_path) on happy paths. This
-suite pins the UNIVERSAL contract that `storage.insert_chunk` depends on,
+suite pins the UNIVERSAL contract that `storage.index.chunk_projection.insert_chunk` depends on,
 across the whole built-in extractor family at once:
 
   - every chunk is a dict with `source`, `source_path`, `content`;

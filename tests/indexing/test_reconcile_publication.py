@@ -20,13 +20,13 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.config import load_config
 from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery, global_build, workspace_build
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.retrieval.build import reconcile as reconcile_mod
 from daecore.retrieval.build.state import read_publication_state
+from daecore.storage.index import connections, metadata
 from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -107,7 +107,7 @@ def _build(cfg, *, after_pipeline=None, **kwargs):
 
 
 def _published_sources(index_path: Path) -> set[str]:
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
         return {
             str(row[0])
@@ -121,7 +121,7 @@ def _published_sources(index_path: Path) -> set[str]:
 
 
 def _published_content(index_path: Path) -> str:
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
         return "\n".join(
             conn.payloads.read([bytes.fromhex(row[0])])[0].decode('utf-8')
@@ -226,7 +226,7 @@ def test_a_quiescent_build_seals_its_settled_inventory_and_reports_no_drift(
 
     pointer = read_pointer(cfg.index_path)
     assert pointer is not None
-    conn = storage.open_db(pointer.path)
+    conn = connections.open_db(pointer.path)
     try:
         state = read_publication_state(conn)
     finally:
@@ -284,9 +284,9 @@ def test_a_watcher_absent_build_still_reconciles_and_records_evidence(
 
     assert any(s.endswith("unwatched.md") for s in _published_sources(cfg.index_path))
 
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
-        raw = storage.get_meta(conn, "publication_evidence")
+        raw = metadata.get_meta(conn, "publication_evidence")
     finally:
         conn.close()
     assert raw is not None
@@ -317,9 +317,9 @@ def test_publication_evidence_tolerates_an_unavailable_memory_watermark(tmp_path
     ):
         _build(cfg)
 
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
-        evidence = json.loads(storage.get_meta(conn, "publication_evidence"))
+        evidence = json.loads(metadata.get_meta(conn, "publication_evidence"))
     finally:
         conn.close()
     assert evidence["memory"]["unavailable"]
@@ -446,7 +446,7 @@ def test_the_scoped_workspace_path_never_re_attests_publication(tmp_path):
     def _publication_state():
         pointer = read_pointer(cfg.index_path)
         assert pointer is not None
-        conn = storage.open_db(pointer.path)
+        conn = connections.open_db(pointer.path)
         try:
             return read_publication_state(conn)
         finally:

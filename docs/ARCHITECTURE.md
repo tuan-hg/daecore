@@ -612,7 +612,7 @@ Each index generation contains these coordinated tables:
 | `ingestion_report_entries` | bounded per-file walker, admission, and parser evidence without source bodies |
 | `daecore_meta` | versioned metadata: schema_version, embedder_model, embedder_dim, indexed_at, config_hash |
 
-`storage.init_schema` creates only the current empty schema. A populated
+`storage.index.chunk_projection.init_schema` creates only the current empty schema. A populated
 non-current layout is never modified in place. A schema-token mismatch,
 missing current column, or retired column refuses both retrieval lanes.
 Within the current layout, an unavailable FTS or vector component can visibly

@@ -212,9 +212,9 @@ def _seed_corpus_chunk(
 ) -> str:
     import time
 
-    from daecore import storage
     from daecore.config import SourceConfig
     from daecore.retrieval.projection import CorpusProjector
+    from daecore.storage.index import chunk_projection, connections, model_policy
     from daecore.storage.index.schema import PROJECTION_IDENTITY_SCHEMA
 
     config = _config(args)
@@ -232,19 +232,19 @@ def _seed_corpus_chunk(
         projection_version=PROJECTION_IDENTITY_SCHEMA,
         updated_at="2026-07-22T00:00:00+00:00",
     ).project_source([chunk], SourceConfig(name="docs", path="docs"))
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.init_schema(conn, embed_dim=storage.EMBED_DIM)
-        storage.insert_chunk(
+        chunk_projection.init_schema(conn, embed_dim=model_policy.EMBED_DIM)
+        chunk_projection.insert_chunk(
             conn,
             chunk=chunk,
-            embedding=[0.0] * storage.EMBED_DIM,
+            embedding=[0.0] * model_policy.EMBED_DIM,
             now_epoch=int(time.time()),
         )
         conn.commit()
     finally:
         conn.close()
-    return storage.chunk_id(
+    return chunk_projection.chunk_id(
         content,
         source_path,
         None,
@@ -286,9 +286,9 @@ def _allow_current_test_workspace_configs(args, monkeypatch) -> None:
 
 
 def _read_chunk(args, chunk_id: str):
-    from daecore import storage
+    from daecore.storage.index import connections
 
-    conn = storage.open_db(_config(args).index_path)
+    conn = connections.open_db(_config(args).index_path)
     try:
         row = dict(conn.execute(
             "SELECT chunks.*, chunk_vectors.embedding_ref AS vec_reference "
@@ -309,11 +309,11 @@ def _vector_bytes(conn):
 
 
 def _index_meta(args, key: str):
-    from daecore import storage
+    from daecore.storage.index import connections, metadata
 
-    conn = storage.open_db(_config(args).index_path)
+    conn = connections.open_db(_config(args).index_path)
     try:
-        return storage.get_meta(conn, key)
+        return metadata.get_meta(conn, key)
     finally:
         conn.close()
 
@@ -321,12 +321,11 @@ def _index_meta(args, key: str):
 def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_sides(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore import storage
     from daecore.inference.classifier import CLASSIFIER_BUNDLE
     from daecore.memory import reclassification
     from daecore.memory.facet_restamp import read_store_meta
     from daecore.memory.index_projection import project_record
-    from daecore.storage.index import generations
+    from daecore.storage.index import connections, generations, model_policy
 
     args = _args(tmp_path, monkeypatch)
     chunk_id = _seed_corpus_chunk(
@@ -335,9 +334,9 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
         content="The ledger uses Postgres.",
     )
     record_id = _seed_unstamped(args, label="with_corpus")
-    conn = storage.open_db(_config(args).index_path)
+    conn = connections.open_db(_config(args).index_path)
     try:
-        project_record(conn, _read_record(args, record_id), [0.5] * storage.EMBED_DIM)
+        project_record(conn, _read_record(args, record_id), [0.5] * model_policy.EMBED_DIM)
         conn.commit()
         projection_before = tuple(conn.execute('SELECT * FROM chunks WHERE memory_id = ?', (record_id,)).fetchone())
     finally:
@@ -380,7 +379,7 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
     assert row["classifier_version"] == _Classifier.version
     assert row["vec_embedding"] == embedding_before
     assert _read_record(args, record_id).classifier_version == _Classifier.version
-    conn = storage.open_db_readonly(_config(args).index_path)
+    conn = connections.open_db_readonly(_config(args).index_path)
     try:
         # Canonical memory restamping creates an outbox obligation. The
         # corpus pass must not also stamp or re-embed its projection row.
@@ -501,8 +500,8 @@ def test_unregistered_corpus_rows_refuse_before_anchor_publication(
 def test_populated_corpus_read_failure_is_not_mislabeled_as_empty(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore import storage
     from daecore.memory import reclassification
+    from daecore.storage.index import connections
 
     args = _args(tmp_path, monkeypatch)
     _seed_corpus_chunk(
@@ -510,7 +509,7 @@ def test_populated_corpus_read_failure_is_not_mislabeled_as_empty(
         source_path='docs/read-failure.md',
         content='A populated index must fail closed on an incomplete read.',
     )
-    real_open = storage.open_db_readonly
+    real_open = connections.open_db_readonly
 
     def _broken_open(*open_args, **open_kwargs):
         connection = real_open(*open_args, **open_kwargs)
@@ -528,7 +527,7 @@ def test_populated_corpus_read_failure_is_not_mislabeled_as_empty(
 
         return _BrokenRead()
 
-    monkeypatch.setattr(storage, 'open_db_readonly', _broken_open)
+    monkeypatch.setattr(connections, 'open_db_readonly', _broken_open)
 
     with pytest.raises(RuntimeError, match='chunk-parent read failure'):
         reclassification._corpus_reclassify_scope(_config(args))
@@ -582,8 +581,8 @@ def test_current_anchor_plus_incomplete_record_is_journaled_stamp_debt(
 def test_corpus_scope_refuses_noncurrent_rows_before_reclassification(
     tmp_path, monkeypatch, defect,
 ) -> None:
-    from daecore import storage
     from daecore.memory import reclassification
+    from daecore.storage.index import connections
 
     args = _args(tmp_path, monkeypatch)
     chunk_id = _seed_corpus_chunk(
@@ -591,7 +590,7 @@ def test_corpus_scope_refuses_noncurrent_rows_before_reclassification(
         source_path=f'docs/{defect}.md',
         content=f'Corpus row with {defect}.',
     )
-    conn = storage.open_db(_config(args).index_path)
+    conn = connections.open_db(_config(args).index_path)
     try:
         if defect == 'unattributed':
             conn.execute(
@@ -702,9 +701,9 @@ def test_corpus_only_reclassify_skips_phantom_store_backup(
 
 @pytest.mark.parametrize('with_passages', [False, True])
 def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(tmp_path, monkeypatch, with_passages):
-    from daecore import storage
     from daecore.chunking import HybridChunkGeometry
     from daecore.memory import reclassification
+    from daecore.storage.index import chunk_projection, connections, model_policy
     from tests._helpers.chunks import make_chunk, project_chunks
 
     class Counter:
@@ -718,14 +717,14 @@ def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(
     chunks = project_chunks([make_chunk('abcdefghijk', source='docs', source_path='docs/overflow.md', type=None)], source_name='docs')
     geometry = HybridChunkGeometry(counter=Counter(), max_total_tokens=8).project(chunks)
     config = _config(args)
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.init_schema(conn, embed_dim=storage.EMBED_DIM)
+        chunk_projection.init_schema(conn, embed_dim=model_policy.EMBED_DIM)
         for row in geometry.overflow_parents:
-            storage.stage_chunk_parent(conn, chunk=row, now_epoch=1)
+            chunk_projection.stage_chunk_parent(conn, chunk=row, now_epoch=1)
         if with_passages:
             for row in geometry.passages:
-                storage.insert_chunk(conn, chunk=row, embedding=[0.25] * storage.EMBED_DIM, now_epoch=1)
+                chunk_projection.insert_chunk(conn, chunk=row, embedding=[0.25] * model_policy.EMBED_DIM, now_epoch=1)
         conn.commit()
         vectors = _vector_bytes(conn)
     finally:
@@ -743,7 +742,7 @@ def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(
     assert reclassification.owed_classifier_transition(config) is not None
     assert run_classifier_transition(args) == 0
     assert classified == ['abcdefghijk']
-    conn = storage.open_db_readonly(config.index_path)
+    conn = connections.open_db_readonly(config.index_path)
     try:
         parents = conn.execute('SELECT id, classifier_version, content_types FROM chunk_parents').fetchall()
         assert len(parents) == 1 and parents[0]['classifier_version'] == _Classifier.version
@@ -996,10 +995,10 @@ def test_anchor_failure_remains_owed_and_an_idempotent_retry_converges(
 def test_process_death_recovers_the_original_obligation_across_population_and_anchor_commits(tmp_path, monkeypatch, boundary, request):
     import socket
 
-    from daecore import storage
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.daemon.maintenance.status import read_maintenance_status
     from daecore.memory import reclassification
+    from daecore.storage.index import connections, metadata
     from tests.reconcile.test_evidence import _seed_store_meta
 
     args = _args(tmp_path, monkeypatch)
@@ -1008,9 +1007,9 @@ def test_process_death_recovers_the_original_obligation_across_population_and_an
     _allow_current_test_workspace_configs(args, monkeypatch)
     config = _config(args)
     _seed_store_meta(config, 'classifier_version', 'previous-classifier')
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.set_meta(conn, 'classifier_version', 'previous-classifier')
+        metadata.set_meta(conn, 'classifier_version', 'previous-classifier')
         conn.commit()
     finally:
         conn.close()

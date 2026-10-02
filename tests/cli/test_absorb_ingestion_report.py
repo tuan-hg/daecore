@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore import storage
+from daecore.storage.index import connections, ingestion_reports
 from daecore.workspace.registry import load_registry
 from tests.cli.test_absorb_command import _absorb
 
@@ -30,10 +30,10 @@ def test_toml_less_absorb_persists_discovery_and_parser_evidence(
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     workspace_id = registry.workspaces[0].workspace_id
-    conn = storage.open_db(str(tmp_path / "home" / "index.db"))
+    conn = connections.open_db(str(tmp_path / "home" / "index.db"))
     try:
-        storage.verify_ingestion_report(conn, workspace_id)
-        entries = storage.read_ingestion_report_entries(
+        ingestion_reports.verify_ingestion_report(conn, workspace_id)
+        entries = ingestion_reports.read_ingestion_report_entries(
             conn,
             workspace_id=workspace_id,
             source_path="docs/guide.md",

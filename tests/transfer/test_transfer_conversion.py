@@ -1491,7 +1491,6 @@ def test_a_citation_whose_note_changed_after_it_was_cited_keeps_its_locator(home
 def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes) -> None:
     from contextlib import closing, contextmanager
 
-    from daecore import storage
     from daecore.config import load_config
     from daecore.memory import index_projection
     from daecore.memory.consent import consent_state
@@ -1499,6 +1498,8 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
     from daecore.memory.store import MemoryStore
     from daecore.server.search.link_walks import ContinuationCache, WalkRequest
     from daecore.server.search.links import explore_page, link_access, recall_support
+    from daecore.storage.index import connections as _connections
+    from daecore.storage.index import model_policy
     from daecore.storage.index.citation_reading import IndexCitationView
     from tests._helpers.serving_index import create_index
     from tests.transfer._harness import canonical_mutation
@@ -1532,17 +1533,17 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
         access = link_access((), SimpleNamespace(workspaces=()), consent)
         path = homes.root / 'citation-read.db'
         create_index(path)
-        with closing(storage.open_db(path)) as conn:
+        with closing(_connections.open_db(path)) as conn:
             for record in store.list_records():
                 index_projection.project_record(
-                    conn, record, [0.25] * storage.infer_embed_dim(storage.EMBED_MODEL), consent=consent,
+                    conn, record, [0.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL), consent=consent,
                 )
             conn.commit()
 
-        with closing(storage.open_db_readonly(path, allow_wal=True)) as conn:
+        with closing(_connections.open_db_readonly(path, allow_wal=True)) as conn:
             @contextmanager
             def read_snapshot(**_options):
-                with closing(storage.open_db_readonly(path, allow_wal=True)) as snapshot:
+                with closing(_connections.open_db_readonly(path, allow_wal=True)) as snapshot:
                     searcher.conn = snapshot
                     snapshot.execute('BEGIN')
                     try:

@@ -3,7 +3,7 @@
 `auto` (parsers/auto.py) is the sole registered parser: it detects each
 file's shape and dispatches to a per-shape extractor in `builtin.py`. A parser
 is a callable taking (path, source_name, options, repo_root) and yielding chunk
-dicts with the contract `storage.insert_chunk` expects: `source` (str),
+dicts with the contract `storage.index.chunk_projection.insert_chunk` expects: `source` (str),
 `source_path` (str, repo-relative posix), `content` (str), and optional `date`,
 `type`, `title`, `section_path`, `metadata`.
 

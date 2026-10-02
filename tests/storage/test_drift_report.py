@@ -5,9 +5,9 @@ import dataclasses
 
 import pytest
 
-from daecore import storage
 from daecore.inference.profile import ModelRole, profile_for_mode
 from daecore.retrieval.searcher import embedding_compatibility_evidence
+from daecore.storage.index import chunk_projection, connections, errors, metadata, profiles, schema
 from daecore.storage.index.document_state import init_document_schema
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.execution_profile import (
@@ -29,9 +29,9 @@ _COLUMN_TYPES = {
 }
 _ALL_COLUMNS = tuple(
     (name, f'TEXT GENERATED ALWAYS AS (lower(hex({name}_bytes))) VIRTUAL'
-     if name in storage.CHUNK_DIGEST_COLUMNS else
+     if name in schema.CHUNK_DIGEST_COLUMNS else
      'BLOB' if name.endswith('_bytes') else _COLUMN_TYPES.get(name, 'TEXT'))
-    for name in (*storage.CHUNK_COLUMNS, *storage.CHUNK_DIGEST_COLUMNS)
+    for name in (*schema.CHUNK_COLUMNS, *schema.CHUNK_DIGEST_COLUMNS)
 )
 _PARENT_GEOMETRY_COLUMNS = frozenset({
     'geometry_version',
@@ -45,7 +45,7 @@ _PARENT_GEOMETRY_COLUMNS = frozenset({
 
 @pytest.fixture
 def conn(tmp_path):
-    connection = storage.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
+    connection = connections.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
     yield connection
     connection.close()
 
@@ -56,9 +56,9 @@ def _build(conn, *, version=None, with_vec=True, with_lexical=True,
            with_parents=True, with_geometry_meta=True,
            embedder_dim=str(_DIM), embedder_model=_MODEL, omit_columns=(),
            extra_columns=()):
-    version = str(storage.SCHEMA_VERSION) if version is None else version
+    version = str(schema.SCHEMA_VERSION) if version is None else version
     cols = [(n, t) for n, t in _ALL_COLUMNS if n not in omit_columns
-            and not (n in storage.CHUNK_DIGEST_COLUMNS and n + '_bytes' in omit_columns)]
+            and not (n in schema.CHUNK_DIGEST_COLUMNS and n + '_bytes' in omit_columns)]
     cols += [(name, 'TEXT') for name in extra_columns]
     col_defs = ', '.join(f'{n} {t}' for n, t in cols)
     conn.executescript(f'''
@@ -81,11 +81,11 @@ def _build(conn, *, version=None, with_vec=True, with_lexical=True,
         initialize_retention(conn)
     if not with_vec:
         conn.execute('DROP TABLE vec_chunks')
-    storage.set_meta(conn, 'schema_version', version)
+    metadata.set_meta(conn, 'schema_version', version)
     if embedder_dim is not None:
-        storage.set_meta(conn, 'embedder_dim', embedder_dim)
+        metadata.set_meta(conn, 'embedder_dim', embedder_dim)
     if embedder_model is not None:
-        storage.set_meta(conn, 'embedder_model', embedder_model)
+        metadata.set_meta(conn, 'embedder_model', embedder_model)
     if with_geometry_meta:
         stamp_build_contract_meta(conn, character_geometry())
     stamp_active_embedding_execution(conn)
@@ -98,7 +98,7 @@ def _build(conn, *, version=None, with_vec=True, with_lexical=True,
 
 
 def _report(conn):
-    return storage.check_version_drift(
+    return profiles.check_version_drift(
         conn, embed_dim=_DIM, embedder_model=_MODEL,
         compatibility=embedding_compatibility_evidence(),
     )
@@ -162,8 +162,8 @@ def test_missing_generated_identity_refuses(conn):
     assert (r.kind, r.severity) == ('schema-columns', 'fail')
     assert r.refuse
     assert not (r.dense_usable or r.bm25_usable)
-    with pytest.raises(storage.SchemaMismatchError):
-        storage.init_schema(conn)
+    with pytest.raises(errors.SchemaMismatchError):
+        chunk_projection.init_schema(conn)
 
 
 def test_a_writable_identity_cannot_impersonate_the_generated_hex_view(conn):
@@ -173,8 +173,8 @@ def test_a_writable_identity_cannot_impersonate_the_generated_hex_view(conn):
     report = _report(conn)
     assert report.refuse
     assert 'source_uid' in report.message
-    with pytest.raises(storage.SchemaMismatchError):
-        storage.init_schema(conn)
+    with pytest.raises(errors.SchemaMismatchError):
+        chunk_projection.init_schema(conn)
 
 
 def test_current_chunk_columns_matches_init_schema():
@@ -184,17 +184,17 @@ def test_current_chunk_columns_matches_init_schema():
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory() as td:
-        probe = storage.open_db(str(Path(td) / 'probe.db'))
+        probe = connections.open_db(str(Path(td) / 'probe.db'))
         try:
-            storage.init_schema(probe)
+            chunk_projection.init_schema(probe)
             actual = {row[1] for row in probe.execute('PRAGMA table_xinfo(chunks)')}
         finally:
             probe.close()
-    assert set(storage.CURRENT_CHUNK_COLUMNS) == actual
+    assert set(schema.CURRENT_CHUNK_COLUMNS) == actual
 
 
 def test_future_schema_version_refuses_both_lanes(conn):
-    _build(conn, version=str(storage.SCHEMA_VERSION + 1))
+    _build(conn, version=str(schema.SCHEMA_VERSION + 1))
     r = _report(conn)
     assert (r.kind, r.severity) == ('schema-version', 'fail')
     assert not (r.dense_usable or r.bm25_usable)
@@ -249,7 +249,7 @@ def test_missing_vec_with_missing_lexical_is_unusable(conn):
 def test_current_index_is_the_ok_report_singleton(conn):
     _build(conn)
     r = _report(conn)
-    assert r is storage._OK_REPORT
+    assert r is profiles._OK_REPORT
 
 
 def test_unexpected_column_refuses_both_lanes(conn):
@@ -317,7 +317,7 @@ def test_current_execution_contract_serves_dense(conn):
 
 def test_compat_contract_mismatch_suppresses_dense(conn):
     _build(conn)
-    storage.set_meta(conn, 'embed_compat_contract', 'future.embed.v9')
+    metadata.set_meta(conn, 'embed_compat_contract', 'future.embed.v9')
     conn.commit()
     report = _report(conn)
     assert report.kind == 'embed-compat'
@@ -343,7 +343,7 @@ _STORED_IDENTITY = {
     'corpus_embed_realization': 'corpus-a',
     'query_embed_realization': 'query-a',
 }
-_MATCHING_EVIDENCE = storage.EmbeddingCompatibilityEvidence(
+_MATCHING_EVIDENCE = profiles.EmbeddingCompatibilityEvidence(
     contract_id='contract-a',
     corpus_provider='provider-a',
     corpus_realization='corpus-a',
@@ -358,9 +358,9 @@ _MATCHING_EVIDENCE = storage.EmbeddingCompatibilityEvidence(
 def _synthetic_report(conn, stored=None, **evidence):
     _build(conn)
     for key, value in {**_STORED_IDENTITY, **(stored or {})}.items():
-        storage.set_meta(conn, key, value)
+        metadata.set_meta(conn, key, value)
     conn.commit()
-    return storage.check_version_drift(
+    return profiles.check_version_drift(
         conn, embed_dim=_DIM, embedder_model=_MODEL,
         compatibility=dataclasses.replace(_MATCHING_EVIDENCE, **evidence),
     )
@@ -439,7 +439,7 @@ def _drift(searcher):
     stamp_build_contract_meta(searcher.conn, character_geometry())
     stamp_active_embedding_execution(searcher.conn)
     searcher.conn.commit()
-    return storage.check_version_drift(
+    return profiles.check_version_drift(
         searcher.conn, embed_dim=3, compatibility=embedding_compatibility_evidence(),
     )
 

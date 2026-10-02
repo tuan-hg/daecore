@@ -9,10 +9,9 @@ import pathlib
 
 import pytest
 
-from daecore import storage
 from daecore.documents import LinkSource, outline_document, resolve_link, written_links
+from daecore.storage.index import chunk_projection, connections, document_writers
 from daecore.storage.index import document_state as documents
-from daecore.storage.index import document_writers
 
 ROOTS = {
     'ws-a': 'C:/work/a',
@@ -58,8 +57,8 @@ CORPUS = {
 
 @pytest.fixture(scope='module')
 def index(tmp_path_factory):
-    conn = storage.open_db(tmp_path_factory.mktemp('links') / 'index.db', encryption_key=b'x' * 32)
-    storage.init_schema(conn)
+    conn = connections.open_db(tmp_path_factory.mktemp('links') / 'index.db', encryption_key=b'x' * 32)
+    chunk_projection.init_schema(conn)
     conn.execute('BEGIN')
     for (workspace, path), text in CORPUS.items():
         raw = (text if text is not None else '{"record": 1}').encode('utf-8')
@@ -117,8 +116,8 @@ def test_a_unique_case_different_indexed_path_is_labeled(index, written):
 
 
 def test_case_fallback_refuses_visible_collisions_and_exact_paths_win(tmp_path):
-    conn = storage.open_db(tmp_path / 'case.db', encryption_key=b'x' * 32)
-    storage.init_schema(conn)
+    conn = connections.open_db(tmp_path / 'case.db', encryption_key=b'x' * 32)
+    chunk_projection.init_schema(conn)
     try:
         for path, state in [('GUIDE.md', 'live'), ('Guide.md', 'sealed')]:
             raw = b'# Guide\n\nEvidence.\n'
@@ -426,8 +425,8 @@ def test_document_names_do_not_load_every_file_in_the_folder(index, written, que
 
 @pytest.mark.parametrize('kind', ['file', 'stem', 'declared'])
 def test_name_lookup_work_excludes_unrelated_folders_and_stops_at_ambiguity(tmp_path, kind):
-    conn = storage.open_db(tmp_path / 'bounded.db', encryption_key=b'x' * 32)
-    storage.init_schema(conn)
+    conn = connections.open_db(tmp_path / 'bounded.db', encryption_key=b'x' * 32)
+    chunk_projection.init_schema(conn)
     text = '---\nname: topic\n---\n# Guide\n'
     outline = outline_document(text, markdown=True)
     digest = hashlib.sha256(text.encode()).hexdigest()
@@ -476,8 +475,8 @@ def test_name_lookup_work_excludes_unrelated_folders_and_stops_at_ambiguity(tmp_
 
 
 def test_name_limits_follow_visibility_and_preserve_unicode_casefolding(tmp_path):
-    conn = storage.open_db(tmp_path / 'names.db', encryption_key=b'x' * 32)
-    storage.init_schema(conn)
+    conn = connections.open_db(tmp_path / 'names.db', encryption_key=b'x' * 32)
+    chunk_projection.init_schema(conn)
     try:
         for filename, state in [('a.md', 'sealed'), ('b.md', 'live'), ('c.md', 'live'), ('İdea.md', 'live')]:
             text = '---\nname: Résumé\n---\n# Named\n' if filename != 'İdea.md' else '# Unicode\n'

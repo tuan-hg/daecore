@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
 from daecore.filesystem_walk import physical_path
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import ingest as build_ingest
+from daecore.storage.index import chunk_projection, connections, ingestion_reports, model_policy
 from daecore.workspace.registry import WorkspaceEntry
 
 _BODY = (
@@ -49,7 +49,7 @@ def _resolved_hybrid_config(tmp_path: Path):
     )
     config = workspace_resolution.resolve_workspace_config(
         entry,
-        embedder_model=storage.EMBED_MODEL,
+        embedder_model=model_policy.EMBED_MODEL,
         persistent_admission_cache=False,
     )
     assert config is not None
@@ -80,7 +80,7 @@ def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path
     )
     config = workspace_resolution.resolve_workspace_config(
         entry,
-        embedder_model=storage.EMBED_MODEL,
+        embedder_model=model_policy.EMBED_MODEL,
         persistent_admission_cache=False,
     )
     assert config is not None
@@ -129,15 +129,15 @@ def test_declared_overlap_finalizes_without_redundant_discovery_admission(
         for entry in entries
     )
 
-    conn = storage.open_db(str(tmp_path / "index.db"))
+    conn = connections.open_db(str(tmp_path / "index.db"))
     try:
-        storage.init_schema(conn, embed_dim=3)
-        storage.begin_ingestion_report(
+        chunk_projection.init_schema(conn, embed_dim=3)
+        ingestion_reports.begin_ingestion_report(
             conn,
             **build_ingest._ingestion_report_header(config),
         )
-        storage.upsert_ingestion_entries(conn, entries)
-        summary = storage.finalize_ingestion_report(conn, "ws-hybrid")
+        ingestion_reports.upsert_ingestion_entries(conn, entries)
+        summary = ingestion_reports.finalize_ingestion_report(conn, "ws-hybrid")
     finally:
         conn.close()
 
@@ -162,7 +162,7 @@ def test_long_declared_overlap_uses_logical_path_identity(tmp_path):
 
     config = workspace_resolution.resolve_workspace_config(
         entry,
-        embedder_model=storage.EMBED_MODEL,
+        embedder_model=model_policy.EMBED_MODEL,
         persistent_admission_cache=False,
     )
 

@@ -257,12 +257,12 @@ class TestHealthSnapshot:
 
     def test_last_index_duration_reader_is_read_only(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore import storage
         from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
         from daecore.server import transport as server_daemon
+        from daecore.storage.index import connections
 
         index_path = tmp_path / 'index.db'
-        conn = storage.open_db(index_path)
+        conn = connections.open_db(index_path)
         try:
             conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
             conn.execute(
@@ -290,12 +290,12 @@ class TestHealthSnapshot:
         self, monkeypatch, tmp_path,
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore import storage
         from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
         from daecore.server import transport as server_daemon
+        from daecore.storage.index import connections
 
         index_path = tmp_path / 'index.db'
-        conn = storage.open_db(index_path)
+        conn = connections.open_db(index_path)
         try:
             conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
             conn.execute(
@@ -311,14 +311,14 @@ class TestHealthSnapshot:
             'config',
             lambda: types.SimpleNamespace(index_path=index_path),
         )
-        real_open = storage.open_db_readonly
+        real_open = connections.open_db_readonly
         opens: list[Path] = []
 
         def _counting_open(path, **kwargs):
             opens.append(Path(path))
             return real_open(path, **kwargs)
 
-        monkeypatch.setattr(storage, 'open_db_readonly', _counting_open)
+        monkeypatch.setattr(connections, 'open_db_readonly', _counting_open)
         monkeypatch.setattr(server_daemon, '_LAST_INDEX_DURATION_CACHE_KEY', None)
         monkeypatch.setattr(server_daemon, '_LAST_INDEX_DURATION_CACHE_VALUE', None)
 
@@ -331,12 +331,12 @@ class TestHealthSnapshot:
 
     def test_last_index_duration_reader_ignores_invalid_metadata(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore import storage
         from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
         from daecore.server import transport as server_daemon
+        from daecore.storage.index import connections
 
         index_path = tmp_path / 'index.db'
-        conn = storage.open_db(index_path)
+        conn = connections.open_db(index_path)
         try:
             conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
             conn.execute(

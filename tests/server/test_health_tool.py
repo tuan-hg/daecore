@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.health_readiness import HEALTH_READINESS_META_KEY
 from daecore.inference import profile
 from daecore.inference.profile.registry import CUDA_PROFILE, FLOOR_PROFILE
@@ -17,6 +16,7 @@ from daecore.memory.store import MemoryStore
 from daecore.server import application
 from daecore.server.lifecycle import get_context
 from daecore.server.tools.admin import health
+from daecore.storage.index import chunk_projection, connections, metadata, profiles
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 
@@ -40,8 +40,8 @@ def configured(tmp_path, monkeypatch):
 
 @pytest.fixture
 def indexed(configured):
-    with closing(storage.open_db(configured.index_path)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(configured.index_path)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         conn.commit()
     return configured
 
@@ -74,8 +74,8 @@ def test_reranker_distinguishes_live_faults_recent_failures_and_disabled(indexed
 
 
 def test_health_measures_the_resolved_index_volume(indexed, tmp_path, monkeypatch):
-    current = replace(storage.read_index_profile(indexed.index_path), resolved_index_path=tmp_path / 'mounted-volume' / 'generation.enc')
-    monkeypatch.setattr(storage, 'read_index_profile', lambda _path: current)
+    current = replace(profiles.read_index_profile(indexed.index_path), resolved_index_path=tmp_path / 'mounted-volume' / 'generation.enc')
+    monkeypatch.setattr(profiles, 'read_index_profile', lambda _path: current)
     probes = []
     monkeypatch.setattr('shutil.disk_usage', lambda path: (probes.append(path) or SimpleNamespace(free=12, total=34)))
     packet, _ = surfaces()
@@ -84,8 +84,8 @@ def test_health_measures_the_resolved_index_volume(indexed, tmp_path, monkeypatc
 
 
 def test_health_keeps_old_schema_diagnostics_but_refuses_install_readiness(indexed):
-    with closing(storage.open_db(indexed.index_path)) as conn:
-        storage.set_meta(conn, 'schema_version', '1')
+    with closing(connections.open_db(indexed.index_path)) as conn:
+        metadata.set_meta(conn, 'schema_version', '1')
         conn.commit()
     packet, readiness = surfaces()
     assert packet['index']['schema_version'] == 1
@@ -99,9 +99,9 @@ def test_health_separates_corpus_chunks_from_projected_memory_rows(indexed):
     from tests._helpers.chunks import make_chunk, project_chunks
     from tests._helpers.records import make_record
 
-    with closing(storage.open_db(indexed.index_path)) as conn:
+    with closing(connections.open_db(indexed.index_path)) as conn:
         chunk = project_chunks([make_chunk('Corpus evidence', source='docs', source_path='docs/a.md', section_path='A', workspace_id='ws-test')], source_name='docs')[0]
-        storage.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
         project_record(conn, make_record('Memory evidence'), [0., 1., 0.])
         conn.commit()
     packet, readiness = surfaces()
@@ -112,7 +112,7 @@ def test_health_separates_corpus_chunks_from_projected_memory_rows(indexed):
 def test_index_statistics_failure_uses_the_current_response_contract(configured, monkeypatch):
     def unreadable(_path):
         raise OSError('index is unreadable')
-    monkeypatch.setattr(storage, 'read_index_profile', unreadable)
+    monkeypatch.setattr(profiles, 'read_index_profile', unreadable)
     result = json.loads(application.resource_index_stats())
     assert result['schema_version'] == 2 and result['capacity'] is None
     assert result['error'] == 'OSError: index is unreadable'
@@ -140,8 +140,8 @@ def test_health_proves_the_memory_plane_without_an_index(configured):
 def test_health_reports_last_index_duration(indexed):
     from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
 
-    with closing(storage.open_db(indexed.index_path)) as conn:
-        storage.set_meta(conn, LAST_INDEX_DURATION_MS_META, '1234.500')
+    with closing(connections.open_db(indexed.index_path)) as conn:
+        metadata.set_meta(conn, LAST_INDEX_DURATION_MS_META, '1234.500')
         conn.commit()
     packet, _ = surfaces()
     assert packet['index']['last_index_duration_ms'] == 1234.5
@@ -153,9 +153,9 @@ def test_health_and_index_resource_pin_the_resolved_generation(configured, monke
     from daecore.storage.index.generations import begin_generation, commit_generation
 
     generation = begin_generation(configured.index_path)
-    with closing(storage.open_db(generation)) as conn:
-        storage.init_schema(conn, embed_dim=3)
-        storage.set_meta(conn, 'config_hash', 'build-config-abc123')
+    with closing(connections.open_db(generation)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
+        metadata.set_meta(conn, 'config_hash', 'build-config-abc123')
         conn.commit()
     commit_generation(configured.index_path, generation)
     monkeypatch.setattr(capacity, 'VERIFIED_MAX_CHUNKS', None)
@@ -235,7 +235,7 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
             'A deployment rule.', citations=(CitationInput(target),),
             corpus_resolver=lambda reference: document_target(reference, text, scope='ws-test', path='guide.md'),
         ).record
-        with closing(storage.open_db(indexed.index_path)) as conn:
+        with closing(connections.open_db(indexed.index_path)) as conn:
             write_document(conn, IndexedDocument(
                 workspace_id='ws-test', source_path='guide.md', corpus_state='live',
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
@@ -298,7 +298,7 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
     text = '# Notes\n\nDeploys rebuild first.\n'
 
     def mirror(present):
-        with closing(storage.open_db(indexed.index_path)) as conn:
+        with closing(connections.open_db(indexed.index_path)) as conn:
             if present:
                 write_document(conn, IndexedDocument(
                     workspace_id=scope, source_path='notes.md', corpus_state='live', origin='imported',
@@ -315,7 +315,7 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
             corpus_resolver=lambda reference: document_target(reference, text, scope=scope, path='notes.md'),
         ).record
         mirror(True)
-        with closing(storage.open_db(indexed.index_path)) as conn:
+        with closing(connections.open_db(indexed.index_path)) as conn:
             index_projection.project_record(conn, record, [0.25] * 3)
             conn.commit()
     assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 1}
@@ -357,7 +357,7 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
             'Deployment needs verification.', citations=(CitationInput(target),),
             corpus_resolver=lambda ref: document_target(ref, text, scope='ws-test', path='guide.md'),
         ).record
-        with closing(storage.open_db(indexed.index_path)) as conn:
+        with closing(connections.open_db(indexed.index_path)) as conn:
             write_document(conn, IndexedDocument(
                 workspace_id='ws-test', source_path='guide.md', corpus_state='live',
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
@@ -370,7 +370,7 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
                   if access == 'disabled' else ())
         save_registry(replace(registry, workspaces=hidden))
         assert surfaces()[0]['citations'] == {'checked': 0, 'stale_for_30_days': 0}
-        with closing(storage.open_db(indexed.index_path)) as conn:
+        with closing(connections.open_db(indexed.index_path)) as conn:
             delete_document(conn, 'ws-test', 'guide.md')
             conn.execute('UPDATE citation_statuses SET stale_since=?', (int(time.time()) - 31 * 86_400,))
             conn.commit()
@@ -391,7 +391,7 @@ def test_health_counts_archived_source_per_workspace(indexed):
     from tests._helpers.chunks import make_chunk, project_chunks
 
     assert surfaces()[0]['archive'] == []
-    with closing(storage.open_db(indexed.index_path)) as conn:
+    with closing(connections.open_db(indexed.index_path)) as conn:
         for workspace, path, state in (('ws-test', 'archive/a.md', 'sealed'), ('ws-test', 'archive/b.md', 'sealed'),
                                        ('ws-test', 'docs/live.md', 'live'), ('ws-unregistered', 'archive/c.md', 'sealed')):
             write_document(conn, IndexedDocument(
@@ -404,7 +404,7 @@ def test_health_counts_archived_source_per_workspace(indexed):
             *project_chunks([make_chunk('A live passage.', source_path='docs/live.md')]),
         ]
         for chunk in chunks:
-            storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
         conn.commit()
     name = next(entry.display_name for entry in load_registry_cached().workspaces if entry.workspace_id == 'ws-test')
     assert surfaces()[0]['archive'] == [
@@ -424,13 +424,13 @@ def test_health_archive_counts_do_not_include_shadowed_parent_copies(indexed):
     from tests._helpers.chunks import make_chunk, project_chunks
 
     path = 'nested/archive/old.md'
-    with closing(storage.open_db(indexed.index_path)) as conn:
+    with closing(connections.open_db(indexed.index_path)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id='ws-test', source_path=path, corpus_state='sealed',
             input_sha256=hashlib.sha256(b'Old reference.').hexdigest(), outline=None,
         ))
         (chunk,) = project_chunks([make_chunk('Old reference.', source_path=path, corpus_state='sealed')])
-        storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
         conn.commit()
     registry = load_registry()
     parent = registry.get('ws-test')
@@ -447,7 +447,7 @@ def test_health_archive_counts_do_not_include_shadowed_parent_copies(indexed):
 
 
 def test_a_passive_citation_count_does_not_recreate_a_missing_index(indexed, monkeypatch):
-    read_profile = storage.read_index_profile
+    read_profile = profiles.read_index_profile
 
     def disappears(path):
         profile = read_profile(path)
@@ -455,7 +455,7 @@ def test_a_passive_citation_count_does_not_recreate_a_missing_index(indexed, mon
         profile.resolved_index_path.unlink()
         return profile
 
-    monkeypatch.setattr(storage, 'read_index_profile', disappears)
+    monkeypatch.setattr(profiles, 'read_index_profile', disappears)
     packet, _ = surfaces()
     assert 'citations' not in packet
     assert not indexed.index_path.exists()

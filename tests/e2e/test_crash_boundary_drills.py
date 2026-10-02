@@ -52,7 +52,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
+from daecore.storage.index import connections
 from daecore.storage.index.pointer import (
     GenerationActivationError,
     read_pointer,
@@ -310,7 +310,7 @@ def _generations_on_disk(base: Path) -> set[int]:
 
 def _query_served_index(base: Path) -> int:
     """Open and query through the ordinary reader; returns the corpus rows."""
-    conn = storage.open_db(base)
+    conn = connections.open_db(base)
     try:
         return conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"

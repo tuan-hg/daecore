@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
+from daecore.storage.index import connections
 from daecore.storage.index.pointer import resolve_index_path
 from daecore.workspace.registry import load_registry, registry_path
 
@@ -154,7 +154,7 @@ def _chunk_count(index_path: Path) -> int:
     resolved = resolve_index_path(index_path)
     if not resolved.exists():
         return 0
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
         return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     except sqlite3.OperationalError:
@@ -164,7 +164,7 @@ def _chunk_count(index_path: Path) -> int:
 
 
 def _distinct_workspace_ids(index_path: Path) -> list:
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
         rows = conn.execute(
             "SELECT DISTINCT workspace_id FROM chunks "

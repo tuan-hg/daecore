@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from daecore import storage
 from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
+from daecore.storage.index import chunk_projection, connections, vector_encoding
 from daecore.storage.index.payloads import payloads
 from daecore.storage.index.schema import PROJECTION_VERSION
 
@@ -14,8 +14,8 @@ pytestmark = pytest.mark.ci
 
 @pytest.fixture
 def index(tmp_path):
-    conn = storage.open_db(tmp_path / 'index.db', encryption_key=b'a' * 32)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(tmp_path / 'index.db', encryption_key=b'a' * 32)
+    chunk_projection.init_schema(conn, embed_dim=3)
     yield conn
     conn.close()
 
@@ -34,7 +34,7 @@ def _projected_chunk(path, text, *, heading='Heading'):
 
 
 def _put(conn, path, text, *, heading='Heading', vector=(1.0, 0.0, 0.0)):
-    return storage.insert_chunk(
+    return chunk_projection.insert_chunk(
         conn, chunk=_projected_chunk(path, text, heading=heading), embedding=vector, now_epoch=1,
     )
 
@@ -147,14 +147,14 @@ def test_vector_replacement_and_rollback_preserve_shared_ownership(index):
     _put(index, 'docs/b.md', 'anchor text')
     index.commit()
     index.execute('BEGIN')
-    storage.recreate_vec_chunks(index, embed_dim=3)
-    storage.insert_chunk_vector(index, first, [0.0, 1.0, 0.0])
+    chunk_projection.recreate_vec_chunks(index, embed_dim=3)
+    chunk_projection.insert_chunk_vector(index, first, [0.0, 1.0, 0.0])
     assert _vectors(index, 'chunk_vectors') == [
-        storage.pack_embedding([0.0, 1.0, 0.0]),
+        vector_encoding.pack_embedding([0.0, 1.0, 0.0]),
     ] * 2
     index.rollback()
     assert _vectors(index, 'chunk_vectors') == [
-        storage.pack_embedding([1.0, 0.0, 0.0]),
+        vector_encoding.pack_embedding([1.0, 0.0, 0.0]),
     ] * 2
 
 
@@ -178,7 +178,7 @@ def test_explicit_repair_replaces_bad_shared_vector_and_rolls_back(index):
     index.execute('UPDATE vec_chunks SET embedding_ref=?', (payloads(index).stage(bad),))
     index.commit()
     before = search_revision(index)
-    fixed = storage.pack_embedding([0.0, 1.0, 0.0])
+    fixed = vector_encoding.pack_embedding([0.0, 1.0, 0.0])
     assert replace_chunk_vector(index, first, fixed)
     assert _vectors(index, 'chunk_vectors') == [fixed, fixed]
     assert search_revision(index) > before
@@ -193,9 +193,9 @@ def test_explicit_repair_replaces_bad_shared_vector_and_rolls_back(index):
 @pytest.mark.parametrize('repetitions', [1, 513])
 def test_vector_batch_cannot_replace_existing_shared_text(index, repetitions):
     first = _put(index, 'docs/a.md', 'anchor text')
-    original = storage.pack_embedding([1.0, 0.0, 0.0])
-    changed = storage.pack_embedding([0.0, 1.0, 0.0])
-    assert storage.insert_vector_batch(index, [(first, changed)] * repetitions) == 0
+    original = vector_encoding.pack_embedding([1.0, 0.0, 0.0])
+    changed = vector_encoding.pack_embedding([0.0, 1.0, 0.0])
+    assert chunk_projection.insert_vector_batch(index, [(first, changed)] * repetitions) == 0
     assert _vectors(index) == [original]
 
 
@@ -206,18 +206,18 @@ def test_vector_repair_does_not_read_a_damaged_replaced_object(index):
     index.commit()
     missing = bytes.fromhex('ff' * 32)
     index.execute('UPDATE vec_chunks SET embedding_ref=?', (missing,))
-    fixed = storage.pack_embedding([0., 1., 0.])
+    fixed = vector_encoding.pack_embedding([0., 1., 0.])
     assert replace_chunk_vector(index, rowid, fixed)
     assert _vectors(index) == [fixed]
     index.rollback()
-    assert _vectors(index) == [storage.pack_embedding([1., 0., 0.])]
+    assert _vectors(index) == [vector_encoding.pack_embedding([1., 0., 0.])]
 
 
 @pytest.mark.parametrize('repair', [False, True])
 def test_finite_peak_with_overflowing_components_is_refused(index, repair):
     import struct
 
-    rowid = storage.stage_chunk(index, chunk=_projected_chunk('a.md', 'overflow guard'), now_epoch=1)
+    rowid = chunk_projection.stage_chunk(index, chunk=_projected_chunk('a.md', 'overflow guard'), now_epoch=1)
     # -128 is representable in a byte but not produced by the encoder. With
     # the largest finite peak it overflows during float32 reconstruction.
     corrupt = struct.pack('<f', 3.4028234663852886e38) + bytes([128, 0, 0])
@@ -227,7 +227,7 @@ def test_finite_peak_with_overflowing_components_is_refused(index, repair):
 
             replace_chunk_vector(index, rowid, corrupt)
         else:
-            storage.insert_chunk_vector(index, rowid, corrupt)
+            chunk_projection.insert_chunk_vector(index, rowid, corrupt)
     assert index.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 0
 
 
@@ -279,11 +279,11 @@ def test_deferred_upsert_projects_the_preserved_facet_stamp(index):
     from daecore.storage.index.search_atoms import search_integrity_faults
 
     chunk = _projected_chunk('a.md', 'anchor classified')
-    storage.insert_chunk(index, chunk=chunk, embedding=(1., 0., 0.), now_epoch=1)
+    chunk_projection.insert_chunk(index, chunk=chunk, embedding=(1., 0., 0.), now_epoch=1)
     before = index.execute('SELECT content_types FROM chunks').fetchone()[0]
     for field in FACET_STAMP_COLUMNS:
         chunk[field] = None
-    storage.stage_chunk(index, chunk=chunk, now_epoch=2, deferred_facets=True)
+    chunk_projection.stage_chunk(index, chunk=chunk, now_epoch=2, deferred_facets=True)
     assert index.execute('SELECT content_types FROM search_occurrences').fetchone()[0] == before
     assert search_integrity_faults(index) == []
 

@@ -180,7 +180,7 @@ def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
     schema or read failures are hard preflight failures: treating a populated
     unreadable index as empty would publish a false global anchor.
     """
-    from daecore import storage
+    from daecore.storage.index import connections
     from daecore.storage.index.generations import index_exists
 
     if not index_exists(config.index_path):
@@ -189,7 +189,7 @@ def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
         "id, source, source_path, section_path, content_ref, "
         "metadata, workspace_id, parent_id"
     )
-    conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+    conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:
         rows: list[tuple[str, object]] = []
         out_of_scope = 0
@@ -327,7 +327,7 @@ def _restamp_corpus_chunks(
 ) -> int:
     """Re-run the classifier over `corpus_rows` (see `_corpus_reclassify_scope`,
     which yields both `chunks` and `chunk_parents` rows) and write the resolved
-    facets back via `storage.update_chunk_classifier_stamp` --
+    facets back via `chunk_projection.update_chunk_classifier_stamp` --
     No re-embedding or keyword reindexing. Reuses the same
     ingest-time planner (`classify_and_stamp_facets`), so every section of a
     classifier-eligible source moves exactly as ingest would move it, whatever
@@ -336,7 +336,7 @@ def _restamp_corpus_chunks(
     warm-cache hit (no GPU work) via `read_existing_facets` -- the same
     version-keyed invalidation ingest relies on, so a genuine classifier
     update still forces a re-classify. Grouped by `workspace_id` because the facet-cache key
-    (`storage.chunk_id`) folds it in -- a global batch spanning several
+    (`chunk_projection.chunk_id`) folds it in -- a global batch spanning several
     absorbed workspaces must classify each group under its OWN id space or
     the warm-cache lookup silently misses for every row.
 
@@ -347,11 +347,11 @@ def _restamp_corpus_chunks(
     """
     import time
 
-    from daecore import storage
     from daecore.retrieval.build.facets import classify_and_stamp_facets
     from daecore.retrieval.freshness import read_existing_facets
+    from daecore.storage.index import chunk_projection, connections
     from daecore.storage.index.schema import FACET_STAMP_COLUMNS as stamp_fields
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
         facet_cache = read_existing_facets(conn)
         by_workspace: dict[str | None, list[dict]] = {}
@@ -363,7 +363,7 @@ def _restamp_corpus_chunks(
 
         def _stamp(row: dict, *, table: str) -> None:
             nonlocal done
-            storage.update_chunk_classifier_stamp(
+            chunk_projection.update_chunk_classifier_stamp(
                 conn, row['id'],
                 content_type=row.get('content_type'),
                 content_types=row.get('content_types'),
@@ -460,17 +460,17 @@ def _anchor_classifier_version(config, store) -> None:
     re-stamps the installation-wide memory and corpus scope before publishing
     it. There is no scoped classifier workflow.
     """
-    from daecore import storage
     from daecore.inference import classifier as cc
     from daecore.memory.facet_restamp import write_store_meta
+    from daecore.storage.index import connections, metadata
     from daecore.storage.index.generations import index_exists
     from daecore.testing.crashpoints import crashpoint
 
     version = cc.CLASSIFIER_BUNDLE.classifier_version
     if index_exists(config.index_path):
-        conn = storage.open_db(config.index_path)
+        conn = connections.open_db(config.index_path)
         try:
-            storage.set_meta(conn, 'classifier_version', version)
+            metadata.set_meta(conn, 'classifier_version', version)
             conn.commit()
         finally:
             conn.close()

@@ -6,7 +6,6 @@ from importlib import import_module
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver import MCPServer
 
-from daecore import storage
 from daecore.config import Config
 from daecore.memory.records.coordinates import Attention
 from daecore.retrieval.searcher import RRF_K_DEFAULT
@@ -14,6 +13,7 @@ from daecore.server._utils import _resource_json
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import require_public_mcp_tool_inventory
 from daecore.server.tool_runtime import ToolRequestMiddleware, harden_registered_tool_arguments
+from daecore.storage.index import profiles
 
 
 def _configured_source_entries(
@@ -247,7 +247,7 @@ def resource_index_stats() -> str:
     assert_unlocked()
     config = get_context().config()
     try:
-        profile = storage.read_index_profile(config.index_path)
+        profile = profiles.read_index_profile(config.index_path)
     except Exception as exc:  # noqa: BLE001 — resources stay readable diagnostics.
         payload = {
             'schema_version': 2,

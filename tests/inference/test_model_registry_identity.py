@@ -5,12 +5,12 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from daecore import storage
 from daecore.config import DEFAULT_EMBED_MODEL
 from daecore.inference.model import registry as mr
 from daecore.inference.sequence_budget import (
     DENSE_SEQUENCE_BUDGET,
 )
+from daecore.storage.index import model_policy
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
@@ -19,12 +19,12 @@ MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
 class SpecConsistencyTests:
     def test_every_spec_dim_matches_storage_dim_table(self):
         for model_id, spec in mr.EMBED_MODEL_SPECS.items():
-            assert storage.infer_embed_dim(model_id) == spec.dim, f"dim drift for {model_id}"
+            assert model_policy.infer_embed_dim(model_id) == spec.dim, f"dim drift for {model_id}"
 
     def test_release_is_the_universal_default_and_allowlisted(self):
-        assert storage.DEFAULT_EMBED_MODEL == MODEL
+        assert model_policy.DEFAULT_EMBED_MODEL == MODEL
         assert DEFAULT_EMBED_MODEL == MODEL
-        assert MODEL in storage.ALLOWED_EMBEDDER_MODELS
+        assert MODEL in model_policy.ALLOWED_EMBEDDER_MODELS
         assert MODEL in mr.EMBED_MODEL_SPECS
 
     def test_default_uses_distinct_query_and_passage_prefixes(self):

@@ -153,7 +153,7 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
     if is_plaintext_sqlite(resolved):
         return "exposed", str(resolved)
     try:
-        from daecore.storage import open_db_readonly
+        from daecore.storage.index.connections import open_db_readonly
 
         connection = open_db_readonly(resolved, allow_wal=True)
     except Exception as exc:  # noqa: BLE001 untriaged

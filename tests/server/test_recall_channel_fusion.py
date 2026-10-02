@@ -249,23 +249,23 @@ def _memory_ref(index):
 
 def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)):
     """Run the real native search against encrypted, current-schema projections."""
-    from daecore import storage
     from daecore.memory.index_projection import record_to_chunk
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
+    from daecore.storage.index import chunk_projection, connections
     from tests._helpers.chunks import make_chunk, project_chunks
     from tests._helpers.records import commit_test_records, make_record
 
-    conn = storage.open_db(path)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(path)
+    chunk_projection.init_schema(conn, embed_dim=3)
     for i in range(corpus):
         source = corpus_sources[i % len(corpus_sources)]
         chunk = project_chunks([make_chunk(
             f'corpus passage {i} ' + 'x' * (40 - i), source=source,
             source_path=f'{source}/{i}.md', title=f'C{i}', workspace_id='ws-test',
         )], source_name=source)[0]
-        storage.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
     records = [make_record(
         _memory_text(i),
     ) for i in range(memory)]
@@ -275,7 +275,7 @@ def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)
     else:
         store.backend.has_records()
     for record in records:
-        storage.upsert_memory_chunk(
+        chunk_projection.upsert_memory_chunk(
             conn, chunk=record_to_chunk(record), embedding=[0.9, 0.1, 0.0], now_epoch=1,
         )
     conn.commit()
@@ -293,12 +293,12 @@ def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)
 def fused_recall(monkeypatch, tmp_path, request):
     """Drive MCP recall through native SQL and canonical memory snapshots."""
     def _install(toml_text=_TWO_SOURCE_TOML, *, memory=6, corpus_sources=('docs',)):
-        from daecore import storage
         from daecore.inference import lora_reranker, profile, providers
         from daecore.memory.store import MemoryStore
+        from daecore.storage.index import model_policy
 
         srv, _path = configured_server(toml_text)
-        monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
+        monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
         monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(
             served=True, detail='test model', provider_chain=('CPUExecutionProvider',),
         ))
@@ -433,9 +433,9 @@ def test_separate_passages_keep_valid_query_log_counts(
     )
     from contextlib import closing
 
-    from daecore import storage
+    from daecore.storage.index import connections
 
-    with closing(storage.open_db(serving_context().searcher().db_path)) as connection:
+    with closing(connections.open_db(serving_context().searcher().db_path)) as connection:
         parent = connection.execute('SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id LIMIT 1').fetchone()[0]
         connection.execute('UPDATE chunks SET parent_id=? WHERE memory_id IS NULL', (parent,))
         connection.commit()
@@ -650,8 +650,8 @@ def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallba
 def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open(
     fused_recall, monkeypatch, fault,
 ):
-    from daecore.storage import SchemaMismatchError
     from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.index.errors import SchemaMismatchError
 
     srv, reranker = fused_recall()
     from daecore.server.tools.recall import _make_recent_context_tool
@@ -950,9 +950,9 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
     srv, reranker = fused_recall()
     from contextlib import closing
 
-    from daecore import storage
+    from daecore.storage.index import connections
 
-    with closing(storage.open_db(serving_context().searcher().db_path)) as index:
+    with closing(connections.open_db(serving_context().searcher().db_path)) as index:
         index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
         index.commit()
     monkeypatch.setattr(serving_context(), 'embed', lambda *_: pytest.fail('timeline must not embed'))

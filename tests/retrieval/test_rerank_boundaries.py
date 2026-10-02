@@ -9,8 +9,8 @@ from unittest import mock
 
 import pytest
 
-from daecore import storage
 from daecore.inference.sequence_budget import RerankQueryOverflow
+from daecore.storage.index import chunk_projection, connections
 from tests.retrieval.test_searcher import searcher
 
 
@@ -34,8 +34,8 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
                 )
 
         instance._reranker = _Bounded()
-        instance.conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
-        storage.init_schema(instance.conn, embed_dim=3)
+        instance.conn = connections.open_db(self.db_path, encryption_key=b'x' * 32)
+        chunk_projection.init_schema(instance.conn, embed_dim=3)
         atom, digest = instance.conn.payloads.text_atom('passage body')
         assert atom == 1
         assert digest == hashlib.sha256(b'passage body').hexdigest()

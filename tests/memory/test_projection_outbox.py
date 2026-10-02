@@ -516,16 +516,16 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('lane', ['lexical_terms', 'vec_chunks'])
 def test_missing_native_index_lane_keeps_the_record_and_retries_after_rebuild(tmp_path, lane):
-    from daecore import storage
     from daecore.memory.index_projection import project_record
     from daecore.memory.projection_outbox import OutboxDrainer
+    from daecore.storage.index import chunk_projection, connections
 
     backend = _backend(tmp_path)
     record = _record()
     backend.commit_remember(record, _event(record))
-    conn = storage.open_db(tmp_path / 'broken.db')
+    conn = connections.open_db(tmp_path / 'broken.db')
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         conn.execute(f'DROP TABLE {lane}')
         conn.commit()
 
@@ -546,8 +546,8 @@ def test_missing_native_index_lane_keeps_the_record_and_retries_after_rebuild(tm
         # Publication supplies a complete replacement; the worker's next start
         # must finish the original durable obligation without another remember.
         conn.close()
-        conn = storage.open_db(tmp_path / 'rebuilt.db')
-        storage.init_schema(conn, embed_dim=3)
+        conn = connections.open_db(tmp_path / 'rebuilt.db')
+        chunk_projection.init_schema(conn, embed_dim=3)
         conn.commit()
         restarted = OutboxDrainer(backend, project=project, remove=lambda _id: None)
         assert restarted.drain_once() == 1
@@ -720,27 +720,27 @@ def test_query_withdrawal_replays_after_cleanup_commit_before_ack() -> None:
 
 @pytest.mark.usefixtures('index_and_store_write_authority')
 def test_query_withdrawal_replay_preserves_a_reappeared_result(tmp_path) -> None:
-    from daecore import storage
     from daecore.memory.projection_outbox import (
         IndexQueryWithdrawalJournal,
         enqueue_query_result_withdrawals,
     )
+    from daecore.storage.index import chunk_projection, connections
     from daecore.storage.index import generations as gens
     from tests._helpers.chunks import projected_chunk
 
     base = tmp_path / 'index.db'
     generation = gens.begin_generation(base)
-    conn = storage.open_db(generation)
+    conn = connections.open_db(generation)
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         restored = projected_chunk('content-addressed result restored after cleanup')
-        storage.insert_chunk(
+        chunk_projection.insert_chunk(
             conn,
             chunk=restored,
             embedding=[0.0, 0.0, 0.0],
             now_epoch=1,
         )
-        restored_id = storage.resolve_chunk_id(
+        restored_id = chunk_projection.resolve_chunk_id(
             restored,
             workspace_id=restored['workspace_id'],
         )

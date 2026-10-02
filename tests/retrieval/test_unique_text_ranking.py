@@ -5,8 +5,8 @@ import sqlite3
 
 import pytest
 
-from daecore import storage
 from daecore.retrieval.selection import ChunkSelection
+from daecore.storage.index import chunk_projection, connections, vector_encoding
 from tests._helpers.chunks import make_chunk, project_chunks
 
 
@@ -16,7 +16,7 @@ def _put(native_text_searcher, path, text, *, workspace='a', state='live', vecto
     )], source_name='docs')[0]
     chunk['corpus_state'] = state
     chunk['corpus_state_reason'] = 'superseded' if state == 'sealed' else None
-    rowid = storage.insert_chunk(native_text_searcher.conn, chunk=chunk, embedding=vector, now_epoch=1)
+    rowid = chunk_projection.insert_chunk(native_text_searcher.conn, chunk=chunk, embedding=vector, now_epoch=1)
     if commit:
         native_text_searcher.conn.commit()
     return rowid
@@ -291,7 +291,7 @@ def test_deletion_during_reranking_retries_without_returning_deleted_text(native
         def rerank(self, _query, passages):
             calls.append(list(passages))
             if len(calls) == 1:
-                writer = storage.open_db(native_text_searcher.resolved_db_path)
+                writer = connections.open_db(native_text_searcher.resolved_db_path)
                 try:
                     writer.execute('DELETE FROM chunks WHERE rowid=?', (victim,))
                     writer.commit()
@@ -390,7 +390,7 @@ def test_shared_vector_repair_reaches_every_workspace_on_the_next_snapshot(nativ
     with instance.read_snapshot(workspace_ids=('a',)) as before:
         from daecore.storage.index.search_atoms import replace_chunk_vector
 
-        replace_chunk_vector(writer, rowid, storage.pack_embedding([0., 1., 0.]))
+        replace_chunk_vector(writer, rowid, vector_encoding.pack_embedding([0., 1., 0.]))
         writer.commit()
         assert instance._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
     with instance.read_snapshot(workspace_ids=('a',)) as after:
@@ -420,7 +420,7 @@ def test_shared_text_provenance_keeps_a_file_citation_after_many_memory_copies(n
     text = 'anchor shared by many references'
     for i in range(12):
         record = make_record(text, id=mem_ref(f'copy-{i}'))
-        storage.upsert_memory_chunk(searcher.conn, chunk=record_to_chunk(record),
+        chunk_projection.upsert_memory_chunk(searcher.conn, chunk=record_to_chunk(record),
                                     embedding=[1.0, 0.0, 0.0], now_epoch=1)
     _put(searcher, 'citation.md', text)
     rows = _search(searcher)

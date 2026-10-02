@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
 from daecore.admission.cascade import AdmissionReport, FileVerdict
 from daecore.admission.discovery import (
     CandidateFingerprint,
@@ -26,6 +25,7 @@ from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.workspace_resolution import sources_to_manifest_data
 from daecore.setup import refresh_snapshot
+from daecore.storage.index import chunk_projection, connections, ingestion_reports, model_policy
 from daecore.work import WorkArea
 from daecore.workspace.registry import Registry, WorkspaceEntry
 
@@ -71,23 +71,23 @@ def test_source_less_resolution_uses_the_approved_authority_document(
 
     resolved = resolve_workspace_config(
         entry,
-        embedder_model=storage.DEFAULT_EMBED_MODEL,
+        embedder_model=model_policy.DEFAULT_EMBED_MODEL,
         authority_doc=doc,
     )
 
     assert seen['base'].index_path == Path(approved_index)
     assert seen['base'].mcp.rate_limit_per_min == 17
-    assert seen['base'].reranker_model == storage.DEFAULT_RERANKER_MODEL
+    assert seen['base'].reranker_model == model_policy.DEFAULT_RERANKER_MODEL
     assert resolved.index_path == Path(approved_index)
     assert resolved.mcp.rate_limit_per_min == 17
-    assert resolved.reranker_model == storage.DEFAULT_RERANKER_MODEL
+    assert resolved.reranker_model == model_policy.DEFAULT_RERANKER_MODEL
 
 
 def test_unavailable_root_is_an_explicit_frozen_exclusion(tmp_path, install_work):
     root = tmp_path / 'missing'
     registry = Registry(workspaces=(WorkspaceEntry('ws-missing', 'missing', str(root)),))
     frozen = refresh_snapshot.resolve_frozen_refresh_inputs(
-        registry, ('ws-missing',), embedder_model=storage.DEFAULT_EMBED_MODEL,
+        registry, ('ws-missing',), embedder_model=model_policy.DEFAULT_EMBED_MODEL,
         authority_payload=b'schema_version = 2\n[workspace."ws-missing".discovery]\ncascade = false\n',
     )
     try:
@@ -241,15 +241,15 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
                 parsed.chunks,
             )
         )
-        conn = storage.open_db(workspace / "index.db", encryption_key=b"r" * 32)
+        conn = connections.open_db(workspace / "index.db", encryption_key=b"r" * 32)
         try:
-            storage.init_schema(conn, embed_dim=3)
-            storage.begin_ingestion_report(
+            chunk_projection.init_schema(conn, embed_dim=3)
+            ingestion_reports.begin_ingestion_report(
                 conn,
                 **build_ingest._ingestion_report_header(config),
             )
-            storage.upsert_ingestion_entries(conn, entries)
-            summary = storage.finalize_ingestion_report(conn, "ws-a")
+            ingestion_reports.upsert_ingestion_entries(conn, entries)
+            summary = ingestion_reports.finalize_ingestion_report(conn, "ws-a")
         finally:
             conn.close()
         assert summary.complete is True
@@ -337,7 +337,7 @@ def test_frozen_workspace_identity_cannot_redirect_its_copies(tmp_path, install_
         workspace_id='ws-empty', display_name='empty', root_path=str(workspace),
     ),))
     frozen = refresh_snapshot.resolve_frozen_refresh_inputs(
-        registry, ('ws-empty',), embedder_model=storage.DEFAULT_EMBED_MODEL,
+        registry, ('ws-empty',), embedder_model=model_policy.DEFAULT_EMBED_MODEL,
         authority_payload=b'schema_version = 2\n[workspace."ws-empty".discovery]\ncascade = false\n',
     )
     try:
@@ -367,7 +367,7 @@ def test_an_empty_frozen_source_plan_still_requires_the_exact_source_format(tmp_
     root.mkdir()
     registry = Registry(workspaces=(WorkspaceEntry(workspace_id='ws-empty', display_name='empty', root_path=str(root)),))
     frozen = refresh_snapshot.resolve_frozen_refresh_inputs(
-        registry, ('ws-empty',), embedder_model=storage.DEFAULT_EMBED_MODEL,
+        registry, ('ws-empty',), embedder_model=model_policy.DEFAULT_EMBED_MODEL,
         authority_payload=b'schema_version = 2\n[workspace."ws-empty".discovery]\ncascade = false\n',
     )
     try:

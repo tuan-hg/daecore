@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import storage
 from daecore.chunking import HybridChunkGeometry
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
@@ -15,6 +14,7 @@ from daecore.retrieval.build.rows import (
     stage_chunk_batch,
 )
 from daecore.retrieval.build.state import initialize_build_state, read_stage
+from daecore.storage.index import chunk_projection, connections
 from tests._helpers.build_contract import make_build_semantic_contract
 from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -28,8 +28,8 @@ class _CharacterCounter:
 
 
 def _candidate(path: Path):
-    conn = storage.open_db(path)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(path)
+    chunk_projection.init_schema(conn, embed_dim=3)
     initialize_build_state(
         conn,
         contract=make_build_semantic_contract(),

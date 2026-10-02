@@ -9,13 +9,13 @@ from typing import get_type_hints
 import pytest
 from pydantic import TypeAdapter
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.search.links import LINKS_HINT, SUPPORT_HINT
+from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
@@ -34,7 +34,7 @@ def _resolve(reference):
 
 
 def _write(base, text):
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id=WS, source_path='docs/guide.md', corpus_state='live',
             input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
@@ -54,13 +54,13 @@ def served(monkeypatch):
     with closing(MemoryStore(serving_context().config())) as provisioned:
         provisioned.list_events()
     base = serving_context().config().index_path
-    with closing(storage.open_db(base)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         stamp_build_contract_meta(conn, character_geometry())
         stamp_embedding_execution(conn)
         conn.commit()
     _write(base, GUIDE)
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
@@ -71,7 +71,7 @@ def served(monkeypatch):
 
 def _remember(store, base, content, *citations):
     record = store.remember(content, citations=citations, corpus_resolver=_resolve).record
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         index_projection.project_record(conn, store.get(record.id), [1., 0., 0.])
         conn.commit()
     return record.id
@@ -213,9 +213,9 @@ def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, mon
     recall = tools['recall']
     text = GUIDE + '\nSee [the notes](notes.md).\n'
     _write(base, text)
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         [chunk] = project_chunks([make_chunk(text, source_path='docs/guide.md', workspace_id=WS)])
-        storage.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
         conn.commit()
     snapshots = []
     read = SqlcipherBackend.query_snapshot
@@ -270,7 +270,7 @@ def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
     recall = tools['recall']
     memory = _remember(store, base, 'An installer observation.')
     annotate_record(store, memory, content='Read [the guide](docs/guide.md).')
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         index_projection.project_links(conn, store.get(memory))
         conn.commit()
     assert _recall(recall)['links_hint'] == LINKS_HINT
@@ -289,7 +289,7 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
     memory = _remember(store, base, 'The installer runs twice.',
                        CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
     moved_id = document_id(WS, 'docs/archive/guide.md')
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         delete_document(conn, WS, 'docs/guide.md')
         write_document(conn, IndexedDocument(
             workspace_id=WS, source_path='docs/archive/guide.md', corpus_state='live',
@@ -307,7 +307,7 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
             reference, GUIDE, scope=WS, path='docs/archive/guide.md',
         ) if reference == moved_id else None,
     )
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         index_projection.project_links(conn, store.get(memory))
         conn.commit()
     (item,) = _recall(recall)['items']
@@ -328,7 +328,7 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
         return packet
 
     def write(path, state, text=GUIDE):
-        with closing(storage.open_db(base)) as conn:
+        with closing(connections.open_db(base)) as conn:
             write_document(conn, IndexedDocument(
                 workspace_id=WS, source_path=path, corpus_state=state,
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
@@ -345,7 +345,7 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
             'walk': {key: walk[key] for key in ('items', 'skipped', 'status')},
         }
 
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         delete_document(conn, WS, 'docs/guide.md')
         conn.commit()
     write('docs/moved.md', 'live')
@@ -362,12 +362,12 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
     assert visible() == before
     history = call('explore_link', root=memory, history=True)
     assert len(history['items']) == 1 and history['skipped']['stale'] == 1
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         delete_document(conn, WS, 'docs/guide.md')
         conn.commit()
     history = call('explore_link', root=memory, history=True)
     assert len(history['items']) == 1 and history['skipped']['stale'] == 1
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         delete_document(conn, WS, 'archive/copy.md')
         conn.commit()
     assert visible() == before
@@ -449,7 +449,7 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
                                         scope, 'raw_memories.md', outline_document(text, markdown=True), digest, near=text)))
     citer = replace(citer, citations=[citation])
     set_exact_record_state(store, [citer, imported])
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         for record in (imported, citer):
             index_projection.project_record(conn, record, [1., 0., 0.], consent=consent)
         conn.commit()
@@ -497,7 +497,7 @@ def test_corpus_link_hints_use_two_reads_for_the_whole_result_set(served, monkey
 
     _tools, base, store = served
     references, expected = [], {}
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         for number in range(file_count):
             path = f'docs/file-{number}.md'
             body = ('See [guide](guide.md).', 'See [missing](missing.md).',
@@ -508,7 +508,7 @@ def test_corpus_link_hints_use_two_reads_for_the_whole_result_set(served, monkey
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
             ))
             chunk, = project_chunks([make_chunk(text, source_path=path)])
-            rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[.25] * 3, now_epoch=0)
+            rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[.25] * 3, now_epoch=0)
             reference = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
             references.append(reference)
             if number % 4 < 2:

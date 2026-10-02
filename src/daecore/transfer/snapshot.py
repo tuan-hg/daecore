@@ -235,8 +235,8 @@ class SenderStaging:
 
 def _staging_refusal(exc: BaseException) -> TransferRefusal | None:
     """Translate only expected filesystem/database staging failures."""
-    from daecore.storage import is_database_error
     from daecore.storage.database.encrypted import EncryptedDbUnavailable
+    from daecore.storage.index.connections import is_database_error
 
     if isinstance(exc, OSError | EncryptedDbUnavailable) or is_database_error(exc):
         return TransferRefusal(

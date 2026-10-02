@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.retrieval import freshness, workspace_resolution
+from daecore.storage.index import chunk_projection, connections, metadata
 
 INDEXED_AT = 100.0
 ROWS = {
@@ -47,9 +47,9 @@ def shared_index(tmp_path, monkeypatch):
     index_key.clear_index_key_cache()
 
     db = tmp_path / 'index.db'
-    conn = storage.open_db(str(db))
+    conn = connections.open_db(str(db))
     try:
-        storage.init_schema(conn, embed_dim=4)
+        chunk_projection.init_schema(conn, embed_dim=4)
         for workspace_id, paths in ROWS.items():
             for i, source_path in enumerate(paths):
                 chunk = make_chunk(
@@ -60,13 +60,13 @@ def shared_index(tmp_path, monkeypatch):
                     workspace_id=workspace_id,
                 )
                 project_chunks([chunk], source_name='lessons')
-                storage.insert_chunk(
+                chunk_projection.insert_chunk(
                     conn,
                     chunk=chunk,
                     embedding=[float(i)] * 4,
                     now_epoch=int(INDEXED_AT),
                 )
-        storage.set_meta(conn, 'indexed_at', str(INDEXED_AT))
+        metadata.set_meta(conn, 'indexed_at', str(INDEXED_AT))
         conn.commit()
     finally:
         conn.close()
@@ -106,9 +106,9 @@ def _present(paths, mtime=50.0):
 
 
 def _write_meta(index_path, key, value):
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
-        storage.set_meta(conn, key, value)
+        metadata.set_meta(conn, key, value)
         conn.commit()
     finally:
         conn.close()
@@ -228,7 +228,7 @@ def test_a_memory_only_index_may_always_re_embed(shared_index, monkeypatch):
     """A memory projection can exist before any corpus workspace is absorbed;
     with no corpus rows there is nothing to compare, and a full-build
     fallback would refuse the empty registry inside the activation."""
-    conn = storage.open_db(shared_index.index_path)
+    conn = connections.open_db(shared_index.index_path)
     try:
         conn.execute('DELETE FROM chunks')
         conn.commit()
@@ -339,7 +339,7 @@ def test_indexed_rows_that_belong_to_no_workspace_are_drift(
         'ws-a': _present(ROWS['ws-a']),
         'ws-b': _present(ROWS['ws-b']),
     })
-    conn = storage.open_db(shared_index.index_path)
+    conn = connections.open_db(shared_index.index_path)
     try:
         conn.execute(
             "UPDATE chunks SET workspace_id = NULL WHERE source_path = 'b/one.md'"
@@ -364,10 +364,10 @@ def test_the_check_reads_the_watermark_a_daemon_has_not_checkpointed(
         'ws-a': _present(ROWS['ws-a']) | _present(('a/three.md',), mtime=150.0),
         'ws-b': _present(ROWS['ws-b']),
     })
-    writer = storage.open_db(shared_index.index_path)
+    writer = connections.open_db(shared_index.index_path)
     try:
         writer.execute('PRAGMA wal_autocheckpoint=0')
-        storage.set_meta(writer, 'indexed_at', '200.0')
+        metadata.set_meta(writer, 'indexed_at', '200.0')
         writer.commit()
         wal = Path(shared_index.index_path + '-wal')
         assert wal.exists() and wal.stat().st_size > 0

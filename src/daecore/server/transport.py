@@ -1989,7 +1989,7 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
 def _load_last_index_duration_ms(index_path: Path) -> tuple[bool, float | None]:
     """Return ``(stable_read, value)`` from one read-only index open."""
     try:
-        from daecore import storage
+        from daecore.storage.index import connections
         from daecore.storage.index.generations import index_exists
 
         if not index_exists(index_path):
@@ -1999,7 +1999,7 @@ def _load_last_index_duration_ms(index_path: Path) -> tuple[bool, float | None]:
         # The daemon is reading the generation it serves, so a live WAL is the
         # normal state. The forensic default would refuse it and health would
         # report an unstable read on every healthy index.
-        conn = storage.open_db_readonly(index_path, allow_wal=True)
+        conn = connections.open_db_readonly(index_path, allow_wal=True)
         try:
             row = conn.execute(
                 'SELECT value FROM daecore_meta WHERE key = ?',

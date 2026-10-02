@@ -50,21 +50,21 @@ class _CorrectionToolCase:
         """Read canonical history through the native lexical index without models."""
         from unittest.mock import patch
 
-        from daecore import storage
         from daecore.memory.index_projection import record_to_chunk
         from daecore.retrieval.searcher import SemanticSearcher
+        from daecore.storage.index import chunk_projection, connections
         from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
         vector = [1.0] + [0.0] * 767
         path = self._root / 'index.db'
-        conn = storage.open_db(path)
+        conn = connections.open_db(path)
         try:
-            storage.init_schema(conn, embed_dim=len(vector))
+            chunk_projection.init_schema(conn, embed_dim=len(vector))
             stamp_build_contract_meta(conn, character_geometry())
             conn.execute('DELETE FROM chunks')
             for record in self._fresh_store().list_records():
                 if record.is_current:
-                    storage.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
+                    chunk_projection.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
             conn.commit()
         finally:
             conn.close()

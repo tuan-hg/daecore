@@ -100,18 +100,18 @@ def harness():
 def projected_memory_index(harness, monkeypatch):
     from contextlib import closing
 
-    from daecore import storage
+    from daecore.storage.index import chunk_projection, connections, model_policy
     from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.execution_profile import stamp_embedding_execution
 
     base = serving_context().config().index_path
-    with closing(storage.open_db(base)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         stamp_build_contract_meta(conn, character_geometry())
         stamp_embedding_execution(conn)
         conn.commit()
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     # A real publication lease defers the projector while canonical writes
     # continue, leaving stale rows for the two independent read guards.
@@ -644,9 +644,9 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
 def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them(
     harness, projected_memory_index, monkeypatch, operation, candidate_guard,
 ):
-    from daecore import storage
     from daecore.memory import policy
     from daecore.memory.index_projection import record_to_chunk
+    from daecore.storage.index import chunk_projection, connections
 
     store = serving_context().memory_store()
     monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: store)
@@ -662,8 +662,8 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     def project(record):
         from contextlib import closing
 
-        with closing(storage.open_db(projected_memory_index.db_path)) as writer:
-            storage.upsert_memory_chunk(writer, chunk=record_to_chunk(record),
+        with closing(connections.open_db(projected_memory_index.db_path)) as writer:
+            chunk_projection.upsert_memory_chunk(writer, chunk=record_to_chunk(record),
                                         embedding=[1., 0., 0.], now_epoch=1)
             writer.commit()
 
@@ -1071,19 +1071,19 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
 def _health_server(index_present: bool):
     from contextlib import closing
 
-    from daecore import storage
     from daecore.memory.store import MemoryStore
+    from daecore.storage.index import chunk_projection, connections, metadata
 
     tmp = tempfile.TemporaryDirectory()
     index_path = Path(tmp.name) / 'index.db'
     server, toml_path = configured_server(_BASIC_TOML + f'\n[index]\npath = "{index_path.as_posix()}"\n')
     if index_present:
-        conn = storage.open_db(index_path)
+        conn = connections.open_db(index_path)
         try:
-            storage.init_schema(conn, embed_dim=3)
-            storage.set_meta(conn, 'embedder_model', 'test-embedder')
-            storage.set_meta(conn, 'embedder_dim', '3')
-            storage.set_meta(conn, 'indexed_at', '1700000000')
+            chunk_projection.init_schema(conn, embed_dim=3)
+            metadata.set_meta(conn, 'embedder_model', 'test-embedder')
+            metadata.set_meta(conn, 'embedder_dim', '3')
+            metadata.set_meta(conn, 'indexed_at', '1700000000')
             conn.commit()
         finally:
             conn.close()
@@ -1282,17 +1282,17 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
     """An agent must never mistake omitted notes for a memory with no notes."""
     from contextlib import closing
 
-    from daecore import storage
     from daecore.memory.index_projection import record_to_chunk
     from daecore.server import packets
+    from daecore.storage.index import chunk_projection, connections
 
     store = serving_context().memory_store()
     record = store.remember('the anchor retry budget is three').record
     noted = _checked(harness['annotate_memory'], harness['annotate_memory'](
         model='claude-test', target_memory_id=record.id, content='Checked on the cluster.'), tool='annotate_memory')
     assert noted['outcome'] == 'annotated'
-    with closing(storage.open_db(projected_memory_index.db_path)) as writer:
-        storage.upsert_memory_chunk(writer, chunk=record_to_chunk(store.get(record.id)),
+    with closing(connections.open_db(projected_memory_index.db_path)) as writer:
+        chunk_projection.upsert_memory_chunk(writer, chunk=record_to_chunk(store.get(record.id)),
                                     embedding=[1., 0., 0.], now_epoch=1)
         writer.commit()
     full = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')

@@ -32,9 +32,9 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
     it checked; None when that cache cannot be read."""
     import time
 
-    from daecore import storage
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids, indexed_memory_selection
+    from daecore.storage.index import connections
     from daecore.storage.index.citation_reading import lasting_stale_citations
     from daecore.workspace.registry import load_registry_cached
 
@@ -47,7 +47,7 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
             if store is None:
                 return None
             with store.backend.query_snapshot() as reader:
-                conn = storage.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
+                conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
                 try:
                     conn.execute('BEGIN')
                     reader.attach_query_snapshot(conn)
@@ -75,7 +75,7 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
     leaves out and history reads keep. Only registered, enabled workspaces
     holding any appear, as history reads see them; None when the index cannot
     be read."""
-    from daecore import storage
+    from daecore.storage.index import connections
     from daecore.storage.index.document_state import IndexLinkView
     from daecore.workspace.registry import load_registry_cached
 
@@ -83,7 +83,7 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
         registry = load_registry_cached()
         names = {entry.workspace_id: entry.display_name for entry in registry.workspaces if not entry.disabled}
         roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
-        conn = storage.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
+        conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
         try:
             conn.execute('BEGIN')
             visible, parameters = IndexLinkView(conn, names, roots=roots, history=True).document_selection()
@@ -140,9 +140,9 @@ def health(ctx: Context | None = None) -> HealthPacket:
     `daecore doctor --deep` checks integrity.
     """
 
-    from daecore import storage
     from daecore.observability.rolling import FAULTS, health_windows
     from daecore.security.lock_state import snapshot as lock_snapshot
+    from daecore.storage.index import profiles, schema
 
     config = get_context().config()
     notices = []
@@ -161,10 +161,10 @@ def health(ctx: Context | None = None) -> HealthPacket:
             notices.append({**tool_notice('memory_store_unavailable', reason=memory.error),
                             'action': 'Run daecore doctor --deep.'})
         try:
-            profile = storage.read_index_profile(config.index_path)
+            profile = profiles.read_index_profile(config.index_path)
             index_state = ('building' if get_context().index_build_in_progress()
                            else 'ready' if profile.exists else 'missing')
-            if profile.exists and (profile.schema_version != str(storage.SCHEMA_VERSION)
+            if profile.exists and (profile.schema_version != str(schema.SCHEMA_VERSION)
                                    or profile.corpus_chunk_count is None):
                 index_state = 'unavailable'
                 notices.append({'code': 'index_schema_mismatch',

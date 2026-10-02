@@ -15,19 +15,19 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.discovery import EmptyRebuildError
 from daecore.retrieval.build.global_build import build_global_index
 from daecore.retrieval.build.workspace_build import build_workspace_index
+from daecore.storage.index import chunk_projection, connections, metadata, model_policy
 
 # Builds (global AND scoped — build_workspace_index VACUUM-INTO-copies the
 # serving generation and commits via pointer flip) install generationally:
 # the bare logical index.db filename is never written, so existence checks
 # must go through the pointer. Reads in this module already self-resolve via
-# storage.open_db.
+# connections.open_db.
 from daecore.storage.index.generations import index_exists
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests._helpers.model_stubs import model_free_release_stack
@@ -38,7 +38,7 @@ pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 
 # Default model is daecore/embeddinggemma-300m-memory-ft-v2 → 768d
 _MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
-_DIM = storage.infer_embed_dim(_MODEL)
+_DIM = model_policy.infer_embed_dim(_MODEL)
 
 
 # ---------------------------------------------------------------------------
@@ -162,14 +162,14 @@ class TestFallbacksToFullRebuild:
         index_path = tmp_path / 'home' / 'index.db'
         index_path.parent.mkdir(parents=True, exist_ok=True)
         _seed_index(index_path, root_a, 'ws-a', root_b, 'ws-b')
-        with closing(storage.open_db_readonly(index_path, allow_wal=True)) as conn:
+        with closing(connections.open_db_readonly(index_path, allow_wal=True)) as conn:
             catalog = conn.payloads.catalog.path
             before = {row[0] for row in conn.execute('SELECT id FROM chunks')}
         catalog.unlink()
         registry = Registry(workspaces=(_make_entry('ws-a', root_a), _make_entry('ws-b', root_b)))
         with _patch_embedder(seed=1):
             build_global_index(_load_config(root_a, index_path), registry)
-        with closing(storage.open_db_readonly(index_path, allow_wal=True)) as conn:
+        with closing(connections.open_db_readonly(index_path, allow_wal=True)) as conn:
             assert conn.payloads.catalog.path != catalog
             assert {row[0] for row in conn.execute('SELECT id FROM chunks')} == before
             verify_payloads(conn)
@@ -380,11 +380,11 @@ class TestManifestWritten:
 
         # The toml-less workspace should have written a manifest meta key
         # (because root_toml_less has no daecore.toml)
-        conn_m = storage.open_db(str(index_path))
+        conn_m = connections.open_db(str(index_path))
         manifest_key = "workspace_source_manifest:ws-sourceless"
-        manifest_val = storage.get_meta(conn_m, manifest_key)
+        manifest_val = metadata.get_meta(conn_m, manifest_key)
         inventory_key = "workspace_discovery_inventory:ws-sourceless"
-        inventory_val = storage.get_meta(conn_m, inventory_key)
+        inventory_val = metadata.get_meta(conn_m, inventory_key)
         conn_m.close()
 
         assert manifest_val is not None, (
@@ -460,8 +460,8 @@ class TestScopedAbsorbPreservesMemoryRows:
         rng = np.random.default_rng(99)
         mem_embedding = (rng.random(_DIM).astype(np.float32)).tolist()
 
-        conn_seed = storage.open_db(str(index_path))
-        storage.upsert_memory_chunk(
+        conn_seed = connections.open_db(str(index_path))
+        chunk_projection.upsert_memory_chunk(
             conn_seed,
             chunk=mem_chunk,
             embedding=mem_embedding,
@@ -471,7 +471,7 @@ class TestScopedAbsorbPreservesMemoryRows:
         conn_seed.close()
 
         # Confirm the row was written before running the scoped absorb.
-        conn_pre = storage.open_db(str(index_path))
+        conn_pre = connections.open_db(str(index_path))
         pre_count = conn_pre.execute(
             "SELECT COUNT(*) FROM chunks WHERE memory_id = ?", (memory_id,)
         ).fetchone()[0]
@@ -493,7 +493,7 @@ class TestScopedAbsorbPreservesMemoryRows:
         assert result.get("scoped") is True, "expected scoped path to be taken"
 
         # 4. Assert the memory row STILL EXISTS after the scoped absorb.
-        conn_post = storage.open_db(str(index_path))
+        conn_post = connections.open_db(str(index_path))
         post_count = conn_post.execute(
             "SELECT COUNT(*) FROM chunks WHERE memory_id = ?", (memory_id,)
         ).fetchone()[0]
@@ -511,7 +511,7 @@ class TestScopedAbsorbPreservesMemoryRows:
 
 def _corpus_row_ids(index_path: Path, workspace_id: str) -> set[str]:
     """Corpus (memory_id IS NULL) chunk ids for a workspace."""
-    conn = storage.open_db(str(index_path))
+    conn = connections.open_db(str(index_path))
     try:
         return {
             r["id"] for r in conn.execute(
@@ -728,7 +728,7 @@ class TestScopedAbsorbLateFailureAtomic:
         assert index_exists(index_path)
 
         def _snapshot():
-            conn = storage.open_db(str(index_path))
+            conn = connections.open_db(str(index_path))
             try:
                 a_chunks = {
                     (r["id"], conn.payloads.read([bytes.fromhex(r['content_ref'])])[0].decode('utf-8'))
@@ -823,7 +823,7 @@ def _make_collapsing_ws_root(tmp_path: Path, name: str) -> Path:
 
 def _source_names_in_index(index_path: Path, workspace_id: str) -> dict:
     """`{source_name: corpus_row_count}` for a workspace's indexed corpus rows."""
-    conn = storage.open_db(str(index_path))
+    conn = connections.open_db(str(index_path))
     try:
         rows = conn.execute(
             "SELECT source, COUNT(*) AS n FROM chunks "
@@ -908,7 +908,7 @@ class TestPerSourceDataLossGuard:
     ):
         root_a, root_b, index_path, registry, cfg = self._seed(tmp_path, monkeypatch)
         b_before = _corpus_row_ids(index_path, "ws-b")
-        conn = storage.open_db(index_path)
+        conn = connections.open_db(index_path)
         try:
             withdrawn_id = str(conn.execute(
                 "SELECT id FROM chunks WHERE workspace_id = ? AND source = ? LIMIT 1",

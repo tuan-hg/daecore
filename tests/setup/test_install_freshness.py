@@ -30,10 +30,10 @@ def prepare(project):
 
 @pytest.fixture
 def discovered_index(corpus, monkeypatch):
-    from daecore import storage
     from daecore.admission.prototypes import load_prototypes
     from daecore.config import authority_config_path, load_config
     from daecore.retrieval.build.global_build import build_global_index
+    from daecore.storage.index import connections
     from daecore.workspace.registry import load_registry
     from tests._helpers.model_stubs import model_free_release_stack
 
@@ -59,7 +59,7 @@ def discovered_index(corpus, monkeypatch):
         )
         config = load_config()
         build_global_index(config, load_registry())
-        reader = storage.open_db_readonly(str(config.index_path), allow_wal=True)
+        reader = connections.open_db_readonly(str(config.index_path), allow_wal=True)
         try:
             assert (
                 reader.execute(

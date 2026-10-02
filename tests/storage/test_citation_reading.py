@@ -7,8 +7,8 @@ from contextlib import closing
 
 import pytest
 
-from daecore import storage
 from daecore.documents import locate_citation, locate_records_file, outline_document
+from daecore.storage.index import connections
 from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from tests._helpers.serving_index import create_index
@@ -22,7 +22,7 @@ RECORDS = b'{"id": 1}\n'
 def conn(tmp_path):
     path = tmp_path / 'index.db'
     create_index(path)
-    with closing(storage.open_db(path)) as connection:
+    with closing(connections.open_db(path)) as connection:
         yield connection
 
 

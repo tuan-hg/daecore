@@ -4,10 +4,10 @@ import weakref
 
 import pytest
 
-from daecore import storage
 from daecore.retrieval import searcher as searcher_module
 from daecore.retrieval.candidate_cache import FIRST_STAGE, RerankScoreCache
 from daecore.retrieval.selection import ChunkSelection
+from daecore.storage.index import vector_encoding
 from daecore.storage.index.search_atoms import replace_chunk_vector
 from tests.retrieval.test_unique_text_ranking import _put
 
@@ -61,7 +61,7 @@ def test_relevant_writes_invalidate_the_first_stage(native_text_searcher, monkey
     elif mutation == 'seal':
         searcher.conn.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE rowid=?", (rowid,))
     else:
-        replace_chunk_vector(searcher.conn, rowid, storage.pack_embedding([0., 1., 0.]))
+        replace_chunk_vector(searcher.conn, rowid, vector_encoding.pack_embedding([0., 1., 0.]))
     searcher.conn.commit()
     after = _rows(_search(searcher))
     assert after != before

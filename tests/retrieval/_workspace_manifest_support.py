@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from daecore import storage
 from daecore.admission.cascade import AdmissionReport
 from daecore.admission.discovery import DiscoveryInventory
 from daecore.retrieval import workspace_resolution
+from daecore.storage.index import chunk_projection, connections, metadata
 
 
 def persist_workspace_manifest(
@@ -25,10 +25,10 @@ def persist_workspace_manifest(
         student_fingerprint="student",
     )
     index_path = root / "index.db"
-    conn = storage.open_db(str(index_path))
+    conn = connections.open_db(str(index_path))
     try:
-        storage.init_schema(conn)
-        storage.set_meta(
+        chunk_projection.init_schema(conn)
+        metadata.set_meta(
             conn,
             workspace_resolution._ws_source_manifest_key(workspace_id),
             json.dumps(workspace_resolution._workspace_manifest_payload(sources, report)),

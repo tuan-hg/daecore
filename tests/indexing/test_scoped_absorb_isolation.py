@@ -6,9 +6,9 @@ from unittest import mock
 
 import pytest
 
-from daecore import storage
 from daecore.documents.identity import document_id
 from daecore.retrieval.build.workspace_build import build_workspace_index
+from daecore.storage.index import connections, ingestion_reports
 from daecore.storage.index.document_state import read_document_by_id
 from daecore.workspace.registry import Registry
 from tests._helpers.chunk_geometry import character_geometry
@@ -43,7 +43,7 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
     index_path.parent.mkdir(parents=True, exist_ok=True)
     _seed_index(index_path, root_a, "ws-a", root_b, "ws-b")
 
-    before = storage.open_db(str(index_path))
+    before = connections.open_db(str(index_path))
     try:
         doc_a = document_id('ws-a', 'docs/main.md')
         doc_b = document_id('ws-b', 'docs/main.md')
@@ -64,11 +64,11 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
                 "WHERE c.workspace_id = 'ws-b'"
             )
         }
-        ws_a_report = storage.verify_ingestion_report(
+        ws_a_report = ingestion_reports.verify_ingestion_report(
             before,
             "ws-a",
         ).report_sha256
-        ws_b_report = storage.verify_ingestion_report(
+        ws_b_report = ingestion_reports.verify_ingestion_report(
             before,
             "ws-b",
         ).report_sha256
@@ -91,7 +91,7 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
         result = build_workspace_index(config, registry, "ws-a")
 
     assert result.get("scoped") is True
-    after = storage.open_db(str(index_path))
+    after = connections.open_db(str(index_path))
     try:
         updated_a = read_document_by_id(after, doc_a, include_text=True)
         assert updated_a.text == (root_a / 'docs' / 'main.md').read_text(encoding='utf-8')
@@ -118,11 +118,11 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
                 "WHERE c.workspace_id = 'ws-b'"
             )
         } == ws_b_vectors
-        assert storage.verify_ingestion_report(
+        assert ingestion_reports.verify_ingestion_report(
             after,
             "ws-a",
         ).report_sha256 != ws_a_report
-        assert storage.verify_ingestion_report(
+        assert ingestion_reports.verify_ingestion_report(
             after,
             "ws-b",
         ).report_sha256 == ws_b_report
@@ -159,7 +159,7 @@ def test_scoped_update_projects_oversized_parent_with_bounded_children(
         result = build_workspace_index(config, registry, "ws-a")
 
     assert result.get("scoped") is True
-    conn = storage.open_db(str(index_path))
+    conn = connections.open_db(str(index_path))
     try:
         parent = conn.execute(
             "SELECT id, content_ref FROM chunk_parents WHERE workspace_id = 'ws-a'"

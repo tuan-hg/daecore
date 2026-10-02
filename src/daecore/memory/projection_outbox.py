@@ -165,13 +165,13 @@ class IndexQueryWithdrawalJournal:
         self.index_path = Path(index_path)
 
     def pending(self, *, limit: int = 100) -> list[QueryResultWithdrawal]:
-        from daecore import storage
+        from daecore.storage.index import connections
         from daecore.storage.index import generations as gens
 
         with gens.generation_lease(self.index_path):
             if not gens.index_exists(self.index_path):
                 return []
-            conn = storage.open_db(self.index_path)
+            conn = connections.open_db(self.index_path)
             try:
                 rows = conn.execute(
                     'SELECT key, value FROM daecore_meta '
@@ -206,13 +206,13 @@ class IndexQueryWithdrawalJournal:
         deletion remains independently idempotent; the index acknowledgement
         commits only after it returns.
         """
-        from daecore import storage
+        from daecore.storage.index import connections
         from daecore.storage.index import generations as gens
 
         with gens.generation_lease(self.index_path):
             if not gens.index_exists(self.index_path):
                 return False
-            conn = storage.open_db(self.index_path)
+            conn = connections.open_db(self.index_path)
             try:
                 conn.execute('BEGIN IMMEDIATE')
                 row = conn.execute(

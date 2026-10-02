@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.cli import retrieval_commands as retrieval
 from daecore.retrieval.rebuild import (
     memory_only_index_exists,
 )
+from daecore.storage.index import chunk_projection, connections
 
 pytestmark = pytest.mark.usefixtures('isolated_daecore_home')
 
@@ -23,8 +23,8 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
 ):
     """Package migration reaches the global builder without corpus roots."""
     config = _config(tmp_path)
-    conn = storage.open_db(config.index_path)
-    storage.init_schema(conn)
+    conn = connections.open_db(config.index_path)
+    chunk_projection.init_schema(conn)
     conn.commit()
     conn.close()
     monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
@@ -63,18 +63,18 @@ def test_memory_only_refresh_gate_refuses_unowned_corpus_rows(tmp_path, populati
     from tests._helpers.chunks import projected_chunk
 
     config = _config(tmp_path)
-    conn = storage.open_db(config.index_path)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(config.index_path)
+    chunk_projection.init_schema(conn, embed_dim=3)
     chunk = projected_chunk('abcdefghijk', workspace_id="ws-lost")
     if population == 'chunk':
-        storage.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
     else:
         from daecore.chunking import HybridChunkGeometry
 
         counter = SimpleNamespace(identity='test-character-counter', count_total=len)
         geometry = HybridChunkGeometry(counter=counter, max_total_tokens=8).project([chunk])
         assert len(geometry.overflow_parents) == 1
-        storage.stage_chunk_parent(conn, chunk=geometry.overflow_parents[0], now_epoch=1)
+        chunk_projection.stage_chunk_parent(conn, chunk=geometry.overflow_parents[0], now_epoch=1)
     conn.commit()
     conn.close()
 

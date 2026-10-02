@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.server.attribution import CWD_META_KEY
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.mcp_context import request_context
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -33,8 +33,8 @@ def remember(monkeypatch):
 
     server, _ = configured_server(_BASIC_TOML)
     base = serving_context().config().index_path
-    with closing(storage.open_db(base)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         stamp_build_contract_meta(conn, character_geometry())
         stamp_embedding_execution(conn)
         write_document(conn, IndexedDocument(
@@ -42,7 +42,7 @@ def remember(monkeypatch):
             input_sha256=hashlib.sha256(GUIDE.encode()).hexdigest(), outline=outline_document(GUIDE, markdown=True),
         ))
         conn.commit()
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     tool = {entry.name: entry.fn for entry in server.mcp._tool_manager.list_tools()}['remember']
     root = str(Path(os.environ['DAECORE_HOME']) / 'workspace')
 

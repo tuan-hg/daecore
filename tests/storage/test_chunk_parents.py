@@ -4,9 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
 from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
 from daecore.retrieval.searcher import SemanticSearcher, embedding_compatibility_evidence
+from daecore.storage.index import (
+    chunk_projection,
+    connections,
+    errors,
+    metadata,
+    model_policy,
+    profiles,
+)
 from daecore.storage.index.schema import stable_qrel_target_id
 
 
@@ -16,16 +23,16 @@ def test_invalid_header_boundaries_cannot_enter_storage(tmp_path, table, offset)
     from tests._helpers.chunk_geometry import character_geometry
     from tests._helpers.chunks import projected_chunk
 
-    conn = storage.open_db(tmp_path / 'invalid.db')
+    conn = connections.open_db(tmp_path / 'invalid.db')
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         projection = character_geometry(8).project([projected_chunk('Header\n\nBody words.')])
         if table == 'chunks':
             chunk = dict(projection.passages[0])
-            write = storage.stage_chunk
+            write = chunk_projection.stage_chunk
         else:
             chunk = dict(projection.overflow_parents[0])
-            write = storage.stage_chunk_parent
+            write = chunk_projection.stage_chunk_parent
         chunk['header_length'] = offset
         with pytest.raises(ValueError, match='header length'):
             write(conn, chunk=chunk, now_epoch=1)
@@ -41,21 +48,21 @@ def test_parent_and_child_header_offsets_survive_storage_and_refresh(tmp_path):
 
     chunk = projected_chunk('HEADbodyhere', header_length=4)
     projection = character_geometry(8).project([chunk])
-    conn = storage.open_db(tmp_path / 'headers.db')
+    conn = connections.open_db(tmp_path / 'headers.db')
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         [parent] = projection.overflow_parents
-        storage.stage_chunk_parent(conn, chunk=parent, now_epoch=1)
+        chunk_projection.stage_chunk_parent(conn, chunk=parent, now_epoch=1)
         for row in projection.passages:
-            storage.stage_chunk(conn, chunk=row, now_epoch=1)
+            chunk_projection.stage_chunk(conn, chunk=row, now_epoch=1)
         assert conn.execute('SELECT header_length FROM chunk_parents').fetchone()[0] == 4
         rows = hydrate_text_rows(conn, conn.execute('SELECT * FROM chunks ORDER BY passage_ordinal').fetchall())
         assert [row['content'][row['header_length']:] for row in rows] == ['body', 'here']
         first = dict(projection.passages[0])
         first.pop('header_length')
-        storage.refresh_chunk_projection(conn, first['id'], chunk=first, now_epoch=2)
+        chunk_projection.refresh_chunk_projection(conn, first['id'], chunk=first, now_epoch=2)
         assert conn.execute('SELECT header_length FROM chunks WHERE id=?', (first['id'],)).fetchone()[0] == 0
-        storage.refresh_chunk_projection(conn, first['id'], chunk=projection.passages[0], now_epoch=3)
+        chunk_projection.refresh_chunk_projection(conn, first['id'], chunk=projection.passages[0], now_epoch=3)
         assert conn.execute('SELECT header_length FROM chunks WHERE id=?', (first['id'],)).fetchone()[0] == 4
         from daecore_core.sqlcipher.dbapi2 import IntegrityError
 
@@ -84,9 +91,9 @@ def test_current_schema_has_overflow_parent_storage_and_passage_coordinates(
 ) -> None:
     """Without both surfaces, an oversized parent is either lost or embedded whole."""
 
-    conn = storage.open_db(tmp_path / "index.db")
+    conn = connections.open_db(tmp_path / "index.db")
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
 
         tables = {
             str(row[0])
@@ -98,7 +105,7 @@ def test_current_schema_has_overflow_parent_storage_and_passage_coordinates(
         assert "chunk_parents" in tables
         # The parent identities are stored as digest bytes; their hex names
         # are virtual columns, which table_info does not list.
-        assert storage.PARENT_GEOMETRY_COLUMNS == {
+        assert profiles.PARENT_GEOMETRY_COLUMNS == {
             "geometry_version",
             "parent_content_hash_bytes",
             "parent_id",
@@ -106,45 +113,45 @@ def test_current_schema_has_overflow_parent_storage_and_passage_coordinates(
             "passage_count",
             "passage_ordinal",
         }
-        assert storage.PARENT_GEOMETRY_COLUMNS <= chunk_columns
+        assert profiles.PARENT_GEOMETRY_COLUMNS <= chunk_columns
         assert parent_columns == chunk_columns
     finally:
         conn.close()
 
 
 def test_initialization_refuses_a_partial_parent_only_layout(tmp_path: Path) -> None:
-    conn = storage.open_db(tmp_path / "partial.db")
+    conn = connections.open_db(tmp_path / "partial.db")
     try:
         conn.execute("CREATE TABLE chunk_parents(id TEXT PRIMARY KEY)")
         conn.commit()
 
-        with pytest.raises(storage.SchemaMismatchError):
-            storage.init_schema(conn, embed_dim=3)
+        with pytest.raises(errors.SchemaMismatchError):
+            chunk_projection.init_schema(conn, embed_dim=3)
     finally:
         conn.close()
 
 
 def test_current_schema_verification_refuses_a_missing_parent_table(tmp_path: Path) -> None:
-    conn = storage.open_db(tmp_path / "verify.db")
+    conn = connections.open_db(tmp_path / "verify.db")
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         conn.execute("DROP TABLE chunk_parents")
 
-        with pytest.raises(storage.SchemaMismatchError, match="chunk_parents"):
-            storage.verify_schema(conn)
+        with pytest.raises(errors.SchemaMismatchError, match="chunk_parents"):
+            profiles.verify_schema(conn)
     finally:
         conn.close()
 
 
 def test_drift_report_refuses_a_missing_parent_table(tmp_path: Path) -> None:
-    conn = storage.open_db(tmp_path / "drift.db")
+    conn = connections.open_db(tmp_path / "drift.db")
     try:
-        storage.init_schema(conn, embed_dim=3)
-        storage.set_meta(conn, "embedder_dim", "3")
-        storage.set_meta(conn, "embedder_model", "model")
+        chunk_projection.init_schema(conn, embed_dim=3)
+        metadata.set_meta(conn, "embedder_dim", "3")
+        metadata.set_meta(conn, "embedder_model", "model")
         conn.execute("DROP TABLE chunk_parents")
 
-        report = storage.check_version_drift(
+        report = profiles.check_version_drift(
             conn, embed_dim=3, embedder_model="model",
             compatibility=embedding_compatibility_evidence(),
         )
@@ -159,25 +166,25 @@ def test_drift_report_refuses_a_missing_parent_table(tmp_path: Path) -> None:
 
 def test_searcher_refuses_a_generation_without_geometry_metadata(tmp_path: Path) -> None:
     index_path = tmp_path / "index.db"
-    model = storage.EMBED_MODEL
-    dim = storage.infer_embed_dim(model)
-    conn = storage.open_db(index_path)
+    model = model_policy.EMBED_MODEL
+    dim = model_policy.infer_embed_dim(model)
+    conn = connections.open_db(index_path)
     try:
-        storage.init_schema(conn, embed_dim=dim)
-        storage.set_meta(conn, "embedder_dim", str(dim))
-        storage.set_meta(conn, "embedder_model", model)
-        storage.set_meta(
+        chunk_projection.init_schema(conn, embed_dim=dim)
+        metadata.set_meta(conn, "embedder_dim", str(dim))
+        metadata.set_meta(conn, "embedder_model", model)
+        metadata.set_meta(
             conn,
             "chunking_contract_version",
             str(CHUNKING_CONTRACT_VERSION),
         )
-        storage.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
-        storage.set_meta(conn, "passage_counter_sha256", "a" * 64)
-        storage.set_meta(conn, "passage_total_tokens", "1024")
+        metadata.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
+        metadata.set_meta(conn, "passage_counter_sha256", "a" * 64)
+        metadata.set_meta(conn, "passage_total_tokens", "1024")
         conn.execute("DELETE FROM daecore_meta WHERE key = 'geometry_version'")
         conn.commit()
     finally:
         conn.close()
 
-    with pytest.raises(storage.SchemaMismatchError, match="geometry_version"):
+    with pytest.raises(errors.SchemaMismatchError, match="geometry_version"):
         SemanticSearcher(index_path, embedder_model=model, announce_drift=False)

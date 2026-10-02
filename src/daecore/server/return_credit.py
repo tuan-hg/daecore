@@ -137,13 +137,13 @@ def record_against_current_corpus(
         return store.record_return(
             response_id=response_id, occurrence=occurrence, links=links, now=now
         )
-    from daecore import storage
+    from daecore.storage.index import connections
     from daecore.storage.index import generations as gens
 
     with gens.generation_lease(index_path):
         if not gens.index_exists(index_path):
             raise RuntimeError("cannot record source return without a current index generation")
-        conn = storage.open_db_readonly(index_path, allow_wal=True)
+        conn = connections.open_db_readonly(index_path, allow_wal=True)
         try:
             placeholders = ",".join("?" for _ in source_ids)
             present = {

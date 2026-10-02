@@ -6,9 +6,9 @@ from contextlib import closing
 
 import pytest
 
-from daecore import storage
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import correction
+from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 from tests._helpers.evidence_ids import corp_ref
@@ -61,9 +61,9 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
     create_index(path)
     chunks = [project_chunks([make_chunk(f'Corpus evidence number {i}', source_path=f'docs/{i}.md')])[0]
               for i in range(3)]
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         for chunk in chunks:
-            storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
             write_source_document(
                 conn, workspace_id=chunk['workspace_id'], source_path=chunk['source_path'],
                 text=f"{chunk['content']}\n",
@@ -107,7 +107,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     path = gens.begin_generation(base)
     create_index(path)
     records_bytes = b'{"id": 1}\n'
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         write_source_document(
             conn, workspace_id='ws-test', source_path='docs/guide.md',
             text='# Guide\n\nIntro words.\n\n## Install\n\nRun the installer.\n',
@@ -162,7 +162,7 @@ def test_a_citation_batch_loads_one_document_for_all_its_heading_targets(correct
     path = gens.begin_generation(serving.config().index_path)
     create_index(path)
     body = '\n'.join(f'# Heading {number}\n\nPassage {number}.\n' for number in range(32))
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         write_source_document(conn, workspace_id='ws-test', source_path='many.md', text=body)
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
@@ -195,8 +195,8 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         path = gens.begin_generation(base)
         create_index(path)
         if include:
-            with closing(storage.open_db(path)) as conn:
-                storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+            with closing(connections.open_db(path)) as conn:
+                chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
                 write_source_document(
                     conn, workspace_id='ws-test', source_path='docs/proof.md',
                     text='# Proof\n\nCurrent corpus evidence\n',
@@ -205,7 +205,7 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
             gens.commit_generation(base, path)
         if include:
-            with closing(storage.open_db_readonly(path, allow_wal=True)) as conn:
+            with closing(connections.open_db_readonly(path, allow_wal=True)) as conn:
                 return conn.execute('SELECT id FROM chunks WHERE memory_id IS NULL').fetchone()[0]
 
     reference = publish(True)

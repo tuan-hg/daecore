@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from daecore import storage
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
@@ -18,6 +17,7 @@ from daecore.retrieval.build.state import (
     verify_finalized_build_receipt,
     verify_stage_membership,
 )
+from daecore.storage.index import connections, errors
 
 
 class CandidateCompatibility(StrEnum):
@@ -50,7 +50,7 @@ def _verify_completed_stages(conn) -> None:
                 from daecore.storage.index.lexical import verify_integrity
 
                 verify_integrity(conn)
-            except storage.SchemaMismatchError as exc:
+            except errors.SchemaMismatchError as exc:
                 raise BuildStateIntegrityError(
                     "completed row stage does not match keyword membership"
                 ) from exc
@@ -92,7 +92,7 @@ def assess_candidate(
     quarantine decisions.
     """
     try:
-        conn = storage.open_db(path, encryption_key=encryption_key)
+        conn = connections.open_db(path, encryption_key=encryption_key)
         try:
             row = conn.execute("PRAGMA quick_check").fetchone()
             verdict = str(row[0]) if row else "(no result)"
@@ -130,7 +130,7 @@ def assess_candidate(
             f"candidate checkpoint integrity failed: {exc}",
         )
     except Exception as exc:
-        if not storage.is_database_error(exc):
+        if not connections.is_database_error(exc):
             raise
         return CandidateAssessment(
             CandidateCompatibility.REJECT,

@@ -64,20 +64,20 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
     from dataclasses import replace
     from datetime import timedelta
 
-    from daecore import storage
     from daecore.memory.assurance_provider import inspect_memory_connection
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.index_projection import project_record, remove_record
     from daecore.memory.projection_outbox import OutboxDrainer
     from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
+    from daecore.storage.index import chunk_projection, connections
 
     now = datetime(2026, 9, 26, tzinfo=UTC)
     content = 'A retired memory must leave the searchable population.'
     record = MemoryRecord(id=memory_id(content), content=content, created_at=now, updated_at=now)
     backend = SqlcipherBackend(tmp_path / 'memory', b'r' * 32)
-    index = storage.open_db(tmp_path / 'index.db')
+    index = connections.open_db(tmp_path / 'index.db')
     try:
-        storage.init_schema(index, embed_dim=3)
+        chunk_projection.init_schema(index, embed_dim=3)
         backend.commit_remember(record, MemoryEvent(record_id=record.id,
                                 event_type=MemoryEventType.CREATED, created_at=now))
         project_record(index, record, [1.0, 0.0, 0.0])

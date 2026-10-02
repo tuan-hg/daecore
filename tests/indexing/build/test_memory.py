@@ -6,11 +6,11 @@ from datetime import timedelta
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build.memory import project_memory_records
+from daecore.storage.index import chunk_projection, connections, vector_encoding
 
 DIM = 8
 
@@ -43,15 +43,15 @@ def test_fully_cached_memory_projection_keeps_exact_packed_vectors_without_a_mod
     from daecore.retrieval.selection import ChunkSelection
     from daecore.time_utils import utc_now
 
-    with closing(storage.open_db(tmp_path / 'served.db')) as serving, \
-            closing(storage.open_db(tmp_path / 'candidate.db')) as candidate:
-        storage.init_schema(serving, embed_dim=DIM)
-        storage.init_schema(candidate, embed_dim=DIM)
+    with closing(connections.open_db(tmp_path / 'served.db')) as serving, \
+            closing(connections.open_db(tmp_path / 'candidate.db')) as candidate:
+        chunk_projection.init_schema(serving, embed_dim=DIM)
+        chunk_projection.init_schema(candidate, embed_dim=DIM)
         record = _record('a sparse cached vector')
         record.dormant_at = utc_now() + timedelta(days=dormant_days)
         vector = np.zeros(DIM, dtype=np.float32)
         vector[1], vector[7] = 0.1, -0.05
-        storage.upsert_memory_chunk(serving, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
+        chunk_projection.upsert_memory_chunk(serving, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
         serving.commit()
         metrics = project_memory_records(
             candidate, serving=serving, record_batches=[[record]], embedder=None,
@@ -60,7 +60,7 @@ def test_fully_cached_memory_projection_keeps_exact_packed_vectors_without_a_mod
         assert (metrics.projected, metrics.reused, metrics.embedded) == (1, 1, 0)
         assert ChunkSelection.memory().count(candidate) == 1
         (reference,) = candidate.execute('SELECT embedding_ref FROM vec_chunks').fetchone()
-        assert candidate.payloads.read([reference])[0] == storage.pack_embedding(vector)
+        assert candidate.payloads.read([reference])[0] == vector_encoding.pack_embedding(vector)
 
 
 def test_memory_projection_packs_misses_without_materializing_python_float_lists(tmp_path):
@@ -74,24 +74,24 @@ def test_memory_projection_packs_misses_without_materializing_python_float_lists
         def embed(self, texts, **_options):
             return iter(vector for _ in texts)
 
-    with closing(storage.open_db(tmp_path / 'candidate.db')) as candidate:
-        storage.init_schema(candidate, embed_dim=DIM)
+    with closing(connections.open_db(tmp_path / 'candidate.db')) as candidate:
+        chunk_projection.init_schema(candidate, embed_dim=DIM)
         project_memory_records(
             candidate, serving=None, record_batches=[[_record('packed miss')]], embedder=Embedder(),
             embed_batch_size=4, now_epoch=2,
         )
         (reference,) = candidate.execute('SELECT embedding_ref FROM vec_chunks').fetchone()
-        assert candidate.payloads.read([reference])[0] == storage.pack_embedding(vector)
+        assert candidate.payloads.read([reference])[0] == vector_encoding.pack_embedding(vector)
 
 
 def test_memory_projection_reuses_packed_serving_vectors_in_bounded_batches(tmp_path):
-    serving = storage.open_db(tmp_path / "served.db")
-    candidate = storage.open_db(tmp_path / "candidate.db")
-    storage.init_schema(serving, embed_dim=DIM)
-    storage.init_schema(candidate, embed_dim=DIM)
+    serving = connections.open_db(tmp_path / "served.db")
+    candidate = connections.open_db(tmp_path / "candidate.db")
+    chunk_projection.init_schema(serving, embed_dim=DIM)
+    chunk_projection.init_schema(candidate, embed_dim=DIM)
     cached = _record("cached")
     missed = _record("missed")
-    storage.upsert_memory_chunk(
+    chunk_projection.upsert_memory_chunk(
         serving,
         chunk=record_to_chunk(cached),
         embedding=_vector(0.2),
@@ -121,16 +121,16 @@ def test_memory_projection_reuses_packed_serving_vectors_in_bounded_batches(tmp_
     ).fetchall()
     assert all(str(row[1]) == str(row[2]) for row in rows)
     vectors = candidate.payloads.read(row[3] for row in rows)
-    values = {str(row[0]): float(storage.unpack_embedding(vector)[0]) for row, vector in zip(rows, vectors, strict=True)}
+    values = {str(row[0]): float(vector_encoding.unpack_embedding(vector)[0]) for row, vector in zip(rows, vectors, strict=True)}
     assert values[cached.id] == np.float32(0.2)
     assert values[missed.id] == np.float32(0.8)
 
 
 def test_memory_projection_rolls_back_partial_rows_on_failure(tmp_path):
-    candidate = storage.open_db(tmp_path / "candidate.db")
-    storage.init_schema(candidate, embed_dim=DIM)
+    candidate = connections.open_db(tmp_path / "candidate.db")
+    chunk_projection.init_schema(candidate, embed_dim=DIM)
     prior = _record("prior")
-    storage.upsert_memory_chunk(
+    chunk_projection.upsert_memory_chunk(
         candidate,
         chunk=record_to_chunk(prior),
         embedding=_vector(0.1),
@@ -170,11 +170,11 @@ def test_memory_projection_deletes_prior_rows_in_bounded_windows(
     monkeypatch,
     tmp_path,
 ):
-    candidate = storage.open_db(tmp_path / "candidate.db")
-    storage.init_schema(candidate, embed_dim=DIM)
+    candidate = connections.open_db(tmp_path / "candidate.db")
+    chunk_projection.init_schema(candidate, embed_dim=DIM)
     for index in range(11):
         record = _record(f"prior-{index}")
-        storage.upsert_memory_chunk(
+        chunk_projection.upsert_memory_chunk(
             candidate,
             chunk=record_to_chunk(record),
             embedding=_vector(0.1),
@@ -213,10 +213,10 @@ def test_memory_projection_raises_typed_error_when_stale_cleanup_fails(
     monkeypatch,
     tmp_path,
 ) -> None:
-    candidate = storage.open_db(tmp_path / "candidate.db")
-    storage.init_schema(candidate, embed_dim=DIM)
+    candidate = connections.open_db(tmp_path / "candidate.db")
+    chunk_projection.init_schema(candidate, embed_dim=DIM)
     prior = _record("prior")
-    storage.upsert_memory_chunk(
+    chunk_projection.upsert_memory_chunk(
         candidate,
         chunk=record_to_chunk(prior),
         embedding=_vector(0.1),

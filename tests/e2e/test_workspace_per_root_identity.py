@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
+from daecore.storage.index import connections
 from daecore.storage.index.pointer import resolve_index_path
 from daecore.workspace.identity import normalize_root, qualified_name
 from daecore.workspace.registry import load_registry
@@ -69,11 +69,11 @@ def _absorb(root: Path, **kwargs):
 
 
 def _chunk_workspaces(index_path) -> dict[str, int]:
-    # `storage.open_db` resolves the served generation and its key; a raw
+    # `connections.open_db` resolves the served generation and its key; a raw
     # sqlite3 connection cannot read the encrypted store.
     if not resolve_index_path(index_path).exists():
         return {}
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
         return {
             str(r[0]): int(r[1]) for r in conn.execute(

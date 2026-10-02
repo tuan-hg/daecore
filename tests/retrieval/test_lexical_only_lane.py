@@ -21,9 +21,15 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore import storage  # noqa: E402
 from daecore.retrieval.channel_fusion import RerankChannel  # noqa: E402
 from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
+from daecore.storage.index import (  # noqa: E402
+    chunk_projection,
+    connections,
+    errors,
+    metadata,
+    schema,
+)
 from tests._helpers.chunk_geometry import (  # noqa: E402
     character_geometry,
     stamp_build_contract_meta,
@@ -58,13 +64,13 @@ class LexicalOnlyLaneTests(unittest.TestCase):
     def _build_corpus(self) -> None:
         from tests._helpers.chunks import make_chunk, project_chunks
 
-        conn = storage.open_db(str(self.db_path))
+        conn = connections.open_db(str(self.db_path))
         try:
-            storage.init_schema(conn, embed_dim=EMBED_DIM)
-            storage.set_meta(conn, "embedder_model", EMBEDDER_LABEL)
-            storage.set_meta(conn, "embedder_dim", str(EMBED_DIM))
-            storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
-            storage.set_meta(conn, "indexed_at", str(int(time.time())))
+            chunk_projection.init_schema(conn, embed_dim=EMBED_DIM)
+            metadata.set_meta(conn, "embedder_model", EMBEDDER_LABEL)
+            metadata.set_meta(conn, "embedder_dim", str(EMBED_DIM))
+            metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION))
+            metadata.set_meta(conn, "indexed_at", str(int(time.time())))
             stamp_build_contract_meta(conn, character_geometry())
             now = int(time.time())
             for seed in range(1, 4):
@@ -78,7 +84,7 @@ class LexicalOnlyLaneTests(unittest.TestCase):
                         title=f"Runbook {seed}",
                     )
                 ], source_name="test_source")[0]
-                storage.insert_chunk(
+                chunk_projection.insert_chunk(
                     conn, chunk=chunk, embedding=_unit_vec(seed), now_epoch=now,
                 )
             conn.commit()
@@ -138,14 +144,14 @@ class LexicalOnlyLaneTests(unittest.TestCase):
         # gets no read lane: the searcher must refuse loudly with the
         # `refresh --all` recovery, never degrade onto an unverified layout.
         self.searcher.close()
-        conn = storage.open_db(str(self.db_path))
+        conn = connections.open_db(str(self.db_path))
         try:
-            storage.set_meta(conn, "schema_version", "14")
+            metadata.set_meta(conn, "schema_version", "14")
             conn.commit()
         finally:
             conn.close()
 
-        with self.assertRaises(storage.SchemaMismatchError) as ctx:
+        with self.assertRaises(errors.SchemaMismatchError) as ctx:
             SemanticSearcher(
                 str(self.db_path),
                 embedder_model=EMBEDDER_LABEL,

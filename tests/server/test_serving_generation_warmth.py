@@ -4,10 +4,10 @@ import threading
 import pytest
 from mcp.shared.exceptions import MCPError
 
-from daecore import storage
 from daecore.server import lifecycle, tool_runtime
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.search.recall import search_channels
+from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.serving_index import create_index
@@ -46,13 +46,13 @@ def test_generation_replacement_warms_off_the_request_thread(monkeypatch, tmp_pa
     def publish():
         path = gens.begin_generation(base)
         create_index(path)
-        conn = storage.open_db(path)
+        conn = connections.open_db(path)
         try:
             chunk = project_chunks([make_chunk(
                 'anchor evidence', source='docs', source_path='doc.md',
                 section_path='anchor', workspace_id='ws-test',
             )], source_name='docs')[0]
-            storage.insert_chunk(conn, chunk=chunk, embedding=[0.0] * 768, now_epoch=1)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.0] * 768, now_epoch=1)
             conn.commit()
         finally:
             conn.close()

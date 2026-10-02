@@ -852,13 +852,12 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     missing_stamp,
 ):
 
-    from daecore import storage
     from daecore.config import load_config
     from daecore.inference import classifier
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
     from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build
-    from daecore.storage.index import pointer
+    from daecore.storage.index import connections, metadata, pointer
     from daecore.workspace.registry import load_registry, register_workspace
     from tests.indexing.test_global_build import (
         _entry,
@@ -899,12 +898,12 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     monkeypatch.setattr(build_identity, 'passage_geometry_for_config', lambda *a, **kw: character_geometry())
     with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
         global_build.build_global_index(config, load_registry())
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
         for name, value in package_fingerprints(RECONCILE_RULES, config=config).items():
-            storage.set_meta(conn, name, value)
+            metadata.set_meta(conn, name, value)
         if missing_stamp:
-            storage.delete_meta(conn, 'corpus_embed_realization')
+            metadata.delete_meta(conn, 'corpus_embed_realization')
         conn.commit()
         from daecore.storage.index.payloads import hydrate_text_rows
 
@@ -918,7 +917,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     assert before
     # Represent the supported pre-generation base-file state using the same
     # valid encrypted payload. Activated malformed pointers remain a refusal.
-    storage.snapshot_index_copy(pointer.resolve_index_path(config.index_path), config.index_path)
+    connections.snapshot_index_copy(pointer.resolve_index_path(config.index_path), config.index_path)
     pointer.pointer_path(config.index_path).unlink()
     pointer.generation_activation_marker(config.index_path).unlink()
     assert pointer.read_pointer(config.index_path) is None
@@ -927,7 +926,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     assert runtime.current_target() == item.candidate, transaction._state(item.directory)
     assert pointer.read_pointer(config.index_path) is not None
     assert plan_current(config) == ()
-    conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+    conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:
         assert corpus_texts(conn) == before
     finally:
@@ -974,11 +973,11 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     fail_after_restamp,
     current_anchors,
 ):
-    from daecore import storage
     from daecore.inference import classifier
     from daecore.inference.model.registry import embed_model_fingerprint
     from daecore.memory.index_projection import project_record
     from daecore.memory.store import MemoryStore
+    from daecore.storage.index import connections, metadata, model_policy
     from tests.memory.test_reclassification import (
         _allow_current_test_workspace_configs,
         _Classifier,
@@ -1004,7 +1003,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     monkeypatch.setattr(classifier, "load_default", lambda: Model())
     store = MemoryStore(config, create=False)
     try:
-        conn = storage.open_db(config.index_path)
+        conn = connections.open_db(config.index_path)
         try:
             active = profile.active_profile().profile
             corpus = active.placement(profile.ModelRole.CORPUS_EMBEDDING)
@@ -1016,11 +1015,11 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
                 "corpus_embed_realization": corpus.realization,
                 "query_embed_realization": query.realization,
             }.items():
-                storage.set_meta(conn, name, value)
+                metadata.set_meta(conn, name, value)
             project_record(
                 conn,
                 store.get(record_id),
-                [0.125] * storage.infer_embed_dim(config.embedder_model),
+                [0.125] * model_policy.infer_embed_dim(config.embedder_model),
                 consent={},
             )
             if current_anchors:
@@ -1030,7 +1029,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
                     INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL,
                 ):
                     write_store_meta(store, 'classifier_version', Model.version)
-                storage.set_meta(conn, 'classifier_version', Model.version)
+                metadata.set_meta(conn, 'classifier_version', Model.version)
             conn.commit()
             from daecore.storage.index.payloads import payloads
 
@@ -1050,7 +1049,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
 
     with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
         generation = gens.begin_generation(config.index_path)
-        storage.snapshot_index_copy(config.index_path, generation)
+        connections.snapshot_index_copy(config.index_path, generation)
         gens.commit_generation(config.index_path, generation)
     memory_before = _read_record(args, record_id).to_dict()
     corpus_before = _read_chunk(args, chunk_id)
@@ -1085,7 +1084,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
         assert corpus_after["classifier_version"] == Model.version
         assert memory_after.declared_types == memory_before["declared_types"]
     assert corpus_after["vec_embedding"] == corpus_before["vec_embedding"]
-    conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+    conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:
         row = conn.execute(
             "SELECT chunks.*, chunk_vectors.embedding_ref AS vector FROM chunks JOIN chunk_vectors ON chunks.rowid=chunk_vectors.rowid WHERE memory_id=?",

@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.inference.model.registry import embed_model_fingerprint
 from daecore.memory.consent import NativeConsentError, consent_state
 from daecore.memory.correction import supersede_record
@@ -16,6 +15,7 @@ from daecore.memory.store import MemoryStore
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.paths import home
 from daecore.server.lifecycle import ServingContext
+from daecore.storage.index import connections, metadata, model_policy
 from tests._helpers.execution_profile import stamp_active_embedding_execution
 from tests._helpers.operation_authority import offline_store_operation
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
@@ -26,9 +26,9 @@ from tests._helpers.serving_index import config_for_index, create_index
 def projection_state(tmp_path):
     config = config_for_index(tmp_path / 'index.db')
     create_index(config.index_path)
-    with closing(storage.open_db(config.index_path)) as conn:
+    with closing(connections.open_db(config.index_path)) as conn:
         stamp_active_embedding_execution(conn)
-        storage.set_meta(conn, 'embedder_fingerprint', embed_model_fingerprint(config.embedder_model))
+        metadata.set_meta(conn, 'embedder_fingerprint', embed_model_fingerprint(config.embedder_model))
         conn.commit()
     with offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
         with closing(MemoryStore(config, encryption_key=b'p' * 32)) as store:
@@ -51,8 +51,8 @@ def _pending_record(store, config, kind, projected):
         record = store.remember('Consult [the guide](guide.md) before proceeding.').record
     if projected:
         consent = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
-        with closing(storage.open_db(config.index_path)) as conn:
-            project_record(conn, record, [0.125] * storage.infer_embed_dim(config.embedder_model), consent=consent)
+        with closing(connections.open_db(config.index_path)) as conn:
+            project_record(conn, record, [0.125] * model_policy.infer_embed_dim(config.embedder_model), consent=consent)
             conn.commit()
             if kind != 'imported':
                 assert conn.execute('SELECT COUNT(*) FROM memory_link_owners WHERE memory_id=?',
@@ -75,7 +75,7 @@ def _pending_record(store, config, kind, projected):
 def _assert_removed(config, store, record):
     assert store.backend.pending_projection() == []
     assert store.get(record.id) is not None, 'index cleanup must retain canonical history'
-    with closing(storage.open_db_readonly(config.index_path)) as conn:
+    with closing(connections.open_db_readonly(config.index_path)) as conn:
         for table in ('chunks', 'memory_link_owners'):
             assert conn.execute(f'SELECT COUNT(*) FROM {table} WHERE memory_id=?', (record.id,)).fetchone()[0] == 0
 
@@ -145,5 +145,5 @@ def test_unreadable_consent_keeps_projection_and_work_pending(projection_state, 
         assert drainer.drain_once() == 0
     pending, = store.backend.pending_projection()
     assert pending.attempts == 1 and 'unreadable' in pending.last_error
-    with closing(storage.open_db_readonly(config.index_path)) as conn:
+    with closing(connections.open_db_readonly(config.index_path)) as conn:
         assert conn.execute('SELECT id FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == record.id

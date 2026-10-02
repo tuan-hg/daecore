@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from daecore import storage
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
     complete_stage,
@@ -12,6 +11,7 @@ from daecore.retrieval.build.state import (
     vector_membership,
     verify_stage_membership,
 )
+from daecore.storage.index import chunk_projection, vector_encoding
 from daecore.storage.index.search_atoms import chunk_vector_relation
 
 
@@ -56,7 +56,7 @@ def reuse_serving_vectors(
             return
         candidate.execute("BEGIN")
         try:
-            written = storage.insert_vector_batch(candidate, inserts)
+            written = chunk_projection.insert_vector_batch(candidate, inserts)
             candidate.commit()
         except BaseException:
             candidate.rollback()
@@ -230,12 +230,12 @@ def embed_missing_texts(
                     "embedder returned a different number of vectors than inputs"
                 )
             try:
-                packed = [storage.pack_embedding(output) for output in outputs]
+                packed = [vector_encoding.pack_embedding(output) for output in outputs]
             except ValueError as exc:
                 raise BuildStateIntegrityError(f'embedder returned an invalid vector: {exc}') from exc
             candidate.execute("BEGIN")
             try:
-                storage.insert_vector_batch(
+                chunk_projection.insert_vector_batch(
                     candidate,
                     zip(rowids, packed, strict=True),
                 )

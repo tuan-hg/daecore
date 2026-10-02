@@ -36,9 +36,8 @@ class RebuildPreflightState:
 
 def inspect_rebuild(config) -> RebuildPreflightState:
     """Inspect served/candidate generations without opening a writer."""
-    from daecore import storage
+    from daecore.storage.index import connections, metadata, pointer
     from daecore.storage.index import generations as gens
-    from daecore.storage.index import pointer
 
     values: dict[str, object] = {}
     errors: list[str] = []
@@ -46,30 +45,30 @@ def inspect_rebuild(config) -> RebuildPreflightState:
     try:
         served = pointer.resolve_index_path(base)
         if served.exists():
-            conn = storage.open_db_readonly(served, allow_wal=True)
+            conn = connections.open_db_readonly(served, allow_wal=True)
             try:
                 values.update(
                     served_chunks=int(conn.execute(
                         "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
                     ).fetchone()[0]),
-                    served_embedder_model=storage.get_meta(conn, "embedder_model"),
-                    served_embedder_dim=storage.get_meta(conn, "embedder_dim"),
-                    served_embedder_max_seq=storage.get_meta(
+                    served_embedder_model=metadata.get_meta(conn, "embedder_model"),
+                    served_embedder_dim=metadata.get_meta(conn, "embedder_dim"),
+                    served_embedder_max_seq=metadata.get_meta(
                         conn, "embedder_max_seq"
                     ),
-                    served_embedding_semantic_sha256=storage.get_meta(
+                    served_embedding_semantic_sha256=metadata.get_meta(
                         conn, "embedding_semantic_sha256"
                     ),
-                    served_geometry_version=storage.get_meta(
+                    served_geometry_version=metadata.get_meta(
                         conn, "geometry_version"
                     ),
-                    served_chunking_contract_version=storage.get_meta(
+                    served_chunking_contract_version=metadata.get_meta(
                         conn, "chunking_contract_version"
                     ),
                 )
                 try:
                     perf = json.loads(
-                        storage.get_meta(conn, "ingest_perf") or "{}"
+                        metadata.get_meta(conn, "ingest_perf") or "{}"
                     )
                     last = perf.get("last") if isinstance(perf, dict) else None
                     if isinstance(last, dict) and last.get("embed_ms") is not None:
@@ -86,7 +85,7 @@ def inspect_rebuild(config) -> RebuildPreflightState:
         candidate = gens.next_generation_candidate(base)
         if candidate is not None:
             values["candidate_name"] = candidate.name
-            conn = storage.open_db_readonly(candidate, allow_wal=True)
+            conn = connections.open_db_readonly(candidate, allow_wal=True)
             try:
                 try:
                     values["candidate_chunks"] = int(conn.execute(
@@ -127,14 +126,13 @@ def memory_only_index_exists(config) -> bool:
     registry was lost.  Read the served generation without mutation and fail
     closed on every unreadable or ambiguous state.
     """
-    from daecore import storage
+    from daecore.storage.index import connections, pointer
     from daecore.storage.index import generations as gens
-    from daecore.storage.index import pointer
 
     try:
         if not gens.index_exists(config.index_path):
             return False
-        conn = storage.open_db_readonly(
+        conn = connections.open_db_readonly(
             pointer.resolve_index_path(config.index_path),
             allow_wal=True,
         )

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from daecore import storage, term
+from daecore import term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
@@ -58,6 +58,8 @@ from daecore.retrieval.projection import (
     CorpusProjector,
     read_previous_source_revisions,
 )
+from daecore.storage.index import chunk_projection, errors, ingestion_reports, metadata, profiles
+from daecore.storage.index import connections as _connections
 from daecore.storage.index.generations import (
     manual_build_priority_requested_by_other,
 )
@@ -123,13 +125,13 @@ class PreparedWorkspace:
 def _open_serving_cache(path: Path, *, metadata_only: bool = False):
     """Read committed serving metadata without admitting its format for writes."""
     try:
-        return storage.open_db_readonly(path, allow_wal=True, metadata_only=metadata_only)
-    except storage.SchemaMismatchError:
+        return _connections.open_db_readonly(path, allow_wal=True, metadata_only=metadata_only)
+    except errors.SchemaMismatchError:
         if metadata_only:
             raise
         # Reusable payloads are optional build inputs. Keep metadata for the
         # source-loss checks even when those payloads need rebuilding.
-        return storage.open_db_readonly(path, allow_wal=True, metadata_only=True)
+        return _connections.open_db_readonly(path, allow_wal=True, metadata_only=True)
 
 
 def _boundary_pressure(snapshot) -> dict:
@@ -160,18 +162,18 @@ def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> boo
 
     try:
         chunk_vector_relation(serving)
-    except storage.SchemaMismatchError:
+    except errors.SchemaMismatchError:
         return False
     from daecore.storage.index.chunk_projection import vector_schema_matches
 
     if not vector_schema_matches(serving, contract.embedder_dim):
         return False
     return (
-        storage.get_meta(serving, "embedder_model") == contract.embedder_model
-        and storage.get_meta(serving, "embedder_dim") == str(contract.embedder_dim)
-        and storage.get_meta(serving, "embedder_max_seq")
+        metadata.get_meta(serving, "embedder_model") == contract.embedder_model
+        and metadata.get_meta(serving, "embedder_dim") == str(contract.embedder_dim)
+        and metadata.get_meta(serving, "embedder_max_seq")
         == str(contract.embedder_max_seq)
-        and storage.get_meta(serving, "embedding_semantic_sha256")
+        and metadata.get_meta(serving, "embedding_semantic_sha256")
         == contract.embedding_sha256
     )
 
@@ -204,11 +206,11 @@ def _carry_classifier_anchor(conn, serving) -> None:
     if serving is None:
         return
     try:
-        anchor = storage.get_meta(serving, 'classifier_version')
+        anchor = metadata.get_meta(serving, 'classifier_version')
     except Exception:  # noqa: BLE001 — a probe failure must not fail the build
         return
     if anchor:
-        storage.set_meta(conn, 'classifier_version', anchor)
+        metadata.set_meta(conn, 'classifier_version', anchor)
 
 
 def _erasure_admitted_batches(root_config: Config, store, batches):
@@ -421,7 +423,7 @@ def run_candidate_pipeline(
         seeded = bool(
             reuse_inference_artifacts and compatibility is None and not finalized_candidate
             and not candidate_path.exists() and serving is not None
-            and storage.get_meta(serving, 'schema_version') == str(INDEX_SCHEMA_VERSION)
+            and metadata.get_meta(serving, 'schema_version') == str(INDEX_SCHEMA_VERSION)
         )
         if seeded:
             from daecore.storage.index.document_state import document_schema_faults
@@ -437,7 +439,7 @@ def run_candidate_pipeline(
             if seeded:
                 try:
                     require_coverage(serving)
-                except storage.SchemaMismatchError:
+                except errors.SchemaMismatchError:
                     seeded = False
         if seeded:
             if target_encryption_key is not None:
@@ -445,8 +447,8 @@ def run_candidate_pipeline(
 
                 seeded = target_encryption_key == key_for_open(logical_base=serving_path, resolved_path=serving_path)
         if seeded:
-            storage.snapshot_index_copy(serving_path, candidate_path)
-        conn = connections.enter_context(closing(storage.open_db(candidate_path, encryption_key=target_encryption_key)))
+            _connections.snapshot_index_copy(serving_path, candidate_path)
+        conn = connections.enter_context(closing(_connections.open_db(candidate_path, encryption_key=target_encryption_key)))
         candidate_activity = task("Opening candidate", stream=sys.stderr)
         note_sink = {"write": candidate_activity.set_note}
         candidate_activity.__enter__()
@@ -461,7 +463,7 @@ def run_candidate_pipeline(
                 # Metadata and native segments are reusable independently of
                 # inference. Never retain stamps under a changed model contract.
                 if not _serving_vectors_compatible(serving, contract):
-                    storage.recreate_vec_chunks(conn, embed_dim=contract.embedder_dim)
+                    chunk_projection.recreate_vec_chunks(conn, embed_dim=contract.embedder_dim)
                 from daecore.storage.index.schema import FACET_STAMP_COLUMNS
 
                 # A full source walk must reconsider frontmatter and other
@@ -472,7 +474,7 @@ def run_candidate_pipeline(
                 conn.execute(f'UPDATE chunk_parents SET {clear}')
                 # A document is kept only while its input is unchanged under the
                 # same resolver contract, so a changed contract recomputes all.
-                if storage.get_meta(conn, 'resolver_contract_version') != str(
+                if metadata.get_meta(conn, 'resolver_contract_version') != str(
                     contract.resolver_contract_version
                 ):
                     from daecore.storage.index.citation_reading import clear_citation_statuses
@@ -484,7 +486,7 @@ def run_candidate_pipeline(
                     for (document,) in conn.execute('SELECT id FROM documents').fetchall():
                         delete_document_by_id(conn, str(document))
                 conn.commit()
-            storage.init_schema(conn, embed_dim=contract.embedder_dim)
+            chunk_projection.init_schema(conn, embed_dim=contract.embedder_dim)
             if finalized_candidate:
                 restore_finalized_build_state(
                     conn,
@@ -598,11 +600,11 @@ def run_candidate_pipeline(
                 pcfg = prepared.config
                 workspace_source_plan = source_plans[str(entry.workspace_id)]
                 workspace_count = 0
-                storage.begin_ingestion_report(
+                ingestion_reports.begin_ingestion_report(
                     conn,
                     **build_ingest._ingestion_report_header(pcfg),
                 )
-                storage.upsert_ingestion_entries(
+                ingestion_reports.upsert_ingestion_entries(
                     conn,
                     build_ingest._ingestion_report_seed_entries(pcfg),
                 )
@@ -747,14 +749,14 @@ def run_candidate_pipeline(
                         "candidate remains resumable"
                     )
                 with metrics.measure("write"):
-                    storage.finalize_ingestion_report(conn, entry.workspace_id)
+                    ingestion_reports.finalize_ingestion_report(conn, entry.workspace_id)
                     conn.commit()
                 per_workspace.append((entry.workspace_id, workspace_count))
         else:
             candidate_activity.stop(detail="durable source rows already prepared")
             candidate_activity_open = False
             for prepared in workspaces:
-                storage.verify_ingestion_report(
+                ingestion_reports.verify_ingestion_report(
                     conn,
                     prepared.entry.workspace_id,
                 )
@@ -1040,21 +1042,21 @@ def run_candidate_pipeline(
         from daecore.inference.model.registry import embed_model_fingerprint
 
         with metrics.measure("write"):
-            storage.set_meta(conn, "embedder_model", contract.embedder_model)
-            storage.set_meta(
+            metadata.set_meta(conn, "embedder_model", contract.embedder_model)
+            metadata.set_meta(
                 conn,
                 "embedder_fingerprint",
                 embed_model_fingerprint(contract.embedder_model),
             )
-            storage.set_meta(conn, "embedder_dim", str(contract.embedder_dim))
-            storage.set_meta(
+            metadata.set_meta(conn, "embedder_dim", str(contract.embedder_dim))
+            metadata.set_meta(
                 conn,
                 "embedder_max_seq",
                 str(effective_embedder_max_seq(contract.embedder_model)),
             )
-            storage.set_meta(conn, "indexed_at", str(started_epoch))
-            storage.set_meta(conn, "indexed_at_micro", repr(started_micro))
-            storage.set_meta(conn, "rebuild_nonce", uuid4().hex)
+            metadata.set_meta(conn, "indexed_at", str(started_epoch))
+            metadata.set_meta(conn, "indexed_at_micro", repr(started_micro))
+            metadata.set_meta(conn, "rebuild_nonce", uuid4().hex)
             freshness_signature = (
                 root_config.registry_signature
                 if root_config.is_global
@@ -1062,74 +1064,74 @@ def run_candidate_pipeline(
             )
             if not freshness_signature:
                 raise ValueError("build config has no serving freshness signature")
-            storage.set_meta(conn, "config_hash", freshness_signature)
+            metadata.set_meta(conn, "config_hash", freshness_signature)
             authority_geometry_hash = getattr(
                 root_config, 'authority_geometry_hash', None,
             )
             if authority_geometry_hash:
                 from daecore.config import AUTHORITY_GEOMETRY_HASH_META
 
-                storage.set_meta(
+                metadata.set_meta(
                     conn,
                     AUTHORITY_GEOMETRY_HASH_META,
                     authority_geometry_hash,
                 )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "embedding_semantic_sha256",
                 contract.embedding_sha256,
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "embed_compat_contract",
                 contract.embed_compat_contract,
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "corpus_embed_provider",
                 contract.corpus_embed_provider,
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "corpus_embed_realization",
                 contract.corpus_embed_realization,
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "query_embed_realization",
                 contract.query_embed_realization,
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "execution_profile",
                 contract.execution_profile,
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "chunking_contract_version",
                 str(contract.chunking_contract_version),
             )
             from daecore.chunking import GEOMETRY_VERSION
 
-            storage.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
-            storage.set_meta(
+            metadata.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
+            metadata.set_meta(
                 conn,
                 "passage_counter_sha256",
                 contract.passage_counter_sha256,
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "passage_total_tokens",
                 str(contract.passage_total_tokens),
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "resolver_contract_version",
                 str(contract.resolver_contract_version),
             )
-            storage.set_meta(conn, "facet_semantic_sha256", contract.facet_sha256)
+            metadata.set_meta(conn, "facet_semantic_sha256", contract.facet_sha256)
             _carry_classifier_anchor(conn, serving)
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 "memory_projection_status",
                 json.dumps(
@@ -1162,7 +1164,7 @@ def run_candidate_pipeline(
                 classify_ms=classify_ms_per_chunk,
                 classify_n=embedded_classifications,
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 LAST_CANDIDATE_BUILD_METRICS_META,
                 json.dumps(
@@ -1175,7 +1177,7 @@ def run_candidate_pipeline(
                 payload = decision.to_payload()
                 if residency_pressure:
                     payload = {**payload, "mid_build": residency_pressure}
-                storage.set_meta(
+                metadata.set_meta(
                     conn,
                     "residency_decision",
                     json.dumps(payload, sort_keys=True, separators=(",", ":")),
@@ -1200,7 +1202,7 @@ def run_candidate_pipeline(
             crashpoint("build-finalized")
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         result = {
-            "chunk_count": storage.get_chunk_count(conn),
+            "chunk_count": profiles.get_chunk_count(conn),
             "workspaces": len(per_workspace),
             "memory_rows": memory_rows,
             "memory_projection_degraded": memory_metrics.degraded,

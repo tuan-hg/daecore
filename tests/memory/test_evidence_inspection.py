@@ -36,13 +36,14 @@ def _config(root):
 
 @pytest.fixture
 def _index_conn(tmp_path):
-    from daecore import storage
+    from daecore.storage.index import connections as _connections
+    from daecore.storage.index import schema
     from daecore.storage.index.schema import digest_column
 
     connections = []
 
     def open_rows(rows):
-        conn = storage.open_db(tmp_path / f'index-{len(connections)}.db', encryption_key=b'x' * 32)
+        conn = _connections.open_db(tmp_path / f'index-{len(connections)}.db', encryption_key=b'x' * 32)
         connections.append(conn)
         # Inspection must report partially recorded metadata faithfully. These
         # tests isolate that read contract, including absent optional values;
@@ -50,11 +51,11 @@ def _index_conn(tmp_path):
         # Text still crosses the real encrypted shared-payload boundary.
         conn.initialize_payloads()
         integer_columns = {'passage_ordinal', 'passage_count', 'created_at', 'updated_at', 'provisional'}
-        digest_columns = {digest_column(name): name for name in storage.CHUNK_DIGEST_COLUMNS}
+        digest_columns = {digest_column(name): name for name in schema.CHUNK_DIGEST_COLUMNS}
         columns = ','.join(
             f'{name} BLOB, {digest_columns[name]} TEXT GENERATED ALWAYS AS (lower(hex({name}))) VIRTUAL'
             if name in digest_columns else f'{name} {"INTEGER" if name in integer_columns else "TEXT"}'
-            for name in storage.CHUNK_COLUMNS
+            for name in schema.CHUNK_COLUMNS
         )
         conn.execute(f'CREATE TABLE chunks ({columns})')
         conn.execute(f'CREATE TABLE chunk_parents ({columns})')
@@ -63,7 +64,7 @@ def _index_conn(tmp_path):
             content = row.pop('content')
             row['content_ref'] = conn.payloads.stage(content.encode('utf-8')).hex()
             row['content_length'] = len(content)
-            for name in storage.CHUNK_DIGEST_COLUMNS:
+            for name in schema.CHUNK_DIGEST_COLUMNS:
                 if name in row:
                     row[digest_column(name)] = bytes.fromhex(row.pop(name))
             columns = ', '.join(row)
@@ -507,7 +508,7 @@ def test_stale_reference_fails_explicitly_without_substitution(tmp_path, _index_
 
 
 def test_memory_projection_reference_resolves_to_the_store_record(tmp_path, _index_conn):
-    from daecore.storage import memory_chunk_id
+    from daecore.storage.index.chunk_projection import memory_chunk_id
 
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'projected memory body', ['decision'])

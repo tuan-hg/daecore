@@ -3,10 +3,10 @@ from contextlib import closing
 
 import pytest
 
-from daecore import storage
 from daecore.config import load_authority_document
 from daecore.memory.index_projection import project_record
 from daecore.retrieval.workspace_withdrawal import finish_removal
+from daecore.storage.index import chunk_projection, connections, metadata
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import verify_payloads
 from daecore.workspace import config_transaction
@@ -38,13 +38,13 @@ def installation(tmp_path, monkeypatch):
                     top_level='# preserve this operator comment')
     base = target_home / 'index.db'
     memory = make_record('a retained memory', workspace_id=first.workspace_id)
-    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         for entry in (first, second):
             chunk = projected_chunk(
                 'shared exact passage', workspace_id=entry.workspace_id,
             )
-            storage.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
             write_source_document(conn, workspace_id=entry.workspace_id,
                                   source_path=chunk['source_path'], text=chunk['content'])
         project_record(conn, memory, [0., 1., 0.])
@@ -55,7 +55,7 @@ def installation(tmp_path, monkeypatch):
 def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(installation):
     first, second, base, memory = installation
     before = base.parent / 'retained.db'
-    storage.snapshot_index_copy(base, before)
+    connections.snapshot_index_copy(base, before)
     pending = request_removal(first)
     assert [entry.workspace_id for entry in load_registry().serving_workspaces()] == [second.workspace_id]
     result = finish_removal(pending)
@@ -64,7 +64,7 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
     assert set(load_authority_document().stanzas) == {second.workspace_id}
     assert '# preserve this operator comment' in (base.parent / 'daecore.toml').read_text()
     assert (base.parent.parent / 'first' / 'source.md').read_text() == 'original document'
-    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
         rows = conn.execute('SELECT workspace_id,memory_id FROM chunks').fetchall()
         assert sorted(tuple(row) for row in rows) == sorted([
             (first.workspace_id, memory.id), (second.workspace_id, None),
@@ -72,7 +72,7 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
         verify_payloads(conn)
         assert conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0] == 2
         assert [row[0] for row in conn.execute('SELECT workspace_id FROM documents')] == [second.workspace_id]
-    with closing(storage.open_db_readonly(before, encryption_key=KEY, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(before, encryption_key=KEY, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
         assert conn.execute('SELECT count(*) FROM documents').fetchone()[0] == 2
         verify_payloads(conn)
@@ -84,8 +84,8 @@ def test_withdrawal_never_attests_an_unapplied_policy(installation, pending_othe
 
     first, _second, base, _memory = installation
     applied_hash = load_config().registry_signature
-    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
-        storage.set_meta(conn, 'config_hash', applied_hash)
+    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+        metadata.set_meta(conn, 'config_hash', applied_hash)
         conn.commit()
     if pending_other_policy:
         path = base.parent / 'daecore.toml'
@@ -93,8 +93,8 @@ def test_withdrawal_never_attests_an_unapplied_policy(installation, pending_othe
             output.write('\n[workspace."ws-ijklmnop".ignore]\npatterns = ["drafts/**"]\n')
         assert load_config().registry_signature != applied_hash
     finish_removal(first)
-    with closing(storage.open_db_readonly(base, encryption_key=KEY, allow_wal=True)) as conn:
-        actual = storage.get_meta(conn, 'config_hash')
+    with closing(connections.open_db_readonly(base, encryption_key=KEY, allow_wal=True)) as conn:
+        actual = metadata.get_meta(conn, 'config_hash')
     if pending_other_policy:
         assert actual == applied_hash
         assert actual != load_config().registry_signature
@@ -146,7 +146,7 @@ def test_removal_finishes_after_a_crash_between_authority_and_registry(installat
         assert config_transaction.recover_config_transaction().status == 'completed'
     assert [entry.workspace_id for entry in load_registry().workspaces] == [second.workspace_id]
     assert set(load_authority_document().stanzas) == {second.workspace_id}
-    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0] == 1
 
 
@@ -162,7 +162,7 @@ def test_automatic_removal_cannot_publish_without_a_new_absence_check(installati
     with pytest.raises(RemovalDeferred, match='fresh confirmed absence'):
         finish_removal(pending, confirm_absence=lambda _entry: False)
     assert load_registry().get(first.workspace_id) is not None
-    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
 
 
@@ -191,7 +191,7 @@ def test_declined_removal_leaves_registration_and_corpus_intact(installation):
 
     assert finish_removal(first, approve=decline)['cancelled']
     assert load_registry().get(first.workspace_id) == first
-    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
 
 

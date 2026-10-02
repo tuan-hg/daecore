@@ -7,10 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from daecore import storage
 from daecore.server import lifecycle
+from daecore.storage.index import connections, pointer
 from daecore.storage.index import generations as gens
-from daecore.storage.index import pointer
 from tests._helpers.serving_index import create_index
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -44,8 +43,8 @@ def test_generation_remains_observable_when_other_health_index_reads_fail(health
         reads.append(args)
         raise OSError('index temporarily unreadable')
 
-    monkeypatch.setattr(storage, 'open_db', unreadable)
-    monkeypatch.setattr(storage, 'open_db_readonly', unreadable)
+    monkeypatch.setattr(connections, 'open_db', unreadable)
+    monkeypatch.setattr(connections, 'open_db_readonly', unreadable)
     snapshot = read()
     assert snapshot['generation'] == pointer['generation']
     assert snapshot['last_flip'] == pointer['created_at']

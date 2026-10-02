@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
 from daecore.config import Config
 from daecore.retrieval import delta
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import source as build_source
+from daecore.storage.index import chunk_projection, connections, ingestion_reports
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.execution_profile import stamp_embedding_execution
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
@@ -59,9 +59,9 @@ class WorkspaceAwareDeltaTests:
     def _seed_shared_index(self) -> None:
         from tests._helpers.chunks import make_chunk, project_chunks
 
-        conn = storage.open_db(str(self.shared_index))
+        conn = connections.open_db(str(self.shared_index))
         try:
-            storage.init_schema(conn, embed_dim=_EMBED_DIM)
+            chunk_projection.init_schema(conn, embed_dim=_EMBED_DIM)
             stamp_build_contract_meta(conn, character_geometry())
             stamp_embedding_execution(conn)
             for repo, workspace_id, body, heading in (
@@ -76,11 +76,11 @@ class WorkspaceAwareDeltaTests:
                     source_file,
                     repo,
                 )
-                storage.begin_ingestion_report(
+                ingestion_reports.begin_ingestion_report(
                     conn,
                     **build_ingest._ingestion_report_header(config),
                 )
-                storage.upsert_ingestion_entries(
+                ingestion_reports.upsert_ingestion_entries(
                     conn,
                     build_ingest._ingestion_entries_for_parse(
                         config,
@@ -98,20 +98,20 @@ class WorkspaceAwareDeltaTests:
                     workspace_id=workspace_id,
                 )
                 project_chunks([chunk], source_name="docs")
-                storage.insert_chunk(
+                chunk_projection.insert_chunk(
                     conn,
                     chunk=chunk,
                     embedding=[0.0] * _EMBED_DIM,
                     now_epoch=int(time.time()),
                 )
-                storage.finalize_ingestion_report(conn, workspace_id)
+                ingestion_reports.finalize_ingestion_report(conn, workspace_id)
             conn.commit()
         finally:
             conn.close()
         assert _chunk_count(self.shared_index) == 2
 
     def _ws_rows(self, workspace_id: str) -> list[tuple[str, str]]:
-        conn = storage.open_db(str(self.shared_index))
+        conn = connections.open_db(str(self.shared_index))
         try:
             from daecore.storage.index.payloads import hydrate_text_rows
 

@@ -18,10 +18,10 @@ import sys
 import threading
 from pathlib import Path
 
-from daecore import storage
 from daecore.config import Config, SourceConfig
 from daecore.filesystem_walk import resolved_logical_path
 from daecore.retrieval.build import discovery
+from daecore.storage.index import connections, metadata, model_policy
 from daecore.storage.index.generations import index_exists
 from daecore.term import task as _term_task
 
@@ -154,7 +154,7 @@ def _classify_discovery_workspace(
     from daecore.inference.model.registry import admission_embedder_fingerprint
     from daecore.retrieval import embedders
 
-    effective_model = embedder_model or storage.EMBED_MODEL
+    effective_model = embedder_model or model_policy.EMBED_MODEL
     fingerprint = (
         admission_embedder_fingerprint(effective_model)
         if persistent_admission_cache else None
@@ -404,9 +404,9 @@ def workspace_manifest_envelope(workspace_id: str, index_path):
     """Read and verify one workspace manifest from the served generation."""
     if not index_exists(index_path):
         return None
-    conn = storage.open_db_readonly(index_path, allow_wal=True)
+    conn = connections.open_db_readonly(index_path, allow_wal=True)
     try:
-        raw = storage.get_meta(conn, _ws_source_manifest_key(workspace_id))
+        raw = metadata.get_meta(conn, _ws_source_manifest_key(workspace_id))
     finally:
         conn.close()
     if not raw:
@@ -1003,10 +1003,10 @@ def _persist_workspace_source_metadata(
 
     manifest_key = _ws_source_manifest_key(workspace_id)
     inventory_key = discovery.ws_discovery_inventory_key(workspace_id)
-    storage.delete_meta(conn, manifest_key)
-    storage.delete_meta(conn, inventory_key)
+    metadata.delete_meta(conn, manifest_key)
+    metadata.delete_meta(conn, inventory_key)
     report = config.admission_report
-    storage.set_meta(
+    metadata.set_meta(
         conn,
         manifest_key,
         json.dumps(
@@ -1018,7 +1018,7 @@ def _persist_workspace_source_metadata(
     discovery_eligible = discovery._workspace_discovery_eligible(config)
     if not discovery_eligible or report is None:
         return
-    storage.set_meta(
+    metadata.set_meta(
         conn,
         inventory_key,
         json.dumps(

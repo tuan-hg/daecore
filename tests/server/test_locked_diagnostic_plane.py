@@ -54,7 +54,7 @@ def test_locked_health_snapshot_does_not_try_to_open_index(monkeypatch):
     calls: list[str] = []
 
     monkeypatch.setattr(
-        'daecore.storage.open_db_readonly',
+        'daecore.storage.index.connections.open_db_readonly',
         lambda *_a, **_k: calls.append('open')
         or pytest.fail('locked health must not try to decrypt the index'),
     )

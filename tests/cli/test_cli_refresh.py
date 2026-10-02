@@ -113,7 +113,7 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
         candidate_top_sources=(("docs/large.md", 700), ("notes.jsonl", 200)),
     )
     monkeypatch.setattr(
-        "daecore.storage.infer_embed_dim", lambda _model: 1024,
+        "daecore.storage.index.model_policy.infer_embed_dim", lambda _model: 1024,
     )
     monkeypatch.setattr(
         "daecore.config.effective_embedder_max_seq", lambda _model: 512,
@@ -472,7 +472,7 @@ def test_reembed_only_refuses_a_pending_hard_config_swap(
 def test_hard_refresh_detection_uses_served_authority_geometry(
     monkeypatch, tmp_path,
 ):
-    from daecore import storage
+    from daecore.storage.index import connections, metadata
 
     index_path = tmp_path / 'index.db'
     index_path.write_bytes(b'placeholder')
@@ -481,9 +481,9 @@ def test_hard_refresh_detection_uses_served_authority_geometry(
         authority_geometry_hash='new-geometry',
     )
     conn = SimpleNamespace(close=lambda: None)
-    monkeypatch.setattr(storage, 'open_db_readonly', lambda *_a, **_k: conn)
+    monkeypatch.setattr(connections, 'open_db_readonly', lambda *_a, **_k: conn)
     monkeypatch.setattr(
-        storage,
+        metadata,
         'get_meta',
         lambda _conn, key: 'old-geometry'
         if key == 'authority_geometry_hash'

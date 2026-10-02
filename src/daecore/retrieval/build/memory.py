@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from daecore import storage
 from daecore.memory.index_projection import (
     citing_scope,
     document_citations,
@@ -13,6 +12,7 @@ from daecore.memory.index_projection import (
 )
 from daecore.memory.mirrored_documents import MirroredDocumentPass
 from daecore.memory.records.coordinates import Origin
+from daecore.storage.index import chunk_projection, connections, errors, vector_encoding
 from daecore.storage.index.citation_reading import clear_citation_statuses, write_citation_statuses
 from daecore.storage.index.document_state import clear_memory_links, write_memory_links
 from daecore.storage.index.document_writers import clear_mirrored_documents
@@ -51,10 +51,10 @@ def _serving_embeddings(serving, records) -> dict[str, tuple[str, bytes]]:
         texts = read_texts(serving, (row[1] for row in rows))
         vectors = payloads(serving).read(row[2] for row in rows)
         return {str(row[0]): (text, vector) for row, text, vector in zip(rows, texts, vectors, strict=True)}
-    except (storage.SchemaMismatchError, ValueError):
+    except (errors.SchemaMismatchError, ValueError):
         return {}
     except Exception as exc:
-        if storage.is_database_error(exc):
+        if connections.is_database_error(exc):
             return {}
         raise
 
@@ -171,7 +171,7 @@ def project_memory_records(
                     parallel=None,
                 )
                 for record, vector in zip(misses, iterator, strict=True):
-                    miss_vectors[record.id] = storage.pack_embedding(vector)
+                    miss_vectors[record.id] = vector_encoding.pack_embedding(vector)
                     embedded += 1
                     if embedded % 32 == 0:
                         report()
@@ -182,7 +182,7 @@ def project_memory_records(
                     reused += 1
                 else:
                     vector = miss_vectors[record.id]
-                storage.upsert_memory_chunk(
+                chunk_projection.upsert_memory_chunk(
                     conn,
                     chunk=record_to_chunk(record),
                     embedding=vector,

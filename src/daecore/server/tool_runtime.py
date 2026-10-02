@@ -1186,10 +1186,10 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
     if isinstance(exc, ServingWarming):
         return _warming_error(tool_name, exc.component)
     try:
-        from daecore import storage
         from daecore.inference.model.assets import ModelAssetsReadOnly
         from daecore.inference.model.registry import ModelStagingInProgress
         from daecore.storage.database.fs_safety import StoreFsUnsafeError
+        from daecore.storage.index import errors
     except Exception:  # noqa: BLE001 untriaged
         return None
 
@@ -1222,7 +1222,7 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
                 },
             )
 
-    if isinstance(exc, storage.SchemaMismatchError | storage.EmbedderMismatchError):
+    if isinstance(exc, errors.SchemaMismatchError | errors.EmbedderMismatchError):
         _emit_tool_config_error_event(tool_name, client_id, exc)
         return MCPError(
                 code=MCP_TOOL_CONFIG_ERROR_CODE,

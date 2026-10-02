@@ -11,18 +11,18 @@ from contextlib import closing
 
 import pytest
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
+from daecore.storage.index import connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.records import make_record
 from tests._helpers.serving_index import create_index
 
-DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
+DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 FILES = 50
 # Each table with the column naming the document or memory a row belongs to.
 DOCUMENT_ROWS = {
@@ -64,7 +64,7 @@ def _citing(number):
 def index(tmp_path):
     path = tmp_path / 'index.db'
     create_index(path)
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         _write(conn, 'docs/hub.md', '# Hub\n\nEverything links here.\n')
         for number in range(FILES):
             _write(conn, f'docs/f{number}.md', _text(number))

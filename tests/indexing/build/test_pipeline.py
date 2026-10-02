@@ -6,31 +6,31 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.memory import store as memory_store
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.schema import MemoryRecord, memory_id
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build import pipeline
+from daecore.storage.index import chunk_projection, connections, errors, metadata
 
 
 def test_serving_cache_reader_includes_committed_live_wal_rows(tmp_path: Path) -> None:
     path = tmp_path / "serving.db"
-    live = storage.open_db(path)
-    storage.init_schema(live, embed_dim=3)
+    live = connections.open_db(path)
+    chunk_projection.init_schema(live, embed_dim=3)
     live.commit()
 
-    observer = storage.open_db(path)
+    observer = connections.open_db(path)
     try:
-        storage.set_meta(live, "wal-visible", "yes")
+        metadata.set_meta(live, "wal-visible", "yes")
         live.commit()
         wal = Path(f"{path}-wal")
         assert wal.exists() and wal.stat().st_size > 0
 
         cache = pipeline._open_serving_cache(path)
         try:
-            assert storage.get_meta(cache, "wal-visible") == "yes"
+            assert metadata.get_meta(cache, "wal-visible") == "yes"
         finally:
             cache.close()
     finally:
@@ -42,8 +42,8 @@ def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch):
     from daecore.storage.index.payloads import payloads
 
     path = tmp_path / 'serving.db'
-    writer = storage.open_db(path)
-    storage.init_schema(writer, embed_dim=3)
+    writer = connections.open_db(path)
+    chunk_projection.init_schema(writer, embed_dim=3)
     writer.commit()
     writer.close()
     reader = pipeline._open_serving_cache(path)
@@ -53,7 +53,7 @@ def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch):
     def failed_copy(*args):
         raise OSError('snapshot disk full')
 
-    monkeypatch.setattr(storage, 'snapshot_index_copy', failed_copy)
+    monkeypatch.setattr(connections, 'snapshot_index_copy', failed_copy)
     with pytest.raises(OSError, match='snapshot disk full'):
         pipeline.run_candidate_pipeline(
             SimpleNamespace(), workspaces=(), candidate_path=tmp_path / 'candidate.db',
@@ -84,57 +84,57 @@ def _contract():
 
 def test_rebuild_can_read_metadata_from_an_unsupported_vector_store(tmp_path):
     path = tmp_path / 'serving.db'
-    writer = storage.open_db(path)
+    writer = connections.open_db(path)
     try:
         writer.execute('CREATE TABLE daecore_meta(key TEXT PRIMARY KEY, value TEXT)')
         # Any virtual-vector layout is unsupported. Use SQLite's built-in
         # module so the regression needs no retired extension or decoder.
         writer.execute('CREATE VIRTUAL TABLE vec_chunks USING fts5(embedding)')
-        storage.set_meta(writer, 'schema_version', '20')
-        storage.set_meta(writer, 'classifier_version', 'stored-classifier')
+        metadata.set_meta(writer, 'schema_version', '20')
+        metadata.set_meta(writer, 'classifier_version', 'stored-classifier')
         writer.commit()
     finally:
         writer.close()
 
-    with pytest.raises(storage.SchemaMismatchError, match='unsupported virtual-vector'):
-        storage.open_db(path)
+    with pytest.raises(errors.SchemaMismatchError, match='unsupported virtual-vector'):
+        connections.open_db(path)
     reader = pipeline._open_serving_cache(path)
     try:
-        assert storage.get_meta(reader, 'classifier_version') == 'stored-classifier'
+        assert metadata.get_meta(reader, 'classifier_version') == 'stored-classifier'
         assert not pipeline._serving_vectors_compatible(reader, _contract())
         assert reader.execute('PRAGMA query_only').fetchone()[0] == 1
         from daecore.storage.database.encrypted import _sqlcipher
 
         with pytest.raises(_sqlcipher.OperationalError, match='readonly'):
-            storage.set_meta(reader, 'classifier_version', 'changed')
+            metadata.set_meta(reader, 'classifier_version', 'changed')
     finally:
         reader.close()
 
 
 def test_serving_vector_cache_requires_exact_embedding_semantics(tmp_path: Path) -> None:
-    serving = storage.open_db(tmp_path / "serving.db")
-    storage.init_schema(serving, embed_dim=3)
-    storage.set_meta(serving, "embedder_model", "model")
-    storage.set_meta(serving, "embedder_dim", "3")
-    storage.set_meta(serving, "embedder_max_seq", "16")
+    serving = connections.open_db(tmp_path / "serving.db")
+    chunk_projection.init_schema(serving, embed_dim=3)
+    metadata.set_meta(serving, "embedder_model", "model")
+    metadata.set_meta(serving, "embedder_dim", "3")
+    metadata.set_meta(serving, "embedder_max_seq", "16")
     serving.commit()
 
     assert pipeline._serving_vectors_compatible(serving, _contract()) is False
 
-    storage.set_meta(serving, "embedding_semantic_sha256", "a" * 64)
+    metadata.set_meta(serving, "embedding_semantic_sha256", "a" * 64)
     serving.commit()
     assert pipeline._serving_vectors_compatible(serving, _contract()) is True
 
 
 @pytest.mark.parametrize('schema', ['19', '20', '99', ''])
 def test_incompatible_schema_is_not_admitted_for_vector_reuse(tmp_path, schema):
-    serving = storage.open_db(tmp_path / 'serving.db')
+    serving = connections.open_db(tmp_path / 'serving.db')
     try:
-        storage.init_schema(serving, embed_dim=3)
+        chunk_projection.init_schema(serving, embed_dim=3)
         for key, value in {'embedder_model': 'model', 'embedder_dim': '3',
                            'embedder_max_seq': '16', 'embedding_semantic_sha256': 'a' * 64,
                            'schema_version': schema}.items():
-            storage.set_meta(serving, key, value)
+            metadata.set_meta(serving, key, value)
         serving.commit()
         assert pipeline._serving_vectors_compatible(serving, _contract()) is False
     finally:
@@ -145,10 +145,10 @@ def test_memory_store_open_failure_clears_resumed_candidate_rows(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    candidate = storage.open_db(tmp_path / "candidate.db")
-    storage.init_schema(candidate, embed_dim=3)
+    candidate = connections.open_db(tmp_path / "candidate.db")
+    chunk_projection.init_schema(candidate, embed_dim=3)
     prior = _memory_record("stale prior projection")
-    storage.upsert_memory_chunk(
+    chunk_projection.upsert_memory_chunk(
         candidate,
         chunk=record_to_chunk(prior),
         embedding=np.ones(3, dtype=np.float32),
@@ -184,10 +184,10 @@ def test_absent_memory_store_is_an_empty_projection_not_a_degradation(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    candidate = storage.open_db(tmp_path / "candidate.db")
-    storage.init_schema(candidate, embed_dim=3)
+    candidate = connections.open_db(tmp_path / "candidate.db")
+    chunk_projection.init_schema(candidate, embed_dim=3)
     prior = _memory_record("stale resumed projection")
-    storage.upsert_memory_chunk(
+    chunk_projection.upsert_memory_chunk(
         candidate,
         chunk=record_to_chunk(prior),
         embedding=np.ones(3, dtype=np.float32),
@@ -223,8 +223,8 @@ def test_absent_memory_store_is_an_empty_projection_not_a_degradation(
 
 
 def test_memory_cleanup_failure_aborts_candidate_pipeline(monkeypatch, tmp_path: Path) -> None:
-    candidate = storage.open_db(tmp_path / "candidate.db")
-    storage.init_schema(candidate, embed_dim=3)
+    candidate = connections.open_db(tmp_path / "candidate.db")
+    chunk_projection.init_schema(candidate, embed_dim=3)
 
     class _Store:
         def __init__(self, _config, **_kwargs):

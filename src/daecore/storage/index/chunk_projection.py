@@ -264,13 +264,13 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     initialize_retention(conn)
 
     conn.commit()
-    # `set_meta` resolves through the package attribute at call time; tests
-    # patch `storage.set_meta` and must intercept these writes.
-    from daecore import storage as _pkg
+    # `set_meta` resolves on its module at call time; tests patch
+    # `metadata.set_meta` and must intercept these writes.
+    from daecore.storage.index import metadata
 
-    _pkg.set_meta(conn, 'schema_version', str(SCHEMA_VERSION))
-    _pkg.set_meta(conn, 'embedder_dim', str(embed_dim))
-    _pkg.set_meta(conn, 'projection_identity_schema', PROJECTION_IDENTITY_SCHEMA)
+    metadata.set_meta(conn, 'schema_version', str(SCHEMA_VERSION))
+    metadata.set_meta(conn, 'embedder_dim', str(embed_dim))
+    metadata.set_meta(conn, 'projection_identity_schema', PROJECTION_IDENTITY_SCHEMA)
     # set_meta's INSERT opens an implicit tx (Python sqlite3 default mode);
     # close it so callers can open their own explicit BEGIN later.
     conn.commit()
@@ -301,10 +301,10 @@ def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) ->
     from daecore.storage.index.payloads import initialize_retention
 
     initialize_retention(conn)
-    from daecore import storage as _pkg
+    from daecore.storage.index import metadata
     from daecore.storage.index.search_atoms import advance_search_revision
 
-    _pkg.set_meta(conn, 'embedder_dim', str(embed_dim))
+    metadata.set_meta(conn, 'embedder_dim', str(embed_dim))
     advance_search_revision(conn)
 
 

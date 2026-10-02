@@ -2,7 +2,15 @@
 
 import pytest
 
-from daecore import storage
+from daecore.storage.index import (
+    chunk_projection,
+    connections,
+    errors,
+    metadata,
+    model_policy,
+    profiles,
+    schema,
+)
 from daecore.storage.index.document_state import init_document_schema
 from daecore.storage.index.search_atoms import code_table_ddl, init_search_schema
 from tests._helpers.chunks import VECTOR_REFERENCE_DDL
@@ -22,11 +30,11 @@ def _index_directory(request, tmp_path):
 
 class ChunkIdTests:
     def test_stable_and_path_sensitive(self):
-        base = storage.chunk_id('same text', 'docs/file.md', '## Heading')
-        same = storage.chunk_id('same text', 'docs/file.md', '## Heading')
-        different_path = storage.chunk_id('same text', 'docs/other.md', '## Heading')
-        different_section = storage.chunk_id('same text', 'docs/file.md', '## Other')
-        different_content = storage.chunk_id('different', 'docs/file.md', '## Heading')
+        base = chunk_projection.chunk_id('same text', 'docs/file.md', '## Heading')
+        same = chunk_projection.chunk_id('same text', 'docs/file.md', '## Heading')
+        different_path = chunk_projection.chunk_id('same text', 'docs/other.md', '## Heading')
+        different_section = chunk_projection.chunk_id('same text', 'docs/file.md', '## Other')
+        different_content = chunk_projection.chunk_id('different', 'docs/file.md', '## Heading')
 
         assert base == same
         assert base != different_path
@@ -38,7 +46,7 @@ class ChunkIdTests:
 
 class CountAndMetaTests:
     def setup_method(self):
-        self.conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
+        self.conn = connections.open_db(self.db_path, encryption_key=b'x' * 32)
 
     def teardown_method(self):
         self.conn.close()
@@ -49,25 +57,25 @@ class CountAndMetaTests:
         self.conn.execute('CREATE TABLE chunks (id TEXT)')
         self.conn.executemany('INSERT INTO chunks(id) VALUES (?)', [('a',), ('b',)])
 
-        assert storage.get_chunk_count(self.conn) == 2
+        assert profiles.get_chunk_count(self.conn) == 2
 
     def test_meta_create_and_update(self):
-        assert storage.get_meta(self.conn, 'indexed_at') is None
-        storage.set_meta(self.conn, 'indexed_at', '123')
-        storage.set_meta(self.conn, 'indexed_at', '456')
-        assert storage.get_meta(self.conn, 'indexed_at') == '456'
+        assert metadata.get_meta(self.conn, 'indexed_at') is None
+        metadata.set_meta(self.conn, 'indexed_at', '123')
+        metadata.set_meta(self.conn, 'indexed_at', '456')
+        assert metadata.get_meta(self.conn, 'indexed_at') == '456'
 
 
 class SchemaVersionTests:
     def test_constant_is_one_integer_schema_truth(self):
-        assert isinstance(storage.SCHEMA_VERSION, int)
-        assert storage.SCHEMA_VERSION >= 1
+        assert isinstance(schema.SCHEMA_VERSION, int)
+        assert schema.SCHEMA_VERSION >= 1
 
     def test_dim_inference_for_release_and_synthetic_models(self):
-        assert storage.infer_embed_dim(storage.DEFAULT_EMBED_MODEL) == 768
+        assert model_policy.infer_embed_dim(model_policy.DEFAULT_EMBED_MODEL) == 768
         # Synthetic evaluation fixtures retain a conservative geometry value;
         # model admission is enforced separately.
-        assert storage.infer_embed_dim('some/random-model') == 768
+        assert model_policy.infer_embed_dim('some/random-model') == 768
 
 
 class VerifySchemaTests:
@@ -82,7 +90,7 @@ class VerifySchemaTests:
     def _build_minimal_schema(self, version: str = None, *, with_lexical: bool = True):
         """Current layout, optionally missing the keyword catalog for validation."""
         if version is None:
-            version = str(storage.SCHEMA_VERSION)
+            version = str(schema.SCHEMA_VERSION)
         self.conn.executescript(f'''
             {_current_chunks_ddl()};
             {VECTOR_REFERENCE_DDL};
@@ -95,8 +103,8 @@ class VerifySchemaTests:
 
         if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
             initialize_retention(self.conn)
-        storage.set_meta(self.conn, 'schema_version', version)
-        storage.set_meta(self.conn, 'embedder_dim', '768')
+        metadata.set_meta(self.conn, 'schema_version', version)
+        metadata.set_meta(self.conn, 'embedder_dim', '768')
         self.conn.commit()
         if not with_lexical:
             self.conn.execute('BEGIN')
@@ -104,34 +112,34 @@ class VerifySchemaTests:
             self.conn.execute('COMMIT')  # Inject committed damage outside publication.
 
     def setup_method(self):
-        self.conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
+        self.conn = connections.open_db(self.db_path, encryption_key=b'x' * 32)
 
     def teardown_method(self):
         self.conn.close()
 
     def test_no_chunks_table_raises_clean(self):
-        with pytest.raises(storage.SchemaMismatchError) as ctx:
-            storage.verify_schema(self.conn)
+        with pytest.raises(errors.SchemaMismatchError) as ctx:
+            profiles.verify_schema(self.conn)
         assert 'daecore refresh' in str(ctx.value)
 
     def test_correct_version_passes(self):
         self._build_minimal_schema()
         # No raise = pass.
-        storage.verify_schema(self.conn)
+        profiles.verify_schema(self.conn)
 
     def test_unexpected_chunk_column_refuses(self):
         self._build_minimal_schema()
         self.conn.execute('ALTER TABLE chunks ADD COLUMN obsolete_field TEXT')
 
-        with pytest.raises(storage.SchemaMismatchError) as ctx:
-            storage.verify_schema(self.conn)
+        with pytest.raises(errors.SchemaMismatchError) as ctx:
+            profiles.verify_schema(self.conn)
 
         assert 'obsolete_field' in str(ctx.value)
 
     def test_version_mismatch_surfaces_error(self):
         self._build_minimal_schema(version='999')
-        with pytest.raises(storage.SchemaMismatchError) as ctx:
-            storage.verify_schema(self.conn)
+        with pytest.raises(errors.SchemaMismatchError) as ctx:
+            profiles.verify_schema(self.conn)
         assert '999' in str(ctx.value)
 
     def test_verify_does_not_drop_chunks(self):
@@ -140,14 +148,14 @@ class VerifySchemaTests:
         from tests._helpers.chunks import make_chunk, project_chunks
 
         chunk = project_chunks([make_chunk('body', source='docs')], source_name='docs')[0]
-        storage.insert_chunk(self.conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=0)
+        chunk_projection.insert_chunk(self.conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=0)
         self.conn.commit()
         # Force a mismatch by mutating the version meta.
-        storage.set_meta(self.conn, 'schema_version', '999')
-        with pytest.raises(storage.SchemaMismatchError):
-            storage.verify_schema(self.conn)
+        metadata.set_meta(self.conn, 'schema_version', '999')
+        with pytest.raises(errors.SchemaMismatchError):
+            profiles.verify_schema(self.conn)
         # Chunk MUST still be there (the bug being prevented).
-        assert storage.get_chunk_count(self.conn) == 1
+        assert profiles.get_chunk_count(self.conn) == 1
 
     def test_embed_dim_mismatch_raises(self):
         # Building the index with one embedder, then querying with a
@@ -155,33 +163,33 @@ class VerifySchemaTests:
         # (not as a vector shape error or — worse — silent garbage
         # similarities).
         self._build_minimal_schema()
-        storage.set_meta(self.conn, 'embedder_dim', '768')
+        metadata.set_meta(self.conn, 'embedder_dim', '768')
         # Caller is now configured for a 1024-dim model.
-        with pytest.raises(storage.SchemaMismatchError) as ctx:
-            storage.verify_schema(self.conn, embed_dim=1024)
+        with pytest.raises(errors.SchemaMismatchError) as ctx:
+            profiles.verify_schema(self.conn, embed_dim=1024)
         assert '768' in str(ctx.value)
         assert '1024' in str(ctx.value)
 
     def test_embed_dim_match_passes(self):
         self._build_minimal_schema()
-        storage.set_meta(self.conn, 'embedder_dim', '768')
+        metadata.set_meta(self.conn, 'embedder_dim', '768')
         # No raise.
-        storage.verify_schema(self.conn, embed_dim=768)
+        profiles.verify_schema(self.conn, embed_dim=768)
 
     def test_missing_vector_geometry_refuses_current_schema(self):
         # Shared references have no inline vector width. The generation's
         # geometry is required even when its schema version is current.
         self._build_minimal_schema()
         self.conn.execute("DELETE FROM daecore_meta WHERE key='embedder_dim'")
-        with pytest.raises(storage.SchemaMismatchError):
-            storage.verify_schema(self.conn, embed_dim=768)
+        with pytest.raises(errors.SchemaMismatchError):
+            profiles.verify_schema(self.conn, embed_dim=768)
 
     def test_missing_lexical_documents_raises(self):
         """A strict schema check must report a missing keyword catalog."""
         self._build_minimal_schema(with_lexical=False)
-        storage.set_meta(self.conn, 'embedder_dim', '768')
-        with pytest.raises(storage.SchemaMismatchError) as ctx:
-            storage.verify_schema(self.conn, embed_dim=768)
+        metadata.set_meta(self.conn, 'embedder_dim', '768')
+        with pytest.raises(errors.SchemaMismatchError) as ctx:
+            profiles.verify_schema(self.conn, embed_dim=768)
         assert 'lexical_documents' in str(ctx.value)
 
 
@@ -193,7 +201,7 @@ class EmbedderMismatchTests:
     """
 
     def setup_method(self):
-        self.conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
+        self.conn = connections.open_db(self.db_path, encryption_key=b'x' * 32)
         self.conn.executescript(f'''
             {_current_chunks_ddl()};
             {VECTOR_REFERENCE_DDL};
@@ -206,17 +214,17 @@ class EmbedderMismatchTests:
 
         if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
             initialize_retention(self.conn)
-        storage.set_meta(self.conn, 'schema_version', str(storage.SCHEMA_VERSION))
-        storage.set_meta(self.conn, 'embedder_dim', '768')
-        storage.set_meta(self.conn, 'embedder_model', 'daecore/bge-base-lora')
+        metadata.set_meta(self.conn, 'schema_version', str(schema.SCHEMA_VERSION))
+        metadata.set_meta(self.conn, 'embedder_dim', '768')
+        metadata.set_meta(self.conn, 'embedder_model', 'daecore/bge-base-lora')
         self.conn.commit()
 
     def teardown_method(self):
         self.conn.close()
 
     def test_mismatch_raises(self):
-        with pytest.raises(storage.EmbedderMismatchError) as ctx:
-            storage.verify_schema(
+        with pytest.raises(errors.EmbedderMismatchError) as ctx:
+            profiles.verify_schema(
                 self.conn, embed_dim=768, embedder_model='BAAI/bge-base-en-v1.5',
             )
         assert 'daecore/bge-base-lora' in str(ctx.value)
@@ -225,7 +233,7 @@ class EmbedderMismatchTests:
 
     def test_match_passes(self):
         # Same model = no raise.
-        storage.verify_schema(
+        profiles.verify_schema(
             self.conn, embed_dim=768, embedder_model='daecore/bge-base-lora',
         )
 
@@ -233,7 +241,7 @@ class EmbedderMismatchTests:
         # Older indexes that didn't record embedder_model must not fail
         # the new check — only fail when both sides are populated and
         # disagree.
-        c2 = storage.open_db(self.db_path.with_name('other.db'), encryption_key=b'x' * 32)
+        c2 = connections.open_db(self.db_path.with_name('other.db'), encryption_key=b'x' * 32)
         c2.executescript(f'''
             {_current_chunks_ddl()};
             {VECTOR_REFERENCE_DDL};
@@ -245,19 +253,19 @@ class EmbedderMismatchTests:
         from daecore.storage.index.payloads import initialize_retention
 
         initialize_retention(c2)
-        storage.set_meta(c2, 'schema_version', str(storage.SCHEMA_VERSION))
-        storage.set_meta(c2, 'embedder_dim', '768')
+        metadata.set_meta(c2, 'schema_version', str(schema.SCHEMA_VERSION))
+        metadata.set_meta(c2, 'embedder_dim', '768')
         c2.commit()
         try:
-            storage.verify_schema(c2, embed_dim=768, embedder_model='anything')
+            profiles.verify_schema(c2, embed_dim=768, embedder_model='anything')
         finally:
             c2.close()
 
     def test_no_embedder_arg_skips_check(self):
         # Callers that pass embedder_model=None (legacy / non-search paths)
         # must not get the new check forced on them.
-        storage.verify_schema(self.conn, embed_dim=768)  # no kwarg
-        storage.verify_schema(self.conn, embed_dim=768, embedder_model=None)
+        profiles.verify_schema(self.conn, embed_dim=768)  # no kwarg
+        profiles.verify_schema(self.conn, embed_dim=768, embedder_model=None)
 
 
 class ModelAllowListTests:
@@ -265,29 +273,29 @@ class ModelAllowListTests:
 
     def test_default_embedder_allowed(self):
         # No raise.
-        storage.check_model_allowed(
-            storage.DEFAULT_EMBED_MODEL,
-            storage.ALLOWED_EMBEDDER_MODELS,
+        model_policy.check_model_allowed(
+            model_policy.DEFAULT_EMBED_MODEL,
+            model_policy.ALLOWED_EMBEDDER_MODELS,
             'embedder',
         )
 
     def test_default_reranker_allowed(self):
         # No raise.
-        storage.check_model_allowed(
-            storage.DEFAULT_RERANKER_MODEL,
-            storage.ALLOWED_RERANKER_MODELS,
+        model_policy.check_model_allowed(
+            model_policy.DEFAULT_RERANKER_MODEL,
+            model_policy.ALLOWED_RERANKER_MODELS,
             'reranker',
         )
 
     def test_release_sets_are_singletons(self):
-        assert storage.ALLOWED_EMBEDDER_MODELS == frozenset({storage.DEFAULT_EMBED_MODEL})
-        assert storage.ALLOWED_RERANKER_MODELS == frozenset({storage.DEFAULT_RERANKER_MODEL})
+        assert model_policy.ALLOWED_EMBEDDER_MODELS == frozenset({model_policy.DEFAULT_EMBED_MODEL})
+        assert model_policy.ALLOWED_RERANKER_MODELS == frozenset({model_policy.DEFAULT_RERANKER_MODEL})
 
     def test_random_model_rejected(self):
         with pytest.raises(ValueError):
-            storage.check_model_allowed(
+            model_policy.check_model_allowed(
                 'random/model',
-                storage.ALLOWED_EMBEDDER_MODELS,
+                model_policy.ALLOWED_EMBEDDER_MODELS,
                 'embedder',
             )
 
@@ -305,8 +313,8 @@ class InsertChunkFullRebuildFlagTests:
 
     def setup_method(self):
         from tests._helpers.crypto import TEST_KEY
-        self.conn = storage.open_db(self.db_path, encryption_key=TEST_KEY)
-        storage.init_schema(self.conn, embed_dim=self._DIM)
+        self.conn = connections.open_db(self.db_path, encryption_key=TEST_KEY)
+        chunk_projection.init_schema(self.conn, embed_dim=self._DIM)
 
     def teardown_method(self):
         self.conn.close()
@@ -320,10 +328,10 @@ class InsertChunkFullRebuildFlagTests:
 
     def test_repeated_insert_preserves_one_search_entry(self):
         chunk = self._projected_chunk()
-        first = storage.insert_chunk(
+        first = chunk_projection.insert_chunk(
             self.conn, chunk=chunk, embedding=self._embedding(), now_epoch=1000,
         )
-        second = storage.insert_chunk(
+        second = chunk_projection.insert_chunk(
             self.conn, chunk=chunk, embedding=self._embedding(), now_epoch=2000,
         )
         assert first == second
@@ -338,7 +346,7 @@ class InsertChunkFullRebuildFlagTests:
     def test_unprojected_chunk_is_refused(self):
         """The current writer refuses a chunk missing its projection identity."""
         with pytest.raises(ValueError) as cm:
-            storage.insert_chunk(
+            chunk_projection.insert_chunk(
                 self.conn,
                 chunk={
                     'source': 'test_source',

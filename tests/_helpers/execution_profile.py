@@ -1,5 +1,4 @@
 """Execution-profile metadata fixtures shared by index read/write tests."""
-from daecore import storage
 from daecore.inference.profile import (
     ModelRole,
     active_profile,
@@ -7,6 +6,7 @@ from daecore.inference.profile import (
     profile_for_mode,
     write_activation,
 )
+from daecore.storage.index import metadata
 
 ONNX_RUNTIME_VERSION = '1.24.4'
 
@@ -45,4 +45,4 @@ def _stamp(connection, selected) -> None:
         ('corpus_embed_realization', corpus.realization),
         ('query_embed_realization', query.realization),
     ):
-        storage.set_meta(connection, key, value)
+        metadata.set_meta(connection, key, value)

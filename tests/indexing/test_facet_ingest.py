@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
 from daecore.config import Config, SourceConfig
 from daecore.inference.classifier import FacetStamps
 from daecore.retrieval.build import facets
 from daecore.retrieval.build import ingest as build_ingest
+from daecore.storage.index import chunk_projection, connections
 
 
 def _config(root: Path, *, source: SourceConfig | None = None) -> Config:
@@ -184,7 +184,7 @@ def test_warm_cache_reuse_requires_current_classifier_identity(
     source = SourceConfig(name="notes", path_glob="notes/**/*.md")
     cfg = _config(tmp_path, source=source)
     chunk = _chunk("notes", "notes/cache.md", "We selected the current path.")
-    chunk_id = storage.chunk_id(
+    chunk_id = chunk_projection.chunk_id(
         chunk["content"], chunk["source_path"], chunk["section_path"],
     )
     cached = _stamps("mechanism", version=cached_version)
@@ -302,7 +302,7 @@ def test_a_failed_classifier_pass_stamps_nothing(tmp_path) -> None:
 def test_a_damaged_cached_stamp_is_classified_again(tmp_path, damage) -> None:
     source = SourceConfig(name="notes", path_glob="notes/**/*.md")
     chunk = _chunk("notes", "notes/cache.md", "We selected the current path.")
-    chunk_id = storage.chunk_id(chunk["content"], chunk["source_path"], chunk["section_path"])
+    chunk_id = chunk_projection.chunk_id(chunk["content"], chunk["source_path"], chunk["section_path"])
     cached = _stamps("mechanism")
     if damage == "missing_facet":
         cached.posteriors.pop("trap")
@@ -310,7 +310,7 @@ def test_a_damaged_cached_stamp_is_classified_again(tmp_path, damage) -> None:
         cached.posteriors["trap"] = float("nan")
     elif damage.startswith("stored_"):
         cached.posteriors["trap"] = True if damage == "stored_boolean" else "0.9"
-        cached = FacetStamps(cached.content_types, storage.decode_posteriors(json.dumps(cached.posteriors)),
+        cached = FacetStamps(cached.content_types, chunk_projection.decode_posteriors(json.dumps(cached.posteriors)),
                             cached.classifier_version, cached.tau_version)
     else:
         cached = FacetStamps((), cached.posteriors, cached.classifier_version, cached.tau_version)
@@ -325,7 +325,7 @@ def test_a_damaged_cached_stamp_is_classified_again(tmp_path, damage) -> None:
 def test_a_declared_section_reuses_its_current_warm_stamp(tmp_path) -> None:
     _declared_file(tmp_path, "docs/choice.md", "decision")
     chunk = _chunk("docs", "docs/choice.md", "The cache is rebuilt nightly.")
-    chunk_id = storage.chunk_id(chunk["content"], chunk["source_path"], chunk["section_path"])
+    chunk_id = chunk_projection.chunk_id(chunk["content"], chunk["source_path"], chunk["section_path"])
     classifier = _Classifier(_stamps("decision"))
 
     facets.classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=classifier,
@@ -361,9 +361,9 @@ def test_a_stored_declaration_is_kept_beside_the_stamp_and_shown_by_inspection(t
                                           source_path="docs/choice.md", metadata={"parser_trace": {"shape": "x"}})],
                               source_name="docs")
     facets.classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=_Classifier(_stamps("mechanism")))
-    with closing(storage.open_db(tmp_path / "index.db")) as conn:
-        storage.init_schema(conn, embed_dim=3)
-        rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+    with closing(connections.open_db(tmp_path / "index.db")) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
+        rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
         stored_id = conn.execute("SELECT id FROM chunks WHERE rowid=?", (rowid,)).fetchone()[0]
 
         def occurrence():
@@ -373,14 +373,14 @@ def test_a_stored_declaration_is_kept_beside_the_stamp_and_shown_by_inspection(t
         assert shown["content_types"] == ["mechanism"]
         assert (shown["declared_types"], shown["declared_by"]) == (["decision"], "frontmatter")
         # A restamp that does not name a declaration keeps the recorded one.
-        storage.update_chunk_classifier_stamp(
+        chunk_projection.update_chunk_classifier_stamp(
             conn, stored_id, content_type="trap", content_types=["trap"], facet_confidence=None,
             corpus_date=None, facet_posteriors=_stamps("trap").posteriors, classifier_version="classifier-current",
             tau_version="tau-current", now_epoch=1,
         )
         assert (occurrence()["content_types"], occurrence()["declared_types"]) == (["trap"], ["decision"])
         # A build stamp records what the source declares now, and removes a withdrawn one.
-        storage.update_chunk_classifier_stamp(
+        chunk_projection.update_chunk_classifier_stamp(
             conn, stored_id, content_type="trap", content_types=["trap"], facet_confidence=None,
             corpus_date=None, facet_posteriors=_stamps("trap").posteriors, classifier_version="classifier-current",
             tau_version="tau-current", now_epoch=2, declaration=(None, None),

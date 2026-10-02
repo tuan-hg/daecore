@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from daecore import storage
+from daecore.storage.index import connections, metadata, vector_encoding
 from daecore.storage.index.schema import CHUNK_COLUMNS, digest_column
 from daecore.storage.index.search_atoms import chunk_vector_relation
 
@@ -57,8 +57,8 @@ def assert_semantic_equivalent(
     fresh inference vectors use a narrow float tolerance so provider-level
     arithmetic noise is not mistaken for a semantic difference.
     """
-    actual = storage.open_db_readonly(actual_path)
-    expected = storage.open_db_readonly(expected_path)
+    actual = connections.open_db_readonly(actual_path)
+    expected = connections.open_db_readonly(expected_path)
     try:
         columns = ", ".join(_CHUNK_COLUMNS)
         assert _rows(actual, f"SELECT {columns} FROM chunks ORDER BY id") == _rows(
@@ -82,8 +82,8 @@ def assert_semantic_equivalent(
                 assert actual_blob == expected_blob
                 continue
             np.testing.assert_allclose(
-                storage.unpack_embedding(actual_blob),
-                storage.unpack_embedding(expected_blob),
+                vector_encoding.unpack_embedding(actual_blob),
+                vector_encoding.unpack_embedding(expected_blob),
                 rtol=0.0,
                 atol=vector_atol,
             )
@@ -100,7 +100,7 @@ def assert_semantic_equivalent(
             "passage_total_tokens",
             "config_hash",
         ):
-            assert storage.get_meta(actual, key) == storage.get_meta(expected, key)
+            assert metadata.get_meta(actual, key) == metadata.get_meta(expected, key)
     finally:
         actual.close()
         expected.close()

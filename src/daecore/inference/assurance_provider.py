@@ -498,7 +498,6 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
     (`inference.model.status`) — the same records Doctor's model checks
     report — so the assurance ledger and the diagnosis surface can never
     disagree about what counts as ready."""
-    from daecore import storage
     from daecore.inference.classifier import CLASSIFIER_BUNDLE, _resolve_model_dir
     from daecore.inference.model.registry import embed_model_fingerprint
     from daecore.inference.model.status import (
@@ -506,12 +505,13 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         embedder_status,
         reranker_status,
     )
+    from daecore.storage.index import model_policy
 
     embedder = str(config.embedder_model)
     reranker = str(config.reranker_model)
     valid_policy = (
-        storage.model_is_allowed(embedder, storage.ALLOWED_EMBEDDER_MODELS)
-        and storage.model_is_allowed(reranker, storage.ALLOWED_RERANKER_MODELS)
+        model_policy.model_is_allowed(embedder, model_policy.ALLOWED_EMBEDDER_MODELS)
+        and model_policy.model_is_allowed(reranker, model_policy.ALLOWED_RERANKER_MODELS)
     )
     embedder_record = embedder_status(config)
     reranker_record = reranker_status(config)

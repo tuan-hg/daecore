@@ -11,13 +11,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import envconf, storage
+from daecore import envconf
 from daecore.config import Config
 from daecore.inference.providers import query_path_providers
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval.embedders import make_embedder
 from daecore.retrieval.freshness import index_is_stale
 from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
+from daecore.storage.index import connections, errors
 
 # ---------------------------------------------------------------------------
 # Cold-start profiling helpers
@@ -570,7 +571,7 @@ class ServingContext:
         with gens.generation_lease(cfg.index_path):
             if not gens.index_exists(cfg.index_path):
                 raise ProjectionDeferred('serving index disappeared before projection')
-            conn = storage.open_db(db_path)
+            conn = connections.open_db(db_path)
             try:
                 from daecore.storage.index.search_atoms import chunk_vector_relation
 
@@ -596,7 +597,7 @@ class ServingContext:
         with gens.generation_lease(cfg.index_path):
             if not gens.index_exists(cfg.index_path):
                 raise ProjectionDeferred('no serving index exists yet')
-            conn = storage.open_db(str(cfg.index_path))
+            conn = connections.open_db(str(cfg.index_path))
             try:
                 index_projection.project_links(conn, record)
                 conn.commit()
@@ -619,7 +620,7 @@ class ServingContext:
         with gens.generation_lease(cfg.index_path):
             if not gens.index_exists(cfg.index_path):
                 raise ProjectionDeferred('no serving index exists yet')
-            conn = storage.open_db(db_path)
+            conn = connections.open_db(db_path)
             try:
                 from daecore.storage.index.search_atoms import chunk_vector_relation
 
@@ -839,7 +840,7 @@ class ServingContext:
         # First open attempt — under singleton lock so the singleton is published
         # atomically. Schema/embedder drift is identified here and refused below;
         # everything else propagates unchanged.
-        index_drift_error: storage.SchemaMismatchError | storage.EmbedderMismatchError | None = None
+        index_drift_error: errors.SchemaMismatchError | errors.EmbedderMismatchError | None = None
         with self._singleton_lock:
             if self._searcher is not None:
                 return self._searcher
@@ -865,7 +866,7 @@ class ServingContext:
                         generation=snapshot.generation,
                     )
                 except Exception as e:
-                    if not isinstance(e, storage.SchemaMismatchError | storage.EmbedderMismatchError):
+                    if not isinstance(e, errors.SchemaMismatchError | errors.EmbedderMismatchError):
                         raise
                     # Readers do not mutate the index; schema drift surfaces as this
                     # exception. Embedder drift is equally unsafe: same-dimension
@@ -1231,7 +1232,7 @@ class ServingContext:
             # conditions the pass is designed to yield to, not failures.
             _profile_state(search_preload_skipped=type(exc).__name__)
             return
-        except (storage.SchemaMismatchError, storage.EmbedderMismatchError, ValueError) as exc:
+        except (errors.SchemaMismatchError, errors.EmbedderMismatchError, ValueError) as exc:
             # Preload is a read: the operator's explicit refresh owns repair.
             _profile_state(search_preload_failed=type(exc).__name__)
             print(f'daecore: search preload found an invalid index ({exc}); run `daecore refresh --all`.',

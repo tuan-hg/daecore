@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from daecore import storage
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
     complete_stage,
@@ -12,6 +11,7 @@ from daecore.retrieval.build.state import (
     read_stage,
     verify_stage_membership,
 )
+from daecore.storage.index import chunk_projection, ingestion_reports
 from daecore.storage.index.document_writers import delete_document_by_id, write_document
 
 
@@ -59,7 +59,7 @@ def stage_chunk_batch(
     """
     unique: dict[str, dict] = {}
     for chunk in chunks:
-        chunk_id = storage.resolve_chunk_id(chunk)
+        chunk_id = chunk_projection.resolve_chunk_id(chunk)
         unique.setdefault(chunk_id, chunk)
     unique_parents: dict[str, dict] = {}
     for parent in overflow_parents:
@@ -81,7 +81,7 @@ def stage_chunk_batch(
     payloads(conn).prepare_texts(chunk['content'] for chunk in unique.values())
     conn.execute("BEGIN")
     try:
-        storage.upsert_ingestion_entries(conn, tuple(ingestion_entries))
+        ingestion_reports.upsert_ingestion_entries(conn, tuple(ingestion_entries))
         for parent_id, parent in unique_parents.items():
             desired_insert = conn.execute(
                 "INSERT OR IGNORE INTO build_desired_chunk_parents(id) VALUES (?)",
@@ -91,7 +91,7 @@ def stage_chunk_batch(
                 # The candidate pipeline's facet pass stamps rows after this
                 # staging window; finalize_build_state proves nothing reaches
                 # publication unstamped.
-                storage.stage_chunk_parent(
+                chunk_projection.stage_chunk_parent(
                     conn,
                     chunk=parent,
                     now_epoch=now_epoch,
@@ -112,7 +112,7 @@ def stage_chunk_batch(
             ).fetchone()
             if exists is not None:
                 reused += 1
-            storage.stage_chunk(
+            chunk_projection.stage_chunk(
                 conn, chunk=chunk, now_epoch=now_epoch, deferred_facets=True,
             )
             if exists is None:
@@ -151,7 +151,7 @@ def stage_ingestion_entry_batch(
         return
     conn.execute("BEGIN")
     try:
-        storage.upsert_ingestion_entries(conn, entries)
+        ingestion_reports.upsert_ingestion_entries(conn, entries)
         conn.commit()
     except BaseException:
         conn.rollback()

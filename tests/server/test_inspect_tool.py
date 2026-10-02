@@ -78,17 +78,17 @@ def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):
     from contextlib import closing
     from dataclasses import replace
 
-    from daecore import storage
     from daecore.evidence_identity import abbreviate
+    from daecore.storage.index import chunk_projection, connections
     from daecore.workspace.registry import load_registry, registry_path, save_registry
     from tests._helpers.chunks import make_chunk, project_chunks
 
     tools, base, store = served
     content = 'An indexed source passage must obey current workspace access.'
     memory = store.remember('Owned memory stays inspectable without the workspace registry.').record
-    with closing(storage.open_db(base)) as conn:
+    with closing(connections.open_db(base)) as conn:
         chunk, = project_chunks([make_chunk(content, source_path='docs/item.md')])
-        rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[.25] * 3, now_epoch=0)
+        rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[.25] * 3, now_epoch=0)
         reference = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
         conn.commit()
 

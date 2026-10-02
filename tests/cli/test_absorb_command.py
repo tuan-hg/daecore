@@ -45,8 +45,8 @@ def _absorb(root: Path, **kw) -> int:
 def test_absorb_recreated_root_adopts_it_through_catchup(tmp_path):
     from contextlib import closing
 
-    from daecore import storage
     from daecore.config import load_config
+    from daecore.storage.index import connections
     from daecore.workspace.filesystem import root_identity
 
     root = tmp_path / 'repo'
@@ -62,7 +62,7 @@ def test_absorb_recreated_root_adopts_it_through_catchup(tmp_path):
     adopted = load_registry().get(original.workspace_id)
     assert adopted.root_identity == root_identity(root)
     assert adopted.source_ref == original.source_ref and adopted.availability == 'available'
-    with closing(storage.open_db_readonly(load_config().index_path, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(load_config().index_path, allow_wal=True)) as conn:
         paths = {row[0] for row in conn.execute('SELECT source_path FROM chunks WHERE workspace_id=?',
                                                (original.workspace_id,))}
     assert 'docs/new.md' in paths and 'docs/old.md' not in paths
@@ -107,15 +107,15 @@ def test_absorb_registers_and_builds(tmp_path, capsys):
 
     # The generation must carry the registry signature AFTER registration;
     # stamping the pre-intake config makes the new index immediately stale.
-    from daecore import storage
     from daecore.config import load_config
+    from daecore.storage.index import connections, metadata
     from daecore.storage.index.pointer import resolve_index_path
 
-    conn = storage.open_db_readonly(
+    conn = connections.open_db_readonly(
         resolve_index_path(tmp_path / 'home' / 'index.db'), allow_wal=True,
     )
     try:
-        assert storage.get_meta(conn, 'config_hash') == load_config().registry_signature
+        assert metadata.get_meta(conn, 'config_hash') == load_config().registry_signature
     finally:
         conn.close()
 

@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.documents import normalize_document_text
 from daecore.memory import index_projection
 from daecore.memory.mirrored_documents import read_mirrored_file
@@ -23,6 +22,7 @@ from daecore.memory.native_import import (
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.store import MemoryStore
+from daecore.storage.index import connections, model_policy
 from daecore.storage.index import document_state as documents
 from daecore.time_utils import utc_now
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
@@ -84,8 +84,8 @@ def _index(tmp_path):
 
 
 def _project(path, records):
-    vector = [0.25] * storage.infer_embed_dim(storage.EMBED_MODEL)
-    with closing(storage.open_db(path)) as conn:
+    vector = [0.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
+    with closing(connections.open_db(path)) as conn:
         for record in records:
             index_projection.project_record(conn, record, vector)
         conn.commit()
@@ -94,9 +94,9 @@ def _project(path, records):
 def _full_project(path, batches):
     from daecore.retrieval.build.memory import project_memory_records
 
-    vector = [0.25] * storage.infer_embed_dim(storage.EMBED_MODEL)
+    vector = [0.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
     embedder = SimpleNamespace(embed=lambda texts, **_kwargs: [vector for _ in texts])
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         return project_memory_records(
             conn, serving=None, record_batches=batches, embedder=embedder,
             embed_batch_size=8, now_epoch=1,
@@ -105,7 +105,7 @@ def _full_project(path, batches):
 
 def _mirrored(path):
     """Mirrored documents by path, each document's members, and the integrity faults."""
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         ids = [str(row[0]) for row in conn.execute("SELECT id FROM documents WHERE origin = 'imported'")]
         stored = {
             document.source_path: document
@@ -252,12 +252,12 @@ def test_a_record_leaving_the_index_leaves_its_document_and_the_last_takes_it(tm
     path = _index(tmp_path)
     _project(path, [first, second])
 
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         index_projection.remove_record(conn, first.id)
         conn.commit()
     assert _mirrored(path)[1] == {'raw_memories.md': {second.id}}
 
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         index_projection.remove_record(conn, second.id)
         conn.commit()
     assert _mirrored(path) == ({}, {}, [])
@@ -337,14 +337,14 @@ def test_a_failed_full_projection_removes_restored_mirrored_documents(tmp_path, 
     with pytest.raises(OSError, match='projection input was interrupted'):
         _full_project(path, interrupted())
     assert _mirrored(path) == ({}, {}, [])
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0] == 0
     _full_project(path, [records])
     assert _mirrored(path)[1] == {'raw_memories.md': {record.id for record in records}}
 
 
 def _citation_status(path):
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         normal, history = conn.execute('SELECT history, status, resolved_document_id FROM citation_statuses ORDER BY history').fetchall()
         assert (normal[0], history[0]) == (0, 1)
         assert tuple(normal)[1:] == tuple(history)[1:]

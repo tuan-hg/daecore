@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.memory import index_projection
@@ -26,6 +25,7 @@ from daecore.memory.records.citations import (
 )
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
@@ -81,8 +81,8 @@ def served(monkeypatch):
     with closing(MemoryStore(serving_context().config())) as provisioned:
         provisioned.list_events()
     base = serving_context().config().index_path
-    with closing(storage.open_db(base)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         stamp_build_contract_meta(conn, character_geometry())
         stamp_embedding_execution(conn)
         for (workspace, path), text in TEXTS.items():
@@ -92,9 +92,9 @@ def served(monkeypatch):
         passage = project_chunks([make_chunk(
             TEXTS[(WS, 'docs/guide.md')], source_path='docs/guide.md', section_path='# Guide', workspace_id=WS,
         )])[0]
-        storage.insert_chunk(conn, chunk=passage, embedding=[0.25] * 3, now_epoch=0)
+        chunk_projection.insert_chunk(conn, chunk=passage, embedding=[0.25] * 3, now_epoch=0)
         conn.commit()
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     tools = {entry.name: entry.fn for entry in server.mcp._tool_manager.list_tools()}
     with gens.generation_lease(base):
         yield SimpleNamespace(browse=tools['browse'], stats=tools['fetch_stats'], base=base,
@@ -102,7 +102,7 @@ def served(monkeypatch):
 
 
 def _project(served, *ids, consent=None):
-    with closing(storage.open_db(served.base)) as conn:
+    with closing(connections.open_db(served.base)) as conn:
         for record_id in ids:
             index_projection.project_record(conn, served.store.get(record_id), [0.25] * 3, consent=consent)
         conn.commit()
@@ -246,7 +246,7 @@ def graph(served):
     ids.cites_old = _remember(served, 'Deploys use the old port.', ids.old)
     ids.new = _remember(served, 'The port is 3000.')
     supersede_record(served.store, ids.old, reason='The port moved.', winner=served.store.get(ids.new))
-    with closing(storage.open_db(served.base)) as conn:
+    with closing(connections.open_db(served.base)) as conn:
         delete_document(conn, WS, 'docs/notes.md')
         delete_document(conn, WS, 'docs/moving.md')
         _write(conn, WS, 'docs/archive/moving.md', TEXTS[(WS, 'docs/moving.md')])
@@ -307,7 +307,7 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
     cited = _remember(served, 'The guide supports this.', (WS, 'docs/guide.md'))
     path = 'docs/guide.md'
     revised = TEXTS[(WS, path)] + '\nMore surrounding context.\n'
-    with closing(storage.open_db(served.base)) as conn:
+    with closing(connections.open_db(served.base)) as conn:
         _write(conn, WS, path, revised)
         conn.commit()
     assert _listed(served, {'type': 'cites', 'status': 'modified'}) == {cited}
@@ -412,7 +412,7 @@ def test_hidden_evidence_changes_neither_the_filter_nor_the_counts(served, graph
     })
     set_exact_record_state(served.store, [hidden])
     _project(served, hidden.id, consent={'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}})
-    with closing(storage.open_db(served.base)) as conn:
+    with closing(connections.open_db(served.base)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM citation_statuses WHERE memory_id = ?', (hidden.id,)).fetchone()[0]
     assert seen() == before
     # The hidden memory's own citations stay unseen while an admitted reader sees them.
@@ -437,7 +437,7 @@ def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, 
     assert [notice['code'] for notice in packet['notices']] == ['links_incomplete']
     assert (packet['totals'], packet['citations']) == (exact['totals'], exact['citations'])
     monkeypatch.undo()
-    with closing(storage.open_db(served.base)) as conn, pytest.raises(browse_links.LinkCountDeadline):
+    with closing(connections.open_db(served.base)) as conn, pytest.raises(browse_links.LinkCountDeadline):
         browse_links.written_link_counts(conn, memory_ids=[graph.linking], files=[], selected=[WS], imports=(),
                                          roots={}, deadline=0)
 
@@ -447,7 +447,7 @@ def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(serve
 
     loaded = 0
 
-    with closing(storage.open_db(served.base)) as conn:
+    with closing(connections.open_db(served.base)) as conn:
         _write(conn, WS, 'docs/many.md', '\n'.join(f'[{n}](guide.md)' for n in range(1_000)))
         conn.commit()
         make_row = conn.row_factory

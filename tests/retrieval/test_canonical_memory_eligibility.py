@@ -3,10 +3,10 @@ from datetime import timedelta
 
 import pytest
 
-from daecore import storage
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.index_projection import record_to_chunk
 from daecore.retrieval.selection import ChunkSelection
+from daecore.storage.index import chunk_projection, connections, metadata, vector_encoding
 from daecore.time_utils import utc_now
 from tests._helpers.records import commit_test_records, make_record
 from tests.retrieval.test_unique_text_ranking import _put
@@ -22,7 +22,7 @@ def backend(tmp_path):
 
 
 def _project(native_text_searcher, record, vector=(1.0, 0.0, 0.0)):
-    storage.upsert_memory_chunk(
+    chunk_projection.upsert_memory_chunk(
         native_text_searcher.conn, chunk=record_to_chunk(record), embedding=vector, now_epoch=1,
     )
     native_text_searcher.conn.commit()
@@ -113,7 +113,7 @@ def test_memory_projection_repairs_the_vector_shared_with_corpus(native_text_sea
                                      (native_text_searcher.conn.payloads.stage(struct.pack('<f', float('nan')) + bytes(3)),))
     native_text_searcher.conn.commit()
     _project(native_text_searcher, record, vector=(0.0, 1.0, 0.0))
-    expected = storage.pack_embedding([0.0, 1.0, 0.0])
+    expected = vector_encoding.pack_embedding([0.0, 1.0, 0.0])
     assert native_text_searcher.conn.payloads.read(row[0] for row in native_text_searcher.conn.execute('SELECT embedding_ref FROM chunk_vectors')) == [expected] * 2
     results = native_text_searcher.hybrid_search('anchor', [0.0, 1.0, 0.0], memory_backend=backend)
     assert len(results) == 1
@@ -283,7 +283,7 @@ def test_repeated_queries_reuse_independent_validated_read_handles(
 
         native_text_searcher._reranker = Reranker()
     index_opens, memory_opens = [], []
-    open_index = storage.open_db_readonly
+    open_index = connections.open_db_readonly
     open_memory = SqlcipherBackend._open_validated
 
     def index_reader(*args, **kwargs):
@@ -297,7 +297,7 @@ def test_repeated_queries_reuse_independent_validated_read_handles(
             memory_opens.append(connection)
         return connection
 
-    monkeypatch.setattr(storage, 'open_db_readonly', index_reader)
+    monkeypatch.setattr(connections, 'open_db_readonly', index_reader)
     monkeypatch.setattr(SqlcipherBackend, '_open_validated', memory_reader)
     for _ in range(5):
         rows = native_text_searcher.hybrid_search('anchor', None, memory_backend=backend)
@@ -442,7 +442,7 @@ def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_t
             record.dormant_at = utc_now() - timedelta(days=1)
             record.updated_at = utc_now()
             commit_test_records(backend, [record])
-            storage.set_meta(index_writer, 'maintenance_progress', str(len(calls)))
+            metadata.set_meta(index_writer, 'maintenance_progress', str(len(calls)))
             index_writer.commit()
             return [1.0] * len(passages)
 

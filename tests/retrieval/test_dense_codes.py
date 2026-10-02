@@ -7,10 +7,10 @@ from threading import Barrier, Event
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.retrieval import dense
 from daecore.retrieval.searcher import _DenseCacheOwner
 from daecore.retrieval.selection import ChunkSelection
+from daecore.storage.index import chunk_projection, errors, metadata, vector_encoding
 from daecore.storage.index.search_atoms import (
     CODE_BLOCK_ROWS,
     replace_chunk_vector,
@@ -30,7 +30,7 @@ def _reference(searcher, queries, limit):
     for vector in queries:
         expected = []
         for atom_id, payload, text_hash in rows:
-            values = storage.unpack_embedding(payload)
+            values = vector_encoding.unpack_embedding(payload)
             score = math.fsum(float(a) * b for a, b in zip(vector, values, strict=True))
             score /= math.hypot(*map(float, vector)) * math.hypot(*values)
             expected.append((atom_id, max(-1., min(1., score)), text_hash))
@@ -70,7 +70,7 @@ def test_coarse_head_prunes_before_the_exact_rescore(native_text_searcher, monke
         expected = _reference(searcher, [query], 10)[0]
         stored = searcher.conn.execute('SELECT rowid, embedding_ref FROM vec_chunks').fetchall()
         vectors = searcher.conn.payloads.read(row[1] for row in stored)
-        rows = {int(row[0]): storage.unpack_embedding(vector) for row, vector in zip(stored, vectors, strict=True)}
+        rows = {int(row[0]): vector_encoding.unpack_embedding(vector) for row, vector in zip(stored, vectors, strict=True)}
     distances = {atom: int(np.bitwise_count(sign_codes(vector, 3).view('<u8') ^ sign_codes(query, 3).view('<u8')).sum())
                  for atom, vector in rows.items()}
     radius = max(distances[atom] for atom, _ in expected)
@@ -98,7 +98,7 @@ def test_production_head_retains_close_matches_across_all_768_dimensions(native_
     """
     searcher = native_text_searcher
     dimensions, population, neighbors = 768, 4096, 50
-    storage.recreate_vec_chunks(searcher.conn, embed_dim=dimensions)
+    chunk_projection.recreate_vec_chunks(searcher.conn, embed_dim=dimensions)
     rng = np.random.default_rng(8301)
     queries = rng.normal(size=(3, dimensions)).astype(np.float32)
     queries /= np.linalg.norm(queries, axis=1, keepdims=True)
@@ -158,8 +158,8 @@ def test_full_vector_replacement_is_owned_by_the_reader(native_text_searcher):
     assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
     with searcher.read_snapshot():
         assert searcher.conn.execute('PRAGMA query_only').fetchone()[0] == 1
-    storage.recreate_vec_chunks(searcher.conn, embed_dim=3)
-    storage.insert_vector_batch(searcher.conn, [(rowid, storage.pack_embedding([-1., 0., 0.]))])
+    chunk_projection.recreate_vec_chunks(searcher.conn, embed_dim=3)
+    chunk_projection.insert_vector_batch(searcher.conn, [(rowid, vector_encoding.pack_embedding([-1., 0., 0.]))])
     searcher.conn.commit()
     assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == -1.
     assert search_integrity_faults(searcher.conn) == []
@@ -169,12 +169,12 @@ def test_writer_replacements_invalidate_transactionally(native_text_searcher):
     searcher = native_text_searcher
     rowid = _put(searcher, 'direct.md', 'replaced vector')
     assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
-    replace_chunk_vector(searcher.conn, rowid, storage.pack_embedding([-1., 0., 0.]))
+    replace_chunk_vector(searcher.conn, rowid, vector_encoding.pack_embedding([-1., 0., 0.]))
     # A caller's open writer transaction cannot poison the independent query cache.
     assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
     searcher.conn.rollback()
     assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
-    replace_chunk_vector(searcher.conn, rowid, storage.pack_embedding([-1., 0., 0.]))
+    replace_chunk_vector(searcher.conn, rowid, vector_encoding.pack_embedding([-1., 0., 0.]))
     searcher.conn.commit()
     assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == -1.
 
@@ -182,7 +182,7 @@ def test_writer_replacements_invalidate_transactionally(native_text_searcher):
 def test_raw_vector_update_leaves_the_text_uncoded_and_flagged(native_text_searcher):
     searcher = native_text_searcher
     _put(searcher, 'raw.md', 'raw update')
-    searcher.conn.execute('UPDATE vec_chunks SET embedding_ref=?', (searcher.conn.payloads.stage(storage.pack_embedding([-1., 0., 0.])),))
+    searcher.conn.execute('UPDATE vec_chunks SET embedding_ref=?', (searcher.conn.payloads.stage(vector_encoding.pack_embedding([-1., 0., 0.])),))
     searcher.conn.commit()
     assert searcher.conn.execute('SELECT count(*) FROM vec_codes').fetchone()[0] == 0
     assert searcher.conn.execute('SELECT count(*) FROM search_scope_codes').fetchone()[0] == 0
@@ -201,11 +201,11 @@ def test_equal_vector_repair_restores_codes_and_invalidates_cached_candidates(na
     else:
         searcher.conn.execute('DELETE FROM search_scope_codes')
     searcher.conn.commit()
-    before = storage.get_meta(searcher.conn, 'search_revision')
-    vector = storage.pack_embedding([1., 0., 0.])
+    before = metadata.get_meta(searcher.conn, 'search_revision')
+    vector = vector_encoding.pack_embedding([1., 0., 0.])
     assert replace_chunk_vector(searcher.conn, rowid, vector) is True
     searcher.conn.commit()
-    assert int(storage.get_meta(searcher.conn, 'search_revision')) > int(before)
+    assert int(metadata.get_meta(searcher.conn, 'search_revision')) > int(before)
     assert search_integrity_faults(searcher.conn) == []
     assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
     unchanged = searcher.conn.total_changes
@@ -231,10 +231,10 @@ def test_only_changed_partitions_reload_and_rolled_back_writes_never_enter_the_c
     initial = searcher._dense_retrieve(query, 2)
     assert searcher._dense_retrieve(query, 2) == initial
     assert loads == [('corpus:a', 0), ('corpus:a', 1)]
-    replace_chunk_vector(searcher.conn, first, storage.pack_embedding([0., 0., 1.]))
+    replace_chunk_vector(searcher.conn, first, vector_encoding.pack_embedding([0., 0., 1.]))
     assert searcher._dense_retrieve(query, 2) == initial
     searcher.conn.rollback()
-    replace_chunk_vector(searcher.conn, first, storage.pack_embedding([-1., 0., 0.]))
+    replace_chunk_vector(searcher.conn, first, vector_encoding.pack_embedding([-1., 0., 0.]))
     searcher.conn.commit()
     repaired = searcher._dense_retrieve(query, 2)
     assert sorted(score for _, score in repaired) == [-1., 0.]
@@ -311,7 +311,7 @@ def test_empty_partition_retires_its_directory_and_cannot_reuse_cached_codes(nat
 @pytest.mark.parametrize('scope', ['codes:broken', 'codes:memory:-1', 'codes:other:1'])
 def test_malformed_partition_directory_has_rebuild_guidance(native_text_searcher, scope):
     native_text_searcher.conn.execute('INSERT INTO search_scope_revisions VALUES(?,1)', (scope,))
-    with pytest.raises(storage.SchemaMismatchError, match='directory is malformed.*refresh'):
+    with pytest.raises(errors.SchemaMismatchError, match='directory is malformed.*refresh'):
         dense._directory(native_text_searcher.conn)
 
 
@@ -522,7 +522,7 @@ def _put_from_source(searcher, path, text, *, source, vector):
     chunk = project_chunks([make_chunk(
         text, source=source, source_path=path, section_path=path, workspace_id='a',
     )], source_name=source)[0]
-    rowid = storage.insert_chunk(searcher.conn, chunk=chunk, embedding=vector, now_epoch=1)
+    rowid = chunk_projection.insert_chunk(searcher.conn, chunk=chunk, embedding=vector, now_epoch=1)
     searcher.conn.commit()
     return rowid
 
@@ -560,7 +560,7 @@ def test_cross_workspace_copies_cannot_consume_the_coarse_head(native_text_searc
     before = searcher._dense_retrieve([1., 0., 0.], 2)
     duplicated = searcher._fetch_rows([before[0][0]])[0]['content']
     reference = searcher.conn.execute('SELECT embedding_ref FROM vec_chunks WHERE rowid=?', (before[0][0],)).fetchone()[0]
-    vector = storage.unpack_embedding(searcher.conn.payloads.read([reference])[0])
+    vector = vector_encoding.unpack_embedding(searcher.conn.payloads.read([reference])[0])
     for i in range(6):
         _put(searcher, f'copy-{i}.md', duplicated, workspace=f'other-{i}', vector=vector)
     assert searcher._dense_retrieve([1., 0., 0.], 2) == before
@@ -658,7 +658,7 @@ def test_code_cache_offsets_preserve_every_sqlite_identity(native_text_searcher,
 def test_code_loader_refuses_an_orphan_even_without_a_cutoff_tie(native_text_searcher):
     conn = native_text_searcher.conn
     conn.execute('INSERT INTO search_scope_codes(scope,atom_id,code) VALUES(?,?,?)', ('corpus:x', 42, bytes(8)))
-    with pytest.raises(storage.SchemaMismatchError, match='without valid text identities.*refresh'):
+    with pytest.raises(errors.SchemaMismatchError, match='without valid text identities.*refresh'):
         dense._load_code_block(conn, 'corpus:x', 0, 8)
 
 

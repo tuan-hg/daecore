@@ -9,22 +9,22 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
 from daecore.config import Config
 from daecore.server import lifecycle
+from daecore.storage.index import chunk_projection, connections, errors, model_policy
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
 def _config(index_path: Path) -> Config:
-    return Config(index_path.parent, None, index_path, storage.EMBED_MODEL, storage.RERANKER_MODEL, ())
+    return Config(index_path.parent, None, index_path, model_policy.EMBED_MODEL, model_policy.RERANKER_MODEL, ())
 
 
 def _index(path: Path) -> None:
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
-        storage.init_schema(conn)
+        chunk_projection.init_schema(conn)
         stamp_build_contract_meta(conn, character_geometry())
     finally:
         conn.close()
@@ -71,7 +71,7 @@ def test_reading_does_not_restore_a_retired_in_place_backup(monkeypatch, tmp_pat
     path = tmp_path / 'index.db'
     _index(path)
     backup = path.with_suffix('.db.bak')
-    conn = storage.open_db(backup)
+    conn = connections.open_db(backup)
     try:
         conn.execute('CREATE TABLE chunks(id TEXT PRIMARY KEY)')
         conn.executemany('INSERT INTO chunks VALUES (?)', [('old-one',), ('old-two',)])
@@ -85,7 +85,7 @@ def test_reading_does_not_restore_a_retired_in_place_backup(monkeypatch, tmp_pat
     assert {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in before} == before
 
 
-@pytest.mark.parametrize('error_type', [storage.EmbedderMismatchError, storage.SchemaMismatchError])
+@pytest.mark.parametrize('error_type', [errors.EmbedderMismatchError, errors.SchemaMismatchError])
 def test_real_drift_errors_are_preserved_without_rebuilding(monkeypatch, tmp_path, error_type):
     path = tmp_path / 'index.db'
     _index(path)

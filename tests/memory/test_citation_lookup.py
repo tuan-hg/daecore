@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.memory import index_projection
@@ -28,6 +27,7 @@ from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.schema import MemoryEventType
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.build.memory import project_memory_records
+from daecore.storage.index import connections, model_policy
 from daecore.storage.index.citation_reading import IndexCitationView
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from daecore.time_utils import utc_now
@@ -40,7 +40,7 @@ from tests._helpers.serving_index import create_index
 
 def incoming_citations(store, conn, target, **kwargs):
     path = next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main')
-    with closing(storage.open_db_readonly(path, allow_wal=True)) as index, store.backend.query_snapshot() as reader:
+    with closing(connections.open_db_readonly(path, allow_wal=True)) as index, store.backend.query_snapshot() as reader:
         index.execute('BEGIN')
         try:
             reader.attach_query_snapshot(index, link_scopes=kwargs['visible_scopes'])
@@ -55,7 +55,7 @@ DEPLOY = '# Deploys\n\nRebuild the index before every deploy.\n\n## Install\n\nR
 ROLLBACK = '# Rollback\n\nRestore the last generation.\n'
 OPS = '# Operations\n\nPage the owner of a failing check.\n'
 CORPUS = {'docs/deploy.md': DEPLOY, 'docs/rollback.md': ROLLBACK, 'notes/ops.md': OPS}
-DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
+DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 # The import source of the imported memories these tests hide or show.
 SOURCE = 'imported:codex'
 ADMITTED = {SOURCE: {'enabled': True, 'source_id': source_id_fixture(SOURCE)}}
@@ -156,7 +156,7 @@ def _write(conn, path, text):
 
 def _index(path, store, corpus, *, rebuild=False):
     create_index(path)
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     for source, text in reversed(list(corpus.items())) if rebuild else corpus.items():
         _write(conn, source, text)
     records = store.list_records()

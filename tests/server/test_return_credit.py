@@ -163,14 +163,14 @@ def test_erased_incarnation_cannot_recreate_a_query_link(store):
 
 
 def test_source_withdrawal_keeps_surviving_memory_at_its_original_rank(store, tmp_path):
-    from daecore import storage
+    from daecore.storage.index import chunk_projection, connections
 
     record = store.remember(
         "surviving memory beside a removed source", now=NOW - timedelta(days=1)
     ).record
     path = tmp_path / "index.db"
-    conn = storage.open_db(path)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(path)
+    chunk_projection.init_schema(conn, embed_dim=3)
     conn.close()
     result = record_against_current_corpus(
         store=store,

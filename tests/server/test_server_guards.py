@@ -115,15 +115,21 @@ class VerifySchemaLexicalTests:
     """A missing keyword schema must be visible before any query serves."""
 
     def test_missing_keyword_table_raises_schema_mismatch(self):
-        from daecore import storage
+        from daecore.storage.index import (
+            chunk_projection,
+            connections,
+            errors,
+            model_policy,
+            profiles,
+        )
 
-        conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
+        conn = connections.open_db(self.db_path, encryption_key=b'x' * 32)
         try:
-            storage.init_schema(conn)
+            chunk_projection.init_schema(conn)
             conn.execute('DROP TABLE lexical_terms')
             conn.commit()
-            with pytest.raises(storage.SchemaMismatchError) as error:
-                storage.verify_schema(conn, embed_dim=storage.EMBED_DIM)
+            with pytest.raises(errors.SchemaMismatchError) as error:
+                profiles.verify_schema(conn, embed_dim=model_policy.EMBED_DIM)
             assert 'lexical_terms' in str(error.value)
             assert 'refresh --all' in str(error.value)
         finally:

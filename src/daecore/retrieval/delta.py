@@ -172,7 +172,7 @@ def delta_update_for_file(
 
     # Workspace scoping (global multi-workspace index). `config.workspace_id` is
     # set by `resolve_workspace_config` for the workspace this file belongs to;
-    # it namespaces every `storage.chunk_id` and tags inserted chunks so two
+    # it namespaces every `chunk_projection.chunk_id` and tags inserted chunks so two
     # absorbed repos with an identical file at the same relative path keep
     # distinct rows in the shared index. None (single-repo) reproduces the
     # original 3-arg id + an unscoped SELECT/DELETE byte-for-byte.

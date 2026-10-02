@@ -31,7 +31,7 @@ def _prepare_patches(stack, plan=None):
     stack.enter_context(patch(
         'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
     ))
-    stack.enter_context(patch('daecore.storage.check_model_allowed'))
+    stack.enter_context(patch('daecore.storage.index.model_policy.check_model_allowed'))
     stack.enter_context(patch(
         'daecore.inference.model.prepare.preparation_plan',
         return_value=plan if plan is not None else PreparePlan(
@@ -148,7 +148,7 @@ def test_release_model_mismatch_refuses_before_any_work(capsys):
             'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
         ))
         stack.enter_context(patch(
-            'daecore.storage.check_model_allowed',
+            'daecore.storage.index.model_policy.check_model_allowed',
             side_effect=ValueError("model 'evil/x' is not the release model"),
         ))
         embedder = stack.enter_context(patch(

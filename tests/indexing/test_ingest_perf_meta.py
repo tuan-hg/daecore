@@ -9,12 +9,12 @@ and the never-raises telemetry contract.
 import json
 import sqlite3
 
-from daecore import storage
 from daecore.retrieval.build import residency as build_residency
+from daecore.storage.index import metadata
 
 
 def _conn():
-    # Match the production contract: storage.open_db conns carry sqlite3.Row
+    # Match the production contract: connections.open_db conns carry sqlite3.Row
     # (get_meta subscripts rows by column name).
     conn = sqlite3.connect(':memory:')
     conn.row_factory = sqlite3.Row
@@ -22,7 +22,7 @@ def _conn():
 
 
 def _rec(conn):
-    raw = storage.get_meta(conn, build_residency.INGEST_PERF_META)
+    raw = metadata.get_meta(conn, build_residency.INGEST_PERF_META)
     return json.loads(raw) if raw else None
 
 
@@ -92,7 +92,7 @@ def test_partial_run_records_only_its_own_segments():
 
 def test_corrupt_prior_payload_is_replaced_not_fatal():
     conn = _conn()
-    storage.set_meta(conn, build_residency.INGEST_PERF_META, '{not json')
+    metadata.set_meta(conn, build_residency.INGEST_PERF_META, '{not json')
     build_residency._record_ingest_perf(conn, 'sigA', embed_ms=64.0, embed_n=1000)
     assert _rec(conn)['best'] == {'embed_ms': 64.0}
 

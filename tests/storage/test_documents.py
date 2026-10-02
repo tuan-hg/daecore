@@ -6,12 +6,11 @@ import hashlib
 
 import pytest
 
-from daecore import storage
 from daecore.documents import identity, outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.storage.database.encrypted import DB_ERRORS
+from daecore.storage.index import chunk_projection, connections, document_writers, errors, profiles
 from daecore.storage.index import document_state as documents
-from daecore.storage.index import document_writers
 from daecore.storage.index.payloads import reference_batches, unreferenced_payloads, verify_payloads
 
 MARKDOWN = (
@@ -22,8 +21,8 @@ MARKDOWN = (
 
 @pytest.fixture
 def conn(tmp_path):
-    connection = storage.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
-    storage.init_schema(connection)
+    connection = connections.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
+    chunk_projection.init_schema(connection)
     try:
         yield connection
     finally:
@@ -116,9 +115,9 @@ class _OneRow:
 
 def test_a_document_read_is_one_snapshot_while_an_edit_commits(tmp_path) -> None:
     path = tmp_path / 'shared.db'
-    writer = storage.open_db(path, encryption_key=b'x' * 32)
-    storage.init_schema(writer)
-    reader = storage.open_db_readonly(path, encryption_key=b'x' * 32, allow_wal=True)
+    writer = connections.open_db(path, encryption_key=b'x' * 32)
+    chunk_projection.init_schema(writer)
+    reader = connections.open_db_readonly(path, encryption_key=b'x' * 32, allow_wal=True)
     reader.payloads.pause()
     try:
         _write(writer, _document())
@@ -233,7 +232,7 @@ def test_document_text_is_retained_while_any_row_references_it(conn) -> None:
 
     # The same bytes as a searchable passage: one catalog object, two owners.
     chunk = project_chunks([make_chunk(MARKDOWN, source='docs')], source_name='docs')[0]
-    storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=0)
+    chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=0)
     conn.commit()
 
     conn.execute('BEGIN')
@@ -273,7 +272,7 @@ def test_publication_verification_rejects_a_mismatched_document_text(conn) -> No
 
     conn.execute('UPDATE documents SET text_length = text_length + 1')
     conn.commit()
-    with pytest.raises(storage.SchemaMismatchError, match='document text length'):
+    with pytest.raises(errors.SchemaMismatchError, match='document text length'):
         verify_payloads(conn)
 
 
@@ -283,10 +282,10 @@ def test_document_tables_are_part_of_the_checked_layout(conn) -> None:
     conn.execute('DROP INDEX document_anchor_name')
     conn.commit()
     assert documents.document_schema_faults(conn) == ['document_anchor_name']
-    with pytest.raises(storage.SchemaMismatchError, match='document_anchor_name'):
-        storage.verify_schema(conn)
-    with pytest.raises(storage.SchemaMismatchError, match='cold'):
-        storage.init_schema(conn)
+    with pytest.raises(errors.SchemaMismatchError, match='document_anchor_name'):
+        profiles.verify_schema(conn)
+    with pytest.raises(errors.SchemaMismatchError, match='cold'):
+        chunk_projection.init_schema(conn)
 
 
 LINKED = (

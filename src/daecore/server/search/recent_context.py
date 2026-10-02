@@ -174,7 +174,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
     the access policy asks for a fresh start rather than stitching two
     different states into one history.
     """
-    from daecore import storage
+    from daecore.storage.index import metadata
 
     request = digest(list(selection.workspace_ids))
     page = decode_cursor(cursor, kind="recent_context")
@@ -197,7 +197,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
                     workspace_ids=selection.workspace_ids, include_memory=False, include_vectors=False,
                 ))
                 index_state = [searcher.resolved_db_path,
-                               storage.get_meta(searcher.conn, 'rebuild_nonce'), index_revision]
+                               metadata.get_meta(searcher.conn, 'rebuild_nonce'), index_revision]
             if present:
                 reader = stack.enter_context(memory_backend.query_snapshot(include_activity=True))
                 memory_state = reader.activity_revision()

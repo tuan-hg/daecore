@@ -7,7 +7,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from daecore import storage
 from daecore.memory import consent as memory_consent
 from daecore.memory import native_import as ni
 from daecore.memory.correction import annotate_record
@@ -15,6 +14,7 @@ from daecore.memory.index_projection import project_record, remove_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.build.memory import project_memory_records
+from daecore.storage.index import chunk_projection, connections
 from daecore.sync import consent as sc
 from daecore.sync.discovery import persist_native_discovery
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
@@ -41,8 +41,8 @@ def mirror(tmp_path, monkeypatch):
     cfg = _config(tmp_path)
     monkeypatch.setattr('daecore.config.load_config', lambda: cfg)
     entry = next(iter(memory_consent.consent_state().values()))
-    with closing(MemoryStore(cfg)) as store, closing(storage.open_db(tmp_path / 'index.db')) as index:
-        storage.init_schema(index, embed_dim=8)
+    with closing(MemoryStore(cfg)) as store, closing(connections.open_db(tmp_path / 'index.db')) as index:
+        chunk_projection.init_schema(index, embed_dim=8)
 
         def project(record):
             project_record(index, record, [0.25] * 8)

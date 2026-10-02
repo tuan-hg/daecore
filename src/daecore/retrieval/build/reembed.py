@@ -7,13 +7,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from daecore import storage, term
+from daecore import term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import discovery, global_build
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.state import BuildStateIntegrityError, clear_finalized_build_receipt
+from daecore.storage.index import chunk_projection, connections, metadata, model_policy, profiles
 from daecore.storage.index.search_atoms import search_revision
 from daecore.term import Progress
 from daecore.term import task as _term_task
@@ -29,13 +30,13 @@ def source_identity(conn, source_path: str | Path) -> dict:
     """Read the source watermark in one SQLite snapshot owned by the caller."""
     return {
         'path': str(Path(source_path).resolve()),
-        'rebuild_nonce': storage.get_meta(conn, 'rebuild_nonce'),
+        'rebuild_nonce': metadata.get_meta(conn, 'rebuild_nonce'),
         'search_revision': search_revision(conn),
     }
 
 
 def read_source_identity(source_path: str | Path) -> dict:
-    conn = storage.open_db_readonly(source_path, allow_wal=True)
+    conn = connections.open_db_readonly(source_path, allow_wal=True)
     try:
         conn.execute('BEGIN')
         return source_identity(conn, source_path)
@@ -49,7 +50,7 @@ def _json(value) -> str:
 
 def read_checkpoint(conn, identity: dict) -> bool | None:
     """Return ready/unfinished only for this exact operation identity."""
-    raw = storage.get_meta(conn, _CHECKPOINT_KEY)
+    raw = metadata.get_meta(conn, _CHECKPOINT_KEY)
     if raw is None:
         return None
     try:
@@ -82,7 +83,7 @@ def compatible_candidate(path: Path, identity: dict) -> bool:
     """Environmental read errors propagate; mismatched work is not reused."""
     from daecore.storage.index.chunk_projection import vector_schema_matches
 
-    conn = storage.open_db_readonly(path, allow_wal=True)
+    conn = connections.open_db_readonly(path, allow_wal=True)
     try:
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name='daecore_meta'").fetchone() is None:
             return False
@@ -114,7 +115,7 @@ def initialize(conn, identity: dict) -> None:
         raise BuildStateIntegrityError('search text has no canonical occurrence; rebuild the index')
     conn.execute('BEGIN')
     try:
-        storage.recreate_vec_chunks(conn, identity['dimension'])
+        chunk_projection.recreate_vec_chunks(conn, identity['dimension'])
         # A copied full-build receipt describes the old vectors and model.
         clear_finalized_build_receipt(conn)
         write_checkpoint(conn, identity, ready=False)
@@ -126,7 +127,7 @@ def initialize(conn, identity: dict) -> None:
 
 def write_checkpoint(conn, identity: dict, *, ready: bool) -> None:
     """Caller commits this with the state transition it describes."""
-    storage.set_meta(conn, _CHECKPOINT_KEY, _json({'identity': identity, 'ready': ready}))
+    metadata.set_meta(conn, _CHECKPOINT_KEY, _json({'identity': identity, 'ready': ready}))
 
 
 def reembed_index(
@@ -209,7 +210,7 @@ def reembed_index(
     build_residency._residency_gate(config, residency.BuildClass.REEMBED)
 
     effective_embedder = config.embedder_model
-    effective_dim = storage.infer_embed_dim(effective_embedder)
+    effective_dim = model_policy.infer_embed_dim(effective_embedder)
     from daecore.retrieval.build.identity import (
         embedding_semantic_sha256_for_config,
         passage_geometry_for_config,
@@ -250,8 +251,8 @@ def reembed_index(
         )
         target = adoption.target
         if not adoption.adopted:
-            storage.snapshot_index_copy(db_path, target)
-            candidate = storage.open_db(target)
+            connections.snapshot_index_copy(db_path, target)
+            candidate = connections.open_db(target)
             try:
                 if checkpoint.source_identity(candidate, db_path) != identity['source']:
                     raise checkpoint.ReembedSourceChanged('index changed while copied; repeat the refresh')
@@ -322,7 +323,7 @@ def _reembed_core(
     from daecore.retrieval.build.state import WalCheckpointCadence
     from daecore.retrieval.build.vectors import embed_missing_texts
 
-    conn = storage.open_db(db_path)
+    conn = connections.open_db(db_path)
     try:
         text_count = int(conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0])
         source_rebuild_nonce = checkpoint_identity['source']['rebuild_nonce']
@@ -333,7 +334,7 @@ def _reembed_core(
         if ready:
             checkpoint.verify_coverage(conn)
             return {
-                'chunk_count': storage.get_chunk_count(conn), 'cached': cached,
+                'chunk_count': profiles.get_chunk_count(conn), 'cached': cached,
                 'embedded': 0, 'mode': 'reembed', '_source_rebuild_nonce': source_rebuild_nonce,
             }
 
@@ -365,18 +366,18 @@ def _reembed_core(
         try:
             from daecore.config import effective_embedder_max_seq
             from daecore.inference.model.registry import embed_model_fingerprint
-            storage.set_meta(conn, 'embedder_model', effective_embedder)
-            storage.set_meta(
+            metadata.set_meta(conn, 'embedder_model', effective_embedder)
+            metadata.set_meta(
                 conn,
                 'embedder_fingerprint',
                 embed_model_fingerprint(effective_embedder),
             )
-            storage.set_meta(conn, 'embedder_dim', str(effective_dim))
-            storage.set_meta(
+            metadata.set_meta(conn, 'embedder_dim', str(effective_dim))
+            metadata.set_meta(
                 conn, 'embedder_max_seq',
                 str(effective_embedder_max_seq(effective_embedder)),
             )
-            storage.set_meta(
+            metadata.set_meta(
                 conn,
                 'embedding_semantic_sha256',
                 embedding_fingerprint,
@@ -396,10 +397,10 @@ def _reembed_core(
                 ('query_embed_realization', query.realization),
                 ('execution_profile', active.profile_id),
             ):
-                storage.set_meta(conn, key, str(value))
-            storage.set_meta(conn, 'indexed_at', str(int(time.time())))
-            storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-            storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+                metadata.set_meta(conn, key, str(value))
+            metadata.set_meta(conn, 'indexed_at', str(int(time.time())))
+            metadata.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+            metadata.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
             # Match the full-build hash authority: a global index keys staleness
             # off registry_signature, while a single
             # repo off index_signature. Writing the wrong one here makes the
@@ -409,14 +410,14 @@ def _reembed_core(
                 (config.registry_signature or '') if config.is_global
                 else config.index_signature()
             )
-            storage.set_meta(conn, 'config_hash', config_sig)
+            metadata.set_meta(conn, 'config_hash', config_sig)
             checkpoint.write_checkpoint(conn, checkpoint_identity, ready=True)
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
 
-        n = storage.get_chunk_count(conn)
+        n = profiles.get_chunk_count(conn)
         return {
             'chunk_count': n,
             'cached': cached,

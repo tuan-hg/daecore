@@ -4,13 +4,13 @@ import hashlib
 import json
 from dataclasses import fields, replace
 
-from daecore import storage
 from daecore.retrieval.build.contract import (
     ArtifactDigest,
     BuildSemanticContract,
     SourceRevision,
     SourceSnapshotItem,
 )
+from daecore.storage.index import schema
 from tests._helpers.build_contract import make_build_semantic_contract
 
 
@@ -55,7 +55,7 @@ def test_nonsemantic_batch_tuning_is_not_a_build_contract_field() -> None:
 def test_each_semantic_field_changes_the_contract_digest() -> None:
     contract = _semantic_contract()
     changed = (
-        replace(contract, index_schema_version=str(storage.SCHEMA_VERSION + 1)),
+        replace(contract, index_schema_version=str(schema.SCHEMA_VERSION + 1)),
         replace(contract, parser_contract_version=2),
         replace(contract, chunking_contract_version=2),
         replace(contract, resolver_contract_version=2),

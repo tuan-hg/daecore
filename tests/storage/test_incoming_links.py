@@ -8,11 +8,10 @@ from contextlib import closing
 
 import pytest
 
-from daecore import storage
 from daecore.documents import LinkSource, identity, outline_document, resolve_link
 from daecore.memory import index_projection
+from daecore.storage.index import chunk_projection, connections, document_writers, model_policy
 from daecore.storage.index import document_state as documents
-from daecore.storage.index import document_writers
 from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_links import current_memory_links
 from tests._helpers.records import make_record
@@ -43,7 +42,7 @@ MEMORIES = (
     ('The shared page is [here](C:/work/b/shared.md).', None),
     ('Noted.', '[[x]] and `x.md` and [readme](README.md).'),
 )
-DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
+DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 
 
 def _memories():
@@ -57,8 +56,8 @@ def _memories():
 
 
 def _build(path, corpus, records, *, reverse=False):
-    conn = storage.open_db(path, encryption_key=b'x' * 32)
-    storage.init_schema(conn)
+    conn = connections.open_db(path, encryption_key=b'x' * 32)
+    chunk_projection.init_schema(conn)
     conn.execute('BEGIN')
     items = list(corpus.items())
     for (workspace, source_path), text in reversed(items) if reverse else items:

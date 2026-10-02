@@ -630,9 +630,9 @@ def read_index_profile(
         )
     # Metadata needs the current committed WAL snapshot, but no payload
     # catalog or writer lease. Health must still work while payloads publish.
-    from daecore import storage as _pkg
+    from daecore.storage.index import connections
 
-    conn = _pkg.open_db_readonly(resolved, allow_wal=True, metadata_only=True)
+    conn = connections.open_db_readonly(resolved, allow_wal=True, metadata_only=True)
     try:
         conn.execute('BEGIN')
         columns = {row[1] for row in conn.execute('PRAGMA table_info(chunks)')}

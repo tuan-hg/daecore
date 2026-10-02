@@ -7,11 +7,11 @@ from contextlib import closing
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.memory import consent as memory_consent
 from daecore.memory import index_projection
 from daecore.memory.records.coordinates import Origin
 from daecore.retrieval.build.memory import clear_projected_memory_rows, project_memory_records
+from daecore.storage.index import connections, model_policy
 from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_links import current_memory_links, stored_memory_links
 from tests._helpers.records import make_record
@@ -30,7 +30,7 @@ def test_many_stored_link_spans_keep_raw_bytes_after_normalization(prefix, endin
         assert (link.start, link.end) == (raw.index(written), raw.index(written) + len(written))
 
 BODY = 'Deploys follow `docs/deploy.md` and [the runbook](ops/runbook.md#rollback).'
-DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
+DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 
 
 def _project(conn, record):
@@ -170,7 +170,7 @@ def test_a_full_build_records_the_same_links_as_a_live_save(tmp_path, index, ori
 
     built_path = tmp_path / 'built.db'
     create_index(built_path)
-    with closing(storage.open_db(built_path)) as built:
+    with closing(connections.open_db(built_path)) as built:
         _project(built, stale)
         project_memory_records(
             built, serving=None, record_batches=[[record]], embedder=_Embedder(),

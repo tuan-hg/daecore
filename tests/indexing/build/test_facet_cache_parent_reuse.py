@@ -2,15 +2,15 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from daecore import storage
 from daecore.retrieval.build import facets
+from daecore.storage.index import chunk_projection, connections, metadata
 from tests._helpers.chunk_geometry import character_geometry
 from tests._helpers.chunks import make_chunk, project_chunks
 
 
 def test_facet_cache_reuses_retained_overflow_parent(tmp_path) -> None:
-    serving = storage.open_db(tmp_path / "serving.db")
-    storage.init_schema(serving, embed_dim=3)
+    serving = connections.open_db(tmp_path / "serving.db")
+    chunk_projection.init_schema(serving, embed_dim=3)
     chunk = make_chunk(
         "canonical parent body",
         source="lessons",
@@ -26,8 +26,8 @@ def test_facet_cache_reuses_retained_overflow_parent(tmp_path) -> None:
         content_types=["mechanism"],
         facet_posteriors={"mechanism": 0.9},
     )
-    storage.stage_chunk_parent(serving, chunk=parent, now_epoch=1)
-    storage.set_meta(serving, "facet_semantic_sha256", "f" * 64)
+    chunk_projection.stage_chunk_parent(serving, chunk=parent, now_epoch=1)
+    metadata.set_meta(serving, "facet_semantic_sha256", "f" * 64)
     serving.commit()
 
     cache = facets.facet_cache_for_window(
@@ -38,7 +38,7 @@ def test_facet_cache_reuses_retained_overflow_parent(tmp_path) -> None:
         reuse_inference_artifacts=True,
     )
 
-    legacy_id = storage.chunk_id(
+    legacy_id = chunk_projection.chunk_id(
         chunk["content"],
         chunk["source_path"],
         chunk["section_path"],
@@ -50,8 +50,8 @@ def test_facet_cache_reuses_retained_overflow_parent(tmp_path) -> None:
 def test_facet_cache_keeps_chunk_hits_when_legacy_index_has_no_parent_table(
     tmp_path,
 ) -> None:
-    serving = storage.open_db(tmp_path / "legacy-serving.db")
-    storage.init_schema(serving, embed_dim=3)
+    serving = connections.open_db(tmp_path / "legacy-serving.db")
+    chunk_projection.init_schema(serving, embed_dim=3)
     chunk = make_chunk(
         "ordinary canonical body",
         source="lessons",
@@ -66,8 +66,8 @@ def test_facet_cache_keeps_chunk_hits_when_legacy_index_has_no_parent_table(
         content_types=["mechanism"],
         facet_posteriors={"mechanism": 0.9},
     )
-    storage.insert_chunk(serving, chunk=chunk, embedding=[0.0] * 3, now_epoch=1)
-    storage.set_meta(serving, "facet_semantic_sha256", "f" * 64)
+    chunk_projection.insert_chunk(serving, chunk=chunk, embedding=[0.0] * 3, now_epoch=1)
+    metadata.set_meta(serving, "facet_semantic_sha256", "f" * 64)
     serving.execute("DROP TABLE chunk_parents")
     serving.commit()
 
@@ -79,7 +79,7 @@ def test_facet_cache_keeps_chunk_hits_when_legacy_index_has_no_parent_table(
         reuse_inference_artifacts=True,
     )
 
-    legacy_id = storage.chunk_id(
+    legacy_id = chunk_projection.chunk_id(
         chunk["content"],
         chunk["source_path"],
         chunk["section_path"],
@@ -89,7 +89,7 @@ def test_facet_cache_keeps_chunk_hits_when_legacy_index_has_no_parent_table(
 
 
 def test_unsupported_pre_geometry_format_is_not_reused(tmp_path) -> None:
-    serving = storage.open_db(tmp_path / "pre-geometry-serving.db")
+    serving = connections.open_db(tmp_path / "pre-geometry-serving.db")
     serving.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
     serving.execute(
         "CREATE TABLE chunks ("
@@ -123,7 +123,7 @@ def test_unsupported_pre_geometry_format_is_not_reused(tmp_path) -> None:
             "tau-v1",
         ),
     )
-    storage.set_meta(serving, "facet_semantic_sha256", "f" * 64)
+    metadata.set_meta(serving, "facet_semantic_sha256", "f" * 64)
     serving.commit()
 
     cache = facets.facet_cache_for_window(

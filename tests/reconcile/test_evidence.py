@@ -125,15 +125,15 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
 
 
 def test_old_index_plans_its_schema_rebuild_before_current_population_queries(tmp_path, monkeypatch):
-    from daecore import storage
+    from daecore.storage.index import chunk_projection, connections, metadata, schema
 
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.init_schema(conn)
+        chunk_projection.init_schema(conn)
         conn.execute('DROP TABLE chunk_parents')
-        storage.set_meta(conn, 'schema_version', str(storage.SCHEMA_VERSION - 1))
+        metadata.set_meta(conn, 'schema_version', str(schema.SCHEMA_VERSION - 1))
         conn.commit()
     finally:
         conn.close()
@@ -142,15 +142,15 @@ def test_old_index_plans_its_schema_rebuild_before_current_population_queries(tm
 
 
 def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeypatch):
-    from daecore import storage
+    from daecore.storage.index import chunk_projection, connections, metadata, schema
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.init_schema(conn)
-        storage.set_meta(conn, 'schema_version', str(storage.SCHEMA_VERSION))
-        storage.set_meta(conn, 'embedder_fingerprint', 'embed-fp')
-        storage.set_meta(conn, 'classifier_version', 'clf-v1')
+        chunk_projection.init_schema(conn)
+        metadata.set_meta(conn, 'schema_version', str(schema.SCHEMA_VERSION))
+        metadata.set_meta(conn, 'embedder_fingerprint', 'embed-fp')
+        metadata.set_meta(conn, 'classifier_version', 'clf-v1')
         conn.commit()
     finally:
         conn.close()
@@ -159,7 +159,7 @@ def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeyp
     fp = rc.stored_fingerprints_for(_load_config(args))
     assert fp == {
         **_EMPTY_INDEX_FINGERPRINTS,
-        'schema_version': str(storage.SCHEMA_VERSION),
+        'schema_version': str(schema.SCHEMA_VERSION),
         'embedder_fingerprint': 'embed-fp',
         'classifier_version': 'clf-v1',
     }
@@ -169,13 +169,13 @@ def test_stored_fingerprints_split_brain_forces_mismatch(tmp_path, monkeypatch):
     """Index says clf-v1, store still says clf-v0 (a prior reclassify crashed
     between the two anchor writes) -- must read as a mismatch, never as
     "current", so the classifier rule re-fires and both sides converge."""
-    from daecore import storage
+    from daecore.storage.index import chunk_projection, connections, metadata
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.init_schema(conn)
-        storage.set_meta(conn, 'classifier_version', 'clf-v1')
+        chunk_projection.init_schema(conn)
+        metadata.set_meta(conn, 'classifier_version', 'clf-v1')
         conn.commit()
     finally:
         conn.close()
@@ -221,12 +221,12 @@ def test_eligible_rules_empty_home_plans_nothing(tmp_path, monkeypatch):
 
 
 def test_eligible_rules_index_only_excludes_classifier(tmp_path, monkeypatch):
-    from daecore import storage
+    from daecore.storage.index import chunk_projection, connections
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.init_schema(conn)
+        chunk_projection.init_schema(conn)
         conn.commit()
     finally:
         conn.close()
@@ -259,12 +259,12 @@ def test_eligible_rules_empty_store_excludes_classifier(tmp_path, monkeypatch):
 def test_eligible_rules_split_brain_failsafe_still_fires(tmp_path, monkeypatch):
     """Eligibility must not weaken the None-anchor fail-safe: when the subject
     EXISTS but its anchor is missing/mismatched, the rule still plans."""
-    from daecore import storage
+    from daecore.storage.index import chunk_projection, connections
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
-        storage.init_schema(conn)
+        chunk_projection.init_schema(conn)
         conn.commit()
     finally:
         conn.close()

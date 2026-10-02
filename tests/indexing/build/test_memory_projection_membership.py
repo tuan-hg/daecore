@@ -17,11 +17,11 @@ from datetime import UTC, datetime, timedelta
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.memory import consent as memory_consent
 from daecore.memory.records.coordinates import Attention, Origin
 from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
 from daecore.retrieval.build.memory import _projectable, project_memory_records
+from daecore.storage.index import chunk_projection, connections
 from tests._helpers.records import make_record
 
 DIM = 8
@@ -30,8 +30,8 @@ TEST_NOW = datetime(2026, 7, 2, tzinfo=UTC)
 
 @pytest.fixture
 def candidate_db(tmp_path):
-    conn = storage.open_db(tmp_path / 'progress-candidate.db')
-    storage.init_schema(conn, embed_dim=DIM)
+    conn = connections.open_db(tmp_path / 'progress-candidate.db')
+    chunk_projection.init_schema(conn, embed_dim=DIM)
     try:
         yield conn
     finally:
@@ -124,7 +124,7 @@ def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeyp
     elif posture == 'different_identity':
         imported.metadata['_daecore_source_id'] = 'src_' + 'f' * 32
     # A resumed candidate must lose a previously published, now-excluded row.
-    storage.upsert_memory_chunk(candidate_db, chunk=record_to_chunk(imported),
+    chunk_projection.upsert_memory_chunk(candidate_db, chunk=record_to_chunk(imported),
                                 embedding=[0.5] * DIM, now_epoch=1)
     candidate_db.commit()
     owned = _record('Owned memory remains projectable.', Attention.DORMANT)
@@ -158,7 +158,7 @@ def test_rebuild_with_unreadable_consent_clears_stale_projection(candidate_db):
     from daecore.paths import home
 
     record = make_record('Imported content.', origin=Origin.IMPORTED)
-    storage.upsert_memory_chunk(candidate_db, chunk=record_to_chunk(record),
+    chunk_projection.upsert_memory_chunk(candidate_db, chunk=record_to_chunk(record),
                                 embedding=[0.5] * DIM, now_epoch=1)
     candidate_db.commit()
     assert _indexed_memory_ids(candidate_db) == {record.id}
@@ -192,8 +192,8 @@ def test_projectable_admits_dormant_and_marker_text_excluding_only_retired():
 
 
 def test_build_projects_dormant_records_into_the_index(tmp_path):
-    candidate_db = storage.open_db(tmp_path / "candidate.db")
-    storage.init_schema(candidate_db, embed_dim=DIM)
+    candidate_db = connections.open_db(tmp_path / "candidate.db")
+    chunk_projection.init_schema(candidate_db, embed_dim=DIM)
 
     active = _record("active note", Attention.ACTIVE)
     dormant = _record("dormant note", Attention.DORMANT)

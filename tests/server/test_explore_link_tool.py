@@ -11,12 +11,12 @@ from typing import get_type_hints
 import pytest
 from pydantic import TypeAdapter
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id, heading_id
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
@@ -46,8 +46,8 @@ def tool(monkeypatch):
     with closing(MemoryStore(serving_context().config())) as provisioned:
         provisioned.list_events()
     base = serving_context().config().index_path
-    with closing(storage.open_db(base)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         stamp_build_contract_meta(conn, character_geometry())
         stamp_embedding_execution(conn)
         write_document(conn, IndexedDocument(
@@ -55,7 +55,7 @@ def tool(monkeypatch):
             input_sha256=hashlib.sha256(GUIDE.encode()).hexdigest(), outline=outline_document(GUIDE, markdown=True),
         ))
         conn.commit()
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     functions = {entry.name: entry.fn for entry in server.mcp._tool_manager.list_tools()}
     with gens.generation_lease(base):
         yield SimpleNamespace(
@@ -67,7 +67,7 @@ def tool(monkeypatch):
 def _citing(tool, count):
     """``count`` memories citing the guide, projected into the index."""
     ids = []
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         for number in range(count):
             record = tool.store.remember(
                 f'Installs run twice, note {number}.', corpus_resolver=_resolve,
@@ -109,12 +109,12 @@ def test_record_files_return_a_path_and_passage_roots_return_the_named_content(t
     path = 'events.jsonl'
     contents = ['The first event returned by recall.', 'The second event returned by recall.']
     passages = []
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='live',
                                              input_sha256=hashlib.sha256(b'events').hexdigest(), outline=None))
         for content in contents:
             (chunk,) = project_chunks([make_chunk(content, source_path=path, workspace_id=WS)])
-            rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+            rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
             passages.append(conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0])
         conn.commit()
     (file,) = _packet(tool, root=document_id(WS, path))['items']
@@ -212,7 +212,7 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool, hidden):
         if change is not None:
             path, state, target = change
             text = f'# Notes\n\nSee [the guide]({target}).\n'
-            with closing(storage.open_db(tool.base)) as conn:
+            with closing(connections.open_db(tool.base)) as conn:
                 write_document(conn, IndexedDocument(
                     workspace_id=WS, source_path=path, corpus_state=state,
                     input_sha256=hashlib.sha256(text.encode()).hexdigest(),
@@ -236,7 +236,7 @@ def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(to
     _citing(tool, 25)
     first = _packet(tool, root='docs/guide.md', direction='incoming')
     assert first['status'] == 'partial' and first['cursor']
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         delete_document(conn, WS, 'docs/guide.md')
         conn.commit()
     refused = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
@@ -341,7 +341,7 @@ def _links(tool, reference, **arguments) -> dict:
 
 
 def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id=WS, source_path='docs/gone.md', corpus_state='live',
             input_sha256=hashlib.sha256(b'# Gone\n\nSoon removed.\n').hexdigest(),
@@ -360,7 +360,7 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
             CitationInput(gone_id, target_quote='Soon removed.'),
         ),
     ).record
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         index_projection.project_record(conn, tool.store.get(record.id), [0.25] * 3)
         from daecore.storage.index.document_writers import delete_document
 
@@ -395,7 +395,7 @@ def test_inspection_keeps_an_oversized_link_and_pages_after_its_bounded_preview(
     # Quotes cost two JSON characters each; raw string length is not the budget.
     written = '[' + '"' * 9_000 + '](guide.md)'
     body = '# Links\n\n' + written + '\n\n[Next](guide.md)\n'
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id=WS, source_path='docs/long.md', corpus_state='live',
             input_sha256=hashlib.sha256(body.encode()).hexdigest(), outline=outline_document(body, markdown=True),
@@ -447,7 +447,7 @@ def test_source_abbreviations_match_only_the_readers_eligible_documents(tool, re
     visible = document_id(WS, visible_path)
     hidden = document_id('ws-hidden', hidden_path)
     assert visible[:12] == hidden[:12] and visible != hidden
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         for scope, path in ((WS, visible_path), ('ws-hidden', hidden_path)):
             text = '# Evidence\n\nExact source words.\n'
             write_document(conn, IndexedDocument(
@@ -503,7 +503,7 @@ def test_a_walk_resolves_short_ids_and_explains_retired_or_ambiguous_roots(tool)
 @pytest.mark.parametrize('path', ['mem_notes.md', 'imp_notes.md', 'corp_notes.md', 'doc_notes/guide.md'])
 def test_file_names_starting_like_ids_remain_file_paths(tool, path):
     text = '# Notes\n\nEvidence under the named heading.\n'
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id=WS, source_path=path, corpus_state='live',
             input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
@@ -529,10 +529,10 @@ def test_passage_ids_resolve_only_among_passages_a_reader_can_reach(tool):
         entry, WorkspaceEntry('ws-off', 'off', entry.root_path + '-off', disabled=True),
     )))
     ids = {}
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         for workspace in (WS, 'ws-off'):
             (chunk,) = project_chunks([make_chunk(f'Words kept in {workspace}.', workspace_id=workspace)])
-            rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+            rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
             ids[workspace] = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
         conn.commit()
 
@@ -558,7 +558,7 @@ def test_a_walk_whose_links_changed_still_completes_and_says_so(tool):
         'A later memory relies on the guide too.', corpus_resolver=_resolve,
         citations=(CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),),
     ).record
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         index_projection.project_record(conn, tool.store.get(record.id), [0.25] * 3)
         conn.commit()
     last = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
@@ -582,7 +582,7 @@ def test_a_root_whose_outline_overflows_a_page_is_refused_before_a_walk_starts(t
         f'# Heading {heading}: ' + 'a very long descriptive title ' * 30 + '\n\nWords under it.\n\n'
         for heading in range(40)
     )
-    with closing(storage.open_db(tool.base)) as conn:
+    with closing(connections.open_db(tool.base)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id=WS, source_path=path, corpus_state='live',
             input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),

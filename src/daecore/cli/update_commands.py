@@ -761,7 +761,7 @@ def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
             f'{type(exc).__name__}: {exc}'
         ) from exc
     try:
-        from daecore import storage
+        from daecore.storage.index import connections, metadata
         from daecore.storage.index.generations import index_exists
 
         if not index_exists(config.index_path):
@@ -769,10 +769,10 @@ def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
         from daecore.storage.index.pointer import read_pointer
 
         pointer = read_pointer(config.index_path)
-        conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+        conn = connections.open_db_readonly(config.index_path, allow_wal=True)
         try:
             values = {
-                key: storage.get_meta(conn, key)
+                key: metadata.get_meta(conn, key)
                 for key in (
                     'embed_compat_contract',
                     'corpus_embed_provider',

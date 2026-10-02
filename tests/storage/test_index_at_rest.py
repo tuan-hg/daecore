@@ -46,13 +46,13 @@ def test_index_key_is_deterministic_and_domain_separated() -> None:
 
 
 def test_new_index_is_sqlcipher(tmp_path, monkeypatch) -> None:
-    from daecore import storage
+    from daecore.storage.index import connections
 
     home = tmp_path / 'home'
     expected_key = _install_key(monkeypatch, home, b'k' * 32)
     db = home / 'index.db.gen-0001'
 
-    conn = storage.open_db(db)
+    conn = connections.open_db(db)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
         conn.execute('INSERT INTO proof(value) VALUES (?)', ('secret-body',))
@@ -67,7 +67,7 @@ def test_new_index_is_sqlcipher(tmp_path, monkeypatch) -> None:
             plain.execute('SELECT value FROM proof').fetchone()
     finally:
         plain.close()
-    reopened = storage.open_db_readonly(db)
+    reopened = connections.open_db_readonly(db)
     try:
         assert reopened.execute('SELECT value FROM proof').fetchone()[0] == 'secret-body'
     finally:
@@ -77,13 +77,13 @@ def test_new_index_is_sqlcipher(tmp_path, monkeypatch) -> None:
 
 def test_encryption_probe_accepts_committed_live_wal(tmp_path, monkeypatch) -> None:
     """A healthy serving generation may have committed work in its WAL."""
-    from daecore import storage
+    from daecore.storage.index import connections
     from daecore.storage.integrity import serving_index_encryption_probe
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'w' * 32)
     db = home / 'index.db.gen-0001'
-    writer = storage.open_db(db)
+    writer = connections.open_db(db)
     try:
         writer.execute('PRAGMA wal_autocheckpoint=0')
         writer.execute('CREATE TABLE proof(value TEXT)')
@@ -106,7 +106,7 @@ def test_encryption_probe_accepts_committed_live_wal(tmp_path, monkeypatch) -> N
 def test_plaintext_index_is_refused_even_readonly(tmp_path, monkeypatch) -> None:
     # Encryption is mandatory: a plaintext index is refused on every open
     # path, including read-only, whenever the home key is resolvable.
-    from daecore import storage
+    from daecore.storage.index import connections
     from daecore.storage.index.key import PlaintextIndexAfterEncryptionError
 
     home = tmp_path / 'home'
@@ -119,7 +119,7 @@ def test_plaintext_index_is_refused_even_readonly(tmp_path, monkeypatch) -> None
     plain.close()
 
     with pytest.raises(PlaintextIndexAfterEncryptionError):
-        storage.open_db_readonly(db)
+        connections.open_db_readonly(db)
 
 
 def test_generation_open_encrypts_outside_home_directory(
@@ -128,9 +128,8 @@ def test_generation_open_encrypts_outside_home_directory(
     # A generation whose logical base lives outside DAECORE_HOME still
     # encrypts under the resolved home key — encryption follows the key,
     # not the directory layout.
-    from daecore import storage
+    from daecore.storage.index import connections, pointer
     from daecore.storage.index import key as index_key
-    from daecore.storage.index import pointer
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
@@ -156,7 +155,7 @@ def test_generation_open_encrypts_outside_home_directory(
     index_key.clear_index_key_cache()
     built = pointer.generation_path(base, 1)
 
-    conn = storage.open_db(built)
+    conn = connections.open_db(built)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
         conn.execute('INSERT INTO proof VALUES ("encrypted-generation")')
@@ -165,7 +164,7 @@ def test_generation_open_encrypts_outside_home_directory(
         conn.close()
 
     assert built.read_bytes()[:16] != b'SQLite format 3\x00'
-    reopened = storage.open_db_readonly(built)
+    reopened = connections.open_db_readonly(built)
     try:
         assert reopened.execute('SELECT value FROM proof').fetchone()[0] == (
             'encrypted-generation'
@@ -196,15 +195,14 @@ def test_generation_activation_marker_forbids_legacy_fallback(
 def test_encrypted_generation_commit_publishes_activation_marker(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore import storage
+    from daecore.storage.index import connections, pointer
     from daecore.storage.index import generations as gens
-    from daecore.storage.index import pointer
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'p' * 32)
     base = home / 'index.db'
     built = pointer.generation_path(base, 1)
-    conn = storage.open_db(built)
+    conn = connections.open_db(built)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
         conn.execute('INSERT INTO proof(value) VALUES ("encrypted")')
@@ -219,7 +217,7 @@ def test_encrypted_generation_commit_publishes_activation_marker(
         pointer.generation_activation_marker(base).read_text(encoding='utf-8')
     )
     assert marker['schema'] == pointer._ACTIVATION_MARKER_SCHEMA
-    logical = storage.open_db_readonly(base)
+    logical = connections.open_db_readonly(base)
     try:
         assert logical.execute('SELECT value FROM proof').fetchone()[0] == 'encrypted'
     finally:
@@ -230,9 +228,8 @@ def test_generation_commit_verifies_with_explicit_target_key(
     tmp_path, monkeypatch,
 ) -> None:
     """An explicit build key must reach the pre-publication integrity probe."""
-    from daecore import storage
+    from daecore.storage.index import connections, pointer
     from daecore.storage.index import generations as gens
-    from daecore.storage.index import pointer
 
     home = tmp_path / 'home'
     ambient_key = _install_key(monkeypatch, home, b'a' * 32)
@@ -241,7 +238,7 @@ def test_generation_commit_verifies_with_explicit_target_key(
 
     base = home / 'index.db'
     built = pointer.generation_path(base, 1)
-    conn = storage.open_db(built, encryption_key=target_key)
+    conn = connections.open_db(built, encryption_key=target_key)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
         conn.execute('INSERT INTO proof(value) VALUES ("target-key")')
@@ -252,7 +249,7 @@ def test_generation_commit_verifies_with_explicit_target_key(
     ptr = gens.commit_generation(base, built, encryption_key=target_key)
 
     assert ptr.path == built
-    reopened = storage.open_db_readonly(built, encryption_key=target_key)
+    reopened = connections.open_db_readonly(built, encryption_key=target_key)
     try:
         assert reopened.execute('SELECT value FROM proof').fetchone()[0] == 'target-key'
     finally:
@@ -265,15 +262,14 @@ def test_activation_marker_crash_forbids_pointer_publication(
 ) -> None:
     # The activation marker publishes BEFORE the pointer; a crash inside the
     # marker write must leave the pointer unpublished (fail closed).
-    from daecore import storage
+    from daecore.storage.index import connections, pointer
     from daecore.storage.index import generations as gens
-    from daecore.storage.index import pointer
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'r' * 32)
     base = home / 'index.db'
     built = pointer.generation_path(base, 1)
-    conn = storage.open_db(built)
+    conn = connections.open_db(built)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
         conn.commit()
@@ -314,7 +310,7 @@ def test_plain_generation_commit_is_refused(tmp_path, monkeypatch) -> None:
 
 
 def test_snapshot_index_copy_refuses_plaintext_source(tmp_path, monkeypatch) -> None:
-    from daecore import storage
+    from daecore.storage.index import connections
     from daecore.storage.index.key import PlaintextIndexAfterEncryptionError
 
     home = tmp_path / 'home'
@@ -328,7 +324,7 @@ def test_snapshot_index_copy_refuses_plaintext_source(tmp_path, monkeypatch) -> 
     conn.close()
 
     with pytest.raises(PlaintextIndexAfterEncryptionError):
-        storage.snapshot_index_copy(source, target)
+        connections.snapshot_index_copy(source, target)
 
     assert not target.exists()
 
@@ -336,13 +332,13 @@ def test_snapshot_index_copy_refuses_plaintext_source(tmp_path, monkeypatch) -> 
 def test_snapshot_index_copy_preserves_committed_wal_and_ciphertext(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore import storage
+    from daecore.storage.index import connections
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b's' * 32)
     source = home / 'encrypted.db'
     target = home / 'encrypted-copy.db'
-    conn = storage.open_db(source)
+    conn = connections.open_db(source)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
         conn.commit()
@@ -350,13 +346,13 @@ def test_snapshot_index_copy_preserves_committed_wal_and_ciphertext(
         conn.execute('INSERT INTO proof VALUES ("cipher-snapshot")')
         conn.commit()
         conn.execute('INSERT INTO proof VALUES ("uncommitted")')
-        storage.snapshot_index_copy(source, target)
+        connections.snapshot_index_copy(source, target)
     finally:
         conn.rollback()
         conn.close()
 
     assert target.read_bytes()[:16] != b'SQLite format 3\x00'
-    copied = storage.open_db_readonly(target)
+    copied = connections.open_db_readonly(target)
     try:
         assert [row[0] for row in copied.execute('SELECT value FROM proof')] == ['cipher-snapshot']
     finally:
@@ -364,16 +360,16 @@ def test_snapshot_index_copy_preserves_committed_wal_and_ciphertext(
 
 
 def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeypatch):
-    from daecore import storage
+    from daecore.storage.index import chunk_projection, connections
     from daecore.storage.index.search_atoms import search_integrity_faults, search_schema_faults
     from tests.storage.test_search_atoms import _put
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b's' * 32)
     source, target = home / 'source.db', home / 'copy.db'
-    conn = storage.open_db(source)
+    conn = connections.open_db(source)
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         first = _put(conn, 'first.md', 'anchor shared')
         _put(conn, 'second.md', 'anchor shared')
         _put(conn, 'third.md', 'anchor distinct', vector=(0., 1., 0.))
@@ -384,8 +380,8 @@ def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeyp
         vectors = list(zip([row[0] for row in references], conn.payloads.read(row[1] for row in references), strict=True))
     finally:
         conn.close()
-    storage.snapshot_index_copy(source, target)
-    copied = storage.open_db(target)
+    connections.snapshot_index_copy(source, target)
+    copied = connections.open_db(target)
     try:
         copied.execute('VACUUM')
         assert search_schema_faults(copied) == []
@@ -455,14 +451,14 @@ def test_orphaned_plaintext_index_sidecars_covers_bak_and_rebuild(tmp_path) -> N
 def test_sidecars_with_a_verified_encrypted_parent_are_not_plaintext_residue(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore import storage
+    from daecore.storage.index import connections
     from daecore.storage.index.key import orphaned_plaintext_index_sidecars
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'e' * 32)
     base = home / 'index.db'
     encrypted = home / 'index.db.gen-0001'
-    conn = storage.open_db(encrypted)
+    conn = connections.open_db(encrypted)
     try:
         conn.execute('CREATE TABLE proof(value TEXT)')
         conn.execute("INSERT INTO proof VALUES ('ciphertext')")

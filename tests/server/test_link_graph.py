@@ -8,7 +8,6 @@ from contextlib import closing, contextmanager
 
 import pytest
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id, heading_id
 from daecore.memory import index_projection
@@ -43,6 +42,7 @@ from daecore.server.search.link_walks import (
     WalkRootError,
     walk_page,
 )
+from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
@@ -65,7 +65,7 @@ DEPLOY = '# Deploy\n\nRebuild the index before every deploy.\n\n## Rollback\n\nR
 NOTES = '# Notes\n\nSee [missing](gone.md).\n'
 CORPUS = {'docs/guide.md': GUIDE, 'docs/deploy.md': DEPLOY, 'docs/notes.md': NOTES}
 QUOTE = 'Run the installer twice.'
-DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
+DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 # The import source of the imported memories these tests hide or show.
 SOURCE = 'imported:codex'
 ADMITTED = {SOURCE: {'enabled': True, 'source_id': source_id_fixture(SOURCE)}}
@@ -123,7 +123,7 @@ def world(tmp_path, store):
     )
     path = tmp_path / 'index.db'
     create_index(path)
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     for source, text in CORPUS.items():
         _write(conn, source, text)
     for record in store.list_records():
@@ -405,7 +405,7 @@ def test_a_record_file_passage_root_shows_that_passages_own_content(world, store
         body = f'Event {number}: exact stored content.'
         chunk = project_chunks([make_chunk('Events\n' + body, header_length=len('Events\n'),
                                            source_path=path, workspace_id=WS, chunk_index=number)])[0]
-        rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * DIMENSIONS, now_epoch=0)
+        rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * DIMENSIONS, now_epoch=0)
         passage = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
         passages.append((passage, body))
     conn.commit()
@@ -457,7 +457,7 @@ def test_roots_by_path_heading_and_passage(world, store):
     chunk = project_chunks([make_chunk(
         'Use it daily, as `docs/notes.md` says.', workspace_id=WS, source_path='docs/guide.md', source='docs',
     )], source_name='docs')[0]
-    storage.insert_chunk(conn, chunk=chunk, embedding=[0.25] * DIMENSIONS, now_epoch=0)
+    chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * DIMENSIONS, now_epoch=0)
     conn.commit()
     (passage,) = [str(row[0]) for row in conn.execute('SELECT id FROM chunks WHERE memory_id IS NULL')]
     assert graph.root(passage) == (_doc('docs/guide.md', 'Guide', 'Usage'), 'document')
@@ -579,7 +579,7 @@ def test_a_citation_of_a_duplicate_heading_lands_on_that_heading(tmp_path, store
     )).record
     path = tmp_path / 'index.db'
     create_index(path)
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         _write(conn, 'docs/dup.md', text)
         index_projection.project_record(conn, record, [0.25] * DIMENSIONS)
         conn.commit()
@@ -638,7 +638,7 @@ def test_imported_memory_files_are_walked_while_their_source_is_admitted(tmp_pat
     import_native_memory_sources(cfg, [source])
     path = tmp_path / 'index.db'
     create_index(path)
-    with closing(MemoryStore(cfg)) as native, closing(storage.open_db(path)) as conn:
+    with closing(MemoryStore(cfg)) as native, closing(connections.open_db(path)) as conn:
         records = [record for record in native.list_records() if not record.is_owned]
         scope = records[0].metadata['_daecore_source_id']
         admitted = consent_state()
@@ -676,7 +676,7 @@ def test_the_co_citation_shortcut_charges_both_readings_and_resumes(tmp_path, st
         return read(view, binding, **kwargs)
 
     monkeypatch.setattr(IndexCitationView, 'read', counted)
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         for source, text in CORPUS.items():
             _write(conn, source, text)
         index_projection.project_record(conn, store.get(memory.id), [0.25] * DIMENSIONS)
@@ -711,7 +711,7 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
     create_index(path)
     request = WalkRequest(root.id, workspaces=(WS,), direction='outgoing', depth=3)
     cache = ContinuationCache()
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         @contextmanager
         def open_graph():
             with index_memory_snapshot(conn, store) as (index, snapshot):
@@ -765,7 +765,7 @@ def test_an_imported_memory_follows_only_the_links_inside_its_own_passage(tmp_pa
     import_native_memory_sources(cfg, [source])
     path = tmp_path / 'index.db'
     create_index(path)
-    with closing(MemoryStore(cfg)) as native, closing(storage.open_db(path)) as conn:
+    with closing(MemoryStore(cfg)) as native, closing(connections.open_db(path)) as conn:
         records = [record for record in native.list_records() if not record.is_owned]
         scope = records[0].metadata['_daecore_source_id']
         admitted = consent_state()
@@ -791,7 +791,7 @@ def test_structural_pages_read_only_the_requested_headings(tmp_path, store):
     create_index(path)
     text = ''.join(f'# Section {number}\n\nEvidence {number}.\n\n' for number in range(1000))
     request = WalkRequest(_doc('large.md'), workspaces=(WS,), structure=True)
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         _write(conn, 'large.md', text)
         with index_memory_snapshot(conn, store) as (index, snapshot):
             graph = IndexGraph(conn=index, store=snapshot, request=request, roots=ROOTS, scopes=(WS,), consent={},
@@ -834,7 +834,7 @@ def test_outline_preview_reads_its_32_entries_and_an_exact_count(tmp_path, store
     create_index(path)
     text = ''.join(f'# Section {number}\n\nEvidence {number}.\n\n' for number in range(1000))
     request = WalkRequest(_doc('large.md'), workspaces=(WS,), structure=True)
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         _write(conn, 'large.md', text)
         with index_memory_snapshot(conn, store) as (index, snapshot):
             graph = IndexGraph(conn=index, store=snapshot, request=request, roots=ROOTS, scopes=(WS,), consent={},

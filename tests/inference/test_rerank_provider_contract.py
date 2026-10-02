@@ -8,12 +8,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.inference import lora_reranker as reranker
+from daecore.storage.index import model_policy
 
 
 def _cuda_spec():
-    return reranker.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL]
+    return reranker.RERANK_BUNDLE_SPECS[model_policy.DEFAULT_RERANKER_MODEL]
 
 
 

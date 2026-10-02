@@ -17,12 +17,12 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.config import load_config
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
 from daecore.retrieval.build import discovery as discovery_module
 from daecore.retrieval.build import facets as facets_module
 from daecore.retrieval.build import global_build, workspace_build
+from daecore.storage.index import chunk_projection, connections, metadata
 from daecore.storage.index.generations import GenerationCandidateExistsError
 from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
@@ -94,7 +94,7 @@ def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
     # build_global_index installs generationally (index.db.gen-NNNN + pointer
     # flip) and encrypts fresh installs. The storage boundary resolves both the
     # pointer and the installation-global index key.
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
         return {
             wsid: n
@@ -128,12 +128,12 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
 
     _build_global(cfg, load_registry())
 
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
-        assert storage.get_meta(conn, "config_hash") == cfg.registry_signature
-        assert storage.get_meta(conn, "resumable_build_receipt") is None
+        assert metadata.get_meta(conn, "config_hash") == cfg.registry_signature
+        assert metadata.get_meta(conn, "resumable_build_receipt") is None
         build_metrics = json.loads(
-            storage.get_meta(conn, "last_candidate_build_metrics") or "null"
+            metadata.get_meta(conn, "last_candidate_build_metrics") or "null"
         )
         assert build_metrics["schema_version"] == (
             "daecore.candidate-build-metrics.v2"
@@ -147,7 +147,7 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%' "
             "AND name != 'build_publication'"
         ).fetchone()[0] == 0
-        assert storage.get_meta(conn, "publication_evidence") is not None
+        assert metadata.get_meta(conn, "publication_evidence") is not None
     finally:
         conn.close()
     assert freshness.index_is_stale(cfg) is False
@@ -182,7 +182,7 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
     )})
 
     def indexed_rows(config):
-        conn = storage.open_db(config.index_path)
+        conn = connections.open_db(config.index_path)
         try:
             return {
                 (row["source_path"], row["origin"]): row["id"]
@@ -261,7 +261,7 @@ def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_
     assert first['metrics']['vectors_embedded'] == 1
     assert first['metrics']['vectors_reused_candidate'] == 0
     assert '1 to embed' in capsys.readouterr().err
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         assert conn.execute('SELECT count(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0] == 6
         assert conn.execute('SELECT count(*) FROM chunk_vectors').fetchone()[0] == 6
@@ -292,14 +292,14 @@ def test_global_build_projects_memory_with_zero_corpus_workspaces(tmp_path):
 
     assert load_registry().workspaces == ()
     assert result["chunk_count"] == 1
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         assert conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE memory_id = ?",
             (record.id,),
         ).fetchone()[0] == 1
-        assert storage.get_meta(conn, "schema_version") is not None
-        assert storage.get_meta(conn, "embedder_fingerprint") is not None
+        assert metadata.get_meta(conn, "schema_version") is not None
+        assert metadata.get_meta(conn, "embedder_fingerprint") is not None
     finally:
         conn.close()
 
@@ -499,7 +499,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     assert mem_text in seen, "cold global build must embed the memory content"
     rows = _chunks_by_workspace(cfg.index_path)
     assert rows.get("ws-a", 0) >= 1
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         assert conn.execute(
             "SELECT COUNT(*) FROM chunk_parents WHERE workspace_id='ws-a'"
@@ -521,7 +521,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     # Defense-in-depth: the cache must not just be HIT, the stamp must LAND —
     # a warm rebuild that skips the classifier but drops the facet stamp would
     # pass the skip assertions above with a null-faceted index.
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         cts = {
             r[0]
@@ -844,7 +844,7 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
 
     assert first_calls["n"] == 2
     candidate = generation_path(cfg.index_path, 1)
-    conn = storage.open_db(candidate)
+    conn = connections.open_db(candidate)
     try:
         assert conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE classifier_version = 'resume-clf@1'"
@@ -920,7 +920,7 @@ def test_declared_sections_are_classified_and_keep_their_declaration_across_a_re
         result = global_build.build_global_index(cfg, load_registry())
 
     assert result["metrics"]["candidate_adopted"] is True and calls["n"] == 1
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         rows = conn.execute(
             "SELECT source_path, content_types, classifier_version, metadata FROM chunks "
@@ -930,7 +930,7 @@ def test_declared_sections_are_classified_and_keep_their_declaration_across_a_re
         conn.close()
     assert [row["source_path"] for row in rows] == ["docs/a.md", "docs/b.md"]
     for row in rows:
-        assert storage.decode_content_types(row["content_types"]) == ["mechanism"]
+        assert chunk_projection.decode_content_types(row["content_types"]) == ["mechanism"]
         assert row["classifier_version"] == "declared-clf@1"
         declared = json.loads(row["metadata"])
         assert (declared["declared_types"], declared["declared_by"]) == (["decision"], "frontmatter")
@@ -1193,7 +1193,7 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
     _sync_stanzas()
     cfg = load_config(repo_root=a)
     _build_global(cfg, load_registry())
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         withdrawn_id = str(conn.execute(
             "SELECT id FROM chunks WHERE memory_id IS NULL LIMIT 1"
@@ -1276,7 +1276,7 @@ def test_global_build_has_one_shipping_corpus_kernel() -> None:
 def test_build_index_wrapper_records_duration(tmp_path):
     # The wrapper records last-index duration metadata for health, same as the
     # old single-repo build_index did.
-    from daecore import storage
+    from daecore.storage.index import connections, metadata
 
     a = tmp_path / "repo-a"
     _make_workspace(
@@ -1293,9 +1293,9 @@ def test_build_index_wrapper_records_duration(tmp_path):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         result = global_build.build_index(cfg)
     assert global_build.LAST_INDEX_DURATION_MS_META in result
-    conn = storage.open_db(str(cfg.index_path))
+    conn = connections.open_db(str(cfg.index_path))
     try:
-        stored = storage.get_meta(conn, global_build.LAST_INDEX_DURATION_MS_META)
+        stored = metadata.get_meta(conn, global_build.LAST_INDEX_DURATION_MS_META)
     finally:
         conn.close()
     assert stored is not None

@@ -12,8 +12,8 @@ from contextlib import closing
 
 import pytest
 
-from daecore import storage
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.storage.index import chunk_projection, connections, model_policy
 from tests._helpers.evidence_ids import shown
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -53,16 +53,16 @@ def test_focused_recall_labels_classified_passages_and_marks_the_rest(monkeypatc
         provisioned.list_events()
     base = serving_context().config().index_path
     ids = {}
-    with closing(storage.open_db(base)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         stamp_build_contract_meta(conn, character_geometry())
         stamp_embedding_execution(conn)
         for name, (text, stamp) in passages.items():
             (chunk,) = project_chunks([make_chunk(text, source_path=f'docs/{name}.md', **stamp)])
-            rowid = storage.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
+            rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
             ids[name] = shown(conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0])
         conn.commit()
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)

@@ -14,9 +14,9 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-from daecore import storage
 from daecore.config import SourceConfig
 from daecore.retrieval import workspace_resolution
+from daecore.storage.index import chunk_projection, connections, metadata
 from daecore.workspace.registry import Registry
 from tests.retrieval._workspace_manifest_support import (
     persist_workspace_manifest,
@@ -54,9 +54,9 @@ class ManifestTests:
 
     def test_missing_manifest_returns_none(self):
         index_path = self._root / 'index.db'
-        conn = storage.open_db(str(index_path))
+        conn = connections.open_db(str(index_path))
         try:
-            storage.init_schema(conn)
+            chunk_projection.init_schema(conn)
             conn.commit()
         finally:
             conn.close()
@@ -69,10 +69,10 @@ class ManifestTests:
 
     def test_corrupt_manifest_returns_none(self):
         index_path = self._root / 'index.db'
-        conn = storage.open_db(str(index_path))
+        conn = connections.open_db(str(index_path))
         try:
-            storage.init_schema(conn)
-            storage.set_meta(conn, workspace_resolution._ws_source_manifest_key('ws-x'), '{not json')
+            chunk_projection.init_schema(conn)
+            metadata.set_meta(conn, workspace_resolution._ws_source_manifest_key('ws-x'), '{not json')
             conn.commit()
         finally:
             conn.close()

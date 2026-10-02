@@ -29,7 +29,6 @@ import time
 from contextlib import closing
 from dataclasses import dataclass
 
-from daecore import storage
 from daecore.config import Config
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import source as build_source
@@ -44,6 +43,7 @@ from daecore.retrieval.build.state import (
 )
 from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.retrieval.recall_policy import FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE
+from daecore.storage.index import chunk_projection, metadata
 from daecore.storage.index.schema import FACET_PROVENANCE_KEYS, FACET_STAMP_COLUMNS, digest_bytes
 from daecore.term import Progress
 from daecore.term import task as _term_task
@@ -98,14 +98,14 @@ def facet_cache_for_window(
         return {}
     from daecore.schema_versions import INDEX_SCHEMA_VERSION
 
-    if serving is None or storage.get_meta(serving, 'schema_version') != str(INDEX_SCHEMA_VERSION):
+    if serving is None or metadata.get_meta(serving, 'schema_version') != str(INDEX_SCHEMA_VERSION):
         return {}
     from daecore.inference.classifier import FacetStamps
     from daecore.retrieval.build import source as build_source_module
 
     groups = build_source_module.group_logical_sections(chunks)
     ids = [
-        storage.chunk_id(
+        chunk_projection.chunk_id(
             group[0].get("content") or "",
             group[0].get("source_path") or "",
             group[0].get("section_path"),
@@ -127,7 +127,7 @@ def facet_cache_for_window(
         if source is None:
             continue
         if (
-            storage.get_meta(source, "facet_semantic_sha256")
+            metadata.get_meta(source, "facet_semantic_sha256")
             != contract.facet_sha256
         ):
             continue
@@ -164,8 +164,8 @@ def facet_cache_for_window(
                 fitting_rows = parent_rows = ()
         for row in rows:
             out[str(row[0])] = FacetStamps(
-                content_types=tuple(storage.decode_content_types(row[1])),
-                posteriors=storage.decode_posteriors(row[2]),
+                content_types=tuple(chunk_projection.decode_content_types(row[1])),
+                posteriors=chunk_projection.decode_posteriors(row[2]),
                 classifier_version=row[3],
                 tau_version=row[4],
             )
@@ -174,15 +174,15 @@ def facet_cache_for_window(
         content_rows = (*fitting_rows, *parent_rows)
         texts = read_texts(source, (row[5] for row in content_rows))
         for row, text in zip(content_rows, texts, strict=True):
-            key = storage.chunk_id(
+            key = chunk_projection.chunk_id(
                 text,
                 row[6] or "",
                 row[7],
                 workspace_id=row[8],
             )
             out[key] = FacetStamps(
-                content_types=tuple(storage.decode_content_types(row[1])),
-                posteriors=storage.decode_posteriors(row[2]),
+                content_types=tuple(chunk_projection.decode_content_types(row[1])),
+                posteriors=chunk_projection.decode_posteriors(row[2]),
                 classifier_version=row[3],
                 tau_version=row[4],
             )
@@ -366,13 +366,13 @@ def _hydrate_stamped_parent(conn: sqlite3.Connection, parent_id: str) -> dict | 
         return None
     return {
         "content_type": row["content_type"],
-        "content_types": storage.decode_content_types(row["content_types"]),
+        "content_types": chunk_projection.decode_content_types(row["content_types"]),
         "facet_confidence": row["facet_confidence"],
         "corpus_date": row["corpus_date"],
-        "facet_posteriors": storage.decode_posteriors(row["facet_posteriors"]),
+        "facet_posteriors": chunk_projection.decode_posteriors(row["facet_posteriors"]),
         "classifier_version": row["classifier_version"],
         "tau_version": row["tau_version"],
-        "declared_types": storage.decode_content_types(row["declared_types"]) or None,
+        "declared_types": chunk_projection.decode_content_types(row["declared_types"]) or None,
         "declared_by": row["declared_by"],
     }
 
@@ -384,7 +384,7 @@ def _stamp_row(
     table: str,
     now_epoch: int,
 ) -> None:
-    storage.update_chunk_classifier_stamp(
+    chunk_projection.update_chunk_classifier_stamp(
         conn, row["id"],
         content_type=row.get("content_type"),
         content_types=row.get("content_types"),
@@ -811,12 +811,12 @@ def _plan_facets(
                 continue
             first = group[0]
             # Workspace-aware key: in the global index the stored chunk id is
-            # workspace-scoped (storage.chunk_id prepends workspace_id), and
+            # workspace-scoped (chunk_projection.chunk_id prepends workspace_id), and
             # read_existing_facets keys the cache by that STORED id. A bare
             # 3-arg key would never hit the global cache (silent dead cache).
             # The single core passes workspace_id=None → falsy → unchanged
             # 3-arg key, byte-identical to the stored single-repo id.
-            cid = storage.chunk_id(
+            cid = chunk_projection.chunk_id(
                 first.get('content') or '',
                 first.get('source_path') or '',
                 first.get('section_path'),

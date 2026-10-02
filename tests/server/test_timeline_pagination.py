@@ -95,8 +95,8 @@ def test_date_bounds_include_the_whole_day_and_report_the_date_basis(timeline):
 
 @pytest.mark.parametrize('fraction', ['', '.999999'])
 def test_a_source_written_late_west_of_utc_is_found_on_its_utc_day(timeline, tmp_path, fraction):
-    from daecore import storage
     from daecore.parsers import builtin
+    from daecore.storage.index import chunk_projection
     from tests._helpers.chunks import make_chunk, project_chunks
 
     searcher, _, _, page = timeline
@@ -113,7 +113,7 @@ def test_a_source_written_late_west_of_utc_is_found_on_its_utc_day(timeline, tmp
     )], source_name='docs')[0]
     # The document date agrees; the passage's own date is what the timeline reads first.
     chunk['corpus_date'] = f'2026-09-23T06:30:00{fraction}Z'
-    storage.insert_chunk(searcher.conn, chunk=chunk, embedding=(1.0, 0.0, 0.0), now_epoch=1)
+    chunk_projection.insert_chunk(searcher.conn, chunk=chunk, embedding=(1.0, 0.0, 0.0), now_epoch=1)
     searcher.conn.commit()
 
     [item] = page(from_date='2026-09-23', to_date='2026-09-23')['items']
@@ -176,7 +176,7 @@ def test_damaged_runs_keep_bounded_pages_and_a_continuation_to_healthy_evidence(
 
 
 def test_unrelated_workspace_writes_and_vector_work_do_not_stale_timeline(timeline):
-    from daecore import storage
+    from daecore.storage.index import vector_encoding
 
     searcher, _, _, page = timeline
     for i in range(22):
@@ -186,7 +186,7 @@ def test_unrelated_workspace_writes_and_vector_work_do_not_stale_timeline(timeli
     _dated(searcher, 'other.md', 'anchor other workspace', '2026-09-01', workspace='b')
     from daecore.storage.index.search_atoms import replace_chunk_vector
 
-    replace_chunk_vector(searcher.conn, rowid, storage.pack_embedding([0., 1., 0.]))
+    replace_chunk_vector(searcher.conn, rowid, vector_encoding.pack_embedding([0., 1., 0.]))
     searcher.conn.commit()
     assert page(cursor=first['cursor']) == continuation
 

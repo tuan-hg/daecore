@@ -9,7 +9,6 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.config import load_config
 from daecore.inference import residency
 from daecore.inference.accelerator import MemorySnapshot
@@ -17,6 +16,7 @@ from daecore.operations.contract import Posture
 from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import facets, global_build, pipeline, reembed
 from daecore.retrieval.build import residency as build_residency
+from daecore.storage.index import connections, metadata
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -134,9 +134,9 @@ def _entry(wsid, root, name):
 
 
 def _meta(index_path, key):
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
-        return storage.get_meta(conn, key)
+        return metadata.get_meta(conn, key)
     finally:
         conn.close()
 

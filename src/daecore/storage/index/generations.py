@@ -457,14 +457,14 @@ def verify_index_file(
     from daecore.storage.index.key import IndexKeyUnavailable
 
     try:
-        from daecore import storage
+        from daecore.storage.index import connections, metadata, schema
 
-        conn = storage.open_db_readonly(
+        conn = connections.open_db_readonly(
             path, encryption_key=encryption_key, allow_wal=allow_wal,
         )
         try:
             row = conn.execute('PRAGMA quick_check').fetchone()
-            if storage.get_meta(conn, 'schema_version') == str(storage.SCHEMA_VERSION):
+            if metadata.get_meta(conn, 'schema_version') == str(schema.SCHEMA_VERSION):
                 from daecore.storage.index.payloads import verify_payloads
 
                 verify_payloads(conn)

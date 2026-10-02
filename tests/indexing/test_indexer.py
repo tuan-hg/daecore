@@ -13,7 +13,6 @@ from unittest import mock
 
 import pytest
 
-from daecore import storage
 from daecore.retrieval import (
     embedders,
     freshness,
@@ -26,7 +25,7 @@ from daecore.retrieval.build import (
 )
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.storage.index import generations as gens
-from daecore.storage.index import pointer
+from daecore.storage.index import model_policy, pointer
 from tests._helpers.evidence_ids import mem_ref
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -40,8 +39,8 @@ def _build_index_with_chunks(db_path: Path, n: int) -> None:
     verification gate. The table stays minimal: these tests exercise the
     generation install mechanics, not the chunks schema.
     """
-    from daecore import storage as _storage
-    conn = _storage.open_db(str(db_path))
+    from daecore.storage.index import connections
+    conn = connections.open_db(str(db_path))
     try:
         conn.execute('''
             CREATE TABLE chunks (
@@ -64,8 +63,8 @@ def _build_index_with_chunks(db_path: Path, n: int) -> None:
 
 def _count_chunks(db_path: Path) -> int:
     """Read a hand-built generation back through the encrypted boundary."""
-    from daecore import storage as _storage
-    conn = _storage.open_db(str(db_path))
+    from daecore.storage.index import connections
+    conn = connections.open_db(str(db_path))
     try:
         return conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
     finally:
@@ -240,13 +239,13 @@ class ReembedOnlyTests:
         `dim`, stamp a facet on the first, and set embedder meta. Returns the
         chunk contents in rowid order. Fixtures use the shared projected-chunk
         helper because the writer accepts only fully projected rows."""
-        from daecore import storage
+        from daecore.storage.index import chunk_projection, connections, metadata
         from tests._helpers.chunk_geometry import stamp_build_contract_meta
         from tests._helpers.chunks import make_chunk, project_chunks
         contents = [f'chunk body number {i}' for i in range(n)]
-        conn = storage.open_db(str(db))
+        conn = connections.open_db(str(db))
         try:
-            storage.init_schema(conn, embed_dim=dim)
+            chunk_projection.init_schema(conn, embed_dim=dim)
             for i, body in enumerate(contents):
                 chunk = make_chunk(
                     body,
@@ -255,7 +254,7 @@ class ReembedOnlyTests:
                     section_path=f'S{i}',
                 )
                 project_chunks([chunk], source_name='lessons')
-                storage.insert_chunk(
+                chunk_projection.insert_chunk(
                     conn,
                     chunk=chunk,
                     embedding=[float(i)] * dim,
@@ -278,9 +277,9 @@ class ReembedOnlyTests:
                 "corpus_state=NULL, corpus_state_reason=NULL "
                 "WHERE source_path='lessons/1.md'"
             )
-            storage.set_meta(conn, 'embedder_model', embedder_model)
-            storage.set_meta(conn, 'embedder_dim', str(dim))
-            storage.set_meta(conn, 'rebuild_nonce', 'test-seed')
+            metadata.set_meta(conn, 'embedder_model', embedder_model)
+            metadata.set_meta(conn, 'embedder_dim', str(dim))
+            metadata.set_meta(conn, 'rebuild_nonce', 'test-seed')
             stamp_build_contract_meta(conn, self._geometry)
             conn.commit()
         finally:
@@ -301,7 +300,7 @@ class ReembedOnlyTests:
     def test_reembed_preserves_chunks_facets_and_swaps_vectors(self):
         from unittest.mock import patch
 
-        from daecore import storage
+        from daecore.storage.index import connections, metadata, profiles
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
             # Seed at dim 4 under an old embedder; replace with 768-dimensional vectors.
@@ -322,9 +321,9 @@ class ReembedOnlyTests:
             # Stored text is embedded once, including the memory-only atom.
             assert sorted(fake.seen) == sorted(contents)
 
-            conn = storage.open_db(str(db))
+            conn = connections.open_db(str(db))
             try:
-                assert storage.get_chunk_count(conn) == 5
+                assert profiles.get_chunk_count(conn) == 5
                 # Facet stamp survives (no re-classify).
                 row = conn.execute(
                     "SELECT content_type, facet_confidence FROM chunks "
@@ -360,9 +359,9 @@ class ReembedOnlyTests:
                     expected[0] = fake.seen.index(text) + 1
                     np.testing.assert_array_equal(actual, expected)
                 # Embedder meta now reflects the swap.
-                assert storage.get_meta(conn, 'embedder_model') == 'daecore/embeddinggemma-300m-memory-ft-v2'
-                assert storage.get_meta(conn, 'embedder_dim') == '768'
-                fingerprint = storage.get_meta(
+                assert metadata.get_meta(conn, 'embedder_model') == 'daecore/embeddinggemma-300m-memory-ft-v2'
+                assert metadata.get_meta(conn, 'embedder_dim') == '768'
+                fingerprint = metadata.get_meta(
                     conn,
                     'embedding_semantic_sha256',
                 )
@@ -378,7 +377,7 @@ class ReembedOnlyTests:
     def test_reembed_failure_leaves_serving_index_untouched(self):
         from unittest.mock import patch
 
-        from daecore import storage
+        from daecore.storage.index import connections, metadata, profiles
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
             self._seed_real_index(
@@ -394,14 +393,14 @@ class ReembedOnlyTests:
                 with pytest.raises(RuntimeError):
                     reembed.reembed_index(cfg)
 
-            conn = storage.open_db(str(db))
+            conn = connections.open_db(str(db))
             try:
                 # Original index fully intact: count, embedder meta, and dim
                 # are the pre-reembed values — the failed re-vector ran on a
                 # generation copy that was never installed.
-                assert storage.get_chunk_count(conn) == 6
-                assert storage.get_meta(conn, 'embedder_model') == 'old/model-sentinel'
-                assert storage.get_meta(conn, 'embedder_dim') == '4'
+                assert profiles.get_chunk_count(conn) == 6
+                assert metadata.get_meta(conn, 'embedder_model') == 'old/model-sentinel'
+                assert metadata.get_meta(conn, 'embedder_dim') == '4'
             finally:
                 conn.close()
             assert pointer.read_pointer(db) is None, 'a failed reembed must not install a pointer'
@@ -410,13 +409,13 @@ class ReembedOnlyTests:
     def test_reembed_refuses_orphan_text_and_preserves_previous_vectors(self):
         from unittest.mock import patch
 
-        from daecore import storage
+        from daecore.storage.index import connections, metadata
         from daecore.storage.index.search_atoms import exact_text_sha256
 
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
             self._seed_real_index(db, dim=4, n=2, embedder_model='old/model-sentinel')
-            conn = storage.open_db(str(db))
+            conn = connections.open_db(str(db))
             try:
                 before = _stored_vector_bytes(conn)
                 atom, digest = conn.payloads.text_atom('orphan text')
@@ -435,11 +434,11 @@ class ReembedOnlyTests:
                 with pytest.raises(ValueError, match='no canonical occurrence'):
                     reembed.reembed_index(cfg)
                 load.assert_not_called()
-            conn = storage.open_db(str(db))
+            conn = connections.open_db(str(db))
             try:
                 after = _stored_vector_bytes(conn)
                 assert after == before
-                assert storage.get_meta(conn, 'embedder_model') == 'old/model-sentinel'
+                assert metadata.get_meta(conn, 'embedder_model') == 'old/model-sentinel'
             finally:
                 conn.close()
 
@@ -452,7 +451,7 @@ class ReembedOnlyTests:
         import dataclasses
         from unittest.mock import patch
 
-        from daecore import storage
+        from daecore.storage.index import connections, metadata
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
             self._seed_real_index(
@@ -468,9 +467,9 @@ class ReembedOnlyTests:
                 patch.object(freshness, '_reembed_content_drift', return_value=None),
             ):
                 reembed.reembed_index(cfg)
-            conn = storage.open_db(str(db))
+            conn = connections.open_db(str(db))
             try:
-                assert storage.get_meta(conn, 'config_hash') == 'REG-SIG-SENTINEL', 'global reembed must stamp registry_signature as config_hash'
+                assert metadata.get_meta(conn, 'config_hash') == 'REG-SIG-SENTINEL', 'global reembed must stamp registry_signature as config_hash'
             finally:
                 conn.close()
 
@@ -768,7 +767,7 @@ class DiscoveryInventoryPublicationTests:
             with mock.patch.object(embedders, 'make_admission_embedder', return_value=_RecordingEmbedder(3)):
                 config = workspace_resolution.resolve_workspace_config(
                     entry,
-                    embedder_model=storage.EMBED_MODEL,
+                    embedder_model=model_policy.EMBED_MODEL,
                     embed_for_admission=True,
                 )
             assert config is not None
@@ -870,7 +869,7 @@ class DiscoveryInventoryPublicationTests:
             )
             config = workspace_resolution.resolve_workspace_config(
                 entry,
-                embedder_model=storage.EMBED_MODEL,
+                embedder_model=model_policy.EMBED_MODEL,
                 embed_for_admission=True,
             )
             assert config is not None
@@ -920,7 +919,7 @@ class DiscoveryInventoryPublicationTests:
             )
             config = workspace_resolution.resolve_workspace_config(
                 entry,
-                embedder_model=storage.EMBED_MODEL,
+                embedder_model=model_policy.EMBED_MODEL,
                 embed_for_admission=True,
             )
             assert config is not None
@@ -953,8 +952,8 @@ class ConcurrentWriterSafetyTests:
 
             # Stand-in for a live daemon's searcher connection: held open for
             # the ENTIRE next build+install below.
-            from daecore import storage as _storage
-            reader = _storage.open_db(str(gen1))
+            from daecore.storage.index import connections
+            reader = connections.open_db(str(gen1))
             try:
                 gen2 = gens.begin_generation(base)
                 _build_index_with_chunks(gen2, n=4)

@@ -377,7 +377,7 @@ def test_the_index_projects_imported_memory_as_well_as_owned() -> None:
     every index build for a store that holds one imported record, so this
     pins both the minter and the persisted grammar it writes into.
     """
-    from daecore.storage import memory_chunk_id
+    from daecore.storage.index.chunk_projection import memory_chunk_id
     from daecore.storage.index.schema import chunks_ddl
 
     owned = memory_id("an owned observation")
@@ -403,7 +403,7 @@ def test_the_index_projects_imported_memory_as_well_as_owned() -> None:
 
 
 def test_the_index_still_refuses_a_non_memory_projection_reference() -> None:
-    from daecore.storage import memory_chunk_id
+    from daecore.storage.index.chunk_projection import memory_chunk_id
 
     for rejected in (
         CANONICAL[EvidenceKind.EVENT],
@@ -414,7 +414,7 @@ def test_the_index_still_refuses_a_non_memory_projection_reference() -> None:
 
 
 def test_the_index_refuses_an_abbreviated_memory_projection_reference() -> None:
-    from daecore.storage import memory_chunk_id
+    from daecore.storage.index.chunk_projection import memory_chunk_id
 
     with pytest.raises(MalformedEvidenceReference, match="abbreviation"):
         memory_chunk_id(abbreviate(CANONICAL[EvidenceKind.MEMORY]))

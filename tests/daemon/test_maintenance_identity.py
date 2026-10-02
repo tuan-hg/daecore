@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.daemon.maintenance import identity as identity_module
 from daecore.daemon.maintenance.identity import (
     IndexIdentitySnapshot,
@@ -15,6 +14,7 @@ from daecore.daemon.maintenance.identity import (
 )
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.memory.store import MemoryStore
+from daecore.storage.index import chunk_projection, connections, metadata, schema
 from daecore.storage.index.generations import commit_generation
 from tests._helpers.crypto import TEST_KEY
 
@@ -55,7 +55,7 @@ def test_capture_composes_path_free_stable_identity(
             generation=7,
             pointer_sha256="e" * 64,
             semantic_sha256="f" * 64,
-            schema_version=str(storage.SCHEMA_VERSION),
+            schema_version=str(schema.SCHEMA_VERSION),
             config_hash="c" * 16,
             chunk_count=120,
             indexed_at_micro="1784300000.25",
@@ -95,7 +95,7 @@ def test_capture_uses_workspace_signature_when_registry_signature_is_absent(
         identity_module,
         "_capture_index_identity",
         lambda _path: IndexIdentitySnapshot(
-            1, None, None, str(storage.SCHEMA_VERSION), None, 0, None
+            1, None, None, str(schema.SCHEMA_VERSION), None, 0, None
         ),
     )
 
@@ -151,12 +151,12 @@ def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
     )
     base = tmp_path / "index.db"
     generation = tmp_path / "index.db.gen-0001"
-    conn = storage.open_db(generation, encryption_key=TEST_KEY)
+    conn = connections.open_db(generation, encryption_key=TEST_KEY)
     try:
-        storage.init_schema(conn, embed_dim=4)
-        storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
-        storage.set_meta(conn, "config_hash", "a" * 16)
-        storage.set_meta(conn, "indexed_at_micro", "1784300000.25")
+        chunk_projection.init_schema(conn, embed_dim=4)
+        metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION))
+        metadata.set_meta(conn, "config_hash", "a" * 16)
+        metadata.set_meta(conn, "indexed_at_micro", "1784300000.25")
         conn.commit()
     finally:
         conn.close()
@@ -165,7 +165,7 @@ def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
     snapshot = identity_module._capture_index_identity(base)
 
     assert snapshot.generation == 1
-    assert snapshot.schema_version == str(storage.SCHEMA_VERSION)
+    assert snapshot.schema_version == str(schema.SCHEMA_VERSION)
     assert snapshot.config_hash == "a" * 16
     assert snapshot.chunk_count == 0
     assert snapshot.indexed_at_micro == "1784300000.25"

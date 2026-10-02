@@ -13,9 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.retrieval import freshness
 from daecore.retrieval.build import global_build
+from daecore.storage.index import chunk_projection, connections, metadata, profiles
 
 CHECKPOINTED = 'nonce-in-the-main-file'
 LIVE = 'nonce-only-in-the-wal'
@@ -50,9 +50,9 @@ def served_index_with_live_wal(tmp_path, monkeypatch):
     index_key.clear_index_key_cache()
 
     db = tmp_path / 'index.db'
-    seed = storage.open_db(str(db))
+    seed = connections.open_db(str(db))
     try:
-        storage.init_schema(seed, embed_dim=4)
+        chunk_projection.init_schema(seed, embed_dim=4)
         for i in range(2):
             chunk = make_chunk(
                 f'chunk body number {i}',
@@ -61,21 +61,21 @@ def served_index_with_live_wal(tmp_path, monkeypatch):
                 section_path=f'S{i}',
             )
             project_chunks([chunk], source_name='lessons')
-            storage.insert_chunk(
+            chunk_projection.insert_chunk(
                 seed, chunk=chunk, embedding=[float(i)] * 4, now_epoch=0,
             )
-        storage.set_meta(seed, 'rebuild_nonce', CHECKPOINTED)
+        metadata.set_meta(seed, 'rebuild_nonce', CHECKPOINTED)
         seed.commit()
     finally:
         seed.close()  # folds the WAL back into the main file
 
     # Now the daemon's half: a commit that stays in the WAL.
-    writer = storage.open_db(str(db))
+    writer = connections.open_db(str(db))
     writer.execute('PRAGMA wal_autocheckpoint=0')
-    storage.set_meta(writer, 'rebuild_nonce', LIVE)
-    storage.set_meta(writer, 'config_hash', LIVE_CONFIG_HASH)
-    storage.set_meta(writer, 'indexed_at', '100.0')
-    storage.set_meta(writer, global_build.LAST_INDEX_DURATION_MS_META, LIVE_DURATION_MS)
+    metadata.set_meta(writer, 'rebuild_nonce', LIVE)
+    metadata.set_meta(writer, 'config_hash', LIVE_CONFIG_HASH)
+    metadata.set_meta(writer, 'indexed_at', '100.0')
+    metadata.set_meta(writer, global_build.LAST_INDEX_DURATION_MS_META, LIVE_DURATION_MS)
     writer.commit()
     wal = db.with_name('index.db-wal')
     assert wal.exists() and wal.stat().st_size > 0, (
@@ -173,7 +173,7 @@ def test_offline_recovery_verifies_the_generation_a_daemon_is_serving(
         'generation_path',
         lambda _base, _generation: served_index_with_live_wal,
     )
-    monkeypatch.setattr(storage, 'verify_schema', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(profiles, 'verify_schema', lambda *_args, **_kwargs: None)
     config = SimpleNamespace(
         index_path=str(served_index_with_live_wal), embedder_model='embedder',
     )

@@ -20,10 +20,10 @@ def seed_indexed_document(
 ) -> None:
     """Write one document, chunk it, and finalize matching report evidence."""
 
-    from daecore import storage
     from daecore.filesystem_walk import logical_relative_path
     from daecore.parsers.auto import parse_auto_outcome
     from daecore.retrieval.build import ingest as build_ingest
+    from daecore.storage.index import chunk_projection, ingestion_reports
 
     document.write_text(content, encoding="utf-8")
     source_path = logical_relative_path(document, config.repo_root)
@@ -39,7 +39,7 @@ def seed_indexed_document(
         source_name=source.name,
         source_path=str(source.path),
     )
-    storage.insert_chunk(
+    chunk_projection.insert_chunk(
         conn,
         chunk=chunk,
         embedding=[0.0] * 768,
@@ -52,11 +52,11 @@ def seed_indexed_document(
         {},
         config.repo_root,
     )
-    storage.begin_ingestion_report(
+    ingestion_reports.begin_ingestion_report(
         conn,
         **build_ingest._ingestion_report_header(config),
     )
-    storage.upsert_ingestion_entries(
+    ingestion_reports.upsert_ingestion_entries(
         conn,
         tuple(build_ingest._ingestion_report_seed_entries(config))
         + tuple(
@@ -69,7 +69,7 @@ def seed_indexed_document(
             )
         ),
     )
-    storage.finalize_ingestion_report(conn, workspace_id)
+    ingestion_reports.finalize_ingestion_report(conn, workspace_id)
 
 
 __all__ = ["seed_indexed_document"]

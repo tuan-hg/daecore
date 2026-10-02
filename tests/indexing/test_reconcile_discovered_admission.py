@@ -11,13 +11,13 @@ import numpy as np
 import pytest
 
 import daecore.admission.cascade as admission
-from daecore import storage
 from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.config import load_config
 from daecore.retrieval import delta as delta_module
 from daecore.retrieval import embedders, workspace_resolution
 from daecore.retrieval.build import discovery, global_build
 from daecore.retrieval.build import pipeline as pipeline_mod
+from daecore.storage.index import connections, ingestion_reports
 from daecore.storage.index.schema import canonical_json
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -95,7 +95,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         global_build.build_global_index(config, load_registry())
 
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
         content = "\n".join(
             conn.payloads.read([bytes.fromhex(row[0])])[0].decode('utf-8')
@@ -103,7 +103,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
                 "SELECT content_ref FROM chunks WHERE memory_id IS NULL"
             )
         )
-        report = storage.verify_ingestion_report(conn, "ws-discovered")
+        report = ingestion_reports.verify_ingestion_report(conn, "ws-discovered")
     finally:
         conn.close()
 
@@ -165,13 +165,13 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
             new_document,
         )
     assert delta["action"] == "created"
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
         assert conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
             ("wiki/new-guide.md",),
         ).fetchone()[0] > 0
-        storage.verify_ingestion_report(conn, "ws-discovered")
+        ingestion_reports.verify_ingestion_report(conn, "ws-discovered")
     finally:
         conn.close()
 
@@ -182,16 +182,16 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     )
     assert delta["action"] == "no_chunks"
     assert delta["deleted"] > 0
-    conn = storage.open_db(config.index_path)
+    conn = connections.open_db(config.index_path)
     try:
         assert conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
             ("wiki/new-guide.md",),
         ).fetchone()[0] == 0
-        storage.verify_ingestion_report(conn, "ws-discovered")
+        ingestion_reports.verify_ingestion_report(conn, "ws-discovered")
     finally:
         conn.close()
 
     document.unlink()
-    with pytest.raises(storage.IngestionReportIntegrityError):
+    with pytest.raises(ingestion_reports.IngestionReportIntegrityError):
         delta_module.delta_update_for_file(watcher_config, document)

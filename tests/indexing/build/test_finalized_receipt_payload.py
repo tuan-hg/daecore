@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore import storage
 from daecore.chunking import HybridChunkGeometry
 from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
 from daecore.retrieval.build.contract import SourceRevision, SourceSnapshotItem
@@ -17,6 +16,7 @@ from daecore.retrieval.build.state import (
     read_finalized_build_receipt,
     vector_membership,
 )
+from daecore.storage.index import chunk_projection, connections
 from tests._helpers.build_contract import make_build_semantic_contract
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 
@@ -46,9 +46,9 @@ def _revision() -> SourceRevision:
 
 
 def _finalized_candidate(path: Path) -> tuple[str, int]:
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         initialize_build_state(
             conn,
             contract=_contract(),
@@ -68,9 +68,9 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
             max_total_tokens=100,
         ).project([parent])
         retained = projection.overflow_parents[0]
-        storage.stage_chunk_parent(conn, chunk=retained, now_epoch=1)
+        chunk_projection.stage_chunk_parent(conn, chunk=retained, now_epoch=1)
         for child in projection.passages:
-            storage.insert_chunk(
+            chunk_projection.insert_chunk(
                 conn,
                 chunk=child,
                 embedding=[0.0, 0.0, 0.0],
@@ -126,7 +126,7 @@ def _assessment(path: Path):
 def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target) -> None:
     path = tmp_path / "candidate.db"
     parent_id, _rowid = _finalized_candidate(path)
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
         if target == 'parent':
             changed = conn.execute(
@@ -155,10 +155,10 @@ def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target
 def test_finalized_receipt_rejects_changed_vector_bytes(tmp_path: Path) -> None:
     path = tmp_path / "candidate.db"
     _parent_id, rowid = _finalized_candidate(path)
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
         conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (rowid,))
-        storage.insert_chunk_vector(conn, rowid, [1.0, 0.0, 0.0])
+        chunk_projection.insert_chunk_vector(conn, rowid, [1.0, 0.0, 0.0])
         conn.commit()
     finally:
         conn.close()
@@ -172,7 +172,7 @@ def test_finalized_receipt_rejects_changed_vector_bytes(tmp_path: Path) -> None:
 def test_finalized_receipt_rejects_changed_keyword_payload(tmp_path: Path) -> None:
     path = tmp_path / "candidate.db"
     _finalized_candidate(path)
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
         pages = conn.execute("SELECT name,page,length FROM lexical_pages WHERE name LIKE '%.term'").fetchall()
         assert pages

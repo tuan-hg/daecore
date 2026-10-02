@@ -14,7 +14,6 @@ from contextlib import closing
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.memory import index_projection
@@ -33,6 +32,7 @@ from daecore.memory.records.schema import (
     memory_event_id,
 )
 from daecore.retrieval.build.memory import clear_projected_memory_rows, project_memory_records
+from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView
 from daecore.storage.index.document_state import document_input_digest, document_integrity_faults
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
@@ -48,7 +48,7 @@ NOTES = (
 QUOTE = 'Rebuild the index before every deploy.'
 SECTION_EDIT = NOTES.replace('Then restart', 'Then stop and restart')
 WORDS_GONE = NOTES.replace('before every deploy', 'after every deploy')
-DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
+DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 STATUS_FAULTS = {
     'citation status without its memory',
     'citation status judged against another revision',
@@ -278,7 +278,7 @@ def test_status_and_document_changes_commit_and_roll_back_together(index):
     _project(index, record)
     before = _rows(index)
     path = next(row[2] for row in index.execute('PRAGMA database_list') if row[1] == 'main')
-    with closing(storage.open_db_readonly(path, allow_wal=True)) as reader:
+    with closing(connections.open_db_readonly(path, allow_wal=True)) as reader:
         reader.execute('BEGIN')
         assert _read(reader, record.citations[0]).status == 'current'
         write_document(index, IndexedDocument(
@@ -453,7 +453,7 @@ def test_a_full_build_caches_what_live_saves_cache_and_restarts_observations(tmp
 
     built_path = tmp_path / 'built.db'
     create_index(built_path)
-    with closing(storage.open_db(built_path)) as built:
+    with closing(connections.open_db(built_path)) as built:
         _write(built, 'docs/deploy.md')
         _project(built, dropped)
         statements = []
@@ -512,7 +512,7 @@ def test_each_status_fault_is_reported(index, fault):
     _project(index, record)
     assert not STATUS_FAULTS & set(document_integrity_faults(index))
     if fault == 'citation status without its memory':
-        storage.delete_memory_chunk(index, record.id)
+        chunk_projection.delete_memory_chunk(index, record.id)
     elif fault == 'citation status judged against another revision':
         index.execute('UPDATE citation_statuses SET target_revision = randomblob(32)')
     else:

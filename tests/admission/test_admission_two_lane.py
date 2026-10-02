@@ -623,7 +623,7 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
     Uses a LOCAL 768-dim fake embedder (not the module-level `_FakeEmbedder`
     / `_DIM=8` used by the embed-gating tests above, which never touch real
     storage): `build_global_index` sizes the vector table from
-    `storage.infer_embed_dim(cfg.embedder_model)` -- the DEFAULT model here,
+    `model_policy.infer_embed_dim(cfg.embedder_model)` -- the DEFAULT model here,
     daecore/embeddinggemma-300m-memory-ft-v2 -- regardless of what the mock actually
     returns, so an 8-dim vector would raise a dimension mismatch on insert.
     """
@@ -656,8 +656,8 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
         )
 
     # The build installs an encrypted generation; use the posture-aware reader.
-    from daecore import storage
-    conn = storage.open_db_readonly(cfg.index_path, encryption_key=_INDEX_KEY)
+    from daecore.storage.index import connections
+    conn = connections.open_db_readonly(cfg.index_path, encryption_key=_INDEX_KEY)
     try:
         paths = {
             r[0] for r in conn.execute(
@@ -719,10 +719,10 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
         )
 
     # Sanity: the build actually wrote a manifest for this cascade workspace.
-    from daecore import storage
-    conn = storage.open_db(str(cfg.index_path), encryption_key=_INDEX_KEY)
+    from daecore.storage.index import connections, metadata
+    conn = connections.open_db(str(cfg.index_path), encryption_key=_INDEX_KEY)
     try:
-        manifest = storage.get_meta(conn, "workspace_source_manifest:ws-m2")
+        manifest = metadata.get_meta(conn, "workspace_source_manifest:ws-m2")
     finally:
         conn.close()
     assert manifest, "build must persist a manifest for the cascade workspace (oscillation-guard write)"

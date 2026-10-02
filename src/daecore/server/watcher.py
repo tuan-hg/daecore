@@ -260,7 +260,7 @@ def _stored_corpus_route(config: Config, rel_path: str) -> str | None:
     workspace_id = str(getattr(config, "workspace_id", "") or "")
     if not workspace_id:
         return None
-    from daecore import storage
+    from daecore.storage.index import connections, ingestion_reports
     from daecore.storage.index.generations import index_exists
 
     if not index_exists(Path(config.index_path)):
@@ -268,8 +268,8 @@ def _stored_corpus_route(config: Config, rel_path: str) -> str | None:
 
     conn = None
     try:
-        conn = storage.open_db_readonly(config.index_path, allow_wal=True)
-        entries = storage.read_ingestion_report_entries(
+        conn = connections.open_db_readonly(config.index_path, allow_wal=True)
+        entries = ingestion_reports.read_ingestion_report_entries(
             conn,
             workspace_id=workspace_id,
             entry_kind="parser",
@@ -581,9 +581,9 @@ def _refused_queue_outcome():
 
 def _workspace_inventory_paths(config: Config) -> list[Path]:
     """Current and formerly-indexed source paths for one registered workspace."""
-    from daecore import storage
     from daecore.retrieval.build.source import source_path_to_abs
     from daecore.retrieval.freshness import current_source_file_map
+    from daecore.storage.index import connections
 
     current = current_source_file_map(config)
     # The index read is authoritative for deletions: files that vanished from
@@ -591,7 +591,7 @@ def _workspace_inventory_paths(config: Config) -> list[Path]:
     # recovery pass (the queue converts the raise into a bounded RETRY) —
     # swallowing it would narrow the rescan to surviving files and publish a
     # false `watcher_recovered` receipt while deleted chunks keep serving.
-    conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+    conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:
         workspace_id = str(config.workspace_id or '')
         if workspace_id:
@@ -852,12 +852,12 @@ class WatcherService:
         repeated failures), not a silent skip. ``None`` is ordinary backpressure
         and defers without spending that retry budget.
         """
-        from daecore import storage
         from daecore.retrieval.delta import (
             delta_update_discovered_file,
             delta_update_for_file,
             unchanged_source_projection,
         )
+        from daecore.storage.index import errors
         # A path the startup sweep enqueued is a replay. The claim is consumed
         # here, on the first attempt that reaches the worker, so it can never
         # outlive the sweep and tag a later live edit of the same path as replay
@@ -948,8 +948,8 @@ class WatcherService:
             # ordinary writer backpressure is not an indexing error.
             return None
         except (
-            storage.PassageGeometryMismatchError,
-            storage.EmbeddingCompatibilityMismatchError,
+            errors.PassageGeometryMismatchError,
+            errors.EmbeddingCompatibilityMismatchError,
         ) as e:
             # Both are whole-index contract changes a per-file delta can never
             # repair: the stored passage layout or the stored vectors' embedding
@@ -957,7 +957,7 @@ class WatcherService:
             # require the authoritative rebuild.
             drift_reason = (
                 'embedding_compatibility_drift'
-                if isinstance(e, storage.EmbeddingCompatibilityMismatchError)
+                if isinstance(e, errors.EmbeddingCompatibilityMismatchError)
                 else 'passage_geometry_drift'
             )
             pause_scope = str(config.workspace_id or Path(config.repo_root).resolve())

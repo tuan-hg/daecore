@@ -5,18 +5,18 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import storage
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.build.contract import SourceRevision
 from daecore.retrieval.build.rows import stage_ingestion_entry_batch
 from daecore.retrieval.build.state import initialize_build_state
+from daecore.storage.index import chunk_projection, connections, ingestion_reports
 from daecore.storage.index.ingestion_reports import IngestionReportEntry
 from tests._helpers.build_contract import make_build_semantic_contract
 
 
 def _candidate(path: Path):
-    conn = storage.open_db(path)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(path)
+    chunk_projection.init_schema(conn, embed_dim=3)
     initialize_build_state(
         conn,
         contract=make_build_semantic_contract(),
@@ -30,7 +30,7 @@ def _candidate(path: Path):
 def test_ingestion_entry_batch_commits_without_a_chunk_window(tmp_path: Path) -> None:
     conn = _candidate(tmp_path / "candidate.db")
     try:
-        storage.begin_ingestion_report(
+        ingestion_reports.begin_ingestion_report(
             conn,
             workspace_id="ws",
             admission_snapshot_sha256=None,

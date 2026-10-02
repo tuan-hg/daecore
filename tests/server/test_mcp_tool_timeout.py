@@ -233,10 +233,10 @@ def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, t
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.5')
 
-    from daecore import storage
+    from daecore.storage.index import errors
 
     def _broken(ctx=None):
-        raise storage.EmbedderMismatchError('index embedder does not match active embedder')
+        raise errors.EmbedderMismatchError('index embedder does not match active embedder')
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_broken)
 

@@ -60,8 +60,8 @@ _KNOWN_SUBJECTS = frozenset({'index', 'store', 'facets'})
 
 
 def _schema_package_fp(config=None) -> str:
-    from daecore import storage
-    return str(storage.SCHEMA_VERSION)
+    from daecore.storage.index import schema
+    return str(schema.SCHEMA_VERSION)
 
 
 def _embedder_package_fp(config=None) -> str:
@@ -230,7 +230,7 @@ def index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool]
     This is the axis set a detection pass that must not touch the encrypted
     store (the CLI dispatch preamble) takes alone.
     """
-    from daecore import storage
+    from daecore.storage.index import connections, metadata
     from daecore.storage.index.generations import index_exists
 
     fingerprints: dict[str, str | None] = {
@@ -243,27 +243,27 @@ def index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool]
     }
     if not index_exists(config.index_path):
         return fingerprints, None, False
-    conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+    conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:
-        fingerprints['schema_version'] = storage.get_meta(conn, 'schema_version')
-        fingerprints['embedder_fingerprint'] = storage.get_meta(
+        fingerprints['schema_version'] = metadata.get_meta(conn, 'schema_version')
+        fingerprints['embedder_fingerprint'] = metadata.get_meta(
             conn,
             'embedder_fingerprint',
         )
-        fingerprints['embed_compat_contract'] = storage.get_meta(
+        fingerprints['embed_compat_contract'] = metadata.get_meta(
             conn,
             'embed_compat_contract',
         )
-        fingerprints['corpus_embed_provider'] = storage.get_meta(
+        fingerprints['corpus_embed_provider'] = metadata.get_meta(
             conn, 'corpus_embed_provider',
         )
-        fingerprints['corpus_embed_realization'] = storage.get_meta(
+        fingerprints['corpus_embed_realization'] = metadata.get_meta(
             conn, 'corpus_embed_realization',
         )
-        fingerprints['query_embed_realization'] = storage.get_meta(
+        fingerprints['query_embed_realization'] = metadata.get_meta(
             conn, 'query_embed_realization',
         )
-        index_classifier_version = storage.get_meta(conn, 'classifier_version')
+        index_classifier_version = metadata.get_meta(conn, 'classifier_version')
     finally:
         conn.close()
     return fingerprints, index_classifier_version, True
@@ -423,14 +423,14 @@ def eligible_rules(
     has_index = bool(subjects & {'index', 'facets'}) and index_exists(config.index_path)
     corpus_has_rows = False
     if 'facets' in subjects and has_index and not store_has_records:
-        from daecore import storage
+        from daecore.storage.index import connections, metadata, schema
 
-        conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+        conn = connections.open_db_readonly(config.index_path, allow_wal=True)
         try:
             # A schema rebuild precedes restamping. Old indexes need not have
             # today's parent/projection columns; reassess their population
             # after the schema owner has rebuilt the serving generation.
-            if storage.get_meta(conn, 'schema_version') == str(storage.SCHEMA_VERSION):
+            if metadata.get_meta(conn, 'schema_version') == str(schema.SCHEMA_VERSION):
                 corpus_has_rows = any(
                     conn.execute(f'SELECT 1 FROM {table} WHERE memory_id IS NULL LIMIT 1').fetchone() is not None
                     for table in ('chunks', 'chunk_parents')

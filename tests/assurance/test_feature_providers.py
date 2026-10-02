@@ -20,7 +20,7 @@ def test_default_internal_reranker_satisfies_the_runtime_model_policy() -> None:
     from types import SimpleNamespace
 
     from daecore.inference.assurance_provider import inspect_model_inventory
-    from daecore.storage import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
+    from daecore.storage.index.model_policy import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
 
     inventory = inspect_model_inventory(
         SimpleNamespace(
@@ -324,9 +324,9 @@ def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
 ) -> None:
     from types import SimpleNamespace
 
-    from daecore import storage
     from daecore.retrieval.assurance_provider import inspect_retrieval_generation
     from daecore.security import key_material as keys
+    from daecore.storage.index import connections, model_policy, profiles
     from daecore.storage.index import generations as index_generations
 
     generation_path = tmp_path / 'index.db.gen-0028'
@@ -362,13 +362,13 @@ def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
         lambda _base: SimpleNamespace(path=generation_path, generation=28),
     )
     monkeypatch.setattr(
-        storage,
+        connections,
         'open_db_readonly',
         lambda *_args, **_kwargs: _Connection(),
     )
-    monkeypatch.setattr(storage, 'verify_schema', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(profiles, 'verify_schema', lambda *_args, **_kwargs: None)
     monkeypatch.setattr('daecore.storage.index.lexical.require_coverage', lambda _conn: None)
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 768)
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 768)
     monkeypatch.setattr(keys, 'derive_index_key', lambda _key: b'index-key')
     monkeypatch.setattr(
         'daecore.sqlite_identity.require_database_integrity',
@@ -540,13 +540,13 @@ def test_stored_full_dimension_quantization_preserves_the_probe_self_cosine(tmp_
 
     import numpy as np
 
-    from daecore import storage
     from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.storage.index import chunk_projection, connections
     from tests.retrieval.test_unique_text_ranking import _put
 
-    connection = storage.open_db(tmp_path / 'quantized.db')
+    connection = connections.open_db(tmp_path / 'quantized.db')
     try:
-        storage.init_schema(connection, embed_dim=768)
+        chunk_projection.init_schema(connection, embed_dim=768)
         rng = np.random.default_rng(812)
         for number in range(8):
             vector = rng.normal(size=768).astype(np.float32)

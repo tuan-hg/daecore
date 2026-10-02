@@ -1,15 +1,15 @@
 """Native corpus and memory candidates share one unique-text ranking."""
-from daecore import storage
 from daecore.memory.index_projection import record_to_chunk
 from daecore.retrieval.channel_fusion import RerankChannel, shared_order
 from daecore.retrieval.selection import ChunkSelection
+from daecore.storage.index import chunk_projection
 from tests._helpers.records import make_record
 from tests.retrieval.test_unique_text_ranking import _put
 
 
 def _memory(searcher, text):
     record = make_record(text)
-    storage.upsert_memory_chunk(
+    chunk_projection.upsert_memory_chunk(
         searcher.conn, chunk=record_to_chunk(record), embedding=[0.8, 0.2, 0.0], now_epoch=1,
     )
     searcher.conn.commit()

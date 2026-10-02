@@ -369,16 +369,16 @@ def _resolve_runtime_config_plan(
             source_path = authority_config_path().resolve()
             authority_payload = packaged_authority_template_bytes()
 
-        from daecore import storage
+        from daecore.storage.index import model_policy
 
-        storage.check_model_allowed(
+        model_policy.check_model_allowed(
             config.embedder_model,
-            storage.ALLOWED_EMBEDDER_MODELS,
+            model_policy.ALLOWED_EMBEDDER_MODELS,
             'embedder',
         )
-        storage.check_model_allowed(
+        model_policy.check_model_allowed(
             config.reranker_model,
-            storage.ALLOWED_RERANKER_MODELS,
+            model_policy.ALLOWED_RERANKER_MODELS,
             'reranker',
         )
         return RuntimeConfigPlan(
@@ -623,7 +623,6 @@ def _refresh_install_plan_currentness(
     if plan.workspace_id is None:
         return False, 'no workspace was approved for refresh', None
     try:
-        from daecore import storage
         from daecore.retrieval.build.discovery import (
             discovery_candidate_inventory,
             ws_discovery_inventory_key,
@@ -634,6 +633,7 @@ def _refresh_install_plan_currentness(
             indexed_at_threshold,
         )
         from daecore.retrieval.workspace_resolution import resolve_workspace_config
+        from daecore.storage.index import connections, metadata
         from daecore.storage.index.pointer import resolve_index_path
         from daecore.workspace.registry import load_registry
 
@@ -659,7 +659,7 @@ def _refresh_install_plan_currentness(
         # Install runs beside a serving daemon, whose WAL is live. Read the
         # committed snapshot; the forensic default would refuse it, and the
         # proof would fail for as long as the daemon is up.
-        conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
+        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
         try:
             indexed_at = indexed_at_threshold(conn)
             rows = conn.execute(
@@ -670,7 +670,7 @@ def _refresh_install_plan_currentness(
                 (plan.workspace_id,),
             ).fetchall()
             stored_discovery_inventory = (
-                storage.get_meta(
+                metadata.get_meta(
                     conn,
                     ws_discovery_inventory_key(plan.workspace_id),
                 )
@@ -1158,7 +1158,7 @@ def _runtime_config_for_registry(runtime_config: RuntimeConfigPlan, registry):
     if config is None or not getattr(config, 'is_global', False):
         return config
     from daecore.config import registry_signature
-    from daecore.storage import DEFAULT_RERANKER_MODEL
+    from daecore.storage.index.model_policy import DEFAULT_RERANKER_MODEL
 
     signature = registry_signature(
         registry,

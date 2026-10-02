@@ -7,8 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import storage
-from daecore.storage.index import generations, pointer
+from daecore.storage.index import connections, generations, metadata, pointer
 from daecore.storage.index.document_writers import replace_workspace_documents
 
 
@@ -44,8 +43,8 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
         prepared = PreparedWithdrawal(base, target)
         referenced = False
         try:
-            storage.snapshot_index_copy(serving, target)
-            conn = storage.open_db(str(target))
+            connections.snapshot_index_copy(serving, target)
+            conn = connections.open_db(str(target))
             try:
                 cursor = conn.execute(
                     'SELECT id FROM chunks WHERE workspace_id = ? AND memory_id IS NULL',
@@ -59,15 +58,15 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                 conn.execute('DELETE FROM chunk_parents WHERE workspace_id = ?', (workspace_id,))
                 replace_workspace_documents(conn, workspace_id, ())
                 conn.execute('DELETE FROM ingestion_reports WHERE workspace_id = ?', (workspace_id,))
-                storage.delete_meta(conn, _ws_source_manifest_key(workspace_id))
-                storage.delete_meta(conn, ws_discovery_inventory_key(workspace_id))
+                metadata.delete_meta(conn, _ws_source_manifest_key(workspace_id))
+                metadata.delete_meta(conn, ws_discovery_inventory_key(workspace_id))
                 # Only membership changed in this copy. A pending policy edit
                 # on another workspace must remain pending after withdrawal.
-                if storage.get_meta(conn, 'config_hash') == expected_config_hash:
-                    storage.set_meta(conn, 'config_hash', config.registry_signature or '')
-                storage.set_meta(conn, 'indexed_at', str(int(time.time())))
-                storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-                storage.set_meta(conn, 'rebuild_nonce', uuid.uuid4().hex)
+                if metadata.get_meta(conn, 'config_hash') == expected_config_hash:
+                    metadata.set_meta(conn, 'config_hash', config.registry_signature or '')
+                metadata.set_meta(conn, 'indexed_at', str(int(time.time())))
+                metadata.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+                metadata.set_meta(conn, 'rebuild_nonce', uuid.uuid4().hex)
                 # IndexConnection.commit owns native lexical synchronization
                 # and catalog payload durability; never bypass it with SQL COMMIT.
                 conn.commit()
@@ -134,7 +133,7 @@ def finish_removal(entry, *, confirm_absence=None, approve=None) -> dict:
 
         count = 0
         if generations.index_exists(config.index_path):
-            with closing(storage.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+            with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
                 count = conn.execute('SELECT count(*) FROM chunks WHERE workspace_id = ? AND memory_id IS NULL',
                                      (entry.workspace_id,)).fetchone()[0]
         # Approval names the whole workspace, with its current count for

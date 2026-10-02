@@ -8,13 +8,14 @@ from datetime import timedelta
 
 import pytest
 
-from daecore import paths, storage
+from daecore import paths
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.coordinates import Attention
 from daecore.memory.records.lifecycle import TierMode
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import memory, recall
+from daecore.storage.index import chunk_projection, connections
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.mcp_context import request_context
@@ -146,8 +147,8 @@ def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatc
     before = store.get(record.id)
     base = serving.config().index_path
     create_index(base)
-    with closing(storage.open_db(base)) as conn:
-        storage.upsert_memory_chunk(conn, chunk=record_to_chunk(before), embedding=[0.0] * 768, now_epoch=1)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.upsert_memory_chunk(conn, chunk=record_to_chunk(before), embedding=[0.0] * 768, now_epoch=1)
         conn.commit()
     def unavailable(_query):
         raise RuntimeError('embedding unavailable')
@@ -194,8 +195,8 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
     assert store.backend.has_pending_classification(record.id) and record.classifier_version is None
     base = serving.config().index_path
     create_index(base)
-    with closing(storage.open_db(base)) as conn:
-        storage.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=[0.0] * 768, now_epoch=1)
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=[0.0] * 768, now_epoch=1)
         conn.commit()
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving, 'embed', lambda _query: (_ for _ in ()).throw(RuntimeError('no embedder')))

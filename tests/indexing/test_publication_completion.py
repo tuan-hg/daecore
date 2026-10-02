@@ -31,7 +31,6 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.config import load_config
 from daecore.retrieval import delta, embedders
 from daecore.retrieval.build import global_build, workspace_build
@@ -43,6 +42,7 @@ from daecore.retrieval.build.state import (
     read_publication_evidence,
     read_publication_state,
 )
+from daecore.storage.index import connections, metadata
 from daecore.storage.index import generations as gens_mod
 from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
@@ -146,7 +146,7 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
 
 
 def _published_content(index_path: Path) -> str:
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
         return "\n".join(
             conn.payloads.read([bytes.fromhex(row[0])])[0].decode('utf-8')
@@ -160,7 +160,7 @@ def _published_content(index_path: Path) -> str:
 
 
 def _published_sources(index_path: Path) -> set[str]:
-    conn = storage.open_db(index_path)
+    conn = connections.open_db(index_path)
     try:
         return {
             str(row[0])
@@ -181,7 +181,7 @@ def _served(cfg):
 
 def _state(cfg):
     pointer = _served(cfg)
-    conn = storage.open_db(pointer.path)
+    conn = connections.open_db(pointer.path)
     try:
         return read_publication_state(conn)
     finally:
@@ -189,7 +189,7 @@ def _state(cfg):
 
 
 def _completion_evidence(cfg) -> dict | None:
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         return read_publication_evidence(conn, key=PUBLICATION_COMPLETION_META)
     finally:
@@ -211,7 +211,7 @@ def _retrieval_inspection(cfg):
 def test_deep_inspection_counts_keyword_damage_and_finishes_other_checks(tmp_path, damage):
     _root, cfg = _one_workspace(tmp_path)
     _build(cfg)
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         if damage == 'pending':
             conn.execute('INSERT INTO lexical_pending SELECT atom_id,text_sha256,0 FROM search_atoms LIMIT 1')
@@ -241,7 +241,7 @@ def _interrupt_publication(cfg) -> None:
     no completion time was recorded.
     """
     pointer = _served(cfg)
-    conn = storage.open_db(pointer.path)
+    conn = connections.open_db(pointer.path)
     try:
         conn.execute(
             "UPDATE build_publication SET phase = 'pre-flip-complete', "
@@ -886,7 +886,7 @@ def test_a_scoped_builds_generation_carries_no_earned_attestation(tmp_path):
 
     scoped = _served(cfg)
     assert scoped.generation == published.generation + 1
-    conn = storage.open_db(scoped.path)
+    conn = connections.open_db(scoped.path)
     try:
         inherited = read_publication_state(conn)
         earned = read_earned_publication_state(conn, generation=scoped.generation)
@@ -937,7 +937,7 @@ def test_an_interrupted_predecessor_is_not_reported_as_this_generations_crash(
 
     scoped = _served(cfg)
     assert scoped.generation == interrupted.generation + 1
-    conn = storage.open_db(scoped.path)
+    conn = connections.open_db(scoped.path)
     try:
         earned = read_earned_publication_state(conn, generation=scoped.generation)
     finally:
@@ -1027,11 +1027,11 @@ def test_publication_evidence_and_completion_evidence_are_separate_records(
         ),
     )
 
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         pre = read_publication_evidence(conn)
         post = read_publication_evidence(conn, key=PUBLICATION_COMPLETION_META)
-        raw = storage.get_meta(conn, PUBLICATION_COMPLETION_META)
+        raw = metadata.get_meta(conn, PUBLICATION_COMPLETION_META)
     finally:
         conn.close()
     assert pre is not None and post is not None

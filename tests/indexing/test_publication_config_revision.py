@@ -17,12 +17,12 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore import storage
 from daecore.config import load_config
 from daecore.paths import home
 from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery, global_build, workspace_build
 from daecore.retrieval.build import pipeline as pipeline_mod
+from daecore.storage.index import connections, metadata
 from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -161,7 +161,7 @@ def test_missing_root_does_not_block_healthy_refresh_or_reappear_in_corpus(tmp_p
     result = _build(load_config())
     assert result['unavailable_workspaces'] == {'ws-a': 'missing'}
     assert 'publication_incomplete' not in result
-    conn = storage.open_db(load_config().index_path)
+    conn = connections.open_db(load_config().index_path)
     try:
         assert {row[0] for row in conn.execute('SELECT workspace_id FROM chunks')} == {'ws-b'}
     finally:
@@ -346,9 +346,9 @@ def test_registry_revision_present_before_build_is_pinned(tmp_path):
     assert 'publication_incomplete' not in result
     pointer = read_pointer(pre_intake_config.index_path)
     assert pointer is not None
-    conn = storage.open_db(pointer.path)
+    conn = connections.open_db(pointer.path)
     try:
-        assert storage.get_meta(conn, 'config_hash') == expected.registry_signature
+        assert metadata.get_meta(conn, 'config_hash') == expected.registry_signature
     finally:
         conn.close()
 

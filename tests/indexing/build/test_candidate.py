@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daecore import storage
 from daecore.retrieval.build.candidate import (
     CandidateCompatibility,
     assess_candidate,
@@ -18,6 +17,7 @@ from daecore.retrieval.build.state import (
     corpus_membership,
     initialize_build_state,
 )
+from daecore.storage.index import chunk_projection, connections
 from tests._helpers.build_contract import make_build_semantic_contract
 
 
@@ -43,9 +43,9 @@ def _revision(content_hash: str = "5" * 64) -> SourceRevision:
 
 
 def _candidate(path: Path) -> None:
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
-        storage.init_schema(conn, embed_dim=3)
+        chunk_projection.init_schema(conn, embed_dim=3)
         initialize_build_state(
             conn,
             contract=_contract(),
@@ -117,7 +117,7 @@ def test_candidate_assessment_rejects_semantic_contract_drift(tmp_path: Path) ->
 def test_candidate_assessment_rejects_corrupt_checkpoint_state(tmp_path: Path) -> None:
     path = tmp_path / "index.db.gen-0001"
     _candidate(path)
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
         conn.execute(
             "UPDATE build_manifest SET semantic_contract_json = '{}' WHERE singleton = 1"
@@ -141,10 +141,10 @@ def test_candidate_assessment_rejects_completed_row_stage_with_missing_row(
 ) -> None:
     path = tmp_path / "index.db.gen-0001"
     _candidate(path)
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
         chunk = _staged_chunk()
-        storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
+        chunk_projection.stage_chunk(conn, chunk=chunk, now_epoch=1)
         complete_stage(
             conn,
             stage="rows",
@@ -171,10 +171,10 @@ def test_candidate_assessment_rejects_completed_rows_with_missing_keyword_entry(
 ) -> None:
     path = tmp_path / "index.db.gen-0001"
     _candidate(path)
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
         chunk = _staged_chunk()
-        storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
+        chunk_projection.stage_chunk(conn, chunk=chunk, now_epoch=1)
         complete_stage(
             conn,
             stage="rows",
@@ -211,7 +211,7 @@ def test_candidate_assessment_rejects_sqlcipher_driver_corruption(
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(storage, "open_db", lambda *args, **kwargs: _CorruptConnection())
+    monkeypatch.setattr(connections, "open_db", lambda *args, **kwargs: _CorruptConnection())
 
     assessment = assess_candidate(
         tmp_path / "index.db.gen-0001",

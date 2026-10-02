@@ -13,9 +13,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daecore import storage
 from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
+from daecore.storage.index import chunk_projection, connections, errors, metadata, profiles, schema
 from daecore.storage.index.schema import PROJECTION_VERSION
 
 FACET_COLUMNS = {
@@ -48,11 +48,11 @@ _TEST_KEY = b'k' * 32
                                   '{"trap":null}', '{"trap":NaN}', '{"trap":Infinity}',
                                   '{"trap":-0.1}', '{"trap":1.1}', '{"trap":0.9,"decision":{}}'])
 def test_damaged_stored_probabilities_never_become_classifier_scores(raw):
-    assert storage.decode_posteriors(raw) == {}
+    assert chunk_projection.decode_posteriors(raw) == {}
 
 
 def test_stored_probability_boundaries_and_complete_maps_stay_usable():
-    assert storage.decode_posteriors('{"trap":0,"decision":1,"mechanism":0.5}') == {
+    assert chunk_projection.decode_posteriors('{"trap":0,"decision":1,"mechanism":0.5}') == {
         'trap': 0.0, 'decision': 1.0, 'mechanism': 0.5}
 
 
@@ -95,8 +95,8 @@ def _index_directory(request, tmp_path):
 
 class ChunksFacetSchemaTests:
     def setup_method(self):
-        self.conn = storage.open_db(self.db_path, encryption_key=_TEST_KEY)
-        storage.init_schema(self.conn, embed_dim=_DIM)
+        self.conn = connections.open_db(self.db_path, encryption_key=_TEST_KEY)
+        chunk_projection.init_schema(self.conn, embed_dim=_DIM)
 
     def teardown_method(self):
         self.conn.close()
@@ -107,7 +107,7 @@ class ChunksFacetSchemaTests:
     def _insert(self, **facets):
         chunk = _chunk(**facets)
         _project([chunk])
-        storage.insert_chunk(
+        chunk_projection.insert_chunk(
             self.conn, chunk=chunk, embedding=_embedding(), now_epoch=1000,
         )
         return chunk
@@ -121,9 +121,9 @@ class ChunksFacetSchemaTests:
         assert 'corpus_date' in self._columns()
 
     def test_schema_version_is_current_and_verify_passes(self):
-        assert storage.get_meta(self.conn, 'schema_version') == str(storage.SCHEMA_VERSION)
+        assert metadata.get_meta(self.conn, 'schema_version') == str(schema.SCHEMA_VERSION)
         # Reader-path verification must not raise on the current schema.
-        storage.verify_schema(self.conn, embed_dim=_DIM)
+        profiles.verify_schema(self.conn, embed_dim=_DIM)
 
     def test_init_schema_creates_coordinate_columns_without_dissolved_axes(self):
         # The current schema exposes origin/attention/corpus_state coordinates;
@@ -145,7 +145,7 @@ class ChunksFacetSchemaTests:
             'corpus_state FROM chunks'
         ).fetchone()
         assert row['content_type'] == 'trap'
-        assert storage.decode_content_types(row['content_types']) == ['trap']
+        assert chunk_projection.decode_content_types(row['content_types']) == ['trap']
         assert row['facet_confidence'] == pytest.approx(0.87, abs=5e-8)
         assert row['origin'] == 'declared'
         assert row['corpus_state'] == 'live'
@@ -185,8 +185,8 @@ class ChunksFacetSchemaTests:
             'SELECT content_types, facet_posteriors, classifier_version, '
             'tau_version FROM chunks'
         ).fetchone()
-        assert storage.decode_content_types(row['content_types']) == ['constraint', 'mechanism']
-        assert storage.decode_posteriors(row['facet_posteriors']) == {'trap': 0.1, 'decision': 0.2, 'constraint': 0.98, 'mechanism': 0.99}
+        assert chunk_projection.decode_content_types(row['content_types']) == ['constraint', 'mechanism']
+        assert chunk_projection.decode_posteriors(row['facet_posteriors']) == {'trap': 0.1, 'decision': 0.2, 'constraint': 0.98, 'mechanism': 0.99}
         assert row['classifier_version'] == 'clf@abc12345'
         assert row['tau_version'] == 'tau-test'
 
@@ -199,7 +199,7 @@ class ChunksFacetSchemaTests:
         from daecore.storage.database.read_pool import ReadPool
 
         self.conn.commit()
-        s._query_readers = ReadPool(lambda: storage.open_db_readonly(
+        s._query_readers = ReadPool(lambda: connections.open_db_readonly(
             self.db_path, encryption_key=_TEST_KEY, allow_wal=True,
         ))
         try:
@@ -236,7 +236,7 @@ class ChunksFacetSchemaTests:
     def test_init_schema_idempotent(self):
         # Re-running at the current version is a no-op (no drift, no rebuild).
         self._insert(content='kept')
-        storage.init_schema(self.conn, embed_dim=_DIM)
+        chunk_projection.init_schema(self.conn, embed_dim=_DIM)
         assert FACET_COLUMNS.issubset(self._columns())
         n = self.conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
         assert n == 1  # idempotent: existing rows survive a same-version re-init
@@ -245,9 +245,9 @@ class ChunksFacetSchemaTests:
         # Ordinary initialization must refuse a non-current layout unchanged;
         # a fresh generation is the recovery path.
         self._insert(content='stale')
-        storage.set_meta(self.conn, 'schema_version', '8')
-        with pytest.raises(storage.SchemaMismatchError):
-            storage.init_schema(self.conn, embed_dim=_DIM)
+        metadata.set_meta(self.conn, 'schema_version', '8')
+        with pytest.raises(errors.SchemaMismatchError):
+            chunk_projection.init_schema(self.conn, embed_dim=_DIM)
         # Nothing was dropped by the refusal.
         n = self.conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
         assert n == 1

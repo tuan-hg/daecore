@@ -622,9 +622,9 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
     if request.mode != 'inspect':
         raise ValueError('execute_inspection requires inspect mode')
 
-    from daecore import storage
     from daecore.evidence_identity import EvidenceKind, require_kind
     from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.storage.index import connections
     from daecore.storage.index.generations import index_exists
 
     started = time.perf_counter()
@@ -648,7 +648,7 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
             # the already-published generation through the read-only boundary.
             config = get_context().config()
             if index_exists(config.index_path):
-                index_connection = storage.open_db_readonly(
+                index_connection = connections.open_db_readonly(
                     config.index_path,
                     allow_wal=True,
                 )

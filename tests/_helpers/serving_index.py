@@ -2,20 +2,20 @@
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
-from daecore import storage
 from daecore.config import Config
+from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index import generations as gens
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
 
 def config_for_index(path):
-    return Config(path.parent, None, path, storage.EMBED_MODEL, storage.RERANKER_MODEL, ())
+    return Config(path.parent, None, path, model_policy.EMBED_MODEL, model_policy.RERANKER_MODEL, ())
 
 
 def create_index(path):
-    conn = storage.open_db(path)
+    conn = connections.open_db(path)
     try:
-        storage.init_schema(conn)
+        chunk_projection.init_schema(conn)
         stamp_build_contract_meta(conn, character_geometry())
     finally:
         conn.close()
@@ -34,7 +34,7 @@ def index_memory_snapshot(conn, store):
     from daecore.server.search.links import LinkAccess, link_snapshot
 
     path = next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main')
-    with closing(storage.open_db_readonly(path, allow_wal=True)) as index:
+    with closing(connections.open_db_readonly(path, allow_wal=True)) as index:
         @contextmanager
         def read_snapshot(**_options):
             index.execute('BEGIN')

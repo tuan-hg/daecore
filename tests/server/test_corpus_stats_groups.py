@@ -12,7 +12,7 @@ from tests._helpers.chunks import make_chunk, project_chunks
 
 @pytest.fixture
 def corpus(native_text_searcher):
-    from daecore import storage
+    from daecore.storage.index import chunk_projection
 
     facts = [
         ('docs', 'a', ['decision', 'mechanism'], ['decision']),
@@ -28,7 +28,7 @@ def corpus(native_text_searcher):
                      tau_version='qualified' if strict is not None else None,
                      facet_posteriors={role: .99 if role in (strict or []) else .01
                                        for role in CLASSIFIER_BUNDLE.contract_tau} if strict is not None else None)
-        storage.insert_chunk(native_text_searcher.conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
+        chunk_projection.insert_chunk(native_text_searcher.conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
     native_text_searcher.conn.commit()
     return native_text_searcher, facts
 

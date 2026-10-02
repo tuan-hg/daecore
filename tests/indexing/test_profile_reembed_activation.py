@@ -7,10 +7,9 @@ from unittest.mock import patch
 
 import pytest
 
-from daecore import storage
 from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import reembed
-from daecore.storage.index import generations
+from daecore.storage.index import connections, generations, metadata
 from tests.indexing import test_indexer as _indexer_tests
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -74,12 +73,12 @@ def test_reembed_uses_pair_activator_and_stamps_corpus_execution():
             assert len(activations) == 1
             assert activations[0][3] == 'test-seed'
             assert activations[0][4] is None
-            connection = storage.open_db(str(base))
+            connection = connections.open_db(str(base))
             try:
-                assert storage.get_meta(
+                assert metadata.get_meta(
                     connection, 'corpus_embed_provider',
                 ) == 'CPUExecutionProvider'
-                assert storage.get_meta(
+                assert metadata.get_meta(
                     connection, 'corpus_embed_realization',
                 ) == 'fp32-cpu'
             finally:

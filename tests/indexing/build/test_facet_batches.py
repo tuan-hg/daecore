@@ -6,7 +6,6 @@ from itertools import groupby
 
 import pytest
 
-from daecore import storage
 from daecore.config import Config, SourceConfig
 from daecore.retrieval.build import facets
 from daecore.retrieval.build.contract import SourceRevision
@@ -17,6 +16,7 @@ from daecore.retrieval.build.state import (
     read_stage,
 )
 from daecore.retrieval.build.vectors import BuildCancelled
+from daecore.storage.index import chunk_projection, connections
 from tests._helpers.build_contract import make_build_semantic_contract
 from tests._helpers.chunk_geometry import character_geometry
 from tests._helpers.chunks import make_chunk, project_chunks
@@ -25,8 +25,8 @@ from tests._helpers.classification import FACETS, FakeClassifier
 
 @pytest.fixture
 def candidate(tmp_path):
-    conn = storage.open_db(tmp_path / "candidate.db")
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(tmp_path / "candidate.db")
+    chunk_projection.init_schema(conn, embed_dim=3)
     initialize_build_state(
         conn, contract=make_build_semantic_contract(),
         source_revision=SourceRevision.from_items([]), build_id="facet-batches",
@@ -246,7 +246,7 @@ def test_failed_batch_rolls_back_and_resumes_after_reopening(candidate, tmp_path
     assert read_stage(candidate, "facets") is None
     assert len(classifier.calls) == 4
     candidate.close()
-    with closing(storage.open_db(tmp_path / "candidate.db")) as reopened:
+    with closing(connections.open_db(tmp_path / "candidate.db")) as reopened:
         assert facets.classify_missing_facets(reopened, run_classify=classifier.run_plan, **options) == 5
         assert facets.count_unprocessed_rows(reopened) == 0
         assert read_stage(reopened, "facets") is not None

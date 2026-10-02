@@ -32,13 +32,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.config import load_config
 from daecore.retrieval import freshness
 from daecore.retrieval.build import discovery, global_build, reembed, workspace_build
 from daecore.retrieval.build import ingest as build_ingest
+from daecore.storage.index import chunk_projection, connections, model_policy, pointer
 from daecore.storage.index import generations as gens
-from daecore.storage.index import model_policy, pointer
+from daecore.storage.index import model_policy as _model_policy
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -81,8 +81,8 @@ def _reembed_harness(tmp_path, monkeypatch):
         index_path=tmp_path / 'index.db',
     )
     base = Path(config.index_path)
-    connection = storage.open_db(base)
-    storage.init_schema(connection, embed_dim=768)
+    connection = connections.open_db(base)
+    chunk_projection.init_schema(connection, embed_dim=768)
     connection.commit()
     connection.close()
 
@@ -93,7 +93,7 @@ def _reembed_harness(tmp_path, monkeypatch):
     monkeypatch.setattr(freshness, '_reembed_layout_drift', lambda _p: None)
     monkeypatch.setattr(freshness, '_reembed_geometry_drift', lambda _p, _g: None)
     monkeypatch.setattr(freshness, '_reembed_content_drift', lambda _c: None)
-    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _m: 768)
+    monkeypatch.setattr(_model_policy, 'infer_embed_dim', lambda _m: 768)
     monkeypatch.setattr(identity, 'stage_embedder_bundle', lambda _m: tmp_path / 'bundle')
     monkeypatch.setattr(
         identity,
@@ -124,7 +124,7 @@ def test_reembed_keeps_the_generation_when_commit_fails_after_the_replacement(
     )
     assert pointer.read_pointer(base).generation == 1
     assert pointer.resolve_index_path(base) == built
-    storage.open_db_readonly(str(built)).close()  # a reader can open the served index
+    connections.open_db_readonly(str(built)).close()  # a reader can open the served index
 
 
 def test_reembed_retains_progress_on_a_pre_commit_failure(
@@ -160,9 +160,9 @@ def _workspace_harness(tmp_path, monkeypatch):
         authority_geometry_hash=None,
     )
     base = Path(config.index_path)
-    conn = storage.open_db(str(base))
+    conn = connections.open_db(str(base))
     try:
-        storage.init_schema(conn, embed_dim=768)
+        chunk_projection.init_schema(conn, embed_dim=768)
         conn.commit()
     finally:
         conn.close()
@@ -210,7 +210,7 @@ def test_workspace_build_keeps_the_generation_when_commit_fails_after_the_replac
     )
     assert pointer.read_pointer(base).generation == 1
     assert pointer.resolve_index_path(base) == built
-    storage.open_db_readonly(str(built)).close()
+    connections.open_db_readonly(str(built)).close()
 
 
 def test_workspace_build_still_discards_the_target_on_a_pre_commit_failure(

@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import storage
 from daecore.inference.model import registry
 from daecore.inference.profile import state
 from daecore.inference.profile.registry import FLOOR_PROFILE
@@ -16,6 +15,7 @@ from daecore.memory import engine
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.store import MemoryStore
 from daecore.server import lifecycle
+from daecore.storage.index import chunk_projection, connections
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.serving_index import config_for_index, create_index
@@ -36,22 +36,22 @@ def duplicate_context(tmp_path, monkeypatch):
         create_index(config.index_path)
         from tests._helpers.execution_profile import stamp_embedding_execution
 
-        with closing(storage.open_db(config.index_path)) as conn:
+        with closing(connections.open_db(config.index_path)) as conn:
             stamp_embedding_execution(conn)
             for i in range(corpus):
                 chunk = project_chunks([make_chunk(f'nearer corpus {i}', source='docs', source_path=f'{i}.md', section_path='A', workspace_id='ws-test')], source_name='docs')[0]
-                storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+                chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
             # Leftover source-owned rows may remain after consent withdrawal.
             # They cannot compete with owned memories for an advisory hint.
             for i in range(imported):
                 chunk = record_to_chunk(make_record(f'nearer import {i}', origin='imported'))
-                storage.upsert_memory_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+                chunk_projection.upsert_memory_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
             if project_memory:
                 chunk = record_to_chunk(record)
                 if vectors:
-                    storage.upsert_memory_chunk(conn, chunk=chunk, embedding=[0.8, 0.2] + [0.0] * 766, now_epoch=1)
+                    chunk_projection.upsert_memory_chunk(conn, chunk=chunk, embedding=[0.8, 0.2] + [0.0] * 766, now_epoch=1)
                 else:
-                    storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
+                    chunk_projection.stage_chunk(conn, chunk=chunk, now_epoch=1)
             conn.commit()
         context = lifecycle.ServingContext(config)
         contexts.append(context)

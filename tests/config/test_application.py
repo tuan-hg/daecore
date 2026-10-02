@@ -49,17 +49,17 @@ def _stamp_runtime_and_setup():
 
 def _serve_generation(monkeypatch, config, config_hash, geometry_hash):
     """Stand in for a served generation stamped with these identities."""
-    from daecore import storage
+    from daecore.storage.index import connections, metadata
 
     served = Path(config.index_path)
     served.parent.mkdir(parents=True, exist_ok=True)
     served.write_bytes(b'')
     meta = {'config_hash': config_hash, AUTHORITY_GEOMETRY_HASH_META: geometry_hash}
     monkeypatch.setattr(
-        storage, 'open_db_readonly',
+        connections, 'open_db_readonly',
         lambda *_args, **_kwargs: SimpleNamespace(close=lambda: None),
     )
-    monkeypatch.setattr(storage, 'get_meta', lambda _conn, key: meta.get(key))
+    monkeypatch.setattr(metadata, 'get_meta', lambda _conn, key: meta.get(key))
 
 
 def test_hard_change_names_refresh_not_sync(monkeypatch, tmp_path):

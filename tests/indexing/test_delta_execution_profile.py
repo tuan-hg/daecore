@@ -10,9 +10,9 @@ import sqlite3
 
 import pytest
 
-from daecore import storage
 from daecore.inference.profile import ModelRole, circuit
 from daecore.retrieval import delta, embedders, freshness
+from daecore.storage.index import metadata
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +52,7 @@ class TestDeltaCompatGate:
         assert freshness.embed_compat_mismatch(meta_conn) is None
 
     def test_changed_contract_pauses_live_updates(self, meta_conn):
-        storage.set_meta(meta_conn, 'embed_compat_contract', 'future.embed.v9')
+        metadata.set_meta(meta_conn, 'embed_compat_contract', 'future.embed.v9')
         fault = freshness.embed_compat_mismatch(meta_conn)
         assert fault is not None
         assert 'refresh --all' in fault

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daecore import storage
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
 from daecore.retrieval.build.rows import (
     begin_row_staging,
@@ -10,6 +9,7 @@ from daecore.retrieval.build.rows import (
     stage_chunk_batch,
 )
 from daecore.retrieval.build.state import initialize_build_state, read_stage
+from daecore.storage.index import chunk_projection, connections, vector_encoding
 from daecore.storage.index.payloads import read_texts
 from tests._helpers.build_contract import make_build_semantic_contract
 
@@ -19,8 +19,8 @@ def _contract() -> BuildSemanticContract:
 
 
 def _candidate(path: Path):
-    conn = storage.open_db(path)
-    storage.init_schema(conn, embed_dim=3)
+    conn = connections.open_db(path)
+    chunk_projection.init_schema(conn, embed_dim=3)
     initialize_build_state(
         conn,
         contract=_contract(),
@@ -76,7 +76,7 @@ def test_deferred_restage_preserves_an_existing_facet_stamp(tmp_path: Path) -> N
         stage_chunk_batch(conn, [bare], now_epoch=2)
         finalize_row_staging(conn)
 
-        chunk_id = storage.chunk_id("keep", "keep.md", None, workspace_id="ws")
+        chunk_id = chunk_projection.chunk_id("keep", "keep.md", None, workspace_id="ws")
         row = conn.execute(
             "SELECT content_type, content_types, classifier_version "
             "FROM chunks WHERE id = ?",
@@ -95,13 +95,13 @@ def test_row_stage_reconciles_source_rebase_without_rewriting_unchanged_rows(
         begin_row_staging(conn)
         stage_chunk_batch(conn, [_chunk("keep"), _chunk("remove")], now_epoch=1)
         finalize_row_staging(conn)
-        keep_id = storage.chunk_id("keep", "keep.md", None, workspace_id="ws")
+        keep_id = chunk_projection.chunk_id("keep", "keep.md", None, workspace_id="ws")
         keep_rowid = int(
             conn.execute("SELECT rowid FROM chunks WHERE id = ?", (keep_id,)).fetchone()[0]
         )
-        storage.insert_vector_batch(
+        chunk_projection.insert_vector_batch(
             conn,
-            [(keep_rowid, storage.pack_embedding([1.0, 2.0, 3.0]))],
+            [(keep_rowid, vector_encoding.pack_embedding([1.0, 2.0, 3.0]))],
         )
         conn.execute("DELETE FROM build_stages WHERE stage = 'rows'")
         conn.commit()
@@ -156,12 +156,12 @@ def test_source_rebase_refreshes_metadata_without_reembedding(tmp_path: Path) ->
         begin_row_staging(conn)
         stage_chunk_batch(conn, [original], now_epoch=1)
         finalize_row_staging(conn)
-        chunk_id = storage.chunk_id("keep", "keep.md", None, workspace_id="ws")
+        chunk_id = chunk_projection.chunk_id("keep", "keep.md", None, workspace_id="ws")
         rowid = int(
             conn.execute("SELECT rowid FROM chunks WHERE id = ?", (chunk_id,)).fetchone()[0]
         )
-        packed = storage.pack_embedding([1.0, 2.0, 3.0])
-        storage.insert_vector_batch(conn, [(rowid, packed)])
+        packed = vector_encoding.pack_embedding([1.0, 2.0, 3.0])
+        chunk_projection.insert_vector_batch(conn, [(rowid, packed)])
         conn.execute("DELETE FROM build_stages WHERE stage = 'rows'")
         conn.commit()
 

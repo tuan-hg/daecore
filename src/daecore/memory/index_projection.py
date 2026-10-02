@@ -22,12 +22,19 @@ from bisect import bisect_right
 from collections.abc import Callable
 from typing import Any
 
-from daecore import storage
 from daecore.documents import WrittenLink, normalize_document_text
 from daecore.documents.links import written_links
 from daecore.memory.records.coordinates import Origin, primary_content_type
 from daecore.memory.records.origin_rights import SOURCE_ID_KEY, mirrored_header_length
 from daecore.memory.records.schema import ANNOTATIONS_KEY, MemoryRecord, validate_content_types
+from daecore.storage.index import (
+    chunk_projection,
+    connections,
+    metadata,
+    model_policy,
+    profiles,
+    vector_encoding,
+)
 from daecore.storage.index.schema import (
     PROJECTION_VERSION,
     memory_projection_identity,
@@ -239,7 +246,7 @@ def project_record(
         remove_record(conn, record.id)
         return 0
     now = int(time.time())
-    written = storage.upsert_memory_chunk(
+    written = chunk_projection.upsert_memory_chunk(
         conn,
         chunk=record_to_chunk(record),
         embedding=embedding,
@@ -269,7 +276,7 @@ def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) ->
     if not record.is_current or not imported_record_is_eligible(record, consent):
         return False
     projected = conn.execute(
-        'SELECT 1 FROM chunks WHERE id = ?', (storage.memory_chunk_id(record.id),),
+        'SELECT 1 FROM chunks WHERE id = ?', (chunk_projection.memory_chunk_id(record.id),),
     ).fetchone()
     if projected is None:
         return False
@@ -299,7 +306,7 @@ def remove_record(conn, memory_id: str) -> bool:
     from daecore.storage.index.citation_reading import delete_citation_statuses
     from daecore.storage.index.document_state import delete_memory_links
 
-    removed = storage.delete_memory_chunk(conn, memory_id)
+    removed = chunk_projection.delete_memory_chunk(conn, memory_id)
     delete_memory_links(conn, memory_id)
     delete_citation_statuses(conn, memory_id)
     if memory_id.startswith('imp_'):
@@ -315,7 +322,7 @@ def _projection_matches(
     from daecore.storage.index.citation_reading import citation_status_keys
     from daecore.storage.index.vector_encoding import encoded_vector_size
 
-    if row is None or row['id'] != storage.memory_chunk_id(record.id):
+    if row is None or row['id'] != chunk_projection.memory_chunk_id(record.id):
         return False
     if links != link_revisions(record) or statuses != citation_status_keys(document_citations(record), roots=citation_roots):
         return False
@@ -324,7 +331,7 @@ def _projection_matches(
         return False
     import numpy as np
 
-    if not np.isfinite(storage.unpack_embedding(vector)).all():
+    if not np.isfinite(vector_encoding.unpack_embedding(vector)).all():
         return False
     expected = record_to_chunk(record)
     for field, value in expected.items():
@@ -366,7 +373,7 @@ def converge_projection(
     records = [] if store is None else store.list_records(include_inactive=True)
     consent = consent_state()
     expected = {record.id: record for record in records if record.is_current and imported_record_is_eligible(record, consent)}
-    dimensions = storage.infer_embed_dim(config.embedder_model)
+    dimensions = model_policy.infer_embed_dim(config.embedder_model)
     if not index_exists(config.index_path):
         if expected or (store is not None and store.backend.pending_projection(limit=1)):
             raise RuntimeError('memory projection requires a serving index')
@@ -374,14 +381,14 @@ def converge_projection(
 
     def read_rows():
         with generation_lease(config.index_path):
-            conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+            conn = connections.open_db_readonly(config.index_path, allow_wal=True)
             try:
-                storage.verify_schema(conn, embed_dim=dimensions, embedder_model=config.embedder_model)
+                profiles.verify_schema(conn, embed_dim=dimensions, embedder_model=config.embedder_model)
                 from daecore.storage.index.lexical import require_coverage
 
                 require_coverage(conn)
                 if (
-                    storage.get_meta(conn, 'embedder_fingerprint') != embed_model_fingerprint(config.embedder_model)
+                    metadata.get_meta(conn, 'embedder_fingerprint') != embed_model_fingerprint(config.embedder_model)
                     or embed_compat_mismatch(conn) is not None
                 ):
                     raise RuntimeError('memory projection requires a compatible rebuilt index')
@@ -461,7 +468,7 @@ def converge_projection(
             if candidate is not None and len(candidate) == encoded_vector_size(dimensions):
                 import numpy as np
 
-                if np.isfinite(storage.unpack_embedding(candidate)).all():
+                if np.isfinite(vector_encoding.unpack_embedding(candidate)).all():
                     vector = candidate
         if vector is None:
             vectors = iter(embed_fn([record.content]))
@@ -469,7 +476,7 @@ def converge_projection(
             if next(vectors, None) is not None:
                 raise RuntimeError('embedder returned more vectors than requested')
         with generation_lease(config.index_path):
-            conn = storage.open_db(config.index_path)
+            conn = connections.open_db(config.index_path)
             try:
                 project_record(conn, record, vector, consent=consent)
                 conn.commit()
@@ -478,7 +485,7 @@ def converge_projection(
 
     def remove(record_id):
         with generation_lease(config.index_path):
-            conn = storage.open_db(config.index_path)
+            conn = connections.open_db(config.index_path)
             try:
                 remove_record(conn, record_id)
                 conn.commit()
@@ -487,7 +494,7 @@ def converge_projection(
 
     def refresh_links(record):
         with generation_lease(config.index_path):
-            conn = storage.open_db(config.index_path)
+            conn = connections.open_db(config.index_path)
             try:
                 project_links(conn, record, consent=consent)
                 conn.commit()

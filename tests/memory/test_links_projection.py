@@ -12,7 +12,6 @@ from contextlib import closing
 
 import pytest
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.memory import index_projection
@@ -20,6 +19,7 @@ from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
+from daecore.storage.index import connections, model_policy
 from daecore.storage.index.document_state import IndexLinkView, links_revision
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.classification import complete_pending_classification
@@ -32,7 +32,7 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 WS = 'ws-a'
 GUIDE = '# Guide\n\nRun the installer twice.\n'
 GUIDE_ID = document_id(WS, 'docs/guide.md')
-DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
+DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 
 
 def _resolve(reference):
@@ -44,7 +44,7 @@ def world(tmp_path):
     store = MemoryStore(tmp_path / 'store', encryption_key=b'L' * 32)
     index = tmp_path / 'index.db'
     create_index(index)
-    with closing(storage.open_db(index)) as conn:
+    with closing(connections.open_db(index)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id=WS, source_path='docs/guide.md', corpus_state='live',
             input_sha256=hashlib.sha256(GUIDE.encode()).hexdigest(), outline=outline_document(GUIDE, markdown=True),
@@ -53,13 +53,13 @@ def world(tmp_path):
     calls: dict[str, list[str]] = {'project': [], 'links': []}
 
     def project(record):
-        with closing(storage.open_db(index)) as conn:
+        with closing(connections.open_db(index)) as conn:
             index_projection.project_record(conn, record, [0.25] * DIMENSIONS)
             conn.commit()
         calls['project'].append(record.id)
 
     def refresh(record):
-        with closing(storage.open_db(index)) as conn:
+        with closing(connections.open_db(index)) as conn:
             index_projection.project_links(conn, record)
             conn.commit()
         calls['links'].append(record.id)
@@ -84,7 +84,7 @@ def _revision(conn):
 
 
 def _index_state(index, record_id):
-    with closing(storage.open_db(index)) as conn:
+    with closing(connections.open_db(index)) as conn:
         row = tuple(conn.execute('SELECT rowid, written_at FROM chunks WHERE memory_id = ?', (record_id,)).fetchone())
         statuses = [tuple(found) for found in conn.execute(
             'SELECT memory_id, status FROM citation_statuses WHERE history = 0 ORDER BY memory_id',
@@ -120,7 +120,7 @@ def test_a_note_brings_its_links_and_a_memory_citation_moves_the_links_revision(
     annotate_record(store, record.id, content='See [the guide](docs/guide.md).')
     drainer.drain_once()
     current = store.get(record.id)
-    with closing(storage.open_db(index)) as conn:
+    with closing(connections.open_db(index)) as conn:
         links = current_memory_links(conn, current)
         revision = _revision(conn)
     assert all(found is not None for found in links.values()) and any(links.values())
@@ -130,7 +130,7 @@ def test_a_note_brings_its_links_and_a_memory_citation_moves_the_links_revision(
     )
     drainer.drain_once()
     assert calls['links'] == [record.id, record.id]
-    with closing(storage.open_db(index)) as conn:
+    with closing(connections.open_db(index)) as conn:
         assert _revision(conn) > revision
 
 
@@ -158,7 +158,7 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
     drainer.drain_once()
 
     def ranking_rows():
-        with closing(storage.open_db_readonly(index)) as conn:
+        with closing(connections.open_db_readonly(index)) as conn:
             return (
                 [tuple(row) for row in conn.execute('SELECT * FROM chunks ORDER BY rowid')],
                 [tuple(row) for row in conn.execute('SELECT * FROM chunk_vectors ORDER BY rowid')],
@@ -182,20 +182,20 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
     (queued,) = store.backend.pending_projection()
     assert queued.op == 'links'
     current = store.get(record.id)
-    with closing(storage.open_db_readonly(index)) as conn:
+    with closing(connections.open_db_readonly(index)) as conn:
         assert current_memory_links(conn, current)[note['event_id']] is None
 
     drainer.project_links = refresh
     assert drainer.drain_once() == 1
     assert store.backend.pending_projection() == []
-    with closing(storage.open_db_readonly(index)) as conn:
+    with closing(connections.open_db_readonly(index)) as conn:
         links = current_memory_links(conn, current)
         assert [link.target for link in links['body']] == ['ops/runbook.md']
         assert [link.target for link in links[note['event_id']]] == ['New guide']
     (edited,) = current.metadata['annotations']
     withdraw_annotation(store, record.id, annotation_event_id=edited['event_id'], annotation_revision=edited['revision'])
     assert drainer.drain_once() == 1
-    with closing(storage.open_db_readonly(index)) as conn:
+    with closing(connections.open_db_readonly(index)) as conn:
         assert set(stored_memory_links(conn, record.id)) == {'body'}
     assert ranking_rows() == before
     assert calls['project'] == [record.id]
@@ -272,7 +272,7 @@ def test_link_attachment_refuses_only_visible_annotation_changes(world, imported
         before = reader.links_revision(scopes)
         annotate_record(store, record.id, content='A note saved between the two read snapshots.')
         assert (store.backend.links_revision(scopes) > before) is admitted
-        with closing(storage.open_db_readonly(index, allow_wal=True)) as conn:
+        with closing(connections.open_db_readonly(index, allow_wal=True)) as conn:
             conn.execute('BEGIN')
             try:
                 if admitted:

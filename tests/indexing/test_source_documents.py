@@ -14,13 +14,12 @@ from unittest import mock
 
 import pytest
 
-from daecore import storage
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents import HeadingLocator, match_heading
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
+from daecore.storage.index import connections, document_writers, errors, metadata, model_policy
 from daecore.storage.index import document_state as documents
-from daecore.storage.index import document_writers
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
@@ -60,8 +59,8 @@ def _config(repo: Path) -> Config:
         repo_root=repo,
         config_path=None,
         index_path=repo / 'index.db',
-        embedder_model=storage.DEFAULT_EMBED_MODEL,
-        reranker_model=storage.DEFAULT_RERANKER_MODEL,
+        embedder_model=model_policy.DEFAULT_EMBED_MODEL,
+        reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
         sources=(
             SourceConfig(name='docs', path_glob='docs/**/*.md', parser='auto', recursive=True),
             SourceConfig(name='notes', path_glob='notes/**/*.txt', parser='auto', recursive=True),
@@ -108,7 +107,7 @@ def _build(cfg: Config, *, cold: bool = False) -> None:
 
 
 def _documents(cfg: Config) -> dict[str, tuple]:
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         result = {}
         for (doc_id,) in conn.execute('SELECT id FROM documents ORDER BY id').fetchall():
@@ -187,15 +186,15 @@ def test_a_changed_resolver_contract_recomputes_every_document(workspace) -> Non
     built = _documents(cfg)
     # Documents computed under an earlier resolver contract: their inputs are
     # unchanged, but the stored outline is not what today's rules compute.
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         conn.execute("UPDATE document_outline SET title = 'Stale' WHERE ordinal = 1")
-        storage.set_meta(conn, 'resolver_contract_version', '1')
+        metadata.set_meta(conn, 'resolver_contract_version', '1')
         conn.commit()
     finally:
         conn.close()
 
-    with pytest.raises(storage.PassageGeometryMismatchError, match='document rules'):
+    with pytest.raises(errors.PassageGeometryMismatchError, match='document rules'):
         delta.delta_update_for_file(cfg, workspace / 'docs' / 'guide.md')
     _build(cfg)
 
@@ -213,7 +212,7 @@ def test_a_document_write_failure_keeps_the_served_passages_and_document(workspa
     pointer = read_pointer(cfg.index_path)
     guide = workspace / 'docs' / 'guide.md'
     guide.write_text(GUIDE + '\n## New evidence\n\nChanged words.\n', encoding='utf-8')
-    with closing(storage.open_db(cfg.index_path)) as conn:
+    with closing(connections.open_db(cfg.index_path)) as conn:
         passages = [tuple(row) for row in conn.execute(
             'SELECT id, content_ref FROM chunks ORDER BY id',
         )]
@@ -237,7 +236,7 @@ def test_a_document_write_failure_keeps_the_served_passages_and_document(workspa
             update()
         assert read_pointer(cfg.index_path) == pointer
         assert _documents(cfg) == before
-        with closing(storage.open_db(cfg.index_path)) as conn:
+        with closing(connections.open_db(cfg.index_path)) as conn:
             assert [tuple(row) for row in conn.execute(
                 'SELECT id, content_ref FROM chunks ORDER BY id',
             )] == passages
@@ -270,7 +269,7 @@ def test_documents_keep_every_heading_level_anchor_and_duplicate(workspace) -> N
 def test_split_sections_stay_whole_outline_sections(workspace) -> None:
     cfg = _config(workspace)
     _build(cfg)
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         sections = [
             row[0] for row in conn.execute(
@@ -337,7 +336,7 @@ def test_a_renamed_heading_is_found_again_by_the_words_beneath_it(workspace) -> 
 def test_section_passages_record_the_frame_their_parser_prepended(workspace) -> None:
     cfg = _config(workspace)
     _build(cfg)
-    conn = storage.open_db(cfg.index_path)
+    conn = connections.open_db(cfg.index_path)
     try:
         from daecore.storage.index.payloads import hydrate_text_rows
 

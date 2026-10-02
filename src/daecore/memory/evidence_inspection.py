@@ -41,7 +41,7 @@ from daecore.memory.records.lifecycle import (
     stamp_lifecycle,
 )
 from daecore.memory.records.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY, MemoryRecord
-from daecore.storage import decode_content_types, decode_posteriors
+from daecore.storage.index.chunk_projection import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 
 INSPECTION_SCHEMA_VERSION = 5

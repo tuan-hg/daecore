@@ -95,12 +95,6 @@
   "daecore.server.watcher",
   "daecore.server.workspace_lifecycle"
  ],
- "storage": [
-  "daecore.storage",
-  "daecore.storage.index.chunk_projection",
-  "daecore.storage.index.generations",
-  "daecore.storage.index.profiles"
- ],
  "term": [
   "daecore.term",
   "daecore.term._brand",

@@ -34,8 +34,8 @@ def _lanes():
     """The serving index a walk reads, or a refusal, and the canonical store:
     None while no memory was ever written, when documents still link."""
     from daecore.server.search.links import LinkReadError
-    from daecore.storage import EmbedderMismatchError, SchemaMismatchError
     from daecore.storage.database.encrypted import DB_ERRORS, EncryptedDbUnavailable
+    from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
     try:
         searcher = get_context().searcher(allow_build=False)

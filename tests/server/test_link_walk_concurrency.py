@@ -8,7 +8,6 @@ from contextlib import closing, contextmanager
 
 import pytest
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.server.search.link_graph import IndexGraph
@@ -19,8 +18,8 @@ from daecore.server.search.link_walks import (
     WalkRestart,
     walk_page,
 )
+from daecore.storage.index import connections, pointer
 from daecore.storage.index import generations as gens
-from daecore.storage.index import pointer
 from daecore.storage.index.document_writers import (
     IndexedDocument,
     replace_workspace_documents,
@@ -51,7 +50,7 @@ def _branch(name):
 
 
 def _checkout(path, name):
-    with closing(storage.open_db(path)) as conn:
+    with closing(connections.open_db(path)) as conn:
         conn.execute('BEGIN')
         replace_workspace_documents(conn, WS, _branch(name))
         conn.commit()
@@ -63,7 +62,7 @@ def _pages(path, *, between, generation=lambda: 'g'):
 
     @contextmanager
     def graph():
-        with closing(storage.open_db(path)) as conn, index_memory_snapshot(conn, None) as (index, snapshot):
+        with closing(connections.open_db(path)) as conn, index_memory_snapshot(conn, None) as (index, snapshot):
             yield IndexGraph(
                 conn=index, store=snapshot, request=REQUEST, roots=ROOTS, scopes=(WS,), consent={},
                 memory_selection=('SELECT NULL AS id WHERE 0', ()),
@@ -94,7 +93,7 @@ def test_a_walk_pages_through_a_500_file_branch_switch_without_refusal(tmp_path)
     staged, commit, committed = threading.Event(), threading.Event(), threading.Event()
 
     def switch():
-        with closing(storage.open_db(path)) as writer:
+        with closing(connections.open_db(path)) as writer:
             writer.execute('BEGIN IMMEDIATE')
             replace_workspace_documents(writer, WS, _branch('feature'))
             staged.set()
@@ -138,7 +137,7 @@ def test_a_new_generation_restarts_the_walk_never_completing_falsely(tmp_path):
     def rebuild(pages):
         if len(pages) == 2:
             second = publish_index(base)
-            with closing(storage.open_db(second)) as conn:
+            with closing(connections.open_db(second)) as conn:
                 write_document(conn, _document('hub.md', HUB))
                 conn.commit()
 

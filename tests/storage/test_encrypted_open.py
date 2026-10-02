@@ -335,8 +335,8 @@ def test_active_open_refuses_unsafe_home_before_creating_parent(monkeypatch, tmp
 
 
 def test_encrypted_index_refuses_before_creating_parent(monkeypatch, tmp_path):
-    from daecore import storage
     from daecore.storage.database import fs_safety
+    from daecore.storage.index import connections
 
     path = tmp_path / 'unsafe-index' / 'index.db'
 
@@ -346,7 +346,7 @@ def test_encrypted_index_refuses_before_creating_parent(monkeypatch, tmp_path):
     monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', refuse)
 
     with pytest.raises(fs_safety.StoreFsUnsafeError, match='cloud-tag'):
-        storage.open_db(path, encryption_key=b'k' * 32)
+        connections.open_db(path, encryption_key=b'k' * 32)
 
     assert not path.parent.exists()
 

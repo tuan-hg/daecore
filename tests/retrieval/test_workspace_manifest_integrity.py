@@ -4,11 +4,11 @@ import json
 from types import SimpleNamespace
 from unittest import mock
 
-from daecore import storage
 from daecore.config import SourceConfig, config_from_source_payload
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.workspace_resolution import configured_source_entries
+from daecore.storage.index import chunk_projection, connections, metadata
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests.retrieval._workspace_manifest_support import (
     persist_workspace_manifest,
@@ -55,13 +55,13 @@ def test_manifest_hash_tamper_falls_back(tmp_path):
         "ws-tamper",
         (SourceConfig(name="notes", path="docs", glob="*.md"),),
     )
-    conn = storage.open_db(str(index_path))
+    conn = connections.open_db(str(index_path))
     try:
         raw = json.loads(
-            storage.get_meta(conn, workspace_resolution._ws_source_manifest_key("ws-tamper"))
+            metadata.get_meta(conn, workspace_resolution._ws_source_manifest_key("ws-tamper"))
         )
         raw["config"]["sources"][0]["path"] = "other"
-        storage.set_meta(
+        metadata.set_meta(
             conn,
             workspace_resolution._ws_source_manifest_key("ws-tamper"),
             json.dumps(raw),
@@ -145,13 +145,13 @@ def test_manifest_reuse_requires_the_current_policy_hash(tmp_path, monkeypatch):
 
 def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path):
     index_path = tmp_path / "index.db"
-    conn = storage.open_db(str(index_path))
+    conn = connections.open_db(str(index_path))
     try:
-        storage.init_schema(conn)
+        chunk_projection.init_schema(conn)
         manifest_key = workspace_resolution._ws_source_manifest_key("ws")
         inventory_key = discovery.ws_discovery_inventory_key("ws")
-        storage.set_meta(conn, manifest_key, "stale-manifest")
-        storage.set_meta(conn, inventory_key, "stale-inventory")
+        metadata.set_meta(conn, manifest_key, "stale-manifest")
+        metadata.set_meta(conn, inventory_key, "stale-inventory")
 
         source = SourceConfig(
             name="declared",
@@ -168,10 +168,10 @@ def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path)
             ),
         )
 
-        manifest = json.loads(storage.get_meta(conn, manifest_key))
+        manifest = json.loads(metadata.get_meta(conn, manifest_key))
         assert manifest["config"]["sources"][0]["name"] == "declared"
         assert manifest["admission_report"] is None
-        assert storage.get_meta(conn, inventory_key) is None
+        assert metadata.get_meta(conn, inventory_key) is None
     finally:
         conn.close()
 
@@ -221,9 +221,9 @@ def test_existing_generation_never_falls_through_to_live_authority_sources(
     monkeypatch,
 ):
     index_path = tmp_path / 'index.db'
-    conn = storage.open_db(str(index_path))
+    conn = connections.open_db(str(index_path))
     try:
-        storage.init_schema(conn)
+        chunk_projection.init_schema(conn)
         conn.commit()
     finally:
         conn.close()

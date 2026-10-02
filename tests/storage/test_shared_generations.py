@@ -9,7 +9,7 @@ from contextlib import closing
 
 import pytest
 
-from daecore import storage
+from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import reference_batches, verify_payloads
 from daecore.storage.index.shared_generations import reconcile_files, sweep_retained_root
@@ -40,8 +40,8 @@ def test_rejected_plain_candidate_cannot_block_cold_recovery(tmp_path, monkeypat
 def generation(tmp_path, monkeypatch):
     monkeypatch.setattr(index_key, 'key_for_open', lambda **_: KEY)
     path = tmp_path / 'index.db'
-    with closing(storage.open_db(path, encryption_key=KEY)) as conn:
-        storage.init_schema(conn, embed_dim=3)
+    with closing(connections.open_db(path, encryption_key=KEY)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
         _put(conn, 'docs/keep.md', 'retained evidence', vector=(1., 0., 0.))
         _put(conn, 'docs/remove.md', 'withdrawn evidence', vector=(0., 1., 0.))
         conn.commit()
@@ -68,7 +68,7 @@ def test_snapshot_payload_membership_uses_the_copied_database_view(generation, m
 
     path, catalog_path, _ = generation
     snapshot = path.with_name('concurrent-copy.db')
-    with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as source:
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as source:
         expected = _expected(source)
     open_database = encrypted.open_encrypted_db
     committed = []
@@ -82,7 +82,7 @@ def test_snapshot_payload_membership_uses_the_copied_database_view(generation, m
 
         def backup(self, destination):
             self.connection.backup(destination)
-            with closing(storage.open_db(path, encryption_key=KEY)) as writer:
+            with closing(connections.open_db(path, encryption_key=KEY)) as writer:
                 writer.execute('DELETE FROM chunks')
                 writer.commit()
             committed.append(True)
@@ -94,9 +94,9 @@ def test_snapshot_payload_membership_uses_the_copied_database_view(generation, m
         return connection
 
     monkeypatch.setattr(encrypted, 'open_encrypted_db', open_with_concurrent_edit)
-    storage.snapshot_index_copy(path, snapshot)
+    connections.snapshot_index_copy(path, snapshot)
     assert committed == [True]
-    with closing(storage.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
+    with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
         assert _expected(copied) == expected
         retained = {row[0] for row in copied.payloads.catalog._conn.execute(
             'SELECT digest FROM root_objects WHERE root=?', (copied.payloads.root.identity,),
@@ -104,7 +104,7 @@ def test_snapshot_payload_membership_uses_the_copied_database_view(generation, m
         assert retained == expected
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
-    with closing(storage.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
+    with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
         assert copied.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
         verify_payloads(copied)
 
@@ -112,9 +112,9 @@ def test_snapshot_payload_membership_uses_the_copied_database_view(generation, m
 def test_withdrawal_releases_only_the_changed_generation(generation, tmp_path):
     path, catalog_path, root = generation
     snapshot = tmp_path / 'rollback.db'
-    storage.snapshot_index_copy(path, snapshot)
+    connections.snapshot_index_copy(path, snapshot)
     withdrawn = hashlib.sha256(b'withdrawn evidence').digest()
-    with closing(storage.open_db(path, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(path, encryption_key=KEY)) as conn:
         conn.execute("DELETE FROM chunks WHERE source_path='docs/remove.md'")
         conn.commit()
         retained = _expected(conn)
@@ -124,20 +124,20 @@ def test_withdrawal_releases_only_the_changed_generation(generation, tmp_path):
         assert actual == retained
         assert withdrawn not in actual
         assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (withdrawn,)).fetchone()
-    with closing(storage.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
+    with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
         assert copied.payloads.read([withdrawn]) == [b'withdrawn evidence']
         verify_payloads(copied)
     snapshot.unlink()
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
         assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (withdrawn,)).fetchone() is None
-    with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as current:
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as current:
         verify_payloads(current)
 
 
 def test_interrupted_staging_and_rolled_back_withdrawal_are_reconciled(generation):
     path, catalog_path, root = generation
-    with closing(storage.open_db(path, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(path, encryption_key=KEY)) as conn:
         abandoned = conn.payloads.stage(b'flushed without a metadata commit')
         conn.payloads.flush()
         conn.execute('DELETE FROM chunks')
@@ -147,7 +147,7 @@ def test_interrupted_staging_and_rolled_back_withdrawal_are_reconciled(generatio
         _drain(catalog)
         assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (abandoned,)).fetchone() is None
         assert {row[0] for row in catalog._conn.execute('SELECT digest FROM root_objects WHERE root=?', (root,))} == expected
-    with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
         verify_payloads(conn)
 
@@ -156,8 +156,8 @@ def test_process_death_between_payload_and_metadata_commits_preserves_serving_da
     path, catalog_path, _ = generation
     script = '''
 import os,sys
-from daecore import storage
-conn=storage.open_db(sys.argv[1],encryption_key=b'g'*32)
+from daecore.storage.index import connections
+conn=connections.open_db(sys.argv[1],encryption_key=b'g'*32)
 conn.payloads.stage(b'durable but never published')
 conn.payloads.flush()
 conn.execute('DELETE FROM chunks')
@@ -169,7 +169,7 @@ os._exit(74)
         _drain(catalog)
         digest = hashlib.sha256(b'durable but never published').digest()
         assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (digest,)).fetchone() is None
-    with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
         verify_payloads(conn)
 
@@ -177,12 +177,12 @@ os._exit(74)
 def test_active_reader_protects_old_payloads_but_idle_reader_does_not(generation):
     path, catalog_path, _ = generation
     withdrawn = hashlib.sha256(b'withdrawn evidence').digest()
-    with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as reader:
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as reader:
         reader.payloads.pause()
         with reader.payloads.lease():
             reader.execute('BEGIN')
             reader.execute('SELECT count(*) FROM chunks').fetchone()
-            with closing(storage.open_db(path, encryption_key=KEY)) as writer:
+            with closing(connections.open_db(path, encryption_key=KEY)) as writer:
                 writer.execute("DELETE FROM chunks WHERE source_path='docs/remove.md'")
                 writer.commit()
             with SharedObjects(catalog_path, KEY) as catalog:
@@ -201,10 +201,10 @@ def test_active_reader_protects_old_payloads_but_idle_reader_does_not(generation
 def test_metadata_reader_defers_collection_without_waiting_for_its_snapshot(generation):
     path, catalog_path, _ = generation
     withdrawn = hashlib.sha256(b'withdrawn evidence').digest()
-    with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True, metadata_only=True)) as metadata:
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True, metadata_only=True)) as metadata:
         metadata.execute('BEGIN')
         metadata.execute('SELECT count(*) FROM chunks').fetchone()
-        with closing(storage.open_db(path, encryption_key=KEY)) as writer:
+        with closing(connections.open_db(path, encryption_key=KEY)) as writer:
             writer.execute("DELETE FROM chunks WHERE source_path='docs/remove.md'")
             writer.commit()
         with SharedObjects(catalog_path, KEY) as catalog:
@@ -221,7 +221,7 @@ def test_reclamation_retries_after_metadata_acknowledgement_fails(generation, mo
     from daecore.storage.database import encrypted
 
     path, catalog_path, identity = generation
-    with closing(storage.open_db(path, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(path, encryption_key=KEY)) as conn:
         conn.execute("DELETE FROM chunks WHERE source_path='docs/remove.md'")
         conn.commit()
     opener = encrypted.open_encrypted_db
@@ -246,16 +246,16 @@ def test_reclamation_retries_after_metadata_acknowledgement_fails(generation, mo
             # to exist on retry, or turn the safe interruption into a wedge.
             sweep_retained_root(root, [path], KEY)
         _drain(catalog)
-    with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM payload_withdrawals').fetchone()[0] == 0
         verify_payloads(conn)
 
 
 def test_vector_table_replacement_releases_old_vectors(generation):
     path, catalog_path, _ = generation
-    with closing(storage.open_db(path, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(path, encryption_key=KEY)) as conn:
         previous = {row[0] for row in conn.execute('SELECT embedding_ref FROM vec_chunks')}
-        storage.recreate_vec_chunks(conn, embed_dim=4)
+        chunk_projection.recreate_vec_chunks(conn, embed_dim=4)
         conn.commit()
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
@@ -266,7 +266,7 @@ def test_publication_refuses_a_passage_bound_to_another_valid_text(generation):
     from daecore.storage.index.errors import SchemaMismatchError
 
     path, _, _ = generation
-    with closing(storage.open_db(path, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(path, encryption_key=KEY)) as conn:
         ids = [row[0] for row in conn.execute('SELECT atom_id FROM search_atoms ORDER BY atom_id')]
         conn.execute('UPDATE chunk_search_atoms SET atom_id=? WHERE atom_id=?', (ids[0], ids[1]))
         with pytest.raises(SchemaMismatchError, match='shared search identity'):
@@ -306,12 +306,12 @@ def test_relocated_home_preserves_generation_and_rollback_bindings(generation, t
 
     path, catalog_path, _ = generation
     snapshot = path.parent / 'work' / 'rollback.db'
-    storage.snapshot_index_copy(path, snapshot)
+    connections.snapshot_index_copy(path, snapshot)
     moved = tmp_path.with_name(tmp_path.name + '-relocated')
     shutil.move(str(tmp_path), str(moved))
     try:
         for relative in ('index.db', 'work/rollback.db'):
-            with closing(storage.open_db_readonly(moved / relative, encryption_key=KEY, allow_wal=True)) as conn:
+            with closing(connections.open_db_readonly(moved / relative, encryption_key=KEY, allow_wal=True)) as conn:
                 verify_payloads(conn)
         with SharedObjects(moved / catalog_path.name, KEY) as catalog:
             _drain(catalog)
@@ -334,14 +334,14 @@ def test_sealed_update_snapshot_keeps_its_payloads_after_source_retirement(gener
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
         assert catalog._conn.execute('SELECT count(*) FROM roots').fetchone()[0] == 1
-    with closing(storage.open_db_readonly(final / 'index' / path.name, encryption_key=KEY, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(final / 'index' / path.name, encryption_key=KEY, allow_wal=True)) as conn:
         verify_payloads(conn)
 
 
 def test_damaged_descriptor_does_not_pin_unrelated_roots(generation):
     path, catalog_path, _ = generation
     obsolete = path.with_name('obsolete.db')
-    storage.snapshot_index_copy(path, obsolete)
+    connections.snapshot_index_copy(path, obsolete)
     obsolete.unlink()
     path.write_bytes(b'damaged descriptor')
     with SharedObjects(catalog_path, KEY) as catalog:
@@ -362,7 +362,7 @@ def test_rollback_preparation_failure_keeps_every_live_generation(generation, mo
 
     first, _, _ = generation
     second = first.with_name('second.db')
-    storage.snapshot_index_copy(first, second)
+    connections.snapshot_index_copy(first, second)
     directory = first.parent / 'rollback'
     items = index_snapshots.snapshot_family(first, directory) + index_snapshots.snapshot_family(second, directory)
     before = {path: path.read_bytes() for path in (first, second)}
@@ -405,7 +405,7 @@ def test_rollback_preserves_snapshot_and_relocates_shared_bindings(generation, j
     assert {member.name: member.read_bytes() for member in directory.iterdir() if member.is_file()} == before
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
-    with closing(storage.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
         verify_payloads(conn)
 
 

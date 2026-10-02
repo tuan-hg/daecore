@@ -47,7 +47,7 @@ def _report_source_path(value: str) -> str:
 @contextmanager
 def _generation_connection(index_path: str | Path) -> Iterator[tuple[object, Any]]:
     """Open the currently published generation without creating or mutating it."""
-    from daecore import storage
+    from daecore.storage.index import connections
     from daecore.storage.index.generations import (
         capture_generation_snapshot,
         index_exists,
@@ -72,7 +72,7 @@ def _generation_connection(index_path: str | Path) -> Iterator[tuple[object, Any
             code='generation_missing',
         )
     try:
-        connection = storage.open_db_readonly(resolved, allow_wal=True)
+        connection = connections.open_db_readonly(resolved, allow_wal=True)
     except Exception as exc:
         raise ReportError(
             f'the published corpus generation could not be read: {exc}',
@@ -212,11 +212,11 @@ def build_sources_snapshot(
     if source_path is not None and include_all:
         raise ValueError('source_path and include_all are mutually exclusive')
     source_path = _report_source_path(source_path) if source_path is not None else None
-    from daecore import storage
+    from daecore.storage.index import ingestion_reports
 
     with _generation_connection(index_path) as (snapshot, connection):
         try:
-            summaries = storage.read_ingestion_report_summaries(
+            summaries = ingestion_reports.read_ingestion_report_summaries(
                 connection,
                 workspace_id=workspace_id,
                 verify=True,
@@ -232,7 +232,7 @@ def build_sources_snapshot(
                 code='sources_missing',
             )
         if source_path is not None:
-            entries = storage.read_ingestion_report_entries(
+            entries = ingestion_reports.read_ingestion_report_entries(
                 connection,
                 workspace_id=workspace_id,
                 source_path=source_path,
@@ -245,14 +245,14 @@ def build_sources_snapshot(
             entry_scope = 'path'
             truncated = False
         elif include_all:
-            entries = storage.read_ingestion_report_entries(
+            entries = ingestion_reports.read_ingestion_report_entries(
                 connection,
                 workspace_id=workspace_id,
             )
             entry_scope = 'all'
             truncated = False
         else:
-            entries, truncated = storage.read_ingestion_report_anomalies(
+            entries, truncated = ingestion_reports.read_ingestion_report_anomalies(
                 connection,
                 workspace_id=workspace_id,
                 limit=_SOURCE_ATTENTION_LIMIT,

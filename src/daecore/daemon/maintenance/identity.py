@@ -236,11 +236,11 @@ def _read_index_meta(conn: Any, key: str) -> str | None:
 
 
 def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
-    from daecore import storage
     from daecore.sqlite_identity import (
         require_database_integrity,
         semantic_database_digest,
     )
+    from daecore.storage.index import connections
     from daecore.storage.index.generations import capture_generation_snapshot, generation_token
     from daecore.storage.index.pointer import pointer_path
 
@@ -256,7 +256,7 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
     pointer = pointer_path(index_path)
     pointer_sha256 = None if legacy else _sha256_file(pointer)
     try:
-        conn = storage.open_db(snapshot.path)
+        conn = connections.open_db(snapshot.path)
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
         try:

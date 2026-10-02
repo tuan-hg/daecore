@@ -25,7 +25,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from daecore import envconf, storage
+from daecore import envconf
 from daecore.memory.records.coordinates import governance
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval.channel_fusion import (
@@ -34,8 +34,9 @@ from daecore.retrieval.channel_fusion import (
 )
 from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
-from daecore.storage import decode_content_types, decode_posteriors
 from daecore.storage.database.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
+from daecore.storage.index import connections, errors, metadata, model_policy, profiles
+from daecore.storage.index.chunk_projection import decode_content_types, decode_posteriors
 from daecore.storage.index.schema import drop_digest_storage
 
 
@@ -106,7 +107,7 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
 RRF_K_DEFAULT = 60  # Cormack 2009 — do not tune down without evidence.
 _RERANK_MODES = frozenset({'replace', 'off'})
 
-# Release reranker identity comes from storage.RERANKER_MODEL. Imported lazily
+# Release reranker identity comes from model_policy.RERANKER_MODEL. Imported lazily
 # inside the searcher to keep module imports cheap.
 
 _QUERY_VARIANT_MAX = 3
@@ -210,13 +211,13 @@ def _fetchall_or_degrade(searcher, sql: str, params=()):
         return []
 
 
-def embedding_compatibility_evidence() -> storage.EmbeddingCompatibilityEvidence:
+def embedding_compatibility_evidence() -> profiles.EmbeddingCompatibilityEvidence:
     """The active execution profile's embedding identity, for the drift check."""
     from daecore.inference.profile import COMPATIBILITY_CONTRACTS, ModelRole, active_profile
 
     profile = active_profile().profile
     corpus = profile.placement(ModelRole.CORPUS_EMBEDDING)
-    return storage.EmbeddingCompatibilityEvidence(
+    return profiles.EmbeddingCompatibilityEvidence(
         contract_id=profile.embedding_compatibility.contract_id,
         corpus_provider=corpus.provider,
         corpus_realization=corpus.realization,
@@ -262,7 +263,7 @@ class SemanticSearcher:
             self._query_connections = threading.local()
 
     def _open_query_reader(self):
-        connection = storage.open_db_readonly(self.resolved_db_path, allow_wal=True)
+        connection = connections.open_db_readonly(self.resolved_db_path, allow_wal=True)
         try:
             # Eligibility masks have their own cache. Keep page caches bounded
             # across every concurrent reader and its canonical attachment.
@@ -357,7 +358,7 @@ class SemanticSearcher:
     ):
         # Explicit `embedder_model` / `reranker_model` thread the
         # `Config.*` values through. `None` falls back to the env-time
-        # `storage.EMBED_MODEL` / `storage.RERANKER_MODEL` for callers
+        # `model_policy.EMBED_MODEL` / `model_policy.RERANKER_MODEL` for callers
         # that construct a searcher without a resolved Config.
         self.db_path = str(db_path)
         self.resolved_db_path = str(db_path)
@@ -388,15 +389,15 @@ class SemanticSearcher:
         self._reranker_unserved = _reranking_unserved()
         self._fusion_only_noted = False
         self._rerank_degradation: RerankDegradation | None = None
-        self._drift: storage.DriftReport | None = None
+        self._drift: profiles.DriftReport | None = None
         self._announce_drift = announce_drift
         self._load()
 
     def _effective_embedder_model(self) -> str:
-        return self._embedder_model or storage.EMBED_MODEL
+        return self._embedder_model or model_policy.EMBED_MODEL
 
     def _effective_reranker_model(self) -> str:
-        return self._reranker_model or storage.RERANKER_MODEL
+        return self._reranker_model or model_policy.RERANKER_MODEL
 
     @property
     def drift_report(self):
@@ -461,7 +462,7 @@ class SemanticSearcher:
                 lexical._reader(lambda: local.connection, owner)
             if self._drift is not None and not self._drift.dense_usable:
                 return None
-            dimension = int(storage.get_meta(self.conn, 'embedder_dim') or 0)
+            dimension = int(metadata.get_meta(self.conn, 'embedder_dim') or 0)
             if dimension <= 0:
                 return None
         return dense.preload(snapshot, owner, dimension, should_stop=should_stop, on_batch=pace)
@@ -487,7 +488,7 @@ class SemanticSearcher:
         # Open the path resolved above, not the logical base again. A pointer
         # flip between those two operations must not relabel one searcher's
         # connection as a different generation.
-        self.conn = storage.open_db_readonly(p, allow_wal=True)
+        self.conn = connections.open_db_readonly(p, allow_wal=True)
         from daecore.storage.database.read_pool import READ_PAGE_CACHE_KIB
 
         self.conn.execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
@@ -498,18 +499,18 @@ class SemanticSearcher:
         # other drift degrades to the surviving lane(s) rather than blacking out
         # retrieval a working lane could still answer. The dim + model come from
         # the configured embedder so the check matches the table.
-        report = storage.check_version_drift(
+        report = profiles.check_version_drift(
             self.conn,
-            embed_dim=storage.infer_embed_dim(self._effective_embedder_model()),
+            embed_dim=model_policy.infer_embed_dim(self._effective_embedder_model()),
             embedder_model=self._effective_embedder_model(),
             compatibility=embedding_compatibility_evidence(),
         )
         if report.refuse:
             self.conn.close()
             self.conn = None
-            raise storage.SchemaMismatchError(report.message)
+            raise errors.SchemaMismatchError(report.message)
         try:
-            self.index_config_hash = storage.get_meta(self.conn, 'config_hash')
+            self.index_config_hash = metadata.get_meta(self.conn, 'config_hash')
         except DB_ERRORS:
             # Ranking can still serve from a structurally valid index. The
             # response leaves this optional observation empty rather than
@@ -563,7 +564,7 @@ class SemanticSearcher:
     def chunk_count(self) -> int:
         if self.conn is None:
             return 0
-        return storage.get_chunk_count(self.conn)
+        return profiles.get_chunk_count(self.conn)
 
     @property
     def chunks(self):

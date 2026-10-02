@@ -19,8 +19,8 @@ RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND = "resource-escalated-refresh-v1"
 
 def _verified_served_generation(config: Any) -> int:
     """Return one schema-current, quick-checked served generation."""
-    from daecore import storage
     from daecore.operations.recovery import OperationRecoveryError
+    from daecore.storage.index import connections, model_policy, profiles
     from daecore.storage.index.generations import verify_index_file
     from daecore.storage.index.pointer import generation_path, read_pointer
 
@@ -33,11 +33,11 @@ def _verified_served_generation(config: Any) -> int:
     # The served generation: the daemon may still be up, so its WAL is live.
     try:
         verify_index_file(path, allow_wal=True)
-        conn = storage.open_db_readonly(path, allow_wal=True)
+        conn = connections.open_db_readonly(path, allow_wal=True)
         try:
-            storage.verify_schema(
+            profiles.verify_schema(
                 conn,
-                embed_dim=storage.infer_embed_dim(config.embedder_model),
+                embed_dim=model_policy.infer_embed_dim(config.embedder_model),
                 embedder_model=config.embedder_model,
             )
             from daecore.storage.index.lexical import require_coverage

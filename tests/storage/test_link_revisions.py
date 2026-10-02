@@ -5,13 +5,13 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 
-from daecore import storage
 from daecore.documents import outline_document
 from daecore.documents.identity import document_id
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.records.coordinates import Origin
 from daecore.source_identity import is_native_source_id
+from daecore.storage.index import model_policy
 from daecore.storage.index.document_state import IndexLinkView, links_revision
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from daecore.time_utils import utc_now
@@ -19,7 +19,7 @@ from tests._helpers.annotations import make_annotation
 from tests._helpers.records import make_record
 
 TEXT = '# Deploys\n\nRebuild the index before every deploy, as [the guide](guide.md) says.\n'
-DIMENSIONS = storage.infer_embed_dim(storage.EMBED_MODEL)
+DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 
 
 def _write(conn, text=TEXT, *, scope='ws-a', path='docs/deploy.md', state='live'):

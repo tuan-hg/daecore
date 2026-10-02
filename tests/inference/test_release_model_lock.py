@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import pytest
 
-from daecore import envconf, storage
+from daecore import envconf
 from daecore.config import parse_authority_document
 from daecore.inference import classifier, lora_reranker
 from daecore.retrieval import embedders
+from daecore.storage.index import model_policy
 from tests._config_factory import load_test_config
 
 
 def test_release_model_sets_are_exact_singletons() -> None:
-    assert storage.ALLOWED_EMBEDDER_MODELS == frozenset({storage.DEFAULT_EMBED_MODEL})
-    assert storage.ALLOWED_RERANKER_MODELS == frozenset({storage.DEFAULT_RERANKER_MODEL})
+    assert model_policy.ALLOWED_EMBEDDER_MODELS == frozenset({model_policy.DEFAULT_EMBED_MODEL})
+    assert model_policy.ALLOWED_RERANKER_MODELS == frozenset({model_policy.DEFAULT_RERANKER_MODEL})
 
 
 @pytest.mark.parametrize(
