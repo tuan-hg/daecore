@@ -125,11 +125,13 @@ def test_summary_survives_a_raising_probe():
 
 def test_quick_reranker_state_uses_the_persisted_profile_without_provider_probe():
     from daecore.config import DEFAULT_RERANKER_MODEL
-    from daecore.inference.profile.registry import CUDA_PROFILE
+    from daecore.inference.profile import profile_for_mode
+
+    CUDA_PROFILE = profile_for_mode('cuda')
 
     with (
         patch(
-            'daecore.inference.profile.state.active_profile',
+            'daecore.inference.profile.active_profile',
             return_value=SimpleNamespace(profile=CUDA_PROFILE),
         ),
         patch(

@@ -15,6 +15,10 @@ import pytest
 from tests.architecture import _census
 
 PURPOSE_ONLY = (
+    'inference',
+    'inference/model',
+    'inference/roles',
+    'inference/sessions',
     'memory',
     'memory/canonical',
     'memory/records',

@@ -10,8 +10,7 @@ import pytest
 
 from daecore.health_readiness import HEALTH_READINESS_META_KEY
 from daecore.inference import profile
-from daecore.inference.profile.registry import CUDA_PROFILE, FLOOR_PROFILE
-from daecore.inference.profile.state import ActiveProfile
+from daecore.inference.profile import FLOOR_PROFILE, ActiveProfile
 from daecore.memory.store import MemoryStore
 from daecore.server import application
 from daecore.server.lifecycle import get_context
@@ -32,7 +31,7 @@ def configured(tmp_path, monkeypatch):
     config = get_context().config()
     with closing(MemoryStore(config)) as store:
         assert not store.has_records()
-    monkeypatch.setattr(profile, 'active_profile', lambda: ActiveProfile(CUDA_PROFILE, 'record', None, None))
+    monkeypatch.setattr(profile, 'active_profile', lambda: ActiveProfile(profile.profile_for_mode('cuda'), 'record', None, None))
     monkeypatch.setattr(profile, 'effective_suspect', lambda _active: {})
     monkeypatch.setattr('daecore.retrieval.prefix_selection.calibration_status', lambda: {'status': 'loaded'})
     return config

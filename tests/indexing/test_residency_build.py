@@ -392,8 +392,9 @@ def test_coresident_neither_releases_the_classifier_nor_reprobes(tmp_path, monke
 def test_cpu_classifier_mode_pins_cpu_providers(tmp_path, monkeypatch):
     cfg = _register_one(tmp_path)
     captured: list = []
-    from daecore.inference.profile import ModelRole
-    from daecore.inference.profile.registry import CUDA_PROFILE
+    from daecore.inference.profile import ModelRole, profile_for_mode
+
+    CUDA_PROFILE = profile_for_mode('cuda')
 
     # A write placement is CUDA in this real profile; it cannot stand in for
     # the build's explicitly selected CPU-classifier residency.

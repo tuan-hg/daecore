@@ -485,7 +485,7 @@ def default_circuits() -> ProviderCircuits:
     return circuits_for(None)
 
 
-def reset_default_for_tests() -> None:
+def reset_provider_circuits_for_tests() -> None:
     with _instances_lock:
         _instances.clear()
 
@@ -503,5 +503,5 @@ __all__ = [
     'USE_PRIMARY',
     'circuits_for',
     'default_circuits',
-    'reset_default_for_tests',
+    'reset_provider_circuits_for_tests',
 ]

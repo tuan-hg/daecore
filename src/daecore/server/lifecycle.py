@@ -702,17 +702,24 @@ class ServingContext:
         Raises when construction fails or the breaker is open; the caller treats
         that as a deferred delta, never a crash.
         """
-        from daecore.inference.profile import ModelRole, circuit, placement
+        from daecore.inference.profile import (
+            ModelRole,
+            ResidencyRefused,
+            breaker_snapshot,
+            note_failure,
+            placement,
+            should_attempt,
+        )
         from daecore.inference.providers import embedder_providers
 
         corpus = placement(ModelRole.CORPUS_EMBEDDING)
         key = (corpus.realization, tuple(corpus.provider_chain))
-        if not circuit.should_attempt(ModelRole.CORPUS_EMBEDDING):
-            snapshot = circuit.snapshot(ModelRole.CORPUS_EMBEDDING)
+        if not should_attempt(ModelRole.CORPUS_EMBEDDING):
+            snapshot = breaker_snapshot(ModelRole.CORPUS_EMBEDDING)
             with self._singleton_lock:
                 self._delta_embedder = None
                 self._delta_embedder_key = None
-            raise circuit.ResidencyRefused(
+            raise ResidencyRefused(
                 f'corpus embedding is {snapshot.state} '
                 f'({snapshot.last_failure_reason}); deferring live updates'
             )
@@ -736,14 +743,14 @@ class ServingContext:
                     model_id=cfg.embedder_model,
                 )
             except Exception as exc:
-                circuit.note_failure(
+                note_failure(
                     ModelRole.CORPUS_EMBEDDING,
                     exc,
                     context='resident session construction failed',
                 )
                 # ResidencyRefused = "already fed the breaker": the embed path
                 # re-raises it without a second note_failure.
-                raise circuit.ResidencyRefused(
+                raise ResidencyRefused(
                     f'resident session construction failed: '
                     f'{type(exc).__name__}: {exc}'
                 ) from exc

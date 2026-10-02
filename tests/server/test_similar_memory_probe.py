@@ -8,9 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.inference import profile as execution_profile
 from daecore.inference.model import registry
-from daecore.inference.profile import state
-from daecore.inference.profile.registry import FLOOR_PROFILE
 from daecore.memory import engine
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.store import MemoryStore
@@ -61,7 +60,9 @@ def duplicate_context(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
     monkeypatch.setattr(registry, 'embed_bundle', lambda _model: None)
-    monkeypatch.setattr(state, 'active_profile', lambda *_a: state.ActiveProfile(FLOOR_PROFILE, 'record', None, None))
+    monkeypatch.setattr(execution_profile, 'active_profile', lambda *_a: execution_profile.ActiveProfile(
+        execution_profile.FLOOR_PROFILE, 'record', None, None,
+    ))
     monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
     yield prepare

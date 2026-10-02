@@ -1,13 +1,18 @@
 """Updates read recorded metadata without retaining old serving implementations."""
 import json
+import sys
 
 import pytest
 
-from daecore.inference.profile import registry, state
+from daecore.inference import profile as execution_profile
+
+CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE = (
+    execution_profile.profile_for_mode(mode) for mode in ('cpu', 'cuda', 'vulkan')
+)
 
 
-def _record(home, profile=registry.CUDA_PROFILE):
-    record = state.write_activation(
+def _record(home, profile=CUDA_PROFILE):
+    record = execution_profile.write_activation(
         requested_mode='auto', requested_source='auto', profile=profile,
         runtime_target=str(home / 'runtime'), onnx_runtime_version='1.24.4',
         selection_reason='selected on this host', verification_detail='verified', home=home,
@@ -16,15 +21,15 @@ def _record(home, profile=registry.CUDA_PROFILE):
 
 
 def _write(home, payload):
-    state.state_path(home).write_text(json.dumps(payload), encoding='utf-8')
-    state.invalidate_cache()
+    execution_profile.state_path(home).write_text(json.dumps(payload), encoding='utf-8')
+    execution_profile.invalidate_cache()
 
 
 def test_only_current_profiles_can_be_resolved():
-    assert registry.get_profile('earlier-release') is None
-    assert registry.FLOOR_PROFILE is registry.CPU_PROFILE
+    assert execution_profile.get_profile('earlier-release') is None
+    assert execution_profile.FLOOR_PROFILE is CPU_PROFILE
     with pytest.raises(ValueError):
-        registry.profile_for_mode('metal')
+        execution_profile.profile_for_mode('metal')
 
 
 def test_update_preserves_the_recorded_accelerator_without_loading_old_models(tmp_path, monkeypatch):
@@ -36,25 +41,25 @@ def test_update_preserves_the_recorded_accelerator_without_loading_old_models(tm
     payload['embedding_compatibility'] = 'earlier-embedding-space'
     payload['roles']['corpus_embedding'] = {'provider': 'CPUExecutionProvider', 'realization': 'earlier-cpu-graph'}
     _write(tmp_path, payload)
-    previous = state.load_state_strict(tmp_path)
+    previous = execution_profile.load_state_strict(tmp_path)
     assert previous.payload() == payload
     assert previous.mode == 'cuda'
-    active = state.active_profile(tmp_path)
-    assert active.provenance == 'corrupt' and active.profile is registry.CPU_PROFILE
+    active = execution_profile.active_profile(tmp_path)
+    assert active.provenance == 'corrupt' and active.profile is CPU_PROFILE
     assert 'not served by this release' in active.detail
     monkeypatch.setattr(profile, 'resolve_requested', lambda *args: pytest.fail('ordinary updates must not probe hardware again'))
     selected, mode, source, reason = select_update_target(None, previous, None)
-    assert selected is registry.CUDA_PROFILE
+    assert selected is CUDA_PROFILE
     assert (mode, source) == ('auto', 'auto') and 'kept cuda' in reason
 
 
 def test_current_profile_update_preserves_selection_metadata(tmp_path):
     from daecore.inference.profile import select_update_target
 
-    _record(tmp_path, registry.VULKAN_PROFILE)
-    record = state.load_state_strict(tmp_path)
+    _record(tmp_path, VULKAN_PROFILE)
+    record = execution_profile.load_state_strict(tmp_path)
     selected, mode, source, reason = select_update_target(None, record, None)
-    assert selected is registry.VULKAN_PROFILE
+    assert selected is VULKAN_PROFILE
     assert (mode, source, reason) == (record.requested_mode, record.requested_source, record.selection_reason)
 
 
@@ -68,32 +73,34 @@ def test_unknown_profile_does_not_waive_record_validation(tmp_path, change):
     payload['active_profile'] = 'earlier-release'
     payload.update(change)
     _write(tmp_path, payload)
-    assert state.load_state(tmp_path).kind == 'corrupt'
-    with pytest.raises(state.ProfileStateError):
-        state.load_state_strict(tmp_path)
+    assert execution_profile.load_state(tmp_path).kind == 'corrupt'
+    with pytest.raises(execution_profile.ProfileStateError):
+        execution_profile.load_state_strict(tmp_path)
 
 
-def test_pending_runtime_uses_only_its_own_release_profile(tmp_path, monkeypatch):
+@pytest.mark.parametrize('inside', [True, False], ids=['inside', 'outside'])
+def test_pending_runtime_uses_only_its_own_release_profile(tmp_path, inside):
     payload = _record(tmp_path)
     payload['active_profile'] = 'earlier-release'
     payload['embedding_compatibility'] = 'earlier-space'
     _write(tmp_path, payload)
-    state.record_pending(profile=registry.CUDA_PROFILE, runtime_target=str(tmp_path / 'next'),
-                         reason='update', served_generation=None, home=tmp_path)
-    monkeypatch.setattr(state, '_running_inside', lambda target: target == str(tmp_path / 'next'))
-    active = state.active_profile(tmp_path)
-    assert active.profile is registry.CUDA_PROFILE and active.provenance == 'pending-candidate'
-    monkeypatch.setattr(state, '_running_inside', lambda target: False)
-    assert state.active_profile(tmp_path).provenance == 'corrupt'
+    # This interpreter runs inside the pending runtime only when the record names its own prefix.
+    target = sys.prefix if inside else str(tmp_path / 'next')
+    execution_profile.record_pending(profile=CUDA_PROFILE, runtime_target=target,
+                                     reason='update', served_generation=None, home=tmp_path)
+    active = execution_profile.active_profile(tmp_path)
+    if inside:
+        assert active.profile is CUDA_PROFILE and active.provenance == 'pending-candidate'
+    else:
+        assert active.provenance == 'corrupt'
 
 
-def test_pending_unknown_profile_never_falls_back_to_the_recorded_profile(tmp_path, monkeypatch):
+def test_pending_unknown_profile_never_falls_back_to_the_recorded_profile(tmp_path):
     _record(tmp_path)
-    state.record_pending(profile=registry.CPU_PROFILE, runtime_target=str(tmp_path / 'next'),
-                         reason='update', served_generation=None, home=tmp_path)
-    payload = state.load_state_strict(tmp_path).payload()
+    execution_profile.record_pending(profile=CPU_PROFILE, runtime_target=sys.prefix,
+                                     reason='update', served_generation=None, home=tmp_path)
+    payload = execution_profile.load_state_strict(tmp_path).payload()
     payload['pending']['profile'] = 'another-release'
     _write(tmp_path, payload)
-    monkeypatch.setattr(state, '_running_inside', lambda target: True)
-    active = state.active_profile(tmp_path)
+    active = execution_profile.active_profile(tmp_path)
     assert active.provenance == 'corrupt' and 'another-release' in active.detail

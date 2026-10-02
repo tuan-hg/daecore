@@ -4,15 +4,17 @@ import threading
 import pytest
 
 import daecore.inference.roles.classifier as cc
-from daecore.inference.profile import incidents
-from daecore.inference.profile.contracts import ModelRole, RolePlacement
-from daecore.inference.profile.incidents import CAMPAIGN_BATCHES, ProviderCircuits
+from daecore.inference import profile as execution_profile
+from daecore.inference.profile import ModelRole, ProviderCircuits, RolePlacement
 from daecore.inference.roles.classifier import ClassifierRealization, FacetClassifier
 
 CUDA = 'CUDAExecutionProvider'
 VULKAN = 'WebGpuExecutionProvider'
 CPU = 'CPUExecutionProvider'
 ROLE = ModelRole.BULK_CLASSIFICATION
+# The specified recovery: a 30-minute wait, then a half-open campaign of 25 batches.
+HALF_OPEN_WAIT_SECONDS = 30 * 60.0
+CAMPAIGN_BATCHES = 25
 
 
 class _Clock:
@@ -28,7 +30,7 @@ def circuits(tmp_path, monkeypatch):
     clock = _Clock()
     circuits = ProviderCircuits(tmp_path, clock=clock)
     circuits.clock = clock
-    monkeypatch.setattr(incidents, 'default_circuits', lambda: circuits)
+    monkeypatch.setattr(execution_profile, 'default_circuits', lambda: circuits)
     return circuits
 
 
@@ -276,7 +278,7 @@ def test_cold_classify_does_not_restore_the_provider_that_just_failed_constructi
     assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
     assert len(classifier.classify_batch(['next'])) == 1
     assert rebuilds == [CUDA, CPU, CUDA, CPU]
-    assert circuits.decide(ROLE, CUDA).use == incidents.BLOCKED
+    assert circuits.decide(ROLE, CUDA).use == execution_profile.BLOCKED
 
 
 def test_a_device_with_no_room_for_the_session_is_contention_not_a_fault(monkeypatch, circuits):
@@ -380,18 +382,18 @@ def test_two_incidents_open_the_circuit_and_a_campaign_later_restores_the_primar
         classifier._lead_provider = CUDA
         with pytest.raises(cc._SessionReplaced):
             classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
-    assert circuits.decide(ROLE, CUDA).use == incidents.BLOCKED
+    assert circuits.decide(ROLE, CUDA).use == execution_profile.BLOCKED
     classifier._maybe_restore_primary()
     assert classifier._tier_index == 1  # still blocked: nothing moves
     circuits.clock.now += 31 * 60
     classifier._maybe_restore_primary()
-    assert classifier._tier_index == 0 and circuits.decide(ROLE, CUDA).use == incidents.USE_CAMPAIGN
+    assert classifier._tier_index == 0 and circuits.decide(ROLE, CUDA).use == execution_profile.USE_CAMPAIGN
     probs = _faulting([])
     for _ in range(CAMPAIGN_BATCHES - 1):
         classifier._run_direct(probs, ['a'])
-        assert circuits.decide(ROLE, CUDA).use == incidents.USE_CAMPAIGN
+        assert circuits.decide(ROLE, CUDA).use == execution_profile.USE_CAMPAIGN
     classifier._run_direct(probs, ['a'])
-    assert circuits.decide(ROLE, CUDA).use == incidents.USE_PRIMARY
+    assert circuits.decide(ROLE, CUDA).use == execution_profile.USE_PRIMARY
 
 
 def test_a_failing_campaign_batch_reopens_the_circuit_and_falls_through(monkeypatch, circuits):
@@ -403,12 +405,12 @@ def test_a_failing_campaign_batch_reopens_the_circuit_and_falls_through(monkeypa
     classifier._tier_index = 1
     classifier._lead_provider = CPU
     classifier._maybe_restore_primary()
-    assert circuits.decide(ROLE, CUDA).use == incidents.USE_CAMPAIGN
+    assert circuits.decide(ROLE, CUDA).use == execution_profile.USE_CAMPAIGN
     with pytest.raises(cc._SessionReplaced):
         classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
     assert classifier._tier_index == 1
-    assert circuits.decide(ROLE, CUDA).use == incidents.BLOCKED
-    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['cooldown_seconds'] == 2 * incidents.HALF_OPEN_WAIT_SECONDS
+    assert circuits.decide(ROLE, CUDA).use == execution_profile.BLOCKED
+    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['cooldown_seconds'] == 2 * HALF_OPEN_WAIT_SECONDS
 
 
 class TestTiers:
@@ -466,7 +468,7 @@ class TestTiers:
         assert 'skips CUDAExecutionProvider' in capsys.readouterr().err
         circuits.clock.now += 31 * 60
         assert classifier._first_usable_tier() == 0
-        assert circuits.decide(ROLE, CUDA).use == incidents.USE_CAMPAIGN
+        assert circuits.decide(ROLE, CUDA).use == execution_profile.USE_CAMPAIGN
 
 
 def test_load_default_passes_the_role(monkeypatch, tmp_path):

@@ -215,10 +215,10 @@ EXEMPT_FILES = frozenset({'scripts/installation_verifier/predecessor_probe.py'})
 DATA_STRING_FILES = frozenset({
     # Rename-map fixtures: module paths as input for the baseline writer.
     'tests/architecture/test_baseline_renames.py',
+    # The layer tables of storage and inference, and their upward-import examples.
+    'tests/architecture/test_package_layers.py',
     # This guard's own refusal examples.
     'tests/architecture/test_public_modules.py',
-    # Storage's layer table and its upward-import examples.
-    'tests/architecture/test_storage_layers.py',
 })
 _STRING_TARGET = re.compile(r'daecore(?:\.\w+)+(?::\w+)?')
 

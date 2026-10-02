@@ -194,7 +194,7 @@ class TransitionJournal:
 
 
 def _validate_transition_journal(journal: TransitionJournal) -> None:
-    from daecore.inference.profile import state as profile_state
+    from daecore.inference import profile as execution_profile
 
     if journal.phase not in _PHASES:
         raise ValueError(f"unknown transition phase: {journal.phase}")
@@ -215,7 +215,7 @@ def _validate_transition_journal(journal: TransitionJournal) -> None:
         and not journal.old_runtime_executable.strip()
     ):
         raise ValueError("old runtime executable cannot be empty")
-    new_record = profile_state.record_from_payload(journal.new_record)
+    new_record = execution_profile.record_from_payload(journal.new_record)
     if not _paths_match(
         str(new_record.active_runtime.get("runtime_target") or ""),
         Path(journal.new_runtime_target),
@@ -249,7 +249,7 @@ def _validate_transition_journal(journal: TransitionJournal) -> None:
     # (a broken pointer beside a floor record), and restoration's duty is to
     # put back exactly what was read, not a consistency the system never had.
     previous = (
-        profile_state.record_from_payload(journal.previous_record)
+        execution_profile.record_from_payload(journal.previous_record)
         if journal.previous_record is not None
         else None
     )
@@ -756,9 +756,9 @@ def _verify_restored_pair_state(
         base = Path(str(journal.index_base))
         if not _paths_match(journal.old_index_target, index_current(base)):
             raise ActivationError("the predecessor index pointer did not read back")
-    from daecore.inference.profile import state as profile_state
+    from daecore.inference import profile as execution_profile
 
-    restored = profile_state.load_state_strict(home)
+    restored = execution_profile.load_state_strict(home)
     if journal.previous_record is None:
         if restored is not None:
             raise ActivationError("the predecessor profile absence did not read back")
@@ -857,13 +857,13 @@ def _runtime_pointer_artifact_exists(home: Path | None) -> bool:
 def _restore_previous_record(
     journal: TransitionJournal, home: Path | None,
 ) -> None:
-    from daecore.inference.profile import state as profile_state
+    from daecore.inference import profile as execution_profile
 
     if journal.previous_record is None:
-        profile_state.remove_state(home)
+        execution_profile.remove_state(home)
         return
-    previous = profile_state.record_from_payload(journal.previous_record)
-    profile_state.restore_record(previous, home)
+    previous = execution_profile.record_from_payload(journal.previous_record)
+    execution_profile.restore_record(previous, home)
 
 
 def _restore_update_provenance(
@@ -1007,10 +1007,9 @@ class PendingCompletionPlan:
     served_generation: int | None
 
     def activation_record(self):
-        from daecore.inference.profile import state as profile_state
-        from daecore.inference.profile.registry import get_profile
+        from daecore.inference.profile import build_activation_record, get_profile
 
-        return profile_state.build_activation_record(
+        return build_activation_record(
             requested_mode=self.requested_mode,
             requested_source=self.requested_source,
             profile=get_profile(self.profile_id),
@@ -1033,11 +1032,9 @@ def plan_pending_completion(
     register — both mean the transition must be re-staged with
     ``daecore update --accelerator``.
     """
-    from daecore.inference.profile import state as profile_state
-    from daecore.inference.profile.contracts import ProfileError
-    from daecore.inference.profile.registry import get_profile
+    from daecore.inference.profile import ProfileError, get_profile, load_state_strict
 
-    record = profile_state.load_state_strict(home)
+    record = load_state_strict(home)
     if record is None or record.pending is None:
         return None
     pending = record.pending
@@ -2678,7 +2675,7 @@ class PairActivationSession:
         source_drift_validator,
     ):
         from daecore.daemon import runtime as runtime_mod
-        from daecore.inference.profile import state as profile_state
+        from daecore.inference import profile as execution_profile
         from daecore.storage.index import generations
         from daecore.storage.index import pointer as _pointer
         from daecore.testing.crashpoints import crashpoint
@@ -2687,7 +2684,7 @@ class PairActivationSession:
         old_runtime = None
         try:
             self.capture_daemon_state()
-            authoritative = profile_state.load_state_strict()
+            authoritative = execution_profile.load_state_strict()
             if authoritative is None or not _profile_payload_matches(
                 authoritative.payload(), self.previous_record.payload(),
             ):
@@ -2825,7 +2822,7 @@ class PairActivationSession:
                 base, target, encryption_key=encryption_key,
             )
             crashpoint("profile-pair-index-flipped")
-            profile_state.restore_record(new_record)
+            execution_profile.restore_record(new_record)
             crashpoint("profile-pair-state-recorded")
         except BaseException:
             # A live exception has not reached daemon verification, so it

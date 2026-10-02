@@ -177,11 +177,6 @@ def note_success(role: ModelRole) -> None:
     _clear_persisted_suspect(role)
 
 
-def reset(role: ModelRole) -> None:
-    """Explicit preparation-owner reset after a successful model probe."""
-    note_success(role)
-
-
 def _snapshot_locked(breaker: _Breaker, now: float) -> BreakerSnapshot:
     return BreakerSnapshot(
         role=breaker.role,
@@ -193,12 +188,12 @@ def _snapshot_locked(breaker: _Breaker, now: float) -> BreakerSnapshot:
     )
 
 
-def snapshot(role: ModelRole) -> BreakerSnapshot:
+def breaker_snapshot(role: ModelRole) -> BreakerSnapshot:
     with _lock:
         return _snapshot_locked(_breaker(role), time.monotonic())
 
 
-def snapshot_all() -> dict[str, dict]:
+def breaker_snapshots() -> dict[str, dict]:
     """Live breaker payloads for the health snapshot, roles with history only."""
     now = time.monotonic()
     with _lock:
@@ -209,7 +204,7 @@ def snapshot_all() -> dict[str, dict]:
         }
 
 
-def reset_all_for_tests() -> None:
+def reset_breakers_for_tests() -> None:
     with _lock:
         _breakers.clear()
 
@@ -219,11 +214,10 @@ __all__ = [
     "LATCH_AFTER_CONSECUTIVE_FAILURES",
     "RETRY_COOLDOWN_SECONDS",
     "ResidencyRefused",
+    "breaker_snapshot",
+    "breaker_snapshots",
     "note_failure",
     "note_success",
-    "reset",
-    "reset_all_for_tests",
+    "reset_breakers_for_tests",
     "should_attempt",
-    "snapshot",
-    "snapshot_all",
 ]

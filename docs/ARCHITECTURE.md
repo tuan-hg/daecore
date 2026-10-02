@@ -158,6 +158,29 @@ failures retire the session, continue through the safe retrieval stages,
 mark the response and health degraded, and retry under one bounded shared
 circuit breaker; they never change profiles or rebuild automatically.
 
+In code, inference has seven layers, each importing only the ones below it.
+Hardware facts come first: provider names, the pinned ONNX Runtime and WebGPU
+plugin releases, GPU, VRAM and memory probes, and runtime identity, beside
+device memory, the execution vocabulary and Vulkan device setup. Next is
+`inference.profile`, one deep module whose interface in its `__init__` answers
+placement, compatibility, the operating record, repair, the shared circuit
+breaker and the classifier's provider incidents, beside batch geometry and
+token budgets. The accelerator's runtime install plans and provider selection
+follow, at paths the update contract freezes. Then comes `inference.model`, the
+managed-model substrate: `assets` owns manifests, resumable staging and atomic
+publication, `blob_store` reuses identical payloads without copies, `cache`
+owns runtime leases, accounting and rollback-safe collection, and `registry`
+registers and stages the release-pinned embedder; the build-time placement
+decision sits beside it. Above them run the sessions of the shared accelerator
+worker, then the three model roles in `inference.roles`, which own their
+inference sessions and consume the substrate's bytes (`roles.lora_reranker` is
+the historical module name of the managed ONNX cross-encoder). Last come the
+flows that probe the roles: model preparation behind `daecore models prepare`,
+install and update; the read-only per-role model status every reporting
+surface consumes; preparation progress; and the assurance plug-ins. Doctor
+names the preparation command without running it, and the daemon recovers the
+embedder and reranker on first use through the staging layer directly.
+
 ## Package layering
 
 Disposable operation files share `work` ownership and reader leases. The storage

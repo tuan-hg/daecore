@@ -73,13 +73,13 @@ def _call(action: str, *, payload=None, token: str | None = _TOKEN):
 
 def _pin_ready(monkeypatch) -> None:
     """Settle readiness on the model-free posture: no model assets touched."""
-    from daecore.inference.profile import state as profile_state
+    from daecore.inference import profile as execution_profile
     from daecore.memory import engine
 
     monkeypatch.setattr(
-        profile_state,
+        execution_profile,
         'active_profile',
-        lambda *_a, **_k: types.SimpleNamespace(provenance='unconfigured'),
+        lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, 'unconfigured', None, None),
     )
     monkeypatch.setattr(serving_context(), 'warm', lambda: None)
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
@@ -88,15 +88,15 @@ def _pin_ready(monkeypatch) -> None:
 
 def _pin_failed(monkeypatch) -> None:
     """Settle readiness on the terminal missing-required-bundle failure."""
+    from daecore.inference import profile as execution_profile
     from daecore.inference.model import assets
     from daecore.inference.model import registry as model_registry
-    from daecore.inference.profile import state as profile_state
     from daecore.memory import engine
 
     monkeypatch.setattr(
-        profile_state,
+        execution_profile,
         'active_profile',
-        lambda *_a, **_k: types.SimpleNamespace(provenance='record'),
+        lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, 'record', None, None),
     )
     monkeypatch.setattr(
         serving_context(),
@@ -112,9 +112,9 @@ def _pin_failed(monkeypatch) -> None:
 
 def _pin_warming(monkeypatch, request) -> None:
     """Park readiness in the warming phase for the length of one test."""
+    from daecore.inference import profile as execution_profile
     from daecore.inference.model import assets
     from daecore.inference.model import registry as model_registry
-    from daecore.inference.profile import state as profile_state
     from daecore.memory import engine
 
     started = threading.Event()
@@ -125,9 +125,9 @@ def _pin_warming(monkeypatch, request) -> None:
         release.wait(timeout=10)
 
     monkeypatch.setattr(
-        profile_state,
+        execution_profile,
         'active_profile',
-        lambda *_a, **_k: types.SimpleNamespace(provenance='record'),
+        lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, 'record', None, None),
     )
     monkeypatch.setattr(
         serving_context(),

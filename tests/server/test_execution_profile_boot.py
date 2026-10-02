@@ -150,8 +150,6 @@ def test_cpu_profile_refuses_an_accelerated_runtime_overlay(
 def test_two_degraded_scopes_coexist_and_clear_independently(
     profile_home, monkeypatch,
 ):
-    from daecore.inference.profile import circuit
-
     _record("vulkan.r1")
     execution_profile.record_suspect(ModelRole.RERANKING, "device removed")
     execution_profile.record_suspect(
@@ -161,9 +159,9 @@ def test_two_degraded_scopes_coexist_and_clear_independently(
     assert set(record.suspect) == {"reranking", "corpus_embedding"}
 
     # One role's recovery clears only its own marker.
-    for _ in range(circuit.LATCH_AFTER_CONSECUTIVE_FAILURES):
-        circuit.note_failure(ModelRole.CORPUS_EMBEDDING, "boom")
-    circuit.note_success(ModelRole.CORPUS_EMBEDDING)
+    for _ in range(execution_profile.LATCH_AFTER_CONSECUTIVE_FAILURES):
+        execution_profile.note_failure(ModelRole.CORPUS_EMBEDDING, "boom")
+    execution_profile.note_success(ModelRole.CORPUS_EMBEDDING)
     record = execution_profile.load_state().record
     assert set(record.suspect) == {"reranking"}
 

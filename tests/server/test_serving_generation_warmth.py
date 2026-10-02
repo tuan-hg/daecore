@@ -20,7 +20,6 @@ def test_generation_replacement_warms_off_the_request_thread(monkeypatch, tmp_pa
 
     from daecore.inference import profile, providers
     from daecore.inference.model import registry
-    from daecore.inference.profile import state
     from daecore.inference.roles import lora_reranker
     from daecore.memory import engine
 
@@ -63,7 +62,7 @@ def test_generation_replacement_warms_off_the_request_thread(monkeypatch, tmp_pa
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')
     monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
-    monkeypatch.setattr(state, 'active_profile', lambda *_args: SimpleNamespace(provenance='record'))
+    monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(registry, 'embed_bundle', lambda _model: None)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: Embedder())

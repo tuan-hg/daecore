@@ -13,8 +13,7 @@ import json
 import pytest
 
 import daecore.inference.profile as profile
-from daecore.inference.profile import ModelRole, circuit
-from daecore.inference.profile.contracts import HardwareSnapshot
+from daecore.inference.profile import HardwareSnapshot, ModelRole, circuit
 
 
 def _hw(platform, machine, detected, detail):
@@ -132,12 +131,17 @@ class TestPersistedState:
             profile.load_state_strict(tmp_path)
 
     def test_unreadable_state_is_corrupt_not_absent(self, tmp_path, monkeypatch):
-        from daecore.inference.profile import state
+        from pathlib import Path
 
-        monkeypatch.setattr(
-            state, '_stat_signature',
-            lambda _path: (_ for _ in ()).throw(PermissionError('denied')),
-        )
+        record = profile.state_path(tmp_path)
+        stat = Path.stat
+
+        def denied(path, *args, **kwargs):
+            if path == record:
+                raise PermissionError('denied')
+            return stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'stat', denied)
 
         assert profile.active_profile(tmp_path).provenance == 'corrupt'
 
@@ -315,9 +319,9 @@ class TestPersistedState:
 class TestCircuitBreaker:
     @pytest.fixture(autouse=True)
     def _fresh(self):
-        circuit.reset_all_for_tests()
+        circuit.reset_breakers_for_tests()
         yield
-        circuit.reset_all_for_tests()
+        circuit.reset_breakers_for_tests()
 
     def test_failures_cool_down_then_latch_and_success_clears(self):
         role = ModelRole.RERANKING
@@ -331,7 +335,7 @@ class TestCircuitBreaker:
         assert not circuit.should_attempt(role)
         circuit.note_success(role)
         assert circuit.should_attempt(role)
-        assert circuit.snapshot_all() == {}
+        assert circuit.breaker_snapshots() == {}
 
     @pytest.mark.parametrize('code', [
         'gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_capacity_unknown', 'gpu_queue_timeout',
@@ -348,7 +352,7 @@ class TestCircuitBreaker:
             snapshot = circuit.note_failure(role, pressure)
             assert snapshot.state == 'cooling' and snapshot.temporary
             assert snapshot.consecutive_failures == 0
-            assert circuit.snapshot_all()[role.value]['temporary'] is True
+            assert circuit.breaker_snapshots()[role.value]['temporary'] is True
             clock[0] += circuit.CAPACITY_RETRY_COOLDOWN_SECONDS
             assert circuit.should_attempt(role)
         circuit.note_failure(role, RuntimeError('device lost'))
@@ -364,7 +368,7 @@ class TestCircuitBreaker:
         assert not snapshot.temporary and snapshot.last_failure_reason == 'RuntimeError: device lost'
         assert snapshot.consecutive_failures == 1, 'expiry of cooldown is not proof of recovery'
         circuit.note_success(role)
-        assert circuit.should_attempt(role) and circuit.snapshot_all() == {}
+        assert circuit.should_attempt(role) and circuit.breaker_snapshots() == {}
 
     def test_latching_persists_a_suspect_marker_when_a_record_exists(
         self, tmp_path, monkeypatch,
@@ -403,7 +407,7 @@ class TestCircuitBreaker:
             verification_detail='test',
         )
         profile.record_suspect(ModelRole.RERANKING, 'prior process failed')
-        circuit.reset_all_for_tests()
+        circuit.reset_breakers_for_tests()
 
         circuit.note_success(ModelRole.RERANKING)
 
@@ -415,13 +419,23 @@ class TestRegistryDriftGuards:
     these guards are what makes that restatement safe."""
 
     def test_model_ids_match_the_release_policy(self):
-        from daecore.inference.profile import registry
         from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
         from daecore.storage.index.model_policy import EMBED_MODEL, RERANKER_MODEL
 
-        assert registry.EMBEDDER_MODEL_ID == EMBED_MODEL
-        assert registry.RERANKER_MODEL_ID == RERANKER_MODEL
-        assert registry.CLASSIFIER_BUNDLE_ID == CLASSIFIER_BUNDLE.bundle_id
+        owners = {
+            ModelRole.CORPUS_EMBEDDING: EMBED_MODEL,
+            ModelRole.QUERY_EMBEDDING: EMBED_MODEL,
+            ModelRole.RERANKING: RERANKER_MODEL,
+            ModelRole.BULK_CLASSIFICATION: CLASSIFIER_BUNDLE.bundle_id,
+            ModelRole.WRITE_CLASSIFICATION: CLASSIFIER_BUNDLE.bundle_id,
+        }
+        named = {
+            (spec.profile_id, entry.role): entry.model_id
+            for spec in profile.PROFILES.values() for entry in spec.placements
+        }
+        assert {role for _profile, role in named} == set(owners)
+        for (profile_id, role), model_id in named.items():
+            assert model_id == owners[role], (profile_id, role)
 
 
 
@@ -430,11 +444,10 @@ class TestRegistryDriftGuards:
         """A selectable profile names only realizations the pinned bundle
         serves, on the provider each is qualified for, and every fallback
         tier is one of them."""
-        from daecore.inference.profile import registry
         from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
         pinned = {entry.key: entry.provider for entry in CLASSIFIER_BUNDLE.realizations}
-        for spec in registry.PROFILES.values():
+        for spec in profile.PROFILES.values():
             for role in (
                 ModelRole.BULK_CLASSIFICATION,
                 ModelRole.WRITE_CLASSIFICATION,

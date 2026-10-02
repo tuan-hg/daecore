@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import types
 
 import pytest
 
@@ -119,8 +118,8 @@ def test_http_retrieval_refuses_an_active_integrity_breach(monkeypatch, registry
 def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypatch, registry, mode):
     import threading
 
+    from daecore.inference import profile as execution_profile
     from daecore.inference.model import registry as model_registry
-    from daecore.inference.profile import state
     from daecore.memory import engine
     from daecore.server.lifecycle import get_context
     from daecore.server.search import service
@@ -141,7 +140,7 @@ def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypat
             request=parsed, response=RetrievalResponse.failure(parsed, mode=parsed.mode, error='read executed', code='test_read'),
         )
 
-    monkeypatch.setattr(state, 'active_profile', lambda *_args: types.SimpleNamespace(provenance='record'))
+    monkeypatch.setattr(execution_profile, 'active_profile', lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(model_registry, 'embed_bundle', lambda _model: None)
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
     monkeypatch.setattr(serving, 'warm', warm)

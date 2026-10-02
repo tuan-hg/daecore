@@ -233,7 +233,7 @@ class SemanticSearcher:
     """Hybrid retrieval over a Daecore SQLite index."""
 
     # Retry pacing after a reranker failure belongs to the ONE shared
-    # circuit-breaker policy (`daecore.inference.profile.circuit`): bounded
+    # circuit-breaker policy (`daecore.inference.profile`): bounded
     # cooldown between attempts, latched suspect after repeated consecutive
     # failures — never a caller-specific constant, and never a permanent
     # silent disable after one transient blip.
@@ -623,13 +623,19 @@ class SemanticSearcher:
         # active profile registers no rerank realization) from a degraded one.
         import time as _time
 
-        from daecore.inference.profile import ModelRole, circuit, placement
+        from daecore.inference.profile import (
+            ModelRole,
+            breaker_snapshot,
+            note_failure,
+            placement,
+            should_attempt,
+        )
         if self._reranker_init_attempted:
             if self._reranker is not None:
                 return
             if self._reranker_unserved:
                 return
-            if not circuit.should_attempt(ModelRole.RERANKING):
+            if not should_attempt(ModelRole.RERANKING):
                 return
             # Breaker allows a fresh attempt — fall through and retry.
         self._reranker_init_attempted = True
@@ -651,8 +657,8 @@ class SemanticSearcher:
             self._reranker_warmed = False
             self._reranker_failed_at = None
             return
-        if not circuit.should_attempt(ModelRole.RERANKING):
-            snapshot = circuit.snapshot(ModelRole.RERANKING)
+        if not should_attempt(ModelRole.RERANKING):
+            snapshot = breaker_snapshot(ModelRole.RERANKING)
             self._reranker = None
             self._reranker_warmed = False
             self._reranker_failed_at = _time.monotonic()
@@ -683,7 +689,7 @@ class SemanticSearcher:
             # measurably degrades but the failure mode is subtle.
             import sys as _sys
             reason = f'{type(e).__name__}: {e}'
-            snapshot = circuit.note_failure(ModelRole.RERANKING, e)
+            snapshot = note_failure(ModelRole.RERANKING, e)
             from daecore.inference.execution import accelerator_failure
 
             fault = accelerator_failure(e)
@@ -713,16 +719,16 @@ class SemanticSearcher:
     def _reranker_session(self):
         """Retain one session for a call without locking native inference."""
         from daecore.inference.execution import AcceleratorError, request_lock
-        from daecore.inference.profile import ModelRole, circuit
+        from daecore.inference.profile import ModelRole, breaker_snapshot, should_attempt
 
         session = None
         try:
             with request_lock(self._reranker_lock, provider='GPU', availability_wait=False):
                 self.prepare_reranker()
                 session = self._reranker
-                if session is not None and not circuit.should_attempt(ModelRole.RERANKING):
+                if session is not None and not should_attempt(ModelRole.RERANKING):
                     session = None
-                    snapshot = circuit.snapshot(ModelRole.RERANKING)
+                    snapshot = breaker_snapshot(ModelRole.RERANKING)
                     self._rerank_degradation = RerankDegradation(
                         code='gpu_cooling' if snapshot.temporary else 'rerank-suspended',
                         reason=snapshot.last_failure_reason or snapshot.state,
@@ -742,7 +748,7 @@ class SemanticSearcher:
     def _reranker_failed(self, session, reason: str | BaseException, *, context: str | None = None) -> RerankDegradation:
         """Count a failed session once, even when several active calls fail."""
         from daecore.inference.execution import accelerator_failure
-        from daecore.inference.profile import ModelRole, circuit
+        from daecore.inference.profile import ModelRole, note_failure
         from daecore.inference.sessions.accelerator_worker import needs_session_rebuild
 
         fault = accelerator_failure(reason) if isinstance(reason, BaseException) else None
@@ -752,7 +758,7 @@ class SemanticSearcher:
         degradation = RerankDegradation(code=fault.code if fault else 'rerank-failed', reason=detail)
         with self._reranker_lock:
             if self._reranker is session:
-                circuit.note_failure(ModelRole.RERANKING, reason, context=context)
+                note_failure(ModelRole.RERANKING, reason, context=context)
                 self._reranker_warmed = False
                 if (fault is None or not fault.temporary
                         or needs_session_rebuild(fault, getattr(session, '_provider', None))):
@@ -767,12 +773,12 @@ class SemanticSearcher:
         return degradation
 
     def _reranker_succeeded(self, session) -> bool:
-        from daecore.inference.profile import ModelRole, circuit
+        from daecore.inference.profile import ModelRole, note_success
 
         with self._reranker_lock:
             # A late success cannot resurrect a session retired by another call.
             if self._reranker is session:
-                circuit.note_success(ModelRole.RERANKING)
+                note_success(ModelRole.RERANKING)
                 self._reranker_warmed = True
                 self._reranker_failed_at = None
                 self._rerank_degradation = None

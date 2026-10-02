@@ -34,13 +34,6 @@ _BUNDLE = object()
 """Opaque stand-in for a resolved embedder bundle; only identity matters."""
 
 
-class _Profile:
-    """Stand-in for the installed execution-profile record."""
-
-    def __init__(self, provenance: str) -> None:
-        self.provenance = provenance
-
-
 class _Searcher:
     """Minimal searcher shape read by the warmed-posture detail probe."""
 
@@ -80,10 +73,10 @@ class _Warm:
 
 def _pin_profile(monkeypatch, provenance: str) -> None:
     """Pin the profile authority the posture resolver asks at call time."""
-    from daecore.inference.profile import state as profile_state
+    from daecore.inference import profile as execution_profile
 
     monkeypatch.setattr(
-        profile_state, 'active_profile', lambda *_a, **_k: _Profile(provenance),
+        execution_profile, 'active_profile', lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, provenance, None, None),
     )
 
 
@@ -274,12 +267,12 @@ class CoordinatorPostureTests:
         self, monkeypatch, warm,
     ):
         """An I/O fault cannot prove the installation was never prepared."""
-        from daecore.inference.profile import state as profile_state
+        from daecore.inference import profile as execution_profile
 
         def _boom(*_a, **_k):
             raise OSError('profile record unreadable')
 
-        monkeypatch.setattr(profile_state, 'active_profile', _boom)
+        monkeypatch.setattr(execution_profile, 'active_profile', _boom)
 
         serving_context().readiness.begin()
 

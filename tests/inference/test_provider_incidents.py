@@ -3,17 +3,15 @@ import json
 
 import pytest
 
-from daecore.inference.profile import incidents
-from daecore.inference.profile import state as profile_state
-from daecore.inference.profile.contracts import ModelRole
-from daecore.inference.profile.incidents import (
+from daecore.inference import profile as execution_profile
+from daecore.inference.profile import (
     BLOCKED,
-    CAMPAIGN_BATCHES,
     CLOSED,
     HALF_OPEN,
     OPEN,
     USE_CAMPAIGN,
     USE_PRIMARY,
+    ModelRole,
     ProviderCircuits,
 )
 from daecore.inference.sessions.provider_faults import (
@@ -27,6 +25,9 @@ from daecore.inference.sessions.provider_faults import (
 ROLE = ModelRole.BULK_CLASSIFICATION
 CUDA = 'CUDAExecutionProvider'
 HOUR = 3600.0
+# The specified recovery: a 30-minute wait, then a half-open campaign of 25 batches.
+HALF_OPEN_WAIT_SECONDS = 30 * 60.0
+CAMPAIGN_BATCHES = 25
 
 
 class _Clock:
@@ -109,7 +110,7 @@ def test_a_failed_campaign_reopens_with_a_doubled_cooldown_and_one_campaign_per_
     failed = circuits.note_campaign_batch(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA), passed=False, reason='device reset')
     assert (failed.use, failed.state) == (BLOCKED, OPEN)
     snapshot = circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']
-    assert snapshot['cooldown_seconds'] == 2 * incidents.HALF_OPEN_WAIT_SECONDS
+    assert snapshot['cooldown_seconds'] == 2 * HALF_OPEN_WAIT_SECONDS
     circuits.clock.advance(31 * 60)
     assert circuits.decide(ROLE, CUDA).use == BLOCKED  # doubled cooldown not yet over
     circuits.clock.advance(30 * 60)
@@ -131,7 +132,7 @@ def test_a_failed_campaign_reopens_with_a_doubled_cooldown_and_one_campaign_per_
 def test_circuits_survive_a_restart_through_the_ledger(circuits, tmp_path):
     circuits.note_incident(ROLE, CUDA, 'first')
     circuits.note_incident(ROLE, CUDA, 'second')
-    ledger = json.loads((tmp_path / incidents.FILENAME).read_text(encoding='utf-8'))
+    ledger = json.loads(circuits.path().read_text(encoding='utf-8'))
     assert ledger['schema'] == 2
     entry = ledger['circuits'][f'{ROLE.value}:{CUDA}']
     assert len(entry['incidents']) == 2 and entry['opened_at'] is not None
@@ -141,8 +142,8 @@ def test_circuits_survive_a_restart_through_the_ledger(circuits, tmp_path):
 
 
 def test_a_malformed_ledger_is_ignored_not_fatal(tmp_path, capsys):
-    (tmp_path / incidents.FILENAME).write_text('{"schema": 1, "circuits": {"x": {"incidents": "no"}}}', encoding='utf-8')
     circuits = ProviderCircuits(tmp_path, clock=_Clock())
+    circuits.path().write_text('{"schema": 1, "circuits": {"x": {"incidents": "no"}}}', encoding='utf-8')
     assert circuits.decide(ROLE, CUDA).use == USE_PRIMARY
     assert 'ignored' in capsys.readouterr().err
 
@@ -150,7 +151,7 @@ def test_a_malformed_ledger_is_ignored_not_fatal(tmp_path, capsys):
 def test_unreadable_accelerator_ledger_does_not_degrade_cpu_placement(tmp_path):
     from daecore.inference import profile
 
-    (tmp_path / incidents.FILENAME).mkdir()
+    ProviderCircuits(tmp_path).path().mkdir()
     snapshot = profile.status_snapshot(tmp_path, include_live=False)
     assert snapshot['provider_circuits']['ledger']['state'] == 'unavailable'
     assert snapshot['suspect'] is None
@@ -233,22 +234,21 @@ def test_recovery_clears_degradation_even_after_incident_history_ages_out(circui
     assert circuits.path().read_bytes() == after
 
 
-def test_recovery_without_a_marker_touches_nothing(circuits, monkeypatch):
-    monkeypatch.setattr(profile_state, 'load_state', lambda home=None: (_ for _ in ()).throw(AssertionError('no state read')))
+def test_recovery_without_a_marker_touches_nothing(circuits):
     circuits.note_recovery(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA))
+    assert not circuits.path().exists()
 
 
 def test_a_status_snapshot_reads_the_circuits_of_the_home_it_describes(tmp_path, monkeypatch):
     from daecore.inference import profile
 
-    incidents.reset_default_for_tests()
-    monkeypatch.setattr(profile_state, 'record_suspect', lambda role, reason, home=None: None)
+    execution_profile.reset_provider_circuits_for_tests()
     home = tmp_path / 'home'
     home.mkdir()
-    incidents.circuits_for(home).note_incident(ROLE, CUDA, 'one')
-    assert incidents.circuits_for(home) is incidents.circuits_for(home)
-    assert incidents.circuits_for(home) is not incidents.circuits_for(tmp_path)
+    execution_profile.circuits_for(home).note_incident(ROLE, CUDA, 'one')
+    assert execution_profile.circuits_for(home) is execution_profile.circuits_for(home)
+    assert execution_profile.circuits_for(home) is not execution_profile.circuits_for(tmp_path)
     snapshot = profile.status_snapshot(home, include_live=False)
     assert snapshot['provider_circuits'][f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
     assert profile.status_snapshot(tmp_path, include_live=False)['provider_circuits'] == {}
-    incidents.reset_default_for_tests()
+    execution_profile.reset_provider_circuits_for_tests()

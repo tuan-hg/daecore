@@ -105,7 +105,7 @@ def test_classifier_health_derives_from_ledger_without_mutating_profile(tmp_path
     role = profile.ModelRole.WRITE_CLASSIFICATION
     profile.record_suspect(profile.ModelRole.RERANKING, 'independent reranker fault')
     original = profile.state_path().read_bytes()
-    circuits = profile.incidents.default_circuits()
+    circuits = profile.default_circuits()
     circuits.note_incident(role, 'CUDAExecutionProvider', 'classifier fault')
     assert profile.state_path().read_bytes() == original
     snapshot = profile.status_snapshot(include_live=False)
@@ -121,7 +121,7 @@ def test_classifier_health_derives_from_ledger_without_mutating_profile(tmp_path
 
 def test_inactive_classifier_provider_does_not_degrade_a_cpu_profile(tmp_path, monkeypatch):
     profile = _seed_profile(tmp_path, monkeypatch, profile_id='cpu.r3')
-    profile.incidents.default_circuits().note_incident(profile.ModelRole.WRITE_CLASSIFICATION, 'CUDAExecutionProvider', 'prior CUDA fault')
+    profile.default_circuits().note_incident(profile.ModelRole.WRITE_CLASSIFICATION, 'CUDAExecutionProvider', 'prior CUDA fault')
     assert profile.status_snapshot(include_live=False)['suspect'] is None
 
 

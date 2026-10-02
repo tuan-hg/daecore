@@ -63,7 +63,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
             launcher=runtime.ArtifactState(False, False, 'no launcher in unit test'),
         )
         from daecore.inference import profile as execution_profile
-        from daecore.inference.profile.contracts import HardwareSnapshot
+        from daecore.inference.profile import HardwareSnapshot
 
         execution_profile.invalidate_cache()
         self.addCleanup(execution_profile.invalidate_cache)

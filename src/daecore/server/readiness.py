@@ -383,7 +383,7 @@ def _required_model_posture() -> tuple[bool, str | None]:
     also fails toward required, because treating it as never-prepared would
     silently serve a prepared installation cold.
     """
-    from daecore.inference.profile.state import active_profile
+    from daecore.inference.profile import active_profile
 
     provenance = active_profile().provenance
     if provenance == 'unconfigured':

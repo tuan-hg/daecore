@@ -26,6 +26,10 @@ from daecore.inference.sequence_budget import (
 )
 from daecore.model_ids import EMBEDDER_MODEL_ID, EMBEDDING_DIMENSION
 
+# Increment when dense-vector production semantics change independently of
+# model or tokenizer artifact bytes, such as pooling or normalization.
+EMBEDDING_CONTRACT_VERSION = 1
+
 
 @dataclass(frozen=True)
 class EmbedModelSpec:

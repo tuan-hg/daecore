@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 
 import pytest
 
@@ -291,10 +290,10 @@ def test_health_observation_does_not_wait_for_config_construction(monkeypatch, t
 
 
 def test_unprepared_readiness_does_not_start_model_or_index_work(monkeypatch):
-    from daecore.inference.profile import state
+    from daecore.inference import profile as execution_profile
     from daecore.server.readiness import PHASE_READY, POSTURE_MODEL_FREE
 
-    monkeypatch.setattr(state, 'active_profile', lambda: SimpleNamespace(provenance='unconfigured'))
+    monkeypatch.setattr(execution_profile, 'active_profile', lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, 'unconfigured', None, None))
     monkeypatch.setattr(threading.Thread, 'start', lambda _t: pytest.fail('unprepared boot started model work'))
     with ServingContext() as serving:
         serving.readiness.begin()

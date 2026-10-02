@@ -10,11 +10,10 @@ import sqlite3
 
 import pytest
 
-from daecore.inference.profile import ModelRole, circuit
+from daecore.inference import profile as execution_profile
+from daecore.inference.profile import ModelRole
 from daecore.retrieval import delta, embedders, freshness
 from daecore.storage.index import metadata
-
-pytestmark = pytest.mark.usefixtures('fresh_circuit_breakers')
 
 
 @pytest.fixture()
@@ -60,8 +59,7 @@ class TestDeltaCompatGate:
         # than trust the shared model name.
         import dataclasses
 
-        from daecore.inference.profile import active_profile
-        from daecore.inference.profile.state import ActiveProfile
+        from daecore.inference.profile import ActiveProfile, active_profile
 
         baseline = active_profile()
         self._stamp_active(meta_conn)
@@ -128,7 +126,7 @@ class TestBoundedDeltaBatches:
             [], document_embedder=None, model_id='release/embedder',
         )
         assert out == []
-        assert circuit.snapshot_all() == {}
+        assert execution_profile.breaker_snapshots() == {}
 
     def test_residency_refusal_passes_through_without_recounting(
         self, monkeypatch,
@@ -139,15 +137,15 @@ class TestBoundedDeltaBatches:
         # role without five real faults.
         class _Refusing:
             def embed(self, *_a, **_k):
-                raise circuit.ResidencyRefused('corpus embedding is cooling')
+                raise execution_profile.ResidencyRefused('corpus embedding is cooling')
 
-        with pytest.raises(circuit.ResidencyRefused):
+        with pytest.raises(execution_profile.ResidencyRefused):
             delta._embed_delta_texts(
                 ['chunk'],
                 document_embedder=_Refusing(),
                 model_id='release/embedder',
             )
-        assert circuit.snapshot(ModelRole.CORPUS_EMBEDDING).consecutive_failures == 0
+        assert execution_profile.breaker_snapshot(ModelRole.CORPUS_EMBEDDING).consecutive_failures == 0
 
     def test_resident_failure_and_success_feed_the_shared_breaker(
         self, monkeypatch,
@@ -164,15 +162,15 @@ class TestBoundedDeltaBatches:
                 document_embedder=_Exploding(),
                 model_id='release/embedder',
             )
-        snapshot = circuit.snapshot(ModelRole.CORPUS_EMBEDDING)
+        snapshot = execution_profile.breaker_snapshot(ModelRole.CORPUS_EMBEDDING)
         assert snapshot.consecutive_failures == 1
         delta._embed_delta_texts(
             ['chunk'],
             document_embedder=_RecordingEmbedder(),
             model_id='release/embedder',
         )
-        assert circuit.snapshot(ModelRole.CORPUS_EMBEDDING).state == 'closed'
-        assert circuit.snapshot_all() == {}
+        assert execution_profile.breaker_snapshot(ModelRole.CORPUS_EMBEDDING).state == 'closed'
+        assert execution_profile.breaker_snapshots() == {}
 
 
 class TestResidentDeltaEmbedder:
@@ -220,12 +218,12 @@ class TestResidentDeltaEmbedder:
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
             serving.delta_embedder.embed(['a'], batch_size=1, parallel=None)
             assert sessions[0]() is not None
-            for index in range(circuit.LATCH_AFTER_CONSECUTIVE_FAILURES):
-                circuit.note_failure(ModelRole.CORPUS_EMBEDDING, f'boom {index}')
+            for index in range(execution_profile.LATCH_AFTER_CONSECUTIVE_FAILURES):
+                execution_profile.note_failure(ModelRole.CORPUS_EMBEDDING, f'boom {index}')
             with pytest.raises(RuntimeError, match='deferring live updates'):
                 serving.delta_embedder.embed(['b'], batch_size=1, parallel=None)
             assert sessions[0]() is None
-            circuit.reset(ModelRole.CORPUS_EMBEDDING)
+            execution_profile.note_success(ModelRole.CORPUS_EMBEDDING)
             serving.delta_embedder.embed(['c'], batch_size=1, parallel=None)
             assert len(sessions) == 2
 
@@ -242,13 +240,13 @@ class TestResidentDeltaEmbedder:
         # ResidencyRefused = "already accounted": the embed path must not
         # count this a second time.
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
-            with pytest.raises(circuit.ResidencyRefused, match='no provider'):
+            with pytest.raises(execution_profile.ResidencyRefused, match='no provider'):
                 delta._embed_delta_texts(
                     ['a'], document_embedder=serving.delta_embedder,
                     model_id=serving.config().embedder_model,
                 )
         assert (
-            circuit.snapshot(ModelRole.CORPUS_EMBEDDING).consecutive_failures
+            execution_profile.breaker_snapshot(ModelRole.CORPUS_EMBEDDING).consecutive_failures
             == 1
         )
 

@@ -82,7 +82,7 @@ from daecore.inference.model.assets import (
     bundle_ready,
     stage_managed_bundle,
 )
-from daecore.inference.profile.contracts import ModelRole
+from daecore.inference.profile import ModelRole
 from daecore.inference.sessions._locked_session import LockedSession
 from daecore.inference.sessions.accelerator_worker import create_resident_session
 from daecore.inference.sessions.provider_faults import (
@@ -1562,15 +1562,15 @@ class FacetClassifier:
 
     def _first_usable_tier(self) -> int:
         """The first tier whose incident circuit allows use, marking a campaign."""
-        from daecore.inference.profile import incidents
+        from daecore.inference import profile as execution_profile
 
         assert self._tiers is not None
-        circuits = incidents.default_circuits()
+        circuits = execution_profile.default_circuits()
         for index, provider in enumerate(self._tiers):
             if provider == CPU_PROVIDER:
                 return index
             decision = self._provider_admission(circuits, provider)
-            if decision.use == incidents.BLOCKED:
+            if decision.use == execution_profile.BLOCKED:
                 print(
                     f'daecore: classifier {self._role.value} skips {provider} '
                     f'({decision.reason})',
@@ -1604,10 +1604,10 @@ class FacetClassifier:
         on that tier; an input error and a failure on the CPU floor
         propagate. Called under the transition lock.
         """
-        from daecore.inference.profile import incidents
+        from daecore.inference import profile as execution_profile
 
         assert self._tiers is not None
-        circuits = incidents.default_circuits()
+        circuits = execution_profile.default_circuits()
         while True:
             lead = self._tiers[self._tier_index]
             try:
@@ -1641,14 +1641,14 @@ class FacetClassifier:
 
     def _provider_admission(self, circuits, lead: str):
         from daecore._exclusive_lock import LockHeldError
-        from daecore.inference.profile import incidents
+        from daecore.inference import profile as execution_profile
 
         try:
             return circuits.decide(self._role, lead)
         except (OSError, LockHeldError) as exc:
             reason = circuits.note_unavailable(self._role, lead, exc)
             self._hold_primary()
-            return incidents.Decision(incidents.BLOCKED, 'unavailable', reason, -1)
+            return execution_profile.Decision(execution_profile.BLOCKED, 'unavailable', reason, -1)
 
     def _hold_primary(self) -> None:
         self._primary_hold_until = time.monotonic() + _CAPACITY_HOLD_SECONDS
@@ -1695,7 +1695,7 @@ class FacetClassifier:
     def _maybe_restore_primary(self) -> None:
         """Return to the primary tier when its circuit admits it and no
         capacity hold stands."""
-        from daecore.inference.profile import incidents
+        from daecore.inference import profile as execution_profile
 
         with self._tier_lock:
             if self._tiers is None or self._tier_index == 0 or self._session is None:
@@ -1703,8 +1703,8 @@ class FacetClassifier:
             if time.monotonic() < self._primary_hold_until:
                 return
             primary = self._tiers[0]
-            decision = self._provider_admission(incidents.default_circuits(), primary)
-            if decision.use == incidents.BLOCKED:
+            decision = self._provider_admission(execution_profile.default_circuits(), primary)
+            if decision.use == execution_profile.BLOCKED:
                 return
             self._tier_index = 0
             self._drop_session()
@@ -1730,15 +1730,15 @@ class FacetClassifier:
         serving instead of run as an accelerator-sized batch on the floor.
         CPU is the floor: its faults propagate.
         """
-        from daecore.inference.profile import incidents
+        from daecore.inference import profile as execution_profile
 
-        circuits = incidents.default_circuits()
+        circuits = execution_profile.default_circuits()
         retried = False
         while True:
             with self._tier_lock:
                 lead = self._lead_provider or CPU_PROVIDER
                 admission = None if lead == CPU_PROVIDER else self._provider_admission(circuits, lead)
-                if admission is not None and admission.use == incidents.BLOCKED:
+                if admission is not None and admission.use == execution_profile.BLOCKED:
                     if not self._fall_through(admission.reason):
                         raise RuntimeError(f'classifier provider circuit is blocked: {admission.reason}')
                     raise _SessionReplaced
@@ -1778,7 +1778,7 @@ class FacetClassifier:
                 from daecore._exclusive_lock import LockHeldError
 
                 try:
-                    if admission is not None and admission.use == incidents.USE_CAMPAIGN:
+                    if admission is not None and admission.use == execution_profile.USE_CAMPAIGN:
                         circuits.note_campaign_batch(self._role, lead, admission=admission, passed=True)
                     elif admission is not None and self._tier_index == 0:
                         circuits.note_recovery(self._role, lead, admission=admission)

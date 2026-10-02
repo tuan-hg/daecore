@@ -3,12 +3,10 @@ from __future__ import annotations
 
 import threading
 
-import pytest
-
-from daecore.inference.profile.registry import CUDA_PROFILE
+from daecore.inference.profile import profile_for_mode
 from daecore.retrieval.searcher import SemanticSearcher
 
-pytestmark = pytest.mark.usefixtures('fresh_circuit_breakers')
+CUDA_PROFILE = profile_for_mode('cuda')
 
 
 def test_recall_initializes_the_reranker_without_waiting(monkeypatch) -> None:

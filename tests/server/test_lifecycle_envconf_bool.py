@@ -145,9 +145,9 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
     from concurrent.futures import TimeoutError as FutureTimeout
 
     from daecore.inference.model import cache
-    from daecore.inference.profile import circuit
+    from daecore.inference.profile import reset_breakers_for_tests
 
-    circuit.reset_all_for_tests()
+    reset_breakers_for_tests()
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     claiming, executed = threading.Event(), threading.Event()
     held, release = threading.Event(), threading.Event()
@@ -207,4 +207,4 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
         else:
             assert not executed.is_set()
     finally:
-        circuit.reset_all_for_tests()
+        reset_breakers_for_tests()

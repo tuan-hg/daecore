@@ -12,10 +12,10 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.inference.roles.classifier as cc
+from daecore.inference import profile as execution_profile
 from daecore.inference.batch_geometry import RealizationGeometry, SessionGeometry
 from daecore.inference.device_memory import DeviceMemory
-from daecore.inference.profile import incidents
-from daecore.inference.profile.incidents import ProviderCircuits
+from daecore.inference.profile import ProviderCircuits
 from daecore.inference.providers import provider_entries
 from daecore.inference.roles.classifier import FACETS, ClassifierRealization, FacetClassifier
 
@@ -47,7 +47,7 @@ def _reading(budget_mib: int) -> DeviceMemory:
 @pytest.fixture(autouse=True)
 def _isolated_circuits(tmp_path, monkeypatch):
     circuits = ProviderCircuits(tmp_path)
-    monkeypatch.setattr(incidents, 'default_circuits', lambda: circuits)
+    monkeypatch.setattr(execution_profile, 'default_circuits', lambda: circuits)
     return circuits
 
 
@@ -306,7 +306,7 @@ def test_a_single_refused_row_finishes_the_call_on_the_next_tier_without_an_inci
     assert [len(batch) for batch in floor] == [1] * len(texts)
     assert sorted(text for batch in floor for text in batch) == sorted(texts)
     assert classifier._primary_hold_until > 0
-    assert incidents.default_circuits().snapshot_all() == {}
+    assert execution_profile.default_circuits().snapshot_all() == {}
     assert 'falls through CUDAExecutionProvider -> CPUExecutionProvider' in capsys.readouterr().err
 
 

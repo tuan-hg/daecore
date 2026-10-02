@@ -454,9 +454,7 @@ def ensure_runtime_provider(
 
 def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
     """Describe release placements and the supported NVIDIA recommendation."""
-    from daecore.inference.profile.contracts import ModelRole
-    from daecore.inference.profile.registry import profile_for_mode
-    from daecore.inference.profile.resolve import classify_gpu_vendor
+    from daecore.inference.profile import ModelRole, classify_gpu_vendor, profile_for_mode
 
     profile = profile_for_mode(mode)
 

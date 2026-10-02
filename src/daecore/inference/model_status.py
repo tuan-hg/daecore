@@ -307,8 +307,7 @@ def _quick_reranker_state(model_id: str) -> RoleServingState:
     libraries, which is incompatible with the bounded one-shot status path.
     """
     try:
-        from daecore.inference.profile.contracts import ModelRole
-        from daecore.inference.profile.state import active_profile
+        from daecore.inference.profile import ModelRole, active_profile
         from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
         placement = active_profile().profile.placement(ModelRole.RERANKING)

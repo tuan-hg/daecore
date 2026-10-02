@@ -1,0 +1,130 @@
+"""A layered package's imports point down its layers.
+
+Each package lists its layers lowest first. An import between two modules of
+one layered package may stay in its layer or go down, never up, whether it runs
+at module level, when a function runs, or through a string route; typing-only
+imports do not count, as in the loop checks, and a probe that runs in another
+interpreter is not an import. A module of a layered package that no layer holds
+fails too, so a new module takes its layer deliberately.
+
+Storage: the database is one deep module that opens encrypted databases and
+checks where they may live; the retrieval index builds on it; and the modules
+at storage's root (the metadata store and its schema, store integrity,
+assurance and artifact cleanup) build on both.
+
+Inference: hardware facts, device memory and the execution vocabulary; the
+execution-profile authority, one deep module whose own loop stays inside it,
+beside the batch geometry and budgets the roles plan with; the accelerator and
+provider selection, whose paths are frozen; the managed-model substrate and
+the build-time placement decision; the sessions that run models; the three
+model roles; and the flows above them: model preparation, status and progress,
+and the assurance plug-ins.
+"""
+from __future__ import annotations
+
+import pytest
+
+from tests.architecture import _import_graph
+
+# Package -> its layers, lowest first. Each package's own module holds only its purpose sentence.
+LAYERS = {
+    'daecore.inference': {
+        'hardware': (
+            'daecore.inference.device_memory',
+            'daecore.inference.execution',
+            'daecore.inference.hardware',
+            'daecore.inference.vulkan',
+        ),
+        'profile': (
+            'daecore.inference.admission_teacher',
+            'daecore.inference.batch_geometry',
+            'daecore.inference.profile',
+            'daecore.inference.sequence_budget',
+        ),
+        'providers': ('daecore.inference.accelerator', 'daecore.inference.providers'),
+        'model': ('daecore.inference.model', 'daecore.inference.residency'),
+        'sessions': ('daecore.inference.sessions',),
+        'roles': ('daecore.inference.roles',),
+        'flows': (
+            'daecore.inference.assurance',
+            'daecore.inference.assurance_provider',
+            'daecore.inference.model_preparation',
+            'daecore.inference.model_progress',
+            'daecore.inference.model_status',
+        ),
+    },
+    'daecore.storage': {
+        'database': ('daecore.storage.database',),
+        'index': ('daecore.storage.index',),
+        'root': (
+            'daecore.storage.assurance',
+            'daecore.storage.assurance_provider',
+            'daecore.storage.encrypted_meta_schema',
+            'daecore.storage.integrity',
+            'daecore.storage.janitor',
+            'daecore.storage.meta_store',
+        ),
+    },
+}
+
+
+def _within(package: str, module: str) -> bool:
+    return module == package or module.startswith(package + '.')
+
+
+def _rank(package: str, module: str) -> int | None:
+    """The layer a module of ``package`` sits in, lowest first, or None when no layer holds it."""
+    if module == package:
+        return -1
+    for rank, prefixes in enumerate(LAYERS[package].values()):
+        if any(_within(prefix, module) for prefix in prefixes):
+            return rank
+    return None
+
+
+def _upward(package: str, edges) -> list[str]:
+    """Imports between two layered modules of ``package`` that go up; an unlayered module fails the other check."""
+    problems = []
+    for source, targets in edges.items():
+        source_rank = _rank(package, source) if _within(package, source) else None
+        if source_rank is None:
+            continue
+        for target, kinds in targets.items():
+            target_rank = _rank(package, target) if _within(package, target) else None
+            if target_rank is not None and target_rank > source_rank:
+                problems.append(f'{source} imports {target} ({", ".join(sorted(kinds))}), above its layer')
+    return sorted(problems)
+
+
+@pytest.mark.parametrize('package', sorted(LAYERS))
+def test_every_module_has_a_layer(package):
+    modules = {module for module in _import_graph.import_graph().modules if _within(package, module)}
+    assert sorted(module for module in modules if _rank(package, module) is None) == []
+    listed = {prefix for prefixes in LAYERS[package].values() for prefix in prefixes}
+    assert sorted(listed - modules) == [], 'a listed module no longer exists; remove it'
+
+
+@pytest.mark.parametrize('package', sorted(LAYERS))
+def test_imports_point_down_the_layers(package):
+    problems = _upward(package, _import_graph.import_graph().edges)
+    assert problems == [], '\n'.join(problems)
+
+
+@pytest.mark.parametrize(
+    ('source', 'target', 'kind'),
+    [
+        ('daecore.inference.hardware', 'daecore.inference.accelerator', 'module'),
+        ('daecore.inference.profile.state', 'daecore.inference.model.registry', 'deferred'),
+        ('daecore.inference.model.cache', 'daecore.inference.sessions.accelerator_worker', 'deferred'),
+        ('daecore.inference.roles.classifier', 'daecore.inference.model_status', 'string'),
+        ('daecore.storage.database.fs_probe', 'daecore.storage.index.errors', 'module'),
+        ('daecore.storage.database.encrypted', 'daecore.storage.index', 'deferred'),
+        ('daecore.storage.index.connections', 'daecore.storage.janitor', 'deferred'),
+        ('daecore.storage.index.errors', 'daecore.storage.meta_store', 'string'),
+    ],
+)
+def test_an_upward_import_is_found(source, target, kind):
+    package = next(package for package in LAYERS if _within(package, source))
+    edges = {module: dict(targets) for module, targets in _import_graph.import_graph().edges.items()}
+    edges.setdefault(source, {})[target] = frozenset({kind})
+    assert _upward(package, edges) == [f'{source} imports {target} ({kind}), above its layer']

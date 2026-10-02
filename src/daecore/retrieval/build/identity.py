@@ -330,7 +330,7 @@ def embedding_semantic_sha256_for_config(
 ) -> str:
     """Compute the cache key used by every generation producer."""
     from daecore.config import effective_embedder_max_seq
-    from daecore.inference import EMBEDDING_CONTRACT_VERSION
+    from daecore.inference.model.registry import EMBEDDING_CONTRACT_VERSION
     from daecore.inference.profile import ModelRole, active_profile
 
     model_id = str(config.embedder_model)
@@ -368,7 +368,7 @@ def semantic_contract_for_build(
     from daecore.chunking import CHUNKING_CONTRACT_VERSION
     from daecore.config import effective_embedder_max_seq
     from daecore.documents import RESOLVER_CONTRACT_VERSION
-    from daecore.inference import EMBEDDING_CONTRACT_VERSION
+    from daecore.inference.model.registry import EMBEDDING_CONTRACT_VERSION
     from daecore.inference.profile import ModelRole, active_profile
     from daecore.memory.index_projection import PROJECTION_CONTRACT_VERSION
     from daecore.parsers import PARSER_CONTRACT_VERSION

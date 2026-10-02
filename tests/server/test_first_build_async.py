@@ -23,8 +23,8 @@ def _settle_build(serving):
 
 
 def _prepared_models(monkeypatch):
+    from daecore.inference import profile as execution_profile
     from daecore.inference.model import registry
-    from daecore.inference.profile import state
     from daecore.memory import engine
 
     class Model:
@@ -32,7 +32,7 @@ def _prepared_models(monkeypatch):
             return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
-    monkeypatch.setattr(state, 'active_profile', lambda: SimpleNamespace(provenance='record'))
+    monkeypatch.setattr(execution_profile, 'active_profile', lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(registry, 'embed_bundle', lambda _model: None)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
     monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: Model())

@@ -293,7 +293,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='semantic-identity', compatibility='golden-vector', disposition='current',
         test_owner='tests/indexing/build/test_contract.py', rows={
-            'src/daecore/inference/__init__.py:EMBEDDING_CONTRACT_VERSION':
+            'src/daecore/inference/model/registry.py:EMBEDDING_CONTRACT_VERSION':
                 'retrieval.embedding-contract',
             'src/daecore/parsers/__init__.py:PARSER_CONTRACT_VERSION':
                 'retrieval.parser-contract',

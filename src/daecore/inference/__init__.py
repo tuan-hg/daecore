@@ -1,5 +1,1 @@
-"""Inference provider selection, model warmup, and local bundle support."""
-
-# Increment when dense-vector production semantics change independently of
-# model or tokenizer artifact bytes, such as pooling or normalization.
-EMBEDDING_CONTRACT_VERSION = 1
+"""Local model inference: hardware facts, execution profiles, model bytes, sessions and the three model roles."""

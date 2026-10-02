@@ -246,7 +246,7 @@ def test_model_notice_does_not_recommend_cuda_on_amd_or_unknown_hardware():
 
 def test_cpu_notice_explains_the_nvidia_recommendation_without_changing_selection():
     from daecore.inference.accelerator import model_runtime_notice
-    from daecore.inference.profile.registry import profile_for_mode
+    from daecore.inference.profile import profile_for_mode
 
     notice = model_runtime_notice("cpu", gpu_detail="NVIDIA GeForce RTX 3060 Ti")
     assert "Embedding: CPU. Classification: CPU. Reranking: off." in notice

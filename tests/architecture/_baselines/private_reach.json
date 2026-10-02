@@ -369,10 +369,6 @@
  "daecore.inference.model_status": [
   "_quick_reranker_state"
  ],
- "daecore.inference.profile.state": [
-  "_running_inside",
-  "_stat_signature"
- ],
  "daecore.inference.providers": [
   "_cuda_dlls_preloaded",
   "_ensure_cuda_ready"

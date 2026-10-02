@@ -6,8 +6,7 @@ import time
 
 import pytest
 
-from daecore.inference.profile import incidents
-from daecore.inference.profile.contracts import ModelRole
+from daecore.inference.profile import ModelRole, incidents
 
 CUDA = 'CUDAExecutionProvider'
 ROLE = ModelRole.BULK_CLASSIFICATION
@@ -136,7 +135,7 @@ def test_success_admitted_before_a_failed_write_cannot_clear_new_unavailability(
 
 
 def test_default_and_explicit_home_share_one_instance_and_follow_home_changes(tmp_path, monkeypatch):
-    incidents.reset_default_for_tests()
+    incidents.reset_provider_circuits_for_tests()
     try:
         first_home = tmp_path / 'one'
         monkeypatch.setenv('DAECORE_HOME', str(first_home))
@@ -147,4 +146,4 @@ def test_default_and_explicit_home_share_one_instance_and_follow_home_changes(tm
         assert second is not first
         assert first.path().parent == first_home.resolve()
     finally:
-        incidents.reset_default_for_tests()
+        incidents.reset_provider_circuits_for_tests()

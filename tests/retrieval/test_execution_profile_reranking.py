@@ -6,13 +6,14 @@ from unittest import mock
 
 import pytest
 
+from daecore.inference import profile as execution_profile
 from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
-from daecore.inference.profile import circuit
-from daecore.inference.profile.registry import CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE
 from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
 from tests.retrieval.test_searcher import searcher
 
-pytestmark = pytest.mark.usefixtures('fresh_circuit_breakers')
+CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE = (
+    execution_profile.profile_for_mode(mode) for mode in ('cpu', 'cuda', 'vulkan')
+)
 
 
 def _empty_searcher():
@@ -65,7 +66,7 @@ def test_cpu_fusion_only_profile_is_designed_posture_not_degradation():
     assert instance._reranker_unserved is True
     assert 'not served by the active execution profile' in stderr.getvalue()
     assert instance.rerank_degradation is None
-    assert circuit.snapshot_all() == {}
+    assert execution_profile.breaker_snapshots() == {}
     factory.assert_not_called()
 
 
@@ -96,7 +97,7 @@ def test_warmup_rechecks_a_retained_session_after_pressure_cools(monkeypatch):
     session.rerank.return_value = [.9]
     instance._reranker_failed(session, AcceleratorError('gpu_queue_timeout'))
     allowed = [False]
-    monkeypatch.setattr(circuit, 'should_attempt', lambda role: allowed[0])
+    monkeypatch.setattr(execution_profile, 'should_attempt', lambda role: allowed[0])
     assert instance.warm_reranker() is False
     session.rerank.assert_not_called()
     allowed[0] = True
@@ -126,7 +127,7 @@ def test_shared_cooldown_cannot_silently_disable_an_existing_session():
     instance._reranker = mock.Mock()
     instance._reranker_init_attempted = True
     instance._rerank_degradation = None
-    circuit.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
+    execution_profile.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
     with instance._reranker_session() as (session, degradation):
         assert session is None and degradation.code == 'gpu_cooling'
 
@@ -163,7 +164,7 @@ def test_vulkan_allocation_failure_retires_a_poisoned_session_without_a_provider
     instance._reranker = session = mock.Mock(_provider='WebGpuExecutionProvider')
     instance._reranker_failed(session, AcceleratorError('gpu_allocation_failed', fault_kind='capacity'))
     assert instance._reranker is None
-    snapshot = circuit.snapshot(ModelRole.RERANKING)
+    snapshot = execution_profile.breaker_snapshot(ModelRole.RERANKING)
     assert snapshot.temporary and snapshot.consecutive_failures == 0
 
 
@@ -188,7 +189,7 @@ def test_new_searcher_preserves_the_temporary_nature_of_a_shared_cooldown(monkey
     from daecore.inference.execution import AcceleratorError
     from daecore.inference.profile import ModelRole
 
-    circuit.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
+    execution_profile.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
     instance = _empty_searcher()
     monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
     instance.prepare_reranker()
@@ -300,7 +301,7 @@ def test_failure_does_not_replace_an_active_session_or_relabel_another_call(nati
     instance.prepare_reranker = searcher.SemanticSearcher.prepare_reranker.__get__(instance)
     factory = mock.Mock(return_value=object())
     monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
-    monkeypatch.setattr('daecore.inference.profile.circuit.should_attempt', lambda _role: True)
+    monkeypatch.setattr('daecore.inference.profile.should_attempt', lambda _role: True)
     monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', factory)
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CPUExecutionProvider'])
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -312,14 +313,14 @@ def test_failure_does_not_replace_an_active_session_or_relabel_another_call(nati
             assert instance._reranker_active == 1
             instance.prepare_reranker()
             factory.assert_not_called()
-            failure_state = circuit.snapshot(ModelRole.RERANKING)
+            failure_state = execution_profile.breaker_snapshot(ModelRole.RERANKING)
         finally:
             finish.set()
         succeeded = success.result(5)
     assert succeeded[0]['rerank_score'] == 0.9
     assert succeeded.calibration_binding.model_sha256 == 'a' * 64
     assert succeeded.rerank_degradation is None
-    assert circuit.snapshot(ModelRole.RERANKING) == failure_state
+    assert execution_profile.breaker_snapshot(ModelRole.RERANKING) == failure_state
     assert instance._reranker is None
     instance.prepare_reranker()
     factory.assert_called_once()

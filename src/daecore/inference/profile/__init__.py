@@ -18,14 +18,27 @@ Interface map (each name re-exported here):
   operating record, its fail-safe interpretation (:func:`active_profile`,
   :func:`placement`), and activation/pending/suspect writers.
 - degradation:   :mod:`~daecore.inference.profile.circuit` — the one bounded
-  retry/circuit-breaker policy shared by accelerated sessions.
+  retry/circuit-breaker policy shared by accelerated sessions — and
+  :mod:`~daecore.inference.profile.incidents`, the classifier roles'
+  per-provider incident circuits.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
-from daecore.inference.profile import circuit, incidents
+from daecore.inference.profile.circuit import (
+    LATCH_AFTER_CONSECUTIVE_FAILURES,
+    RETRY_COOLDOWN_SECONDS,
+    BreakerSnapshot,
+    ResidencyRefused,
+    breaker_snapshot,
+    breaker_snapshots,
+    note_failure,
+    note_success,
+    reset_breakers_for_tests,
+    should_attempt,
+)
 from daecore.inference.profile.contracts import (
     PROFILE_STATE_REPAIR,
     EmbeddingCompatibilityContract,
@@ -37,6 +50,19 @@ from daecore.inference.profile.contracts import (
     ProfileStateError,
     Resolution,
     RolePlacement,
+)
+from daecore.inference.profile.incidents import (
+    BLOCKED,
+    CLOSED,
+    HALF_OPEN,
+    OPEN,
+    USE_CAMPAIGN,
+    USE_PRIMARY,
+    Decision,
+    ProviderCircuits,
+    circuits_for,
+    default_circuits,
+    reset_provider_circuits_for_tests,
 )
 from daecore.inference.profile.registry import (
     COMPATIBILITY_CONTRACTS,
@@ -96,7 +122,7 @@ def effective_suspect(
         for scope, marker in (active.record.suspect or {}).items()
         if scope not in scopes
     } if active.record is not None else {}
-    snapshot = incidents.circuits_for(home).snapshot_all() if provider_circuits is None else provider_circuits
+    snapshot = circuits_for(home).snapshot_all() if provider_circuits is None else provider_circuits
     for role in classifier_roles:
         placement = active.profile.placement(role)
         entry = snapshot.get(f'{role.value}:{placement.provider}', {})
@@ -122,7 +148,7 @@ def status_snapshot(
     """
     active = active_profile(home)
     record = active.record
-    provider_circuits = incidents.circuits_for(home).snapshot_all()
+    provider_circuits = circuits_for(home).snapshot_all()
     return {
         "schema": PROFILE_STATUS_SCHEMA,
         "active_profile": active.profile.profile_id,
@@ -154,7 +180,7 @@ def status_snapshot(
         ),
         "pending": dict(record.pending) if record and record.pending else None,
         "suspect": effective_suspect(active, home=home, provider_circuits=provider_circuits),
-        "live": circuit.snapshot_all() if include_live else None,
+        "live": breaker_snapshots() if include_live else None,
         # Provider incident circuits are durable (they survive restarts), so
         # they render for every caller, daemon or not — from the ledger of
         # the home this snapshot describes.
@@ -187,7 +213,6 @@ __all__ = [
     "StateView",
     "active_profile",
     "build_activation_record",
-    "circuit",
     "classify_gpu_vendor",
     "record_from_payload",
     "clear_pending",
@@ -213,4 +238,25 @@ __all__ = [
     "status_snapshot",
     "supported_modes",
     "write_activation",
+    "BLOCKED",
+    "CLOSED",
+    "HALF_OPEN",
+    "LATCH_AFTER_CONSECUTIVE_FAILURES",
+    "OPEN",
+    "RETRY_COOLDOWN_SECONDS",
+    "USE_CAMPAIGN",
+    "USE_PRIMARY",
+    "BreakerSnapshot",
+    "Decision",
+    "ProviderCircuits",
+    "ResidencyRefused",
+    "breaker_snapshot",
+    "breaker_snapshots",
+    "circuits_for",
+    "default_circuits",
+    "note_failure",
+    "note_success",
+    "reset_breakers_for_tests",
+    "reset_provider_circuits_for_tests",
+    "should_attempt",
 ]

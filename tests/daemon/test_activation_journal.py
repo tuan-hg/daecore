@@ -24,7 +24,7 @@ import pytest
 from daecore.daemon import activation
 from daecore.daemon import update as daemon_update
 from daecore.inference import profile
-from daecore.inference.profile.contracts import ProfileError
+from daecore.inference.profile import ProfileError
 
 
 def _record(profile_id, runtime_target):

@@ -18,7 +18,6 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
 ):
     from daecore.inference import profile, providers
     from daecore.inference.model import assets, registry
-    from daecore.inference.profile import state
     from daecore.inference.roles import lora_reranker
     from daecore.memory import engine
 
@@ -52,7 +51,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')
     monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
-    monkeypatch.setattr(state, 'active_profile', lambda *_args: SimpleNamespace(provenance='record'))
+    monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(lifecycle, 'make_embedder', construct)

@@ -43,7 +43,7 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
     Resident-session outcomes feed the shared circuit breaker: a failure
     retires the residency (the daemon getter refuses to hand the session out
     again until the breaker allows a retry), a success closes it. A
-    :class:`~daecore.inference.profile.circuit.ResidencyRefused` from a lazy
+    :class:`~daecore.inference.profile.ResidencyRefused` from a lazy
     resident handle passes through un-recounted — its owner already fed the
     breaker, and a cooldown deferral must not masquerade as a fresh failure.
     """
@@ -61,7 +61,7 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
             owned = embedders.make_embedder(providers=providers, model_id=model_id)
             _t.stop(detail=model_id)
         model = owned
-    from daecore.inference.profile.circuit import ResidencyRefused
+    from daecore.inference.profile import ResidencyRefused
 
     out = []
     try:
@@ -72,18 +72,18 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
         raise
     except Exception as exc:
         if owned is None:
-            from daecore.inference.profile import ModelRole, circuit
+            from daecore.inference.profile import ModelRole, note_failure
 
-            circuit.note_failure(
+            note_failure(
                 ModelRole.CORPUS_EMBEDDING,
                 exc,
             )
         raise
     else:
         if owned is None and texts:
-            from daecore.inference.profile import ModelRole, circuit
+            from daecore.inference.profile import ModelRole, note_success
 
-            circuit.note_success(ModelRole.CORPUS_EMBEDDING)
+            note_success(ModelRole.CORPUS_EMBEDDING)
     finally:
         if owned is not None:
             del owned

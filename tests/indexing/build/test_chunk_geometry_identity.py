@@ -10,6 +10,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.processors import TemplateProcessing
 
+from daecore.inference.model import registry
 from daecore.inference.roles import lora_reranker
 from daecore.inference.sequence_budget import (
     RerankSequenceProfile,
@@ -168,9 +169,7 @@ def test_semantic_contract_binds_explicit_embedding_contract_version(
     bundle.mkdir()
     (bundle / "model.onnx").write_bytes(b"model")
     config = SimpleNamespace(embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
-    import daecore.inference
-
-    monkeypatch.setattr(daecore.inference, "EMBEDDING_CONTRACT_VERSION", 1)
+    monkeypatch.setattr(registry, "EMBEDDING_CONTRACT_VERSION", 1)
     first = build_identity.semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,
@@ -180,7 +179,7 @@ def test_semantic_contract_binds_explicit_embedding_contract_version(
         passage_total_tokens=1024,
         embedder_bundle_path=bundle,
     )
-    monkeypatch.setattr(daecore.inference, "EMBEDDING_CONTRACT_VERSION", 2)
+    monkeypatch.setattr(registry, "EMBEDDING_CONTRACT_VERSION", 2)
     second = build_identity.semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,

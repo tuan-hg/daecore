@@ -188,7 +188,7 @@ def test_classifier_ledger_degradation_requires_fresh_update_proof(tmp_path, mon
     kwargs = dict(target_profile=selected, requested_mode='cuda', requested_source='explicit',
                   current_runtime=None, runtime_version='1.24.4', runtime_distribution='onnxruntime-gpu')
     assert not update_commands._profile_record_needs_rewrite(record, **kwargs, profile_suspect=False)
-    profile.incidents.default_circuits().note_incident(profile.ModelRole.BULK_CLASSIFICATION, 'CUDAExecutionProvider', 'native fault')
+    profile.default_circuits().note_incident(profile.ModelRole.BULK_CLASSIFICATION, 'CUDAExecutionProvider', 'native fault')
     assert update_commands._profile_record_needs_rewrite(
         record, **kwargs, profile_suspect=profile.effective_suspect(profile.active_profile()) is not None,
     )
