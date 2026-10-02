@@ -7,7 +7,6 @@ Runtime identity runs its probe in the interpreter it inspects; that probe impor
 """
 from __future__ import annotations
 
-import functools
 import json
 import shutil
 import subprocess
@@ -21,6 +20,9 @@ from daecore.subprocesses import no_window_kwargs
 CPU_PROVIDER = "CPUExecutionProvider"
 CUDA_PROVIDER = "CUDAExecutionProvider"
 VULKAN_PROVIDER = 'WebGpuExecutionProvider'
+# The base wheel must match every accelerated overlay. These distributions
+# share the ``onnxruntime`` import namespace, so mixed versions leave the
+# realized native package dependent on install order alone.
 ONNX_RUNTIME_VERSION = "1.24.4"
 ONNX_RUNTIME_BASE_REQUIREMENT = f"onnxruntime=={ONNX_RUNTIME_VERSION}"
 CUDA_RUNTIME_REQUIREMENT = f"onnxruntime-gpu[cuda,cudnn]=={ONNX_RUNTIME_VERSION}"
@@ -126,36 +128,6 @@ def detect_gpu_hardware() -> tuple[bool, str | None]:
     return False, None
 
 
-def _nvidia_smi_vram_gb() -> float | None:
-    """Total VRAM of the first NVIDIA GPU in GiB via ``nvidia-smi``, or None.
-
-    Exact and the common case for discrete NVIDIA cards.
-    Non-NVIDIA machines have no ``nvidia-smi`` and fall through to the registry.
-    """
-    exe = shutil.which("nvidia-smi")
-    if not exe:
-        return None
-    try:
-        out = subprocess.run(
-            [exe, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True,
-            timeout=3.0,
-            check=False,
-            **no_window_kwargs(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if out.returncode != 0:
-        return None
-    first = next((line.strip() for line in out.stdout.splitlines() if line.strip()), "")
-    try:
-        mib = float(first.split()[0])  # MiB (nounits)
-    except (ValueError, IndexError):
-        return None
-    return round(mib / 1024.0, 1) if mib > 0 else None
-
-
 def _windows_registry_vram_gb() -> float | None:
     """Largest adapter's dedicated VRAM (GiB) from the Windows display-class
     registry, or None. Cross-vendor (AMD, Intel and NVIDIA) where
@@ -194,19 +166,6 @@ def _windows_registry_vram_gb() -> float | None:
     except ValueError:
         return None
     return round(nbytes / (1024.0 ** 3), 1) if nbytes > 0 else None
-
-
-@functools.lru_cache(maxsize=1)
-def detect_gpu_vram_gb() -> float | None:
-    """Best-effort total VRAM of the primary GPU in GiB, or None when unknown.
-
-    Cached for the process: the probes shell out (``nvidia-smi``, then the
-    Windows registry qword), so this must never be called per item — see the
-    ``/health`` hot-path trap where the accelerator probes blocked the event
-    loop. NEVER raises; an unknown result is a valid 'use the conservative
-    default' signal for the caller, not an error.
-    """
-    return _nvidia_smi_vram_gb() or _windows_registry_vram_gb()
 
 
 def _pynvml_vram_mb() -> tuple[float, float] | None:
@@ -360,10 +319,10 @@ def probe_memory_snapshot(*, refresh: bool = False) -> MemorySnapshot:
     """Best-effort VRAM/RAM snapshot for a residency decision.
 
     Probes are memoized for ~1 second (monotonic clock); ``refresh=True``
-    bypasses the memo. Like :func:`detect_gpu_vram_gb`, this NEVER raises — an
-    all-unknown snapshot is a valid 'use the conservative default' signal — and
-    it must NEVER be called from the ``/health`` hot path (see the accelerator
-    hot-path trap where shelling probes blocked the event loop). VRAM ladder:
+    bypasses the memo. This NEVER raises — an all-unknown snapshot is a valid
+    'use the conservative default' signal — and it must NEVER be called from
+    the ``/health`` hot path (see the accelerator hot-path trap where shelling
+    probes blocked the event loop). VRAM ladder:
     pynvml (total+free) -> nvidia-smi (total+free) -> Windows registry
     (total only) -> unknown; RAM via psutil. ``DAECORE_RESIDENCY_PROBE=off``
     short-circuits to an all-unknown snapshot (``vram_source='disabled'``).
@@ -386,8 +345,8 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
 
     Distribution metadata is deliberately ignored. The ONNX packages share an
     import namespace, so installed metadata can describe a wheel that a later
-    install has already shadowed. CUDA wins over Vulkan, matching serving, and a
-    DirectML build is refused rather than read as CPU.
+    install has already shadowed. A runtime offering DirectML is refused,
+    whatever else it offers; otherwise CUDA wins over Vulkan, matching serving.
     """
 
     probe = (
@@ -428,12 +387,12 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
             raise TypeError("version must be a non-empty string")
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise RuntimeError("active ONNX runtime returned an invalid provider list") from exc
+    if "DmlExecutionProvider" in providers:
+        raise RuntimeError("the active ONNX runtime is a DirectML build, which is not supported")
     if "CUDAExecutionProvider" in providers:
         return "cuda", version
     if VULKAN_PROVIDER in providers:
         return "vulkan", version
-    if "DmlExecutionProvider" in providers:
-        raise RuntimeError("the active ONNX runtime is a DirectML build, which is not supported")
     if CPU_PROVIDER in providers:
         return "cpu", version
     raise RuntimeError(f"active ONNX runtime exposes no supported provider: {providers}")
@@ -455,7 +414,6 @@ __all__ = [
     'VULKAN_PROVIDER',
     'VULKAN_RUNTIME_REQUIREMENT',
     'detect_gpu_hardware',
-    'detect_gpu_vram_gb',
     'detect_runtime_mode',
     'inspect_runtime_identity',
     'probe_memory_snapshot',

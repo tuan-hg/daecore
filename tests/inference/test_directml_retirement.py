@@ -35,9 +35,34 @@ def test_a_directml_record_is_refused_and_serving_falls_back_to_cpu(tmp_path, mo
     assert (active.provenance, active.profile.mode) == ('corrupt', 'cpu')
 
 
-def test_a_directml_runtime_is_refused_rather_than_read_as_cpu(monkeypatch):
+@pytest.mark.parametrize('field', ['requested', 'pending'])
+def test_a_record_requesting_directml_alone_is_refused(tmp_path, monkeypatch, field):
+    # Its profile, runtime and placements are valid, so only the requested-mode check stands in the way.
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    vulkan = profile.profile_for_mode('vulkan')
+    profile.write_activation(
+        requested_mode='vulkan', requested_source='explicit', profile=vulkan, runtime_target=None,
+        onnx_runtime_version='1.24.4', selection_reason='test', verification_detail='test',
+    )
+    profile.record_pending(profile=vulkan, runtime_target='candidate', reason='staged', served_generation=None)
+    record = profile.load_state_strict()
+    assert (record.requested_mode, record.pending['requested_mode']) == ('vulkan', 'vulkan')
+    payload = json.loads(profile.state_path().read_text(encoding='utf-8'))
+    (payload['pending'] if field == 'pending' else payload)['requested_mode'] = 'dml'
+    profile.state_path().write_text(json.dumps(payload), encoding='utf-8')
+    profile.invalidate_cache()
+    with pytest.raises(profile.ProfileStateError, match='requested_mode'):
+        profile.load_state_strict()
+
+
+@pytest.mark.parametrize('providers', [
+    ['DmlExecutionProvider', 'CPUExecutionProvider'],
+    ['DmlExecutionProvider', 'CPUExecutionProvider', 'WebGpuExecutionProvider'],
+    ['CUDAExecutionProvider', 'DmlExecutionProvider', 'CPUExecutionProvider'],
+])
+def test_a_directml_runtime_is_refused_whatever_else_it_offers(monkeypatch, providers):
     def run(command, **_kwargs):
-        payload = {'providers': ['DmlExecutionProvider', 'CPUExecutionProvider'], 'version': '1.24.4'}
+        payload = {'providers': providers, 'version': '1.24.4'}
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr='')
 
     monkeypatch.setattr(hardware.subprocess, 'run', run)

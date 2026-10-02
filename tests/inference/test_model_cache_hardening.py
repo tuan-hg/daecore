@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +12,6 @@ import pytest
 from daecore._exclusive_lock import LockHeldError
 from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import cache as cache_mod
-from daecore.inference.model._locking import retry_exclusive
 from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
 from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
 from daecore.inference.model_preparation import PREPARE_DEGRADED, prepare_models
@@ -172,20 +170,21 @@ def test_unreadable_cache_directory_stops_before_any_deletion(
     assert report.errors == ("managed cache denied",)
 
 
-def test_shared_retry_lock_does_not_swallow_a_body_lock_error(tmp_path) -> None:
-    local = threading.Lock()
-    with pytest.raises(LockHeldError, match="body fault"):
-        with retry_exclusive(
-            tmp_path / "cache.lock",
-            local,
-            timeout=1.0,
-            poll=0.01,
-            contention_message="held",
-            timeout_message="timed out",
-        ):
-            raise LockHeldError("body fault")
-    assert local.acquire(blocking=False)
-    local.release()
+def test_a_lock_error_inside_the_cache_guard_escapes_and_frees_the_guard(
+    models_home, monkeypatch, tmp_path,
+) -> None:
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+
+    def held(*_args, **_kwargs):
+        raise LockHeldError("body fault")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache_mod, "atomic_write_bytes", held)
+        with pytest.raises(LockHeldError, match="body fault"):
+            record_runtime_lease((), runtime_path=runtime, lock_timeout=0)
+    # A call that may not wait acquires the guard's thread and process locks at once.
+    assert record_runtime_lease((), runtime_path=runtime, lock_timeout=0).is_file()
 
 
 def test_retired_custom_and_parser_enrichment_modules_are_absent() -> None:

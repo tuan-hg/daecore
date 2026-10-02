@@ -128,8 +128,10 @@ HELPERS = ('available_provider_names', 'session_arguments')
     ('cuda', (), (), 'Incomplete provider helpers'),
     ('cpu', HELPERS[:1], (), 'Incomplete provider helpers'),
     ('vulkan', HELPERS, ('DmlExecutionProvider',), 'DirectML runtimes are not supported'),
+    ('cpu', HELPERS, (), None),
+    ('cuda', HELPERS, (), None),
     ('vulkan', HELPERS, (), None),
-], ids=['no-helpers', 'partial-helpers', 'directml', 'complete'])
+], ids=['no-helpers', 'partial-helpers', 'directml', 'complete-cpu', 'complete-cuda', 'complete-vulkan'])
 def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, mode, exports, offered, refusal):
     import importlib.metadata
 
@@ -141,7 +143,8 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
     with mock.patch.object(accelerator.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
         assert accelerator.verify_runtime_provider(plan)[0]
     script = run.call_args.args[0][2]
-    options = SimpleNamespace(add_session_config_entry=lambda *_: None)
+    config = []
+    options = SimpleNamespace(add_session_config_entry=lambda *entry: config.append(entry))
     session = SimpleNamespace(get_providers=lambda: [plan.provider],
                               get_inputs=lambda: [SimpleNamespace(name='input')],
                               run=lambda *_: [np.ones((3, 4, 5))])
@@ -155,7 +158,8 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
     runtime.__version__ = '1.24.4'
     runtime.SessionOptions = lambda: options
     runtime.InferenceSession = construct
-    runtime.preload_dlls = lambda **_: None
+    preloaded = []
+    runtime.preload_dlls = lambda **kwargs: preloaded.append(kwargs)
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime.datasets', SimpleNamespace(get_example=lambda _: 'sigmoid.onnx'))
     monkeypatch.setattr(importlib.metadata, 'version', lambda name: '0.4.0' if name == 'onnxruntime-ep-webgpu' else '1.24.4')
@@ -176,6 +180,9 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
     else:
         exec(script, {})
         assert native_calls == [{'sess_options': options, 'route': [plan.provider]}]
+        # CUDA loads the NVIDIA wheels' libraries first; an accelerated session may not fall back to CPU.
+        assert preloaded == ([{'directory': ''}] if mode == 'cuda' else [])
+        assert config == ([] if mode == 'cpu' else [('session.disable_cpu_ep_fallback', '1')])
 
 
 @pytest.mark.parametrize('healthy', [False, True])

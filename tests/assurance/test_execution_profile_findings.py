@@ -3,6 +3,8 @@ import datetime as dt
 import os
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.inference import profile as execution_profile
 from daecore.inference.assurance_provider import AccelerationProvider
 from tests.assurance.test_feature_providers import _health
@@ -61,6 +63,26 @@ def test_local_compute_provider_passes_acceleration(tmp_path, monkeypatch) -> No
     assert result.verdict.value == "pass"
     assert result.reason_code == "acceleration_verified"
     assert result.counts["accelerated_providers"] == 1
+
+
+@pytest.mark.parametrize("profile_id, lead", [
+    ("vulkan.r1", "WebGpuExecutionProvider"),
+    ("cuda-hybrid.r3", "CUDAExecutionProvider"),
+])
+def test_a_directml_runtime_fails_beside_the_required_provider(
+    tmp_path, monkeypatch, profile_id, lead,
+) -> None:
+    _seed_profile(tmp_path, monkeypatch, profile_id)
+
+    def observe(providers):
+        provider = AccelerationProvider(status_supplier=lambda: _accel_status(providers))
+        result = provider.observe(_health(provider.provider_id))
+        return result.verdict.value, result.reason_code
+
+    assert observe((lead, "CPUExecutionProvider")) == ("pass", "acceleration_verified")
+    assert observe((lead, "DmlExecutionProvider", "CPUExecutionProvider")) == (
+        "fail", "runtime_provider_unsupported",
+    )
 
 
 def test_pending_profile_rebuild_is_a_distinct_warning(tmp_path, monkeypatch) -> None:

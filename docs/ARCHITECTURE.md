@@ -158,7 +158,8 @@ failures retire the session, continue through the safe retrieval stages,
 mark the response and health degraded, and retry under one bounded shared
 circuit breaker; they never change profiles or rebuild automatically.
 
-In code, inference has seven layers, each importing only the ones below it.
+In code, inference has seven layers, each importing only from its own layer or
+the ones below it.
 Hardware facts come first: provider names, the pinned ONNX Runtime and WebGPU
 plugin releases, GPU, VRAM and memory probes, and runtime identity, beside
 device memory, the execution vocabulary and Vulkan device setup. Next is

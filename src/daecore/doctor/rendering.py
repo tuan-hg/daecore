@@ -237,6 +237,7 @@ _REASON_MESSAGES = {
     "runtime_provider_execution_failed": "The configured accelerator could not execute a test inference.",
     "runtime_provider_shadowed": "Another ONNX Runtime package is masking the accelerator.",
     "runtime_provider_unavailable": "The configured inference runtime is unavailable.",
+    "runtime_provider_unsupported": "The installed ONNX Runtime offers DirectML, which is not supported.",
     "service_identity_missing": "The background service is running without a trusted identity record.",
     "home_posture_exposed": (
         "The Daecore home, relay directory, or pidfile grants access beyond the owning user."

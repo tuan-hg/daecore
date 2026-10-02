@@ -16,6 +16,7 @@ from daecore.assurance.providers import (
     digest_evidence,
 )
 from daecore.inference.execution import AcceleratorError
+from daecore.inference.hardware import CPU_PROVIDER
 from daecore.time_utils import utc_now
 
 # The CPU work an accelerated realization may borrow. ONNX Runtime keeps a
@@ -39,7 +40,6 @@ _METADATA_ONLY_OPS = frozenset({'Shape', 'Size'})
 _SHAPE_VALUE_DTYPES = frozenset({'bool', 'int32', 'int64'})
 _SCALAR_VALUE_DTYPES = frozenset({'float', 'float16', 'double', 'bfloat16'})
 _SHAPE_VALUE_MAX_ELEMENTS = 16
-_CPU_PROVIDER = 'CPUExecutionProvider'
 
 
 def accelerator_label(provider: str) -> str:
@@ -223,7 +223,7 @@ def _placement_profiled_provider(chain: list[str]) -> str | None:
     than CPU itself is profiled: an unlisted accelerator must fail the proof
     loudly, never skip it.
     """
-    if chain and chain[0] != _CPU_PROVIDER:
+    if chain and chain[0] != CPU_PROVIDER:
         return chain[0]
     return None
 
@@ -261,7 +261,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
             options.profile_file_prefix = str(
                 profile_work.payload / 'onnxruntime-profile'
             )
-            if _CPU_PROVIDER not in chain:
+            if CPU_PROVIDER not in chain:
                 # The serving session of a realization without a CPU allowance
                 # refuses to build when any node needs CPU; the proof must be no
                 # looser than that session.
@@ -369,7 +369,7 @@ def _profile_placement_failure(
             continue
         if provider == accelerated_provider:
             accelerated_nodes += 1
-        elif provider == _CPU_PROVIDER:
+        elif provider == CPU_PROVIDER:
             failure = _cpu_node_failure(args, op_name)
             if failure is not None:
                 return f'{op_name} ran on CPU {failure}'
@@ -783,6 +783,8 @@ class AccelerationProvider:
             return self._result(ObservationVerdict.FAIL, "runtime_provider_unavailable", counts)
         if status.shadowed_provider_package:
             return self._result(ObservationVerdict.FAIL, "runtime_provider_shadowed", counts)
+        if "DmlExecutionProvider" in providers:
+            return self._result(ObservationVerdict.FAIL, "runtime_provider_unsupported", counts)
         if (
             not status.gpu_hardware_detected
             and active.profile.mode == "cpu"

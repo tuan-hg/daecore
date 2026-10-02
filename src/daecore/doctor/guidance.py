@@ -72,6 +72,7 @@ _REASON_ACTIONS = {
     "runtime_provider_execution_failed": "Run `daecore update --accelerator auto`.",
     "runtime_provider_shadowed": "Run `daecore update --accelerator auto`.",
     "runtime_provider_unavailable": "Run `daecore update --accelerator auto`.",
+    "runtime_provider_unsupported": "Run `daecore update --accelerator auto`.",
     "service_identity_missing": "Run `daecore restart`.",
     "home_posture_exposed": (
         "Restrict the Daecore home, its `relay` directory, and `daemon.pid` to "

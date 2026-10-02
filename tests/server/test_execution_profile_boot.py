@@ -12,6 +12,7 @@ import json
 import pytest
 
 from daecore.inference import profile as execution_profile
+from daecore.inference.hardware import VULKAN_PLUGIN_VERSION
 from daecore.inference.profile import ModelRole
 from daecore.server import transport
 
@@ -145,6 +146,36 @@ def test_cpu_profile_refuses_an_accelerated_runtime_overlay(
 
     marker = execution_profile.load_state().record.suspect['profile']
     assert f'realizes {provider}' in marker['reason']
+
+
+@pytest.mark.parametrize('profile_id, lead', [
+    ('cuda-hybrid.r3', 'CUDAExecutionProvider'),
+    ('vulkan.r1', 'WebGpuExecutionProvider'),
+])
+def test_an_accelerated_profile_refuses_a_runtime_that_also_offers_directml(
+    profile_home, monkeypatch, profile_id, lead,
+):
+    # An overlay, or the Vulkan plugin registering beside any native wheel, can
+    # put the recorded lead next to the retired wheel; that is still a mismatch.
+    _record(profile_id)
+    _providers(monkeypatch, [lead, 'CPUExecutionProvider'])
+    monkeypatch.setattr(
+        'importlib.metadata.version',
+        lambda name: VULKAN_PLUGIN_VERSION if name == 'onnxruntime-ep-webgpu' else '1.24.4',
+    )
+    transport._reassert_execution_profile()
+    assert execution_profile.load_state().record.suspect is None
+
+    monkeypatch.setattr(
+        'onnxruntime.get_available_providers',
+        lambda: [lead, 'DmlExecutionProvider', 'CPUExecutionProvider'],
+    )
+    transport._reassert_execution_profile()
+
+    reason = execution_profile.load_state().record.suspect['profile']['reason']
+    assert reason.startswith(
+        f'recorded profile is {profile_id} but this runtime realizes DmlExecutionProvider'
+    )
 
 
 def test_two_degraded_scopes_coexist_and_clear_independently(

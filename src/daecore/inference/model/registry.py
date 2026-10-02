@@ -262,7 +262,7 @@ def _admission_runtime_identity() -> str:
         pass
     else:
         # Bind the implementation that Python actually imported. Stale
-        # metadata for an inactive DirectML/CUDA distribution must not evict a
+        # metadata for an inactive accelerated distribution must not evict a
         # CPU-only admission cache.
         versions["onnxruntime"] = str(onnxruntime.__version__)
     material = {

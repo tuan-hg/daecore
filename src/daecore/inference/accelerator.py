@@ -27,9 +27,6 @@ from daecore.inference.hardware import (
 )
 from daecore.subprocesses import no_window_kwargs
 
-# The base wheel must match every accelerated overlay. These distributions
-# share the ``onnxruntime`` import namespace, so mixed versions leave the
-# realized native package dependent on install order alone.
 _ACCEL_PROVIDER_LABELS = {
     VULKAN_PROVIDER: "Vulkan",
     "CUDAExecutionProvider": "CUDA",
@@ -202,12 +199,12 @@ def _detect_shadowed_provider_package(
 ) -> str | None:
     """An installed accelerated distribution whose provider did not load.
 
-    `onnxruntime`, `onnxruntime-directml`, and `onnxruntime-gpu` all own the
-    same `onnxruntime` import namespace — whichever distribution was
-    installed LAST wins, so a plain `onnxruntime` pulled in by a later
-    dependency bump silently shadows an installed DirectML/CUDA build and
-    drops the runtime to CPU. Naming the shadowed package turns doctor's
-    generic "CPU-only" warning into the exact broken state and repair.
+    `onnxruntime` and `onnxruntime-gpu` own the same `onnxruntime` import
+    namespace — whichever distribution was installed LAST wins, so a plain
+    `onnxruntime` pulled in by a later dependency bump silently shadows an
+    installed CUDA build and drops the runtime to CPU. Naming the shadowed
+    package turns doctor's generic "CPU-only" warning into the exact broken
+    state and repair.
     """
     if import_error:
         return None
@@ -304,6 +301,8 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
     if (
         status.import_error is None
         and status.shadowed_provider_package is None
+        # A runtime offering DirectML needs the repair whatever else it offers.
+        and "DmlExecutionProvider" not in providers
         and realized == plan.provider
     ):
         return None
@@ -485,6 +484,12 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
 
     status = status or detect_accelerator_status()
     plan = choose_runtime_install(status)
+    if "DmlExecutionProvider" in status.providers:
+        repair = (
+            format_runtime_install_hint(plan) if plan is not None
+            else "run `daecore update --accelerator auto`"
+        )
+        return f"The installed ONNX Runtime offers DirectML, which is not supported; {repair}."
     if plan is not None:
         detail = f" ({status.gpu_hardware_detail})" if status.gpu_hardware_detail else ""
         current = (

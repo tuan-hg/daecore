@@ -175,6 +175,32 @@ def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda():
     assert "daecore update --accelerator cuda" in notice
 
 
+@pytest.mark.parametrize('providers, gpu_detail, mode', [
+    (('DmlExecutionProvider', 'CPUExecutionProvider'), None, 'cpu'),
+    (('CUDAExecutionProvider', 'DmlExecutionProvider', 'CPUExecutionProvider'), 'NVIDIA GeForce RTX 3060 Ti', 'cuda'),
+    (('DmlExecutionProvider', 'CPUExecutionProvider', 'WebGpuExecutionProvider'), 'AMD Radeon RX 6800', 'vulkan'),
+])
+def test_a_directml_runtime_gets_the_repair_on_any_hardware(providers, gpu_detail, mode):
+    from daecore.inference.accelerator import (
+        AcceleratorStatus,
+        accelerator_notice,
+        choose_runtime_install,
+    )
+
+    status = AcceleratorStatus(
+        providers=providers,
+        gpu_hardware_detected=gpu_detail is not None,
+        gpu_hardware_detail=gpu_detail,
+        platform="win32",
+    )
+
+    assert choose_runtime_install(status).provider_mode == mode
+    assert accelerator_notice(status) == (
+        "The installed ONNX Runtime offers DirectML, which is not supported; "
+        f"run `daecore update --accelerator {mode}`."
+    )
+
+
 def test_missing_cpu_runtime_notice_names_the_managed_repair():
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 

@@ -440,4 +440,3 @@ class StagingProgressScopeTests:
         ), mock.patch("huggingface_hub.hf_hub_download", side_effect=self._dl):
             L._stage_rerank_bundle(self.spec)
             assert os.environ.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
-

@@ -27,10 +27,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from daecore.inference.hardware import VULKAN_PROVIDER
-
-CPU_PROVIDER = 'CPUExecutionProvider'
-CUDA_PROVIDER = 'CUDAExecutionProvider'
+from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
 
 _NVIDIA_VENDOR_ID = 0x10DE
 _SOFTWARE_VENDOR_ID = 0x1414  # Microsoft Basic Render Driver
@@ -437,8 +434,6 @@ def reset_cache_for_tests() -> None:
 
 
 __all__ = [
-    'CPU_PROVIDER',
-    'CUDA_PROVIDER',
     'DeviceMemory',
     'device_memory',
     'reset_cache_for_tests',

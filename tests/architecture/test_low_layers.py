@@ -1,20 +1,23 @@
-"""Memory's lowest layers import only the Daecore modules their tables record.
+"""The lowest layers of memory and inference import only the Daecore modules their tables record.
 
-Every other memory module builds on the record types and on consent, so their
-own imports are a contract. The records (the record and event types, their
-lifecycle, coordinates and validation) import nothing else in memory; consent
-imports only the provider identities and, once a guard runs, records. A new
-import, or one moving from call time to module level, is a deliberate change
-to the tables below, and an entry no import needs any more must leave them.
-Imports count at module level, at call time and through string routes;
-typing-only imports do not, as in the loop checks.
+Every other module of their package builds on them, so their own imports are a
+contract. Memory's records (the record and event types, their lifecycle,
+coordinates and validation) import nothing else in memory; its consent imports
+only the provider identities and, once a guard runs, records. Inference's
+hardware facts import nothing else in inference, not even the neighbours the
+layer check lets them use. A new import, or one moving from call time to module
+level, is a deliberate change to the tables below, and an entry no import needs
+any more must leave them. Imports count at module level, at call time and
+through string routes; typing-only imports do not, as in the loop checks, and
+the hardware probe's import, made in the interpreter it inspects, is a
+cross-runtime reference rather than an import.
 
 Importing a layer stays light: in a fresh interpreter running this source
-tree, it loads no memory module beyond the layer and its module-level imports,
-no package outside memory that its table does not record, and neither NumPy
-nor the native core that carries the SQLCipher driver. The tables hold Daecore
-modules only, so a third-party import is checked only by that load, and one
-made when a function runs is outside both checks.
+tree, it loads no module of its package beyond the layer and its module-level
+imports, no other package that its table does not record, and none of NumPy,
+ONNX Runtime and the native core that carries the SQLCipher driver. The tables
+hold Daecore modules only, so a third-party import is checked only by that
+load, and one made when a function runs is outside both checks.
 """
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ from tests.architecture import _census, _import_graph
 LAYERS = {
     'records': 'daecore.memory.records',
     'consent': 'daecore.memory.consent',
+    'hardware': 'daecore.inference.hardware',
 }
 # Layer -> what its modules import from outside it at module level.
 MODULE_LEVEL = {
@@ -47,6 +51,8 @@ MODULE_LEVEL = {
         'daecore.paths',
         'daecore.time_utils',
     }),
+    # Probes run their tools without a console window.
+    'hardware': frozenset({'daecore.subprocesses'}),
 }
 # Layer -> what its modules import from outside it only when a function runs.
 CALL_TIME = {
@@ -68,20 +74,28 @@ CALL_TIME = {
         'daecore.source_identity',
         'daecore.workspace.identity',
     }),
+    # The memory probe's off switch.
+    'hardware': frozenset({'daecore.envconf'}),
 }
-# Layer -> the packages outside memory that importing it loads; root modules aside.
+# Layer -> the packages outside its own that importing it loads; root modules aside.
 LOADED_PACKAGES = {
     'records': frozenset({'daecore.documents'}),
     # The provider identities qualify names through the workspace identity.
     'consent': frozenset({'daecore.workspace'}),
+    'hardware': frozenset(),
 }
 # Top-level modules that importing a low layer must never load.
-HEAVY = frozenset({'numpy', 'daecore_core'})
+HEAVY = frozenset({'numpy', 'onnxruntime', 'daecore_core'})
 
 
 def _in_layer(layer: str, module: str) -> bool:
     root = LAYERS[layer]
     return module == root or module.startswith(root + '.')
+
+
+def _package(layer: str) -> str:
+    """The top-level package a layer belongs to."""
+    return '.'.join(LAYERS[layer].split('.')[:2])
 
 
 def _layer_imports(layer: str, edges) -> tuple[set[str], set[str]]:
@@ -129,6 +143,8 @@ def test_a_low_layer_imports_only_what_its_tables_record(layer):
         ('records', 'daecore.memory.records.origin_rights', 'daecore.chunking.structural', 'module'),
         ('consent', 'daecore.memory.consent', 'daecore.sync.consent', 'deferred'),
         ('consent', 'daecore.memory.consent', 'daecore.memory.native_import', 'module'),
+        ('hardware', 'daecore.inference.hardware', 'daecore.inference.execution', 'module'),
+        ('hardware', 'daecore.inference.hardware', 'daecore.inference.accelerator', 'deferred'),
     ],
 )
 def test_an_unrecorded_low_layer_import_is_found(layer, source, target, kind):
@@ -169,16 +185,17 @@ def _loaded_by(modules: list[str]) -> list[str]:
 @pytest.mark.parametrize('layer', sorted(LAYERS))
 def test_importing_a_low_layer_stays_light(layer):
     graph = _import_graph.import_graph()
+    package = _package(layer)
     loaded = _loaded_by(sorted(module for module in graph.modules if _in_layer(layer, module)))
     above = sorted(
         module for module in loaded
-        if module.startswith('daecore.memory.') and not _in_layer(layer, module)
+        if module.startswith(package + '.') and not _in_layer(layer, module)
         and module not in MODULE_LEVEL[layer]
     )
-    assert above == [], f'importing {layer} loads memory above it: {above}'
+    assert above == [], f'importing {layer} loads {package} above it: {above}'
     packages = {
         'daecore.' + module.split('.')[1] for module in loaded
-        if module.startswith('daecore.') and not module.startswith('daecore.memory')
+        if module.startswith('daecore.') and not module.startswith(package)
         and _import_graph.package_of(module) != '(root)'
     }
     assert packages == LOADED_PACKAGES[layer]

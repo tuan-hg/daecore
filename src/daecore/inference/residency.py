@@ -9,7 +9,7 @@ probing, no env reads, no clocks — every input is passed in, so the same input
 always yield the same decision and tests pin exact branches by rule id.
 
 The memory probe and the env-aware reserve defaults live at the edges
-(:func:`resolve_reserves`, and ``probe_memory_snapshot`` in ``accelerator``);
+(:func:`resolve_reserves`, and ``probe_memory_snapshot`` in ``hardware``);
 ``decide`` stays deterministic in the middle so a build planner can log,
 replay, and unit-test a decision without a GPU.
 

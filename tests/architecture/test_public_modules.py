@@ -255,7 +255,6 @@ FAULT_TEST_INTERNALS = {
         'tests/inference/test_model_cache_integrity.py': 'a file whose identity changes between verification and adoption',
     },
     'daecore.inference.model._locking': {
-        'tests/inference/test_model_cache_hardening.py': 'a lock-held error raised inside an acquired critical section',
         'tests/inference/test_model_cache_ownership.py':
             'process-lock contention after part of the timeout went to the thread lock',
     },

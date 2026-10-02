@@ -1601,10 +1601,11 @@ def _reassert_execution_profile() -> None:
         'vulkan': 'WebGpuExecutionProvider',
     }[active.profile.mode]
     realized_lead = (
-        'CUDAExecutionProvider' if 'CUDAExecutionProvider' in providers
+        # The retired DirectML wheel is a mismatch whatever else the runtime
+        # offers, since an overlay or the Vulkan plugin can sit beside it.
+        'DmlExecutionProvider' if 'DmlExecutionProvider' in providers
+        else 'CUDAExecutionProvider' if 'CUDAExecutionProvider' in providers
         else 'WebGpuExecutionProvider' if 'WebGpuExecutionProvider' in providers
-        # Recognize the retired wheel as a mismatch, never as a CPU runtime.
-        else 'DmlExecutionProvider' if 'DmlExecutionProvider' in providers
         else 'CPUExecutionProvider' if 'CPUExecutionProvider' in providers
         else None
     )
