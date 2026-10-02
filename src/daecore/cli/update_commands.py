@@ -128,7 +128,7 @@ def resolve_source(source: str | None) -> str:
 class UpdatePlan:
     venv_root: Path
     install_spec: str
-    current_version: str | None
+    current_version: str
     workspace: Path | None = None          # always None; repo-local config is inert
     workspace_label: str | None = None     # registered-workspace name (global registry; gates reconcile)
 
@@ -136,18 +136,15 @@ class UpdatePlan:
 def build_plan(args) -> UpdatePlan:
     venv_root = _venv_root()
     install_spec = resolve_source(getattr(args, 'source', None))
-    try:
-        from importlib.metadata import version as _pkg_version
-        current = _pkg_version('daecore')
-    except Exception:  # noqa: BLE001 — version display is best-effort
-        current = None
+    from daecore import __version__
+
     # Workspace PRESENCE is `workspace_label`: the global registry knows
     # absorbed directories. Repository-local daecore.toml files are inert
     # under the configuration authority, so no cwd override exists anymore.
     return UpdatePlan(
         venv_root=venv_root,
         install_spec=install_spec,
-        current_version=current,
+        current_version=__version__,
         workspace=None,
         workspace_label=_cwd_workspace_label(),
     )
@@ -1224,10 +1221,7 @@ def _cmd_update(
             return exit_codes.FAILED
         active_version = _installed_version(pre_venv) or plan.current_version
         published_target_version = published_poll.latest_version
-        if (
-            active_version is not None
-            and not update.version_is_newer(published_target_version, active_version)
-        ):
+        if not update.version_is_newer(published_target_version, active_version):
             published_target_version = active_version
         code_current = _published_code_current(published_target_version, current_rt)
 

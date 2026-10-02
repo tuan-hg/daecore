@@ -278,7 +278,6 @@
   "_profile_payload_matches"
  ],
  "daecore.daemon.update": [
-  "_current_package_version",
   "_default_pip_install",
   "_initial_published_state",
   "_newer_committed_revision"
@@ -746,7 +745,6 @@
   "_background_boot",
   "_build_health_snapshot",
   "_common_boot",
-  "_daecore_version_inline",
   "_execution_profile_health",
   "_handle_attach_request",
   "_host_artifact_stamp",

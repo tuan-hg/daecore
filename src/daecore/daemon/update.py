@@ -277,12 +277,13 @@ def _newer_committed_revision(
 
 
 def _initial_published_state() -> update_state.UpdateState:
+    from daecore import __version__
     from daecore.daemon import runtime
 
     target = runtime.current_target() or Path(sys.executable).resolve().parent.parent
     return update_state.UpdateState(
         source_kind='published',
-        installed_version=_current_package_version(),
+        installed_version=__version__,
         runtime_target=str(target),
     )
 
@@ -725,11 +726,6 @@ def update_in_progress() -> bool:
     from daecore.paths import home
 
     return relay.update_in_progress(home())
-
-
-def _current_package_version() -> str:
-    from daecore import __version__
-    return __version__
 
 
 UPDATE_CONVERGENCE_ENV_VAR = 'DAECORE_UPDATE_CONVERGENCE'

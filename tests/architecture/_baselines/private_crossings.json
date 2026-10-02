@@ -13,14 +13,6 @@
    ]
   }
  },
- "daecore.daemon.update": {
-  "_current_package_version": {
-   "seam": "daemon",
-   "consumers": [
-    "daecore.cli.setup_commands"
-   ]
-  }
- },
  "daecore.term": {
   "_consume_interrupt_receipt": {
    "seam": "term",

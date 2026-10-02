@@ -1067,7 +1067,9 @@ def wrap_http_app(app):
                 return ({
                     'error': 'target_version must be a string',
                 }, 400)
-            current = _daecore_version_inline()
+            from daecore import __version__
+
+            current = __version__
             if target_version and is_downgrade(target_version, current):
                 return ({
                     'error': 'downgrade refused',
@@ -1796,9 +1798,11 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
     except Exception as exc:  # noqa: BLE001 untriaged
         drain_block = {'state': 'unknown', 'error': str(exc)}
 
+    from daecore import __version__
+
     identity = {
         'pid': os.getpid(),
-        'version': _daecore_version_inline(),
+        'version': __version__,
         'runtime_fingerprint': runtime_fingerprint(),
         'protocol_version': RELAY_PROTOCOL_VERSION,
         'started_at': serving.started_wall,
@@ -2029,22 +2033,3 @@ def _read_last_index_duration_ms(
             _LAST_INDEX_DURATION_CACHE_KEY = cache_key
             _LAST_INDEX_DURATION_CACHE_VALUE = value
         return value
-
-
-# ---------------------------------------------------------------------------
-# Version helper
-# ---------------------------------------------------------------------------
-
-def _daecore_version_inline() -> str:
-    """Read the package version without importing the CLI module.
-
-    The CLI's `_daecore_version()` does the same lookup but pulls
-    argparse + a large dependency surface; the daemon prefers the
-    smaller `importlib.metadata` path so the admin endpoint stays
-    importable from a minimal subprocess context.
-    """
-    try:
-        from importlib.metadata import version as _v
-        return _v('daecore')
-    except Exception:  # noqa: BLE001 untriaged
-        return '0.0.0'

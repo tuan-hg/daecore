@@ -15,6 +15,7 @@ import time
 
 import pytest
 
+import daecore
 from daecore.daemon.drain import (
     DEFAULT_FORCE_CLOSE_TIMEOUT_SEC,
     DrainController,
@@ -222,7 +223,7 @@ def _build_replace_app(monkeypatch, events: list):
 
     inner = Starlette(routes=[Route('/mcp', _content_route, methods=['POST'])])
     monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
-    monkeypatch.setattr(transport, '_daecore_version_inline', lambda: _DAEMON_VERSION)
+    monkeypatch.setattr(daecore, '__version__', _DAEMON_VERSION)
     # The authentication gate wraps the app; every driven request presents
     # this run secret so the drain verdicts below are the ones under test.
     from daecore.daemon.attachments import AttachmentRegistry, install_registry

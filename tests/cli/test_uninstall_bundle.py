@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+import daecore
 from daecore.setup import uninstall  # noqa: E402
 
 # --------------------------------------------------------------------------
@@ -466,8 +467,7 @@ def test_cmd_uninstall_foreign_home_fails_and_preserves_everything(
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
 
@@ -534,8 +534,7 @@ def test_cmd_uninstall_purge_refused_home_is_not_wiped(tmp_path, monkeypatch):
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     import daecore.cli.setup_commands as _sc
     keychain_calls = []
     monkeypatch.setattr(
@@ -814,8 +813,7 @@ def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
     assert rc == 0
     # Bundle preserved, system gone, manifest written.
@@ -930,10 +928,7 @@ def test_cmd_uninstall_interactive_yes_and_flag_yes_apply_equivalent_plan(
     active = {'home': homes['interactive']}
     monkeypatch.setattr('daecore.paths.home', lambda: active['home'])
     _stub_bundle_proof(monkeypatch)
-    monkeypatch.setattr(
-        'daecore.daemon.update._current_package_version',
-        lambda: '1.2.3',
-    )
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     stop_calls: list[Path] = []
     from daecore.daemon import activation
     monkeypatch.setattr(
@@ -1007,8 +1002,7 @@ def test_cmd_uninstall_purge_removes_bundle_and_keychain(tmp_path, monkeypatch):
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     calls = {'n': 0}
     import daecore.security.key_material as _km
     monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
@@ -1046,9 +1040,7 @@ def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
     monkeypatch.setattr(
         'daecore.daemon.activation.request_daemon_stop', lambda: True,
     )
-    monkeypatch.setattr(
-        'daecore.daemon.update._current_package_version', lambda: '1.2.3',
-    )
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     calls = {'n': 0}
     _stub_key_deletion(monkeypatch, {}, calls=calls)
 
@@ -1196,8 +1188,7 @@ def test_cmd_uninstall_purge_keychain_failure_fails_run(tmp_path, monkeypatch, c
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     import daecore.security.key_material as _km
     monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
     _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'failed'})
@@ -1305,8 +1296,7 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     # Uninstall (default) leaves the bundle + manifest.
     setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
     capsys.readouterr()
@@ -1460,8 +1450,7 @@ def test_cmd_uninstall_manifest_write_failure_fails_run_store_preserved(
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     monkeypatch.setattr(uninstall, 'write_orphaned_manifest', lambda *a, **kw: (False, 'disk full'))
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
     assert rc != 0
@@ -1483,8 +1472,7 @@ def test_cmd_uninstall_renders_sentinel_skip_line(tmp_path, monkeypatch, capsys)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     orphan = tmp_path / 'stray-hook.js'
     orphan.write_text('user content without any ownership marker', encoding='utf-8')
     item = UninstallItem(
@@ -1510,8 +1498,7 @@ def test_cmd_uninstall_purge_removes_the_installation_home(
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     import daecore.security.key_material as _km
     monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
     _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'})
@@ -1537,8 +1524,7 @@ def test_cmd_uninstall_purge_removes_owned_keystore_and_manifest(
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
     import daecore.security.key_material as _km
     monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
     _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'})

@@ -65,7 +65,7 @@ def runtime_fingerprint() -> str:
         version = dist.version
     except metadata.PackageNotFoundError:
         dist = None
-        version = getattr(daecore, "__version__", "0.0.0")
+        version = daecore.__version__
 
     record = dist.read_text("RECORD") if dist is not None else None
     evidence = record if record else _source_tree_snapshot(package_root)

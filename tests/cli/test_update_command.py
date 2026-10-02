@@ -575,7 +575,7 @@ class CmdUpdateFlowTests:
                  mock.patch('daecore.daemon.update.poll_pypi_latest',
                             return_value=update.VersionPollResult(latest_version='9.9.9')), \
                  mock.patch.object(up, '_published_code_current', return_value=False), \
-                 mock.patch('importlib.metadata.version', return_value='9.9.8'), \
+                 mock.patch('daecore.__version__', '9.9.8'), \
                  mock.patch(
                      'daecore.inference.hardware.detect_runtime_mode',
                      return_value='cpu',

@@ -256,7 +256,6 @@
   "_background_boot: except Exception as exc": 2,
   "_build_health_snapshot: except Exception": 4,
   "_build_health_snapshot: except Exception as exc": 2,
-  "_daecore_version_inline: except Exception": 1,
   "_host_sandboxes_cached: except Exception as exc": 1,
   "run_stdio: except Exception as exc": 1,
   "wrap_http_app._admin_maintenance_quiesce: except Exception": 1,

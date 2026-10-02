@@ -329,7 +329,6 @@ def _cmd_uninstall(args, *, flow):
     # Freeze every recovery-relevant value before approval. This is an
     # in-memory intent only: the external journal is not written until after
     # approval, revalidation, and lease acquisition.
-    from daecore.daemon import update
     from daecore.daemon.uninstall_transaction import build_uninstall_intent
     from daecore.setup.uninstall import prove_bundle_adoptable
     from daecore.time_utils import utc_now
@@ -371,7 +370,9 @@ def _cmd_uninstall(args, *, flow):
         if frozen_bundle_proof is not None
         else None
     )
-    frozen_manifest_version = update._current_package_version()
+    from daecore import __version__
+
+    frozen_manifest_version = __version__
     frozen_manifest_created_at = utc_now().isoformat()
     frozen_store_targets = tuple(
         physical
