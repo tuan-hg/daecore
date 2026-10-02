@@ -147,7 +147,7 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
 
     rc = retrieval._cmd_refresh_offline(
         SimpleNamespace(), _config(tmp_path), _offline_decision(),
-        reembed_only=False, connected=True,
+        connected=True,
     )
 
     assert rc == exit_codes.OK
@@ -185,7 +185,6 @@ def test_offline_branch_completes_interrupted_publication_inside_fence(
         SimpleNamespace(),
         config,
         _offline_decision(),
-        reembed_only=False,
         registry_override=registry,
         attempt_publication_recovery=True,
         connected=True,
@@ -225,7 +224,6 @@ def test_offline_residency_routes_before_live_publication_recovery(
     monkeypatch.setattr(refresh_module, '_cmd_refresh_offline', _offline)
     args = SimpleNamespace(
         rebuild_global=True,
-        reembed_only=False,
         incremental=False,
         _daecore_residency_decision=_offline_decision(),
     )
@@ -269,7 +267,6 @@ def test_offline_branch_threads_cold_mode_into_the_build(
         SimpleNamespace(),
         _config(tmp_path),
         _offline_decision(),
-        reembed_only=False,
         cold=True,
         connected=True,
     )
@@ -291,7 +288,7 @@ def test_offline_branch_binds_the_admitted_decision_into_reopen_evidence(
         lambda *a, **k: (_offline_seam["fence"].mark_cutover(), {"chunk_count": 3})[1],
     )
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(), _config(tmp_path), decision, reembed_only=False, connected=True,
+        SimpleNamespace(), _config(tmp_path), decision, connected=True,
     )
     assert rc == exit_codes.OK
     evidence = _offline_seam["fence"].reopen_evidence
@@ -321,7 +318,6 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
         SimpleNamespace(),
         _config(tmp_path),
         _offline_decision(),
-        reembed_only=False,
         connected=True,
     )
 
@@ -349,7 +345,6 @@ def test_offline_branch_renders_memory_projection_failure_consistently(
         SimpleNamespace(),
         _config(tmp_path),
         _offline_decision(),
-        reembed_only=False,
         connected=True,
     )
 
@@ -358,37 +353,6 @@ def test_offline_branch_renders_memory_projection_failure_consistently(
     assert "memory projection incomplete" in err
     assert "MemoryStoreUnavailable" in err
     assert "fix: daecore refresh --all" in err
-
-
-def test_offline_branch_reembed_skips_cutover_but_still_reopens(
-    _offline_seam, tmp_path, monkeypatch
-):
-    # Behavior: a reembed offline path re-vectors via reembed_index (no precommit
-    # hook) and reopens without a cutover mark (FENCED->VERIFYING is legal).
-    # Killing mutation: forcing the global build core, or failing to reopen.
-    called = []
-    monkeypatch.setattr(
-        "daecore.retrieval.build.reembed.reembed_index",
-        lambda config, **_kwargs: called.append("reembed")
-        or {"chunk_count": 4, "mode": "reembed"},
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "daecore.retrieval.build.global_build.build_global_index",
-        lambda *a, **k: pytest.fail("reembed offline must not call the global build core"),
-        raising=False,
-    )
-
-    rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(), _config(tmp_path), _offline_decision(),
-        reembed_only=True, connected=True,
-    )
-
-    assert rc == exit_codes.OK
-    assert called == ["reembed"]
-    fence = _offline_seam["fence"]
-    assert fence.cutover_marked is False
-    assert fence.reopen_evidence is not None
 
 
 def test_offline_branch_failure_before_cutover_reopens_frozen_then_refuses(
@@ -407,7 +371,7 @@ def test_offline_branch_failure_before_cutover_reopens_frozen_then_refuses(
 
     rc = retrieval._cmd_refresh_offline(
         SimpleNamespace(), _config(tmp_path), _offline_decision(),
-        reembed_only=False, connected=True,
+        connected=True,
     )
     assert rc == exit_codes.FAILED
     fence = _offline_seam["fence"]
@@ -446,7 +410,7 @@ def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
 
     rc = retrieval._cmd_refresh_offline(
         SimpleNamespace(), _config(tmp_path), _offline_decision(),
-        reembed_only=False, connected=True,
+        connected=True,
     )
 
     assert rc == exit_codes.FAILED
@@ -482,7 +446,7 @@ def test_live_build_residency_escalation_refuses_without_entering_a_fence(
     monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _raise, raising=False)
 
     rc = retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=False, rebuild_global=True)
+        SimpleNamespace(incremental=False, rebuild_global=True)
     )
 
     assert rc == exit_codes.FAILED
@@ -596,7 +560,6 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
         SimpleNamespace(),
         SimpleNamespace(index_path=tmp_path / "index.db"),
         _offline_decision(),
-        reembed_only=False,
         connected=True,
     )
 
@@ -702,7 +665,7 @@ def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(mo
             None,
         ) if supplied is config else pytest.fail("dispatch changed config objects"),
     )
-    args = SimpleNamespace(rebuild_global=False, reembed_only=False)
+    args = SimpleNamespace(rebuild_global=False)
     assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
     assert args._daecore_residency_decision is None
     assert args._daecore_resolved_config is config
@@ -719,7 +682,7 @@ def test_dispatch_seam_passes_non_refresh_through_without_loading_config(monkeyp
         "_load_config",
         lambda _a: pytest.fail("non-refresh must not load config"),
     )
-    args = SimpleNamespace(rebuild_global=True, reembed_only=False)
+    args = SimpleNamespace(rebuild_global=True)
     assert parser._resolve_dispatch_residency(args, "daecore.cli.status") == "daecore.cli.status"
 
 
@@ -743,7 +706,7 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
         rp, "resolve_cli_residency",
         lambda op, args, config, **_kw: (REFRESH_OFFLINE_OPERATION_TYPE, decision),
     )
-    args = SimpleNamespace(rebuild_global=True, reembed_only=False)
+    args = SimpleNamespace(rebuild_global=True)
     out = parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE)
     assert out == REFRESH_OFFLINE_OPERATION_TYPE
     assert args._daecore_residency_decision is decision
@@ -774,7 +737,7 @@ def test_dispatch_seam_rewrites_implicit_hard_refresh(monkeypatch):
             decision,
         ) if supplied is config else pytest.fail("dispatch changed config objects"),
     )
-    args = SimpleNamespace(rebuild_global=False, reembed_only=False)
+    args = SimpleNamespace(rebuild_global=False)
 
     assert (
         parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE)
@@ -796,7 +759,7 @@ def test_dispatch_seam_falls_back_to_live_type_on_config_error(monkeypatch):
         raise RuntimeError("no config resolves here")
 
     monkeypatch.setattr(cli_common, "_load_config", _boom)
-    args = SimpleNamespace(rebuild_global=True, reembed_only=False)
+    args = SimpleNamespace(rebuild_global=True)
     assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
 
 
@@ -822,7 +785,6 @@ def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):
     args = SimpleNamespace(
         cold=False,
         rebuild_global=False,
-        reembed_only=False,
         _daecore_resolved_config=config,
     )
 
@@ -856,7 +818,7 @@ def test_offline_branch_success_clears_the_daemon_residency_skip(
 
     rc = retrieval._cmd_refresh_offline(
         SimpleNamespace(), _config(tmp_path), _offline_decision(),
-        reembed_only=False, connected=True,
+        connected=True,
     )
     assert rc == exit_codes.OK
     assert rp.read_daemon_residency_skip(_config(tmp_path)) is None
@@ -879,7 +841,7 @@ def test_offline_branch_failure_leaves_the_daemon_residency_skip(
 
     rc = retrieval._cmd_refresh_offline(
         SimpleNamespace(), _config(tmp_path), _offline_decision(),
-        reembed_only=False, connected=True,
+        connected=True,
     )
     assert rc == exit_codes.FAILED
     assert rp.read_daemon_residency_skip(_config(tmp_path)) is not None
@@ -915,7 +877,7 @@ def test_live_global_refresh_success_clears_the_daemon_residency_skip(tmp_path, 
         raising=False,
     )
     rc = retrieval._cmd_refresh(
-        SimpleNamespace(rebuild_global=True, reembed_only=False, incremental=False),
+        SimpleNamespace(rebuild_global=True, incremental=False),
         connected=True,
     )
     assert rc == exit_codes.OK
@@ -937,7 +899,7 @@ def test_live_global_refresh_failure_leaves_the_daemon_residency_skip(tmp_path, 
 
     monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _raise, raising=False)
     rc = retrieval._cmd_refresh(
-        SimpleNamespace(rebuild_global=True, reembed_only=False, incremental=False),
+        SimpleNamespace(rebuild_global=True, incremental=False),
         connected=True,
     )
     assert rc == exit_codes.FAILED

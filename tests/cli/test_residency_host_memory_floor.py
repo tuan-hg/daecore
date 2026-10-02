@@ -225,7 +225,6 @@ class TestRefreshSurfaces:
             SimpleNamespace(),
             SimpleNamespace(),
             _routable_decision(),
-            reembed_only=False,
         )
 
         err = capsys.readouterr().err
@@ -257,7 +256,6 @@ class TestRefreshSurfaces:
             SimpleNamespace(),
             SimpleNamespace(),
             _floor_decision(),
-            reembed_only=False,
         )
 
         assert entered == ['scope']
@@ -279,7 +277,6 @@ class TestRefreshSurfaces:
             SimpleNamespace(),
             SimpleNamespace(),
             _routable_decision(),
-            reembed_only=False,
         )
 
         err = capsys.readouterr().err

@@ -555,8 +555,8 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
     # flips `index_signature()` (it folds `embedder_max_seq` -- see
     # test_index_signature_geometry.py), so the index correctly reads STALE.
     # But `_read_existing_embeddings` used to key ONLY on model-id/dim, so a
-    # PLAIN rebuild (`build_global_index`, the `daecore refresh` entry point --
-    # NOT `--reembed-only`) warm-reused the old-clamp vectors for every
+    # PLAIN rebuild (`build_global_index`, the `daecore refresh` entry point)
+    # warm-reused the old-clamp vectors for every
     # unchanged chunk, then unconditionally overwrote `config_hash` to the new
     # signature -- silently re-hiding the drift and permanently mixing
     # truncation geometries on the deep tail. This pins:

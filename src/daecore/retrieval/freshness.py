@@ -13,10 +13,9 @@ from pathlib import Path
 from daecore import term
 from daecore.config import Config
 from daecore.parsers import expand_paths
-from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
-from daecore.storage.index import chunk_projection, connections, metadata, model_policy, profiles
+from daecore.storage.index import chunk_projection, connections, metadata, model_policy
 
 
 def _publication_drift_notes(
@@ -165,8 +164,8 @@ def _walk_source_files(
 ) -> Iterator[tuple[Path, os.stat_result]]:
     """Yield ``(path as enumerated, stat)`` for every current regular source file.
 
-    One walk owns enumeration for the startup sweep, the re-embed drift check,
-    and the setup planner, so they cannot disagree about which files exist.
+    One walk owns enumeration for the startup sweep and the setup planner, so
+    they cannot disagree about which files exist.
     Identity (resolving the path and normalizing it to the stored
     ``source_path`` form) is the consumer's step, so a caller that only needs
     the files newer than a watermark pays it for those files alone. When
@@ -380,133 +379,6 @@ def _indexed_source_paths(conn, *, workspace_id: str | None) -> set[str]:
     return paths
 
 
-def _reembed_content_drift(config: Config) -> str | None:
-    """Reason string when the on-disk corpus differs from what the index was
-    built from, else None. ``--reembed-only`` re-vectors EXISTING chunks and
-    never re-reads sources, so a content change means a re-vector would stamp
-    stale text as fresh — the caller must fall back to a full build instead.
-
-    Each enabled workspace is resolved from the source set the last build
-    pinned (re-walked for current mtimes, the way the daemon's readers
-    resolve it) and compared against its own indexed rows. Diffing every
-    workspace's rows against one workspace's file map read the other
-    workspaces' sources as removed, so a shared index could never take the
-    re-embed path.
-
-    Coverage: a file with rows is modified when its mtime is newer than the
-    rows themselves (a single watched-file delta moves the global
-    ``indexed_at`` past every file it did not touch, so the watermark alone
-    would hide a file edited while the watcher was down); a file without
-    rows is new when its mtime is newer than ``indexed_at``; removed sources
-    are the per-workspace source-path set diff. An indexed workspace that is
-    no longer enabled, an enabled workspace with sources but no rows, rows
-    that belong to no workspace, a workspace whose build-pinned source set
-    is missing or pinned under another policy, and a workspace that cannot
-    be resolved are drift too, because a full build would not reproduce the
-    rows. Each workspace resolves from the manifest the last build wrote and
-    never from a discovery walk, whose no-embed admission over-admits and
-    would report files the build never held as changed. An index with no
-    corpus rows (a memory-only projection) has nothing to compare and may
-    always re-embed. Residual: a file restored with a BACKDATED mtime
-    (``cp -p`` / ``rsync -a`` / tar) into a workspace that already has rows
-    escapes the check — accepted, since a full ``refresh`` re-parses
-    unconditionally and self-heals it.
-
-    Runs twice per re-embed, the second time inside the activation with the
-    daemon stopped, so it reads the served generation once, stops at the
-    first workspace that decides the verdict, and never raises: an exception
-    there would roll a finished rebuild back, so every fault becomes a reason
-    to fall back to the full build. It opens no admission session, which is
-    what lets it precede the residency gate."""
-    try:
-        return _reembed_content_drift_reason(config)
-    except Exception as exc:  # noqa: BLE001 - a reason, never a rollback
-        return (
-            f"the content drift check could not run "
-            f"({type(exc).__name__}: {exc})"
-        )
-
-
-def _reembed_content_drift_reason(config: Config) -> str | None:
-    from daecore.workspace.registry import load_registry
-
-    # Uncached on purpose: the second run follows a rebuild long enough for
-    # the registry to have changed. No registry file is an empty registry.
-    registry = load_registry()
-    enabled = (
-        {}
-        if registry is None
-        else {
-            str(entry.workspace_id): entry
-            for entry in registry.enabled_workspaces()
-        }
-    )
-    try:
-        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
-    except Exception as exc:  # noqa: BLE001 untriaged
-        return f"the served index cannot be read ({exc})"
-    try:
-        from daecore.schema_versions import INDEX_SCHEMA_VERSION
-
-        version = metadata.get_meta(conn, "schema_version")
-        if version != str(INDEX_SCHEMA_VERSION):
-            return f"the served index uses index schema {version}, not {INDEX_SCHEMA_VERSION}"
-        threshold = indexed_at_threshold(conn)
-        rows = conn.execute(
-            "SELECT COALESCE(workspace_id, ''), source_path, MAX(written_at) "
-            "FROM chunks WHERE memory_id IS NULL "
-            "AND source_path IS NOT NULL AND source_path <> '' "
-            "GROUP BY 1, 2"
-        ).fetchall()
-    finally:
-        conn.close()
-    if rows and threshold is None:
-        return "the index freshness watermark cannot be read"
-    indexed: dict[str, dict[str, float]] = {}
-    for workspace_id, source_path, written_at in rows:
-        indexed.setdefault(str(workspace_id), {})[str(source_path)] = float(
-            written_at or 0
-        )
-    if "" in indexed:
-        return f"{len(indexed[''])} indexed source file(s) belong to no workspace"
-    dropped = set(indexed) - set(enabled)
-    if dropped:
-        return f"{len(dropped)} indexed workspace(s) are no longer enabled"
-    for workspace_id, entry in enabled.items():
-        try:
-            workspace_config = workspace_resolution.resolve_workspace_config(
-                entry,
-                embedder_model=config.embedder_model,
-                manifest_index_path=config.index_path,
-                manifest_only=True,
-            )
-        except Exception as exc:  # noqa: BLE001 untriaged
-            return f"workspace {workspace_id} could not be resolved ({exc})"
-        if workspace_config is None:
-            return (
-                f"workspace {workspace_id} has no build-pinned source set "
-                f"for its current policy"
-            )
-        current = _current_source_identities(workspace_config)
-        stamped = indexed.get(workspace_id, {})
-        if current and not stamped:
-            return f"workspace {workspace_id} has no indexed rows"
-        modified = 0
-        for source_path, (_path, mtime) in current.items():
-            row_time = stamped.get(source_path)
-            # Rows carry whole seconds, so a file written in the same second
-            # as its rows is not newer than them.
-            reference = threshold if row_time is None else row_time + 1.0
-            if mtime > reference:
-                modified += 1
-        if modified:
-            return f"{modified} source file(s) changed since the last build"
-        removed = len(set(stamped) - set(current))
-        if removed:
-            return f"{removed} indexed source file(s) no longer exist"
-    return None
-
-
 def _build_contract_meta_values(geometry) -> dict[str, str]:
     """Contracts a per-file update must share with the index it writes into.
 
@@ -587,48 +459,6 @@ def embed_compat_mismatch(conn) -> str | None:
             "that produced this index; live updates are paused until "
             "`daecore refresh --all` rebuilds the runtime/index pair"
         )
-    return None
-
-
-def _reembed_layout_drift(db_path: str) -> str | None:
-    """Return why vector-only reuse cannot trust the stored structural layout."""
-
-    try:
-        conn = connections.open_db(db_path)
-        try:
-            stored_model = metadata.get_meta(conn, "embedder_model")
-            stored_dim = metadata.get_meta(conn, "embedder_dim")
-            if not stored_model or stored_dim is None:
-                return "the existing index has no complete embedder layout identity"
-            profiles.verify_schema(
-                conn,
-                embed_dim=int(stored_dim),
-                embedder_model=stored_model,
-            )
-            from daecore.storage.index.lexical import require_coverage
-
-            require_coverage(conn)
-        finally:
-            conn.close()
-    except Exception as exc:  # noqa: BLE001 - uncertainty requires a full rebuild
-        return f"the existing index layout is not current ({type(exc).__name__}: {exc})"
-    return None
-
-
-def _reembed_geometry_drift(db_path: str, geometry) -> str | None:
-    try:
-        conn = connections.open_db(db_path)
-        try:
-            mismatches = _build_contract_meta_mismatches(conn, geometry)
-        finally:
-            conn.close()
-    except Exception as exc:  # noqa: BLE001 - uncertainty requires a full rebuild
-        return (
-            "the existing passage geometry and document rules cannot be verified "
-            f"({type(exc).__name__}: {exc})"
-        )
-    if mismatches:
-        return f"the existing passage geometry or document rules are not current ({mismatches})"
     return None
 
 

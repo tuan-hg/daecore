@@ -879,8 +879,8 @@ def _existing_index_is_populated(db_path: str) -> bool:
     whenever a daemon is running, so the read takes the committed WAL
     snapshot; the forensic default would raise, the blanket except below would
     read that as "not populated", and the guard would silently stand down for
-    the whole time a daemon is up. The same false answer downgrades a re-embed
-    into a full rebuild and picks a COLD build class over FULL.
+    the whole time a daemon is up. The same false answer picks a COLD build
+    class over FULL.
     """
     p = Path(db_path)
     from daecore.storage.index.generations import index_exists

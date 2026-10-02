@@ -9,11 +9,10 @@ unlinks the very file the pointer serves: the pointer dangles, generations are
 activated, legacy fallback is forbidden, and every read fails closed until a
 full rebuild.
 
-These tests drive the two incremental builders
-(``reembed_index`` and ``build_workspace_index``) through a commit that
-REALLY flips the pointer and then fails as a committed durability error, and
-assert the served generation survives, the pointer resolves, and a reader can
-open it. Before publication, re-embedding retains its resumable candidate;
+These tests drive the incremental workspace builder
+(``build_workspace_index``) through a commit that REALLY flips the pointer and
+then fails as a committed durability error, and assert the served generation
+survives, the pointer resolves, and a reader can open it. Before publication,
 the workspace builder discards its non-resumable target.
 
 Killing mutation: revert either call site to an unconditional
@@ -34,7 +33,7 @@ import pytest
 
 from daecore.config import load_config
 from daecore.retrieval import freshness
-from daecore.retrieval.build import discovery, global_build, reembed, workspace_build
+from daecore.retrieval.build import discovery, workspace_build
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.storage.index import chunk_projection, connections, model_policy, pointer
 from daecore.storage.index import generations as gens
@@ -67,77 +66,6 @@ def _fail_before_commit(monkeypatch):
         raise gens.IndexIntegrityError('injected pre-commit verification failure')
 
     monkeypatch.setattr(gens, 'commit_generation', _commit)
-
-
-# ---------------------------------------------------------------------------
-# reembed_index
-# ---------------------------------------------------------------------------
-
-def _reembed_harness(tmp_path, monkeypatch):
-    """A reembed that reaches ``commit_generation`` against a served base."""
-    config = replace(
-        load_config(repo_root=tmp_path),
-        index_path=tmp_path / 'index.db',
-    )
-    base = Path(config.index_path)
-    connection = connections.open_db(base)
-    chunk_projection.init_schema(connection, embed_dim=768)
-    connection.commit()
-    connection.close()
-
-    from daecore.retrieval.build import identity
-    from tests._helpers.chunk_geometry import character_geometry
-
-    monkeypatch.setattr(global_build, '_existing_index_is_populated', lambda _p: True)
-    monkeypatch.setattr(freshness, '_reembed_layout_drift', lambda _p: None)
-    monkeypatch.setattr(freshness, '_reembed_geometry_drift', lambda _p, _g: None)
-    monkeypatch.setattr(freshness, '_reembed_content_drift', lambda _c: None)
-    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _m: 768)
-    monkeypatch.setattr(identity, 'stage_embedder_bundle', lambda _m: tmp_path / 'bundle')
-    monkeypatch.setattr(
-        identity,
-        'passage_geometry_for_config',
-        lambda _config, embedder_bundle_path=None: character_geometry(),
-    )
-    monkeypatch.setattr(
-        identity,
-        'embedding_semantic_sha256_for_config',
-        lambda _config, embedder_bundle_path=None: '0' * 64,
-    )
-    monkeypatch.setattr(reembed, '_reembed_core', lambda *_a, **_k: {})
-    return config, base
-
-
-def test_reembed_keeps_the_generation_when_commit_fails_after_the_replacement(
-    tmp_path, monkeypatch,
-):
-    config, base = _reembed_harness(tmp_path, monkeypatch)
-    _flip_then_fail_commit(monkeypatch)
-
-    with pytest.raises(gens.PointerDurabilityError):
-        reembed.reembed_index(config)
-
-    built = pointer.generation_path(base, 1)
-    assert built.exists(), (
-        'the generation the pointer now names must survive the failed commit'
-    )
-    assert pointer.read_pointer(base).generation == 1
-    assert pointer.resolve_index_path(base) == built
-    connections.open_db_readonly(str(built)).close()  # a reader can open the served index
-
-
-def test_reembed_retains_progress_on_a_pre_commit_failure(
-    tmp_path, monkeypatch,
-):
-    # The unchanged pointer leaves this one candidate available to resume.
-    config, base = _reembed_harness(tmp_path, monkeypatch)
-    _fail_before_commit(monkeypatch)
-
-    with pytest.raises(gens.IndexIntegrityError):
-        reembed.reembed_index(config)
-
-    assert pointer.generation_path(base, 1).exists()
-    assert pointer.read_pointer(base) is None
 
 
 # ---------------------------------------------------------------------------

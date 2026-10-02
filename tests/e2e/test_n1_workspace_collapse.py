@@ -81,7 +81,6 @@ def _refresh_args(root: Path) -> Namespace:
     return Namespace(
         workspace_root=str(root),
         rebuild_global=False,
-        reembed_only=False,
     )
 
 

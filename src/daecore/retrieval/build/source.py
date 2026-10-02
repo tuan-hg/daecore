@@ -211,8 +211,8 @@ def _parse_source_path(source, path: Path, repo_root: Path):
 
 def _part_order_key(section_path: str | None) -> int:
     """Sort key recovering a multi-part section's original part order from its
-    `(part N/M)` suffix (or a bare `part N/M`), so a re-embed reassembles parts
-    in parser-emission order regardless of DB row order. A single-part section
+    `(part N/M)` suffix (or a bare `part N/M`), so reassembly follows
+    parser-emission order regardless of DB row order. A single-part section
     (no suffix) sorts to 0 — it is its own group anyway.
     """
     sp = section_path or ''

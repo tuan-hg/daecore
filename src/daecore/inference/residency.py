@@ -93,7 +93,6 @@ class BuildClass(str, Enum):
     DELTA = "delta"
     FULL = "full"
     COLD = "cold"
-    REEMBED = "reembed"
     CLASSIFIER_HEAVY = "classifier-heavy"
 
 

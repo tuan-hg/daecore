@@ -173,30 +173,21 @@ def wait_for_manual_build(run_build, *, on_wait=None):
 
 
 def rebuild_index(
-    config, registry, *, workspace_id=None, reembed_only=False, cold=False,
+    config, registry, *, workspace_id=None, cold=False,
     workspace_config_overrides=None, workspace_source_preimages=None,
     precommit_validator=None,
     yield_to_manual_priority=False,
     persist_workspace_availability=True,
 ):
-    """Select one full, scoped, or embedding-only rebuild of the same kernel.
+    """Select one full or scoped rebuild of the same kernel.
 
     This is an execution boundary, not operation admission. The caller has
     already resolved its allowed sources and owns any outer recovery fence.
     Fenced restore/transfer can observe roots without changing configuration; every
     ordinary refresh also publishes those observations to the registry.
     """
-    from daecore.retrieval.build import global_build, reembed, workspace_build
+    from daecore.retrieval.build import global_build, workspace_build
 
-    if reembed_only:
-        if not persist_workspace_availability:
-            raise ValueError('workspace observation controls require a whole-index source rebuild')
-        if cold or workspace_id is not None:
-            raise ValueError('an embedding-only rebuild cannot be cold or workspace-scoped')
-        if (workspace_config_overrides is not None or precommit_validator is not None
-                or workspace_source_preimages is not None or yield_to_manual_priority):
-            raise ValueError('embedding-only rebuild received unsupported publication controls')
-        return reembed.reembed_index(config)
     if workspace_id is not None:
         if not persist_workspace_availability:
             raise ValueError('read-only workspace observations require a fenced whole-index rebuild')
@@ -248,20 +239,16 @@ def complete_interrupted_publication(config, registry):
 
 
 def rebuild_in_maintenance(
-    config, *, before_publish, reembed_only=False, cold=False,
+    config, *, before_publish, cold=False,
     registry_override=None, workspace_config_overrides=None,
 ):
     """Rebuild inside the caller's existing transaction and publication gate.
 
-    Full builds call ``before_publish`` exactly at cutover. Embedding-only
-    builds retain the predecessor and have no precommit hook; the fence's
-    FENCED-to-VERIFYING transition remains valid for that non-destructive flip.
+    Full builds call ``before_publish`` exactly at cutover.
     """
     from daecore.storage.index.generations import index_exists
     from daecore.workspace.registry import load_registry
 
-    if reembed_only:
-        return rebuild_index(config, registry_override, reembed_only=True)
     registry = registry_override or load_registry()
     if not registry.workspaces and index_exists(config.index_path) and not memory_only_index_exists(config):
         raise RuntimeError('the index contains corpus state but its workspace registry is absent; restore the registry before rebuilding')

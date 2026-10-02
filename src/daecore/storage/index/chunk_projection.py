@@ -315,10 +315,8 @@ def insert_chunk_vector(
 ) -> None:
     """Insert one dense vector keyed by an existing ``chunks.rowid``.
 
-    The re-embed path recreates ``vec_chunks`` and re-vectors the existing
-    chunks in place (content + FTS + facets untouched), so it needs to write a
-    vec row without going through ``insert_chunk`` (which also writes chunks +
-    FTS). Keeps vector serialization inside storage."""
+    Writes only the vec row, leaving content, FTS and facets untouched, unlike
+    ``insert_chunk``. Keeps vector serialization inside storage."""
     insert_vector_batch(conn, [(rowid, pack_embedding(embedding))])
 
 

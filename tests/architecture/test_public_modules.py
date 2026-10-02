@@ -247,7 +247,6 @@ TEST_INTERNALS = {
         'daecore.retrieval.build.pipeline',
         'daecore.retrieval.build.publication',
         'daecore.retrieval.build.reconcile',
-        'daecore.retrieval.build.reembed',
         'daecore.retrieval.build.residency',
         'daecore.retrieval.build.rows',
         'daecore.retrieval.corpus_date',

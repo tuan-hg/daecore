@@ -167,10 +167,7 @@ def _residency_gate(config: Config, build_class, *, embedder_providers=None):
     Called ahead of workspace resolution on purpose: the admission Stage-3
     embedder is the earliest session a build constructs, so the escalation check
     has to fire before the first `resolve_workspace_config`, or a live build
-    could load a model it was about to be told it has no room for. The one
-    resolution that precedes the gate is the re-embed content-drift check: it
-    keeps `embed_for_admission` False, so no session exists, and its verdict
-    decides which build class is gated. Under an
+    could load a model it was about to be told it has no room for. Under an
     already-offline-postured context the daemon is fenced and this build owns the
     machine, but an offline verdict still refuses because the fence cannot
     manufacture memory. DELTA/scoped builds are never gated (an incremental

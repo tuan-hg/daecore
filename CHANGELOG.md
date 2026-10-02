@@ -629,21 +629,10 @@ Notable changes to Daecore are recorded here. The format follows
   the deep model inspection, and releases the serving session before it
   probes so a CUDA graph is never resident twice.
 
-- **Fixed: a re-embed-only refresh compares each file with its own indexed
-  rows (2026-09-04).** The drift check that decides whether stored text may be
-  re-vectored as is compared every workspace's indexed paths against the root
-  workspace's files, so on a multi-workspace index it always reported phantom
-  deletions and escalated to a full rebuild. It now resolves each enabled
-  workspace from the source set its last build pinned, compares each file with
-  the time its own rows were written, treats a workspace with sources but no
-  rows as drift, lets an index with no corpus rows re-embed, and reports a
-  failure as a reason instead of raising.
-
 - **Fixed: reads of a served index while the daemon writes to it
   (2026-09-04).** Six probes on the served generation and the recovery
   verifier now read past the live write-ahead log; the forensic default
-  refused every read while a daemon ran, which disarmed the empty-rebuild guard
-  and turned a re-embed into a full rebuild.
+  refused every read while a daemon ran, which disarmed the empty-rebuild guard.
 
 - **Fixed: a re-staged update reuses its candidate directory (2026-09-04).**
   The updater reuses the candidate directory name on a re-stage and removes a
@@ -2329,7 +2318,7 @@ Notable changes to Daecore are recorded here. The format follows
   VRAM and host RAM first and picks one of four execution shapes: both models resident
   together, one model at a time, classifier on CPU, or — when no live shape fits — an
   exclusive offline rebuild. The posture is internal and automatic; there is no new
-  refresh flag. A whole-index `daecore refresh` (`--all`, `--reembed-only`) that cannot
+  refresh flag. A whole-index `daecore refresh --all` that cannot
   fit a live build enters offline maintenance automatically, stopping the daemon for the
   window and restarting it on reopen; a scoped per-workspace refresh never escalates.
   The daemon never fences itself: an automatic background rebuild that would need the

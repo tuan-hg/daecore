@@ -58,7 +58,6 @@ def _render_refresh_preflight(
     config,
     *,
     cold: bool,
-    reembed_only: bool,
     refresh_all: bool,
     registry,
     state: RebuildPreflightState | None = None,
@@ -71,9 +70,7 @@ def _render_refresh_preflight(
     from daecore.storage.index import model_policy
 
     state = state or rebuild.inspect_rebuild(config)
-    if reembed_only:
-        scope = "existing served corpus"
-    elif refresh_all:
+    if refresh_all:
         entries = registry.workspaces if registry is not None else ()
         count = len(registry.enabled_workspaces()) if registry is not None else 0
         scope = f"{count} registered workspace{'s' if count != 1 else ''}"
@@ -173,10 +170,6 @@ def _render_refresh_preflight(
 
     if cold:
         reuse_detail = "disabled by --cold; every candidate vector will be recomputed"
-    elif reembed_only:
-        reuse_detail = (
-            "disabled by --reembed-only; every existing corpus vector will be recomputed"
-        )
     elif not state.served_chunks:
         reuse_detail = "unavailable because no served corpus vectors were found"
     else:
@@ -333,7 +326,6 @@ def _render_refresh_build_receipt(result: dict) -> int:
     mode_label = {
         'full': 'full source refresh',
         'cold': 'cold source refresh',
-        'reembed': 'vector-only refresh',
         'scoped': 'workspace source refresh',
     }.get(mode, mode.replace('-', ' ') + ' refresh')
     term.step(
@@ -499,9 +491,7 @@ def cmd_refresh(
             'resolved',
             'Resolving refresh request',
             detail=(
-                'reembed existing chunks'
-                if bool(getattr(args, 'reembed_only', False))
-                else 'all registered workspaces · cold'
+                'all registered workspaces · cold'
                 if cold and bool(getattr(args, 'rebuild_global', False))
                 else 'all registered workspaces'
                 if getattr(args, 'rebuild_global', False)
@@ -547,7 +537,6 @@ def _cmd_refresh(
         )
         term.fix_hint('daecore refresh --all --cold', stream=sys.stderr)
         return exit_codes.USAGE
-    reembed_only = bool(getattr(args, 'reembed_only', False))
     requested_all = bool(getattr(args, 'rebuild_global', False))
     # Resolve hard authority drift before the cwd gate. A plain refresh is
     # workspace-scoped only in the ordinary case; applying a model/index
@@ -558,7 +547,7 @@ def _cmd_refresh(
         config = getattr(args, '_daecore_resolved_config', None)
         if config is None:
             config = _pkg._load_config(args)
-    if not reembed_only and not cold:
+    if not cold:
         pending_rc = _refuse_pending_profile_transition()
         if pending_rc is not None:
             return pending_rc
@@ -573,26 +562,20 @@ def _cmd_refresh(
         and _pkg._hard_refresh_required(config)
     )
     refresh_all = requested_all or hard_pending
-    # `--all` and `--reembed-only` are maintenance ops on the resolved
-    # (global) index used by update/import/install/embedder-swap: they rebuild or
-    # re-vector EXISTING rows and intake nothing, so they skip the per-workspace
-    # cwd gate ("rebuild the index", not "intake this directory"). A bare
+    # `--all` is a maintenance op on the resolved (global) index used by
+    # update/import/install/embedder-swap: it rebuilds EXISTING rows and intakes
+    # nothing, so it skips the per-workspace cwd gate ("rebuild the index", not
+    # "intake this directory"). A bare
     # `refresh` additionally requires the cwd workspace to be registered (it is
     # the per-workspace re-index path). `refresh --all` also owns an existing
     # memory-only index created before any corpus intake; that exception is
     # admitted only after a read-only proof that no corpus rows could be lost.
-    # reembed-only stays registry-gated: the package-data migration owner is the
-    # full refresh, and a fresh home still has nothing to rebuild.
     scoped_entry = None
-    if refresh_all or reembed_only:
+    if refresh_all:
         from daecore.workspace.registry import load_registry
         reg = load_registry()
         if reg is None or not reg.workspaces:
-            if not (
-                refresh_all
-                and reg is not None
-                and rebuild.memory_only_index_exists(config)
-            ):
+            if not (reg is not None and rebuild.memory_only_index_exists(config)):
                 _print_no_workspace_registered(stream=sys.stderr)
                 return exit_codes.FAILED
         if not reg.enabled_workspaces():
@@ -610,19 +593,6 @@ def _cmd_refresh(
         if isinstance(gate, int):
             return gate
         scoped_entry = gate
-    if reembed_only and hard_pending:
-        # Re-embedding only rewrites vectors already present in the served
-        # corpus. It cannot apply an index relocation, reranker change, or
-        # LoRA geometry swap, so accepting it here would publish a misleading
-        # partial result and leave configuration state split across receipts.
-        term.step(
-            'fail',
-            'hard configuration change cannot use --reembed-only',
-            detail='run the ordinary refresh so Daecore can rebuild the full index',
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        return exit_codes.FAILED
     if hard_pending:
         # The ordinary verb selects the minimum *correct* rebuild.  A hard
         # authority swap cannot reuse the prior generation safely, so promote
@@ -640,8 +610,7 @@ def _cmd_refresh(
     # registration gate above already resolved; `--all` rebuilds
     # every registered workspace and leaves the scoped target unset.
     sub = (
-        'reembed' if reembed_only
-        else 'all workspaces · cold' if cold
+        'all workspaces · cold' if cold
         else 'all workspaces' if refresh_all
         else scoped_entry.display_name
     )
@@ -654,22 +623,20 @@ def _cmd_refresh(
             detail=f'{sub} · {config.index_path}',
         )
     term.step('info', 'index', detail=str(config.index_path), stream=sys.stdout)
-    # Resolve the live registry once for the non-reembed paths and refuse a
-    # registry that drifted since a refresh was approved. Hoisted out of the
+    # Resolve the live registry once and refuse a registry that drifted since
+    # a refresh was approved. Hoisted out of the
     # build dispatch so the try below wraps only the build core, where a
     # backstop residency escalation can surface.
-    live_registry = None
-    if not reembed_only:
-        from daecore.workspace.registry import load_registry
-        live_registry = load_registry()
-        if registry_override is not None and live_registry != registry_override:
-            term.step(
-                'fail',
-                'workspace registry changed after refresh approval',
-                detail='rerun the approving command',
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
+    from daecore.workspace.registry import load_registry
+    live_registry = load_registry()
+    if registry_override is not None and live_registry != registry_override:
+        term.step(
+            'fail',
+            'workspace registry changed after refresh approval',
+            detail='rerun the approving command',
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
     # Bind the residency decision before any crash-recovery work. Publication
     # completion can rerun admission/classification/vector stages; allowing it
     # to execute here would put model-heavy mutation in the live lane even when
@@ -681,7 +648,6 @@ def _cmd_refresh(
             args,
             config,
             _residency,
-            reembed_only=reembed_only,
             cold=cold,
             registry_override=registry_override or live_registry,
             workspace_config_overrides=workspace_config_overrides,
@@ -695,7 +661,7 @@ def _cmd_refresh(
     # is ALREADY SERVED and strictly fresher than the one it replaced, so the
     # repair is to finish it rather than to build over it. Probing costs one
     # small read of the pointed generation, and only the whole-index path can
-    # reach it: scoped and reembed builds never attest a publication. Explicit
+    # reach it: scoped builds never attest a publication. Explicit
     # cold mode requests a new clean-room generation, so it bypasses this warm
     # completion shortcut.
     if refresh_all and not cold:
@@ -718,7 +684,6 @@ def _cmd_refresh(
     _render_refresh_preflight(
         config,
         cold=cold,
-        reembed_only=reembed_only,
         refresh_all=refresh_all,
         registry=registry_override or live_registry,
     )
@@ -737,8 +702,7 @@ def _cmd_refresh(
         return rebuild.rebuild_index(
             config,
             registry_override or live_registry,
-            workspace_id=None if refresh_all or reembed_only else scoped_entry.workspace_id,
-            reembed_only=reembed_only,
+            workspace_id=None if refresh_all else scoped_entry.workspace_id,
             cold=cold,
             workspace_config_overrides=workspace_config_overrides,
         )
@@ -874,7 +838,7 @@ def _cmd_refresh(
     # A running daemon keeps serving the generation (and the embedder) it
     # opened at boot until it reopens; generation-aware daemons reopen on
     # their next request, older runtimes never do, and an embedder swap
-    # (--reembed-only) always needs a model reload. Bounce the daemon after
+    # always needs a model reload. Bounce the daemon after
     # a successful refresh so every runtime serves the fresh index
     # immediately — restart is graceful (drain + spawn) and connected hosts
     # reattach through their relay on the next tool call.
@@ -1034,7 +998,6 @@ def _cmd_refresh_offline(
     config,
     decision,
     *,
-    reembed_only: bool,
     cold: bool = False,
     registry_override=None,
     workspace_config_overrides=None,
@@ -1100,7 +1063,6 @@ def _cmd_refresh_offline(
                         result = rebuild.rebuild_in_maintenance(
                             config,
                             before_publish=fence.before_index_publication,
-                            reembed_only=reembed_only,
                             cold=cold,
                             registry_override=registry_override,
                             workspace_config_overrides=workspace_config_overrides,
@@ -1180,9 +1142,7 @@ def _cmd_refresh_offline(
                         'operation_type': operation_type,
                         'journal_id': journal_id,
                         'outcome': 'index-rebuilt',
-                        'mode': 'cold' if cold else (
-                            'reembed' if reembed_only else 'full'
-                        ),
+                        'mode': 'cold' if cold else 'full',
                         'residency': decision.to_payload(),
                         'generation': generation,
                         'chunk_count': chunk_count,
@@ -1214,7 +1174,7 @@ def _cmd_refresh_offline(
         return exit_codes.FAILED
     if publication_recovery is not None:
         recovery_rc, recovery_note = publication_recovery
-        if recovery_rc == exit_codes.OK and not reembed_only:
+        if recovery_rc == exit_codes.OK:
             from daecore.retrieval.resource_posture import clear_daemon_residency_skip
 
             clear_daemon_residency_skip(config)
@@ -1231,12 +1191,10 @@ def _cmd_refresh_offline(
     assert result is not None
     # The fence reopened cleanly, so the resource-heavy whole-index rebuild the
     # daemon deferred has now run under the exclusive path; clear the durable
-    # residency-skip marker so doctor/status stop nagging. A reembed does not
-    # perform that deferred rebuild, so it leaves the marker in place. Any
-    # failure returned above, so this clear is success-gated.
-    if not reembed_only:
-        from daecore.retrieval.resource_posture import clear_daemon_residency_skip
-        clear_daemon_residency_skip(config)
+    # residency-skip marker so doctor/status stop nagging. Any failure returned
+    # above, so this clear is success-gated.
+    from daecore.retrieval.resource_posture import clear_daemon_residency_skip
+    clear_daemon_residency_skip(config)
     # The fence has reopened and, when one was running before maintenance,
     # restored the daemon; render the verdict.
     _render_refresh_partial_warnings(

@@ -556,9 +556,6 @@
   "_inventory_from_canonical_json",
   "_run_reconcile_rounds"
  ],
- "daecore.retrieval.build.reembed": [
-  "_reembed_core"
- ],
  "daecore.retrieval.build.residency": [
   "_coresident_perf_not_degraded",
   "_estimate_classify_progress_units",
@@ -610,12 +607,8 @@
   "_BuildEmbedderLease"
  ],
  "daecore.retrieval.freshness": [
-  "_current_source_identities",
   "_indexed_source_paths",
-  "_publication_drift_notes",
-  "_reembed_content_drift",
-  "_reembed_geometry_drift",
-  "_reembed_layout_drift"
+  "_publication_drift_notes"
  ],
  "daecore.retrieval.ingest_governor": [
   "_IngestRamGovernor",

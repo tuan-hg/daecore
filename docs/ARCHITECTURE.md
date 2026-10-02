@@ -824,9 +824,7 @@ BM25 independently searches the full eligible lexical population. Cached eligibi
 masks bind both database revisions. Ordinary index additions do not restart a
 consistent recall, while withdrawals still force a retry. Rerank caching preserves
 whole ordered batches because batch padding can change individual scores.
-Full builds and re-embedding save vector batches in an unpublished generation.
-Re-embedding resumes only when the source, configuration, and embedding identity
-still match, and loads no model when all vectors are already saved. Inference runs
+Full builds save vector batches in an unpublished generation. Inference runs
 outside write transactions; the serving index changes only after complete coverage
 and a final source check. The interrupted-build benchmark has not yet run, so
 recoverability at scale remains unmeasured.

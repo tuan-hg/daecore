@@ -74,13 +74,7 @@ def _wire_workspace_verbs(sub):
             'interrupted compatible candidate resumes automatically.'
         ),
     )
-    refresh_mode = refresh_p.add_mutually_exclusive_group()
-    refresh_mode.add_argument(
-        '--reembed-only',
-        action='store_true',
-        help=argparse.SUPPRESS,
-    )
-    refresh_mode.add_argument(
+    refresh_p.add_argument(
         '--cold',
         action='store_true',
         help=(

@@ -167,9 +167,6 @@
  "src/daecore/retrieval/build/global_build.py": {
   "_record_last_index_duration: except Exception as exc": 1
  },
- "src/daecore/retrieval/build/reembed.py": {
-  "_reembed_core: except Exception": 1
- },
  "src/daecore/retrieval/corpus_date.py": {
   "_git_commit_date_single: except Exception": 1,
   "_git_head: except Exception": 1,
@@ -182,7 +179,6 @@
  },
  "src/daecore/retrieval/freshness.py": {
   "_read_existing_embeddings: except Exception": 2,
-  "_reembed_content_drift_reason: except Exception as exc": 2,
   "files_changed_since_indexed: except Exception": 1
  },
  "src/daecore/retrieval/ingest_governor.py": {

@@ -135,3 +135,15 @@ def test_duplicate_source_identity_with_conflicting_hash_is_rejected() -> None:
         assert "conflicting content hashes" in str(exc)
     else:  # pragma: no cover - the assertion above is the contract
         raise AssertionError("conflicting source identities must be rejected")
+
+
+def test_corpus_realization_changes_vector_reuse_identity() -> None:
+    cpu = make_build_semantic_contract()
+    cuda = make_build_semantic_contract(
+        corpus_embed_provider='CUDAExecutionProvider',
+        corpus_embed_realization='fp32-cuda',
+        execution_profile='cuda-hybrid.r3',
+    )
+
+    assert cpu.embed_compat_contract == cuda.embed_compat_contract
+    assert cpu.embedding_sha256 != cuda.embedding_sha256

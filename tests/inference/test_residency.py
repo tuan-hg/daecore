@@ -268,8 +268,8 @@ def test_delta_never_offline_on_vram_exhaustion():
         pytest.param(16384, BuildClass.DELTA, ResidencyMode.SEQUENTIAL,
                      "sequential-unknown-free-large-total", id="16g-delta"),
         # 24 GiB -> ample
-        pytest.param(24576, BuildClass.REEMBED, ResidencyMode.SEQUENTIAL,
-                     "sequential-unknown-free-large-total", id="24g-reembed"),
+        pytest.param(24576, BuildClass.COLD, ResidencyMode.SEQUENTIAL,
+                     "sequential-unknown-free-large-total", id="24g-cold"),
     ],
 )
 def test_unknown_free_decisions(total, build_class, expected_mode, expected_rule):
@@ -882,7 +882,7 @@ def test_build_class_and_mode_public_values():
     agents import. Mutation killed: renaming a member or changing a wire value
     silently breaks consumers/telemetry."""
     assert [m.name for m in BuildClass] == [
-        "DELTA", "FULL", "COLD", "REEMBED", "CLASSIFIER_HEAVY",
+        "DELTA", "FULL", "COLD", "CLASSIFIER_HEAVY",
     ]
     assert [m.name for m in ResidencyMode] == [
         "CORESIDENT", "SEQUENTIAL", "SEQUENTIAL_CPU_CLASSIFIER", "OFFLINE_REQUIRED",

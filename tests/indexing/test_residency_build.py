@@ -13,8 +13,8 @@ from daecore.config import load_config
 from daecore.inference import residency
 from daecore.inference.hardware import MemorySnapshot
 from daecore.operations.contract import Posture
-from daecore.retrieval import embedders, freshness
-from daecore.retrieval.build import facets, global_build, pipeline, reembed
+from daecore.retrieval import embedders
+from daecore.retrieval.build import facets, global_build, pipeline
 from daecore.retrieval.build import residency as build_residency
 from daecore.storage.index import connections, metadata
 from daecore.workspace.registry import (
@@ -243,23 +243,6 @@ def test_gate_fenced_with_a_fitting_mode_stays_unannotated(tmp_path, monkeypatch
     assert decision.mode is residency.ResidencyMode.SEQUENTIAL
     assert decision.rule == "sequential-fit"
     assert "mid_build" not in decision.to_payload()
-
-
-def test_reembed_gate_raises_offline_live_before_model_load(tmp_path, monkeypatch):
-    # reembed re-vectors every chunk, so it escalates like a heavy build. The
-    # gate sits after the two full-build fallbacks (populated + drift) and before
-    # this path's embedder load; booby-trap make_embedder to prove no session
-    # precedes the escalation.
-    cfg = _register_one(tmp_path)
-    monkeypatch.setattr(global_build, "_existing_index_is_populated", lambda p: True)
-    monkeypatch.setattr(freshness, "_reembed_content_drift", lambda c: None)
-    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: _EXHAUSTED)
-    monkeypatch.setattr(
-        embedders, "make_embedder",
-        mock.Mock(side_effect=AssertionError("embedder loaded before reembed gate")),
-    )
-    with pytest.raises(residency.ResidencyEscalationRequired):
-        reembed.reembed_index(cfg)
 
 
 def test_gate_live_offline_raises_and_carries_the_decision(tmp_path, monkeypatch):

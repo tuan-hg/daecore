@@ -4,7 +4,6 @@ The generational build/install primitives (`daecore.storage.index.generations`)
 are exercised independently of the full embed-and-write pipeline so the suite
 runs with deterministic embedding doubles and real vector storage.
 """
-import contextlib
 import json
 import tempfile
 import types
@@ -15,18 +14,15 @@ import pytest
 
 from daecore.retrieval import (
     embedders,
-    freshness,
     workspace_resolution,
 )
 from daecore.retrieval.build import (
     discovery,
     global_build,
-    reembed,
 )
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.storage.index import generations as gens
 from daecore.storage.index import model_policy, pointer
-from tests._helpers.evidence_ids import mem_ref
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -76,7 +72,7 @@ class GenerationalBuildSafetyTests:
     snapshot/restore-on-failure mechanics (`_maybe_snapshot_existing_index`
     / `_restore_index_snapshot`, since deleted).
 
-    A build/reembed never mutates the serving file: `begin_generation`
+    A build never mutates the serving file: `begin_generation`
     reserves a fresh `index.db.gen-NNNN` target, the write lands there, and
     `commit_generation` installs it with one atomic pointer-file replace
     (`daecore.storage.index.generations`). A failed build never touches the
@@ -176,327 +172,6 @@ class _RaisingEmbedder:
 def _stored_vector_bytes(conn):
     rows = conn.execute('SELECT rowid, embedding_ref FROM vec_chunks ORDER BY rowid').fetchall()
     return list(zip((row[0] for row in rows), conn.payloads.read(row[1] for row in rows), strict=True))
-
-
-class ReembedOnlyTests:
-    """`reembed_index` — re-vector existing chunks without re-parse/classify.
-
-    Pins the embedder-swap fast path: chunks + facets + FTS are preserved,
-    only `vec_chunks` + embedder meta change, and the swap is atomic — the
-    re-vector lands in a fresh generation copy installed by pointer flip, so
-    a failure retains resumable work and never touches the serving index.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _controlled_identity(self):
-        with self.controlled_identity():
-            yield
-
-    @contextlib.contextmanager
-    def controlled_identity(self):
-        """Deterministic geometry and local model bytes for the identity reader.
-
-        Re-embedding tests in other modules enter it around the seeding helpers below.
-        """
-        from unittest.mock import patch
-
-        from tests._helpers.chunk_geometry import character_geometry
-
-        self._geometry = character_geometry()
-        # These tests control geometry and model outputs. Give the identity
-        # reader deterministic local bytes so re-embedding never downloads a
-        # real model before reaching the behavior under test.
-        with tempfile.TemporaryDirectory() as bundle:
-            bundle_path = Path(bundle)
-            (bundle_path / 'model.onnx').write_bytes(b'controlled re-embedding model')
-            with (
-                patch(
-                    'daecore.retrieval.build.identity.passage_geometry_for_config',
-                    return_value=self._geometry,
-                ),
-                patch(
-                    'daecore.retrieval.build.identity.stage_embedder_bundle',
-                    return_value=bundle_path,
-                ),
-            ):
-                yield
-
-    def _build_minimal_config(self, repo_root: Path, db_path: Path,
-                              model: str = 'daecore/embeddinggemma-300m-memory-ft-v2'):
-        from daecore.config import DEFAULT_RERANKER_MODEL, Config
-        return Config(
-            repo_root=repo_root,
-            config_path=None,
-            index_path=db_path,
-            embedder_model=model,
-            reranker_model=DEFAULT_RERANKER_MODEL,
-            sources=(),
-        )
-
-    def _seed_real_index(self, db: Path, *, dim: int, n: int,
-                         embedder_model: str) -> list[str]:
-        """Build a real index (init_schema + insert_chunk) with N chunks at
-        `dim`, stamp a facet on the first, and set embedder meta. Returns the
-        chunk contents in rowid order. Fixtures use the shared projected-chunk
-        helper because the writer accepts only fully projected rows."""
-        from daecore.storage.index import chunk_projection, connections, metadata
-        from tests._helpers.chunk_geometry import stamp_build_contract_meta
-        from tests._helpers.chunks import make_chunk, project_chunks
-        contents = [f'chunk body number {i}' for i in range(n)]
-        conn = connections.open_db(str(db))
-        try:
-            chunk_projection.init_schema(conn, embed_dim=dim)
-            for i, body in enumerate(contents):
-                chunk = make_chunk(
-                    body,
-                    source='lessons',
-                    source_path=f'lessons/{i}.md',
-                    section_path=f'S{i}',
-                )
-                project_chunks([chunk], source_name='lessons')
-                chunk_projection.insert_chunk(
-                    conn,
-                    chunk=chunk,
-                    embedding=[float(i)] * dim,
-                    now_epoch=0,
-                )
-            # Stamp classifier facets on the first chunk to prove preservation.
-            # (insert_chunk derives its own id from content+path+section, so
-            # key off the stored source_path, not a synthetic id.)
-            conn.execute(
-                "UPDATE chunks SET content_type='trap', facet_confidence=0.9 "
-                "WHERE source_path='lessons/0.md'"
-            )
-            # Re-coordinate one chunk as a store-owned memory row (memory_id
-            # set, corpus-only coordinates nulled per the schema CHECK) so the
-            # preservation test proves reembed leaves ALL non-vector state
-            # intact, not just the corpus facets.
-            conn.execute(
-                f"UPDATE chunks SET memory_id='{mem_ref('1')}', "
-                "correction_revision_identity='rev-1', "
-                "corpus_state=NULL, corpus_state_reason=NULL "
-                "WHERE source_path='lessons/1.md'"
-            )
-            metadata.set_meta(conn, 'embedder_model', embedder_model)
-            metadata.set_meta(conn, 'embedder_dim', str(dim))
-            metadata.set_meta(conn, 'rebuild_nonce', 'test-seed')
-            stamp_build_contract_meta(conn, self._geometry)
-            conn.commit()
-        finally:
-            conn.close()
-        return contents
-
-    def test_reembed_falls_back_to_full_when_no_index(self):
-        from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'  # never created
-            cfg = self._build_minimal_config(Path(tmp), db)
-            with patch.object(
-                global_build, 'build_index', return_value={'chunk_count': 0},
-            ) as bi:
-                reembed.reembed_index(cfg)
-            bi.assert_called_once()
-
-    def test_reembed_preserves_chunks_facets_and_swaps_vectors(self):
-        from unittest.mock import patch
-
-        from daecore.storage.index import connections, metadata, profiles
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            # Seed at dim 4 under an old embedder; replace with 768-dimensional vectors.
-            contents = self._seed_real_index(
-                db, dim=4, n=5, embedder_model='old/model-sentinel',
-            )
-            cfg = self._build_minimal_config(Path(tmp), db)
-            fake = _RecordingEmbedder(dim=768)
-
-            with (
-                patch.object(embedders, 'make_embedder', return_value=fake),
-                patch.object(freshness, '_reembed_content_drift', return_value=None),
-            ):
-                result = reembed.reembed_index(cfg)
-
-            assert result['mode'] == 'reembed'
-            assert result['embedded'] == 5
-            # Stored text is embedded once, including the memory-only atom.
-            assert sorted(fake.seen) == sorted(contents)
-
-            conn = connections.open_db(str(db))
-            try:
-                assert profiles.get_chunk_count(conn) == 5
-                # Facet stamp survives (no re-classify).
-                row = conn.execute(
-                    "SELECT content_type, facet_confidence FROM chunks "
-                    "WHERE source_path='lessons/0.md'"
-                ).fetchone()
-                assert row['content_type'] == 'trap'
-                assert round(abs(row['facet_confidence'] - 0.9), 7) == 0
-                # Memory row + FTS rows all survive — reembed touches ONLY
-                # vec_chunks, never the content-derived state.
-                mem = conn.execute(
-                    "SELECT memory_id, correction_revision_identity FROM chunks "
-                    "WHERE source_path='lessons/1.md'"
-                ).fetchone()
-                assert (mem['memory_id'], mem['correction_revision_identity']) == (mem_ref('1'), 'rev-1')
-                fts_n = conn.execute('SELECT COUNT(*) FROM lexical_documents').fetchone()[0]
-                assert fts_n == 5
-                # Verify every output against its text, independently of batch order.
-                import numpy as np
-
-                from daecore.storage.index.vector_encoding import unpack_embedding
-                vec_rows = conn.execute(
-                    'SELECT a.text_sha256, v.embedding_ref FROM search_atoms a '
-                    'JOIN vec_chunks v ON v.rowid=a.atom_id'
-                ).fetchall()
-                assert len(vec_rows) == 5
-                from daecore.storage.index.payloads import read_texts
-
-                texts = read_texts(conn, (row[0] for row in vec_rows))
-                blobs = conn.payloads.read(row[1] for row in vec_rows)
-                for text, blob in zip(texts, blobs, strict=True):
-                    actual = unpack_embedding(blob)
-                    expected = np.zeros(768, dtype=np.float32)
-                    expected[0] = fake.seen.index(text) + 1
-                    np.testing.assert_array_equal(actual, expected)
-                # Embedder meta now reflects the swap.
-                assert metadata.get_meta(conn, 'embedder_model') == 'daecore/embeddinggemma-300m-memory-ft-v2'
-                assert metadata.get_meta(conn, 'embedder_dim') == '768'
-                fingerprint = metadata.get_meta(
-                    conn,
-                    'embedding_semantic_sha256',
-                )
-                assert fingerprint is not None
-                assert len(fingerprint) == 64
-            finally:
-                conn.close()
-            # Generational install: the re-vector landed in a generation file
-            # named by the pointer, and prune retired the legacy bare path.
-            assert pointer.read_pointer(db) is not None
-            assert not db.exists()
-
-    def test_reembed_failure_leaves_serving_index_untouched(self):
-        from unittest.mock import patch
-
-        from daecore.storage.index import connections, metadata, profiles
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._seed_real_index(
-                db, dim=4, n=6, embedder_model='old/model-sentinel',
-            )
-            cfg = self._build_minimal_config(Path(tmp), db)
-
-            with (
-                patch.object(embedders, 'make_embedder',
-                             return_value=_RaisingEmbedder()),
-                patch.object(freshness, '_reembed_content_drift', return_value=None),
-            ):
-                with pytest.raises(RuntimeError):
-                    reembed.reembed_index(cfg)
-
-            conn = connections.open_db(str(db))
-            try:
-                # Original index fully intact: count, embedder meta, and dim
-                # are the pre-reembed values — the failed re-vector ran on a
-                # generation copy that was never installed.
-                assert profiles.get_chunk_count(conn) == 6
-                assert metadata.get_meta(conn, 'embedder_model') == 'old/model-sentinel'
-                assert metadata.get_meta(conn, 'embedder_dim') == '4'
-            finally:
-                conn.close()
-            assert pointer.read_pointer(db) is None, 'a failed reembed must not install a pointer'
-            assert pointer.generation_path(db, 1).exists(), 'a failed reembed must retain its unpublished progress'
-
-    def test_reembed_refuses_orphan_text_and_preserves_previous_vectors(self):
-        from unittest.mock import patch
-
-        from daecore.storage.index import connections, metadata
-        from daecore.storage.index.search_atoms import exact_text_sha256
-
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._seed_real_index(db, dim=4, n=2, embedder_model='old/model-sentinel')
-            conn = connections.open_db(str(db))
-            try:
-                before = _stored_vector_bytes(conn)
-                atom, digest = conn.payloads.text_atom('orphan text')
-                assert digest == exact_text_sha256('orphan text')
-                conn.execute('INSERT INTO search_atoms(atom_id,text_sha256_bytes,content_length) VALUES (?, ?, ?)',
-                             (atom, bytes.fromhex(digest), len('orphan text')))
-                conn.commit()
-            finally:
-                conn.close()
-            cfg = self._build_minimal_config(Path(tmp), db)
-            fake = _RecordingEmbedder(dim=768)
-            with (
-                patch.object(embedders, 'make_embedder', return_value=fake) as load,
-                patch.object(freshness, '_reembed_content_drift', return_value=None),
-            ):
-                with pytest.raises(ValueError, match='no canonical occurrence'):
-                    reembed.reembed_index(cfg)
-                load.assert_not_called()
-            conn = connections.open_db(str(db))
-            try:
-                after = _stored_vector_bytes(conn)
-                assert after == before
-                assert metadata.get_meta(conn, 'embedder_model') == 'old/model-sentinel'
-            finally:
-                conn.close()
-
-    def test_reembed_global_index_stamps_registry_signature(self):
-        # The global branch must write registry_signature (what index_is_stale
-        # reads for is_global), NOT index_signature — else the next global
-        # refresh sees a config-hash mismatch and discards the reembed with a
-        # full rebuild. Mutation guard: an unconditional index_signature() (the
-        # pre-fix form) would fail this assertion.
-        import dataclasses
-        from unittest.mock import patch
-
-        from daecore.storage.index import connections, metadata
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._seed_real_index(
-                db, dim=4, n=4, embedder_model='old/model-sentinel',
-            )
-            base = self._build_minimal_config(Path(tmp), db)
-            cfg = dataclasses.replace(
-                base, is_global=True, registry_signature='REG-SIG-SENTINEL',
-            )
-            with (
-                patch.object(embedders, 'make_embedder',
-                             return_value=_RecordingEmbedder(dim=768)),
-                patch.object(freshness, '_reembed_content_drift', return_value=None),
-            ):
-                reembed.reembed_index(cfg)
-            conn = connections.open_db(str(db))
-            try:
-                assert metadata.get_meta(conn, 'config_hash') == 'REG-SIG-SENTINEL', 'global reembed must stamp registry_signature as config_hash'
-            finally:
-                conn.close()
-
-    def test_reembed_falls_back_to_full_on_content_drift(self):
-        # Content-drift guard: a re-embed re-vectors the existing chunks, so a
-        # changed corpus means it would stamp stale text as fresh. reembed must
-        # fall back to a full build (re-reads sources + swaps the embedder),
-        # NOT re-vector. The drift verdicts themselves are pinned by
-        # tests/indexing/test_reembed_content_drift.py.
-        from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._seed_real_index(
-                db, dim=4, n=4, embedder_model='old/model-sentinel',
-            )
-            cfg = self._build_minimal_config(Path(tmp), db)
-            with (
-                patch.object(freshness, '_reembed_content_drift',
-                             return_value='1 source file(s) changed since the last build'),
-                patch.object(global_build, 'build_index',
-                             return_value={'chunk_count': 99}) as bi,
-                patch.object(reembed, '_reembed_core') as core,
-            ):
-                out = reembed.reembed_index(cfg)
-            bi.assert_called_once()
-            core.assert_not_called()
-            assert out['chunk_count'] == 99
 
 
 class RerankerImportPathTests:
@@ -936,7 +611,7 @@ class ConcurrentWriterSafetyTests:
     so the old code stopped the daemon under an update lock and retried: a
     workaround for a failure class the generational design retires entirely.
 
-    A build/reembed installs by writing a NEW generation file and flipping
+    A build installs by writing a NEW generation file and flipping
     the pointer — the serving file is a DIFFERENT path and is never opened
     for write, so a concurrent reader (a live daemon's searcher connection)
     holding the OLD generation open can never block, and never needs to be

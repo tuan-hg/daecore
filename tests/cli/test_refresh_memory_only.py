@@ -50,7 +50,7 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
     )
 
     rc = retrieval.cmd_refresh(SimpleNamespace(
-        incremental=False, reembed_only=False, rebuild_global=True,
+        incremental=False, rebuild_global=True,
     ))
 
     assert rc == 0

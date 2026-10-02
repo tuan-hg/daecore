@@ -97,7 +97,7 @@ class PublicationState:
 
     ``generation`` binds the record to the generation number that earned it.
     A generation file is copied verbatim by ``VACUUM INTO`` (scoped builds,
-    re-embeds, backups), so the row travels into databases that never ran a
+    backups), so the row travels into databases that never ran a
     publication of their own; only a reader that checks the binding can tell an
     earned attestation from an inherited one.
     """
@@ -729,8 +729,7 @@ def read_earned_publication_state(
     """Return the publication state only when ``generation`` earned it.
 
     A generation file is copied byte-for-byte by ``VACUUM INTO``, so a scoped
-    build, a re-embed, or a restored backup inherits its source's publication
-    row. An unbound read of that row would report an attestation the new
+    build or a restored backup inherits its source's publication row. An unbound read of that row would report an attestation the new
     generation never earned -- or, from an interrupted predecessor, a crash it
     never had. A missing or mismatched binding is no attestation.
     """

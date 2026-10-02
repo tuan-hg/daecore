@@ -66,7 +66,6 @@ def _catch_up_workspaces(args: argparse.Namespace) -> list[LaneResult]:
         child = argparse.Namespace(**dict(vars(args)))
         child.rebuild_global = False
         child.cold = False
-        child.reembed_only = False
         child._skip_daemon_restart = True
         child._workspace_id = entry.workspace_id
         try:

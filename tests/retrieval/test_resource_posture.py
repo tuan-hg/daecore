@@ -56,7 +56,7 @@ def _decision(mode: ResidencyMode, *, build_class: BuildClass = BuildClass.FULL)
 
 
 def _refresh_args(**flags):
-    base = {"cold": False, "reembed_only": False, "rebuild_global": False}
+    base = {"cold": False, "rebuild_global": False}
     base.update(flags)
     return SimpleNamespace(**base)
 
@@ -88,12 +88,6 @@ def test_classify_bare_hard_refresh_as_cold(monkeypatch):
     )
 
     assert rp.classify_refresh_build(_refresh_args(), object()) is BuildClass.COLD
-
-
-def test_classify_reembed_only_is_reembed():
-    # Behavior: an embedder re-vector is classified REEMBED. Killing mutation:
-    # classify treating reembed as None (never escalating an embedder swap).
-    assert rp.classify_refresh_build(_refresh_args(reembed_only=True), object()) is BuildClass.REEMBED
 
 
 def test_classify_global_is_full_when_serving_index_resolves(monkeypatch):

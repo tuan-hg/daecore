@@ -6,7 +6,6 @@ from unittest.mock import patch
 import pytest
 
 from daecore.retrieval import delta
-from daecore.retrieval.build import global_build, reembed
 from daecore.storage.index import connections, errors
 from tests._helpers.chunk_geometry import character_geometry
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
@@ -69,39 +68,6 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
         ).fetchone()[0] == 0
     finally:
         conn.close()
-
-
-def test_reembed_falls_back_when_geometry_metadata_is_absent(
-    tmp_path: Path,
-    index_and_store_write_authority,
-) -> None:
-    repo = tmp_path.resolve()
-    (repo / "docs").mkdir()
-    source = repo / "docs" / "notes.md"
-    config = _make_config(repo)
-    _seeded_index(config, source, f"## Small\n\n{BODY_A}\n")
-
-    from daecore.storage.index.pointer import resolve_index_path
-
-    conn = connections.open_db(resolve_index_path(config.index_path))
-    try:
-        conn.execute(
-            "DELETE FROM daecore_meta WHERE key IN "
-            "('chunking_contract_version', 'geometry_version', "
-            "'passage_counter_sha256', 'passage_total_tokens')"
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    with (
-        _stub_embedder(),
-        patch.object(global_build, "build_index", return_value={"mode": "full"}) as rebuild,
-    ):
-        result = reembed.reembed_index(config)
-
-    assert result == {"mode": "full"}
-    rebuild.assert_called_once_with(config)
 
 
 def test_delta_does_not_insert_parser_rows_removed_by_canonicalization(

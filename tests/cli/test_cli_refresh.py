@@ -71,7 +71,14 @@ def test_refresh_parser_exposes_cold_global_rebuild_mode():
 
     assert args.rebuild_global is True
     assert args.cold is True
-    assert args.reembed_only is False
+
+
+def test_refresh_parser_refuses_the_retired_reembed_mode(capsys):
+    from daecore.cli.parser import build_parser
+
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["refresh", "--reembed-only"])
+    assert "--reembed-only" in capsys.readouterr().err
 
 
 def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
@@ -122,7 +129,6 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
     _render_refresh_preflight(
         config,
         cold=False,
-        reembed_only=False,
         refresh_all=True,
         registry=_registry_stub(2),
         state=state,
@@ -160,7 +166,6 @@ def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkey
     _render_refresh_preflight(
         config,
         cold=False,
-        reembed_only=False,
         refresh_all=True,
         registry=_registry_stub(1),
         state=RebuildPreflightState(
@@ -202,7 +207,6 @@ def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
     _render_refresh_preflight(
         config,
         cold=True,
-        reembed_only=False,
         refresh_all=True,
         registry=_registry_stub(1),
         state=RebuildPreflightState(served_chunks=1000),
@@ -251,7 +255,6 @@ def test_refresh_cold_requires_all_before_workspace_resolution(monkeypatch, caps
             cold=True,
             incremental=False,
             rebuild_global=False,
-            reembed_only=False,
         ),
         connected=True,
     )
@@ -306,7 +309,7 @@ def test_plain_refresh_promotes_a_hard_config_swap_to_global_cold(
     )
 
     rc = retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=False)
+        SimpleNamespace(incremental=False)
     )
 
     assert rc == 0
@@ -364,7 +367,6 @@ def test_approved_install_refresh_stays_scoped_before_the_first_generation(
         SimpleNamespace(
             cold=False,
             rebuild_global=False,
-            reembed_only=False,
             workspace_root=repo,
             incremental=False,
         ),
@@ -424,49 +426,11 @@ def test_plain_hard_refresh_is_installation_wide_from_an_unregistered_cwd(
     )
 
     rc = retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=False)
+        SimpleNamespace(incremental=False)
     )
 
     assert rc == 0
     assert calls == [True]
-
-
-def test_reembed_only_refuses_a_pending_hard_config_swap(
-    monkeypatch, tmp_path, capsys,
-):
-    """A narrow maintenance mode must not half-apply hard configuration."""
-    from daecore.cli import exit_codes
-
-    repo = tmp_path / 'registered-repo'
-    repo.mkdir()
-    monkeypatch.chdir(repo)
-    _register_cwd(repo)
-    config = SimpleNamespace(
-        index_path=tmp_path / 'index.db',
-        sources=(),
-        is_global=True,
-        authority_geometry_hash='new-geometry',
-    )
-    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
-    monkeypatch.setattr(
-        retrieval, '_hard_refresh_required', lambda _config: True,
-    )
-    from daecore.retrieval.build import reembed
-
-    monkeypatch.setattr(
-        reembed,
-        'reembed_index',
-        lambda *_args, **_kwargs: pytest.fail('hard swap reached re-embedding'),
-    )
-
-    rc = retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=True)
-    )
-
-    assert rc == exit_codes.FAILED
-    err = capsys.readouterr().err
-    assert 'cannot use --reembed-only' in err
-    assert 'daecore refresh' in err
 
 
 def test_hard_refresh_detection_uses_served_authority_geometry(
@@ -542,7 +506,7 @@ def test_refresh_refuses_when_registry_exists_but_workspace_absent(
     )
     monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
 
-    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
 
     assert rc == 1
     err = capsys.readouterr().err
@@ -572,7 +536,7 @@ def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
     )
     monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
 
-    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
 
     assert rc == 1
     err = capsys.readouterr().err
@@ -609,7 +573,7 @@ def test_refresh_proceeds_to_global_when_registered(monkeypatch, tmp_path):
         raising=False,
     )
 
-    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
 
     assert rc == 0
     assert calls == ["global"]
@@ -651,7 +615,7 @@ def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
     )
 
     rc = retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=False, rebuild_global=True)
+        SimpleNamespace(incremental=False, rebuild_global=True)
     )
 
     assert rc == 0
@@ -695,7 +659,6 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
     rc = retrieval.cmd_refresh(
         SimpleNamespace(
             incremental=False,
-            reembed_only=False,
             rebuild_global=True,
         )
     )
@@ -762,7 +725,7 @@ def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
 
     rc = retrieval.cmd_refresh(
         SimpleNamespace(
-            incremental=False, reembed_only=False, rebuild_global=True,
+            incremental=False, rebuild_global=True,
         )
     )
 
@@ -799,7 +762,7 @@ def test_refresh_all_is_non_success_when_the_publication_cannot_be_completed(
 
     rc = retrieval.cmd_refresh(
         SimpleNamespace(
-            incremental=False, reembed_only=False, rebuild_global=True,
+            incremental=False, rebuild_global=True,
         )
     )
 
@@ -833,7 +796,7 @@ def test_refresh_all_rebuilds_normally_when_no_publication_was_interrupted(
 
     rc = retrieval.cmd_refresh(
         SimpleNamespace(
-            incremental=False, reembed_only=False, rebuild_global=True,
+            incremental=False, rebuild_global=True,
         )
     )
 
@@ -873,7 +836,6 @@ def test_refresh_all_cold_skips_publication_resume_and_forwards_cold(
         SimpleNamespace(
             cold=True,
             incremental=False,
-            reembed_only=False,
             rebuild_global=True,
         )
     )
@@ -910,7 +872,7 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
 
     rc = retrieval.cmd_refresh(
         SimpleNamespace(
-            incremental=False, reembed_only=False, rebuild_global=True,
+            incremental=False, rebuild_global=True,
         )
     )
 
@@ -956,53 +918,10 @@ def test_scoped_refresh_never_probes_for_an_interrupted_publication(
     )
 
     rc = retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=False)
+        SimpleNamespace(incremental=False)
     )
 
     assert rc == exit_codes.OK
-
-
-def test_refresh_reembed_only_bypasses_cwd_gate_when_registry_nonempty(
-    monkeypatch, tmp_path
-):
-    # `--reembed-only` (embedder swap) re-vectors EXISTING rows in the resolved
-    # global index and intakes nothing, so -- like `--all` -- it skips
-    # the per-workspace CWD gate and needs only a non-empty registry. It must run
-    # from ~ or any unregistered cwd (the natural place for an index-maintenance
-    # op such as migrating to a new embedder).
-    other = tmp_path / "other-repo"
-    other.mkdir()
-    _register_cwd(other)
-    repo = tmp_path / "fresh-repo"
-    repo.mkdir()
-    monkeypatch.chdir(repo)
-
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None
-    )
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.detect_accelerator_status",
-        lambda: SimpleNamespace(gpu_hardware_detail=None),
-    )
-    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True)
-    monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
-    calls: list[str] = []
-    from daecore.retrieval.build import reembed
-
-    monkeypatch.setattr(
-        reembed,
-        "reembed_index",
-        lambda _cfg, **_kwargs: calls.append("reembed")
-        or {"chunk_count": 2, "cached": 0, "embedded": 2, "mode": "reembed"},
-        raising=False,
-    )
-
-    rc = retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=True)
-    )
-
-    assert rc == 0
-    assert calls == ["reembed"]
 
 
 def test_refresh_rebuild_global_refuses_when_registry_empty(
@@ -1021,7 +940,7 @@ def test_refresh_rebuild_global_refuses_when_registry_empty(
     monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
 
     rc = retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=False, rebuild_global=True)
+        SimpleNamespace(incremental=False, rebuild_global=True)
     )
 
     assert rc == 1
@@ -1043,7 +962,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     calls: list[str] = []
     cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=())
     # Even if a caller passes the old flag, it must not change behavior.
-    args = SimpleNamespace(incremental=True, reembed_only=False)
+    args = SimpleNamespace(incremental=True)
 
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
     monkeypatch.setattr(retrieval, "_load_config", lambda _args: cfg)
@@ -1115,7 +1034,7 @@ def test_refresh_scopes_to_cwd_workspace_when_multiple_registered(monkeypatch, t
         lambda _c, _reg: calls.append(("global", None)) or {"chunk_count": 9},
         raising=False,
     )
-    assert retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False)) == 0
+    assert retrieval.cmd_refresh(SimpleNamespace(incremental=False)) == 0
     assert calls == [("scoped", ident.workspace_id)]  # scoped path, cwd workspace, NOT global
 
 
@@ -1135,7 +1054,7 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
     monkeypatch.setattr(workspace_build, "build_workspace_index",
                         lambda _c, _reg, _ws: calls.append("scoped") or {"chunk_count": 2}, raising=False)
     rc = retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=False, rebuild_global=True)
+        SimpleNamespace(incremental=False, rebuild_global=True)
     )
     assert rc == 0
     assert calls == ["global"]
@@ -1198,7 +1117,7 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
     monkeypatch.setattr(embedders, "make_embedder", lambda **_kw: _FakeEmbedder())
     monkeypatch.delenv("DAECORE_CLASSIFIER_DIR", raising=False)
 
-    assert retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False)) == exit_codes.PARTIAL
+    assert retrieval.cmd_refresh(SimpleNamespace(incremental=False)) == exit_codes.PARTIAL
     from daecore.workspace.registry import load_registry
 
     ghost = load_registry().get('ws-ghost')
@@ -1267,7 +1186,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
         lambda args, **_kwargs: restart_calls.append(args) or 0,
     )
 
-    args = SimpleNamespace(incremental=False, reembed_only=False)
+    args = SimpleNamespace(incremental=False)
     rc = retrieval.cmd_refresh(args)
     assert rc == 0
     assert restart_calls == [args], (
@@ -1293,7 +1212,7 @@ def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, c
 
     monkeypatch.setattr(restart_commands, "cmd_restart", _boom)
 
-    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
     from daecore.cli import exit_codes
 
     assert rc == exit_codes.FAILED
@@ -1332,7 +1251,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
         lambda *_a: True,
     )
 
-    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
 
     assert rc == 0
     out = capsys.readouterr().out
@@ -1360,7 +1279,7 @@ def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys)
         lambda **_kw: {'alive': False},
     )
 
-    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
     assert rc == 0
 
     out = capsys.readouterr().out
@@ -1398,7 +1317,7 @@ def test_refresh_advisory_never_provisions_an_empty_memory_store(
     monkeypatch.setattr(memory_store, 'MemoryStore', absent_store)
 
     assert retrieval.cmd_refresh(
-        SimpleNamespace(incremental=False, reembed_only=False)
+        SimpleNamespace(incremental=False)
     ) == 0
     assert observed == [False]
 
@@ -1415,13 +1334,13 @@ def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_pa
 
     monkeypatch.setattr("daecore.daemon.status.build_snapshot", _boom)
 
-    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
     assert rc == 0
 
 
 def _refresh_with_config(tmp_path) -> int:
     return retrieval.cmd_refresh(
-        SimpleNamespace(reembed_only=False),
+        SimpleNamespace(),
         config_override=SimpleNamespace(index_path=tmp_path / 'index.db'),
     )
 

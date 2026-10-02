@@ -91,16 +91,14 @@ def classify_refresh_build(
 ) -> BuildClass | None:
     """Classify a refresh invocation as an escalation-eligible build, or None.
 
-    Whole-index rebuilds are escalation-eligible: an explicit global rebuild,
-    an embedder re-vector, and a plain refresh that must implicitly become a
+    Whole-index rebuilds are escalation-eligible: an explicit global rebuild
+    and a plain refresh that must implicitly become a
     global cold rebuild to apply hard authority geometry. A scoped request that
     the build planner resolves to a full rebuild is priced the same way as
     ``--all``. A genuinely scoped refresh never escalates. Explicit ``--all --cold`` is
     always COLD; an ordinary explicit global build turns on whether a serving
     index already resolves for the root config.
     """
-    if bool(getattr(args, "reembed_only", False)):
-        return BuildClass.REEMBED
     if bool(getattr(args, "rebuild_global", False)):
         if bool(getattr(args, "cold", False)):
             return BuildClass.COLD
@@ -158,7 +156,7 @@ def resolve_cli_residency(
 ) -> tuple[str, ResidencyDecision | None]:
     """Resolve the operation type a CLI refresh should be admitted under.
 
-    For a build-shaped refresh (FULL/COLD/REEMBED/CLASSIFIER_HEAVY) whose
+    For a build-shaped refresh (FULL/COLD/CLASSIFIER_HEAVY) whose
     residency decision is ``offline-required``, return the minted offline
     operation type plus the decision so the dispatch seam admits it under the
     maintenance fence and ``cmd_refresh`` can bind the SAME decision it was
