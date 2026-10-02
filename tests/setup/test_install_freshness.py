@@ -42,7 +42,7 @@ def discovered_index(corpus, monkeypatch):
     (corpus / "README.md").write_text(
         "# Readme\n\nThis project keeps useful documentation about its behavior.\n"
     )
-    (corpus / "events.jsonl").write_text(
+    (corpus / "events.txt").write_text(
         '{"level":"info","timestamp":1,"message":"GET /health 200"}\n' * 40
     )
     junk_examples = {item.content.strip() for item in load_prototypes() if item.label == "junk"}
@@ -63,7 +63,7 @@ def discovered_index(corpus, monkeypatch):
         try:
             assert (
                 reader.execute(
-                    "SELECT COUNT(*) FROM chunks WHERE source_path = 'events.jsonl'"
+                    "SELECT COUNT(*) FROM chunks WHERE source_path = 'events.txt'"
                 ).fetchone()[0]
                 == 0
             )
@@ -167,7 +167,7 @@ def test_changed_discovery_inputs_require_new_admission_despite_unchanged_timest
         source.write_text("# New knowledge\n\nContent with a historical timestamp.\n")
         os.utime(source, (1, 1))
     else:
-        source = project / "events.jsonl"
+        source = project / "events.txt"
         stat = source.stat()
         source.write_text(
             "The operator decided to retain source history and verify every correction.\n"
