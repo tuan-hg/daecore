@@ -771,6 +771,23 @@ pre-marker staging shell. Recovery compares target-side content with the sealed
 backup: redundant subsets are removed, while unmatched or unreadable state is
 moved intact to a journal-bound preserved path before the source is restored.
 
+In code, daemon has nine layers, each importing only from its own layer or the
+ones below it. Process and update state comes first: the pidfile, daemon
+identity, drain, the update state record and the version helpers. Next are the
+maintenance records (intent, manifest, status, adjudication, installation
+identity, verification and events), runtime custody, one deep module whose
+interface in its `__init__` owns the runtime pointer, the stable relay copy and
+the launcher seed, and the uninstall transaction. Then come the runtime switch
+steps the update shares, the update's candidate staging, status and the spawn
+guard; process control; the maintenance drivers above it (the fence, recovery,
+quiescence and the continuation adapter); the candidate's update transaction;
+the flows that start it, activation and automatic recovery; and the retrieval
+client, which starts the daemon on demand. The daemon's background services
+take the top layer together. Code outside daemon imports only the modules
+daemon publishes, and runtime custody only through its interface; a short list
+in `tests/architecture/test_public_modules.py` names the implementation tests
+that may reach a daemon internal, each with the failure it fakes.
+
 ## CLI surface
 
 | Command | Purpose |
