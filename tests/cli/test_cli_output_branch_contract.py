@@ -64,7 +64,7 @@ def test_doctor_human_report_is_flat_and_closes_with_timed_verdict(
     assert "0.0s" in rendered
 
 
-@pytest.mark.parametrize("verb", ["enable", "disable"])
+@pytest.mark.parametrize("verb", ["disable"])
 def test_lifecycle_toggle_noop_is_one_flat_timed_verdict(
     tmp_path, monkeypatch, capsys, verb,
 ):
@@ -78,23 +78,17 @@ def test_lifecycle_toggle_noop_is_one_flat_timed_verdict(
         "daecore.sentinel.lifecycle.is_disabled",
         lambda **_kwargs: verb == "disable",
     )
-    # A disabled sentinel no-op still reconciles shutdown. Enabling merely
-    # removes the fence and leaves startup to the next real demand.
-    if verb == "enable":
-        monkeypatch.setattr(
-            "daecore.sentinel.lifecycle.enable", lambda **_kwargs: [result]
-        )
-        handler = daemon_commands.cmd_enable
-    else:
-        monkeypatch.setattr(
-            "daecore.sentinel.lifecycle.disable", lambda **_kwargs: [result]
-        )
-        monkeypatch.setattr(
-            daemon_commands,
-            "_stop_daemon_for_lifecycle",
-            lambda: SimpleNamespace(status="absent", detail="already down"),
-        )
-        handler = daemon_commands.cmd_disable
+    # A disabled sentinel no-op still reconciles shutdown. Enable has no no-op:
+    # it restarts the daemon even when already enabled.
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.disable", lambda **_kwargs: [result]
+    )
+    monkeypatch.setattr(
+        daemon_commands,
+        "_stop_daemon_for_lifecycle",
+        lambda: SimpleNamespace(status="absent", detail="already down"),
+    )
+    handler = daemon_commands.cmd_disable
 
     code = handler(
         SimpleNamespace(
