@@ -156,9 +156,7 @@
  "daecore.cli.retrieval_commands.refresh": [
   "_artifact_hygiene_enabled",
   "_cmd_refresh_offline",
-  "_maybe_complete_pending_profile_transition",
   "_refuse_live_residency_escalation",
-  "_render_pair_activation_failure",
   "_render_refresh_build_receipt",
   "_render_refresh_preflight",
   "_require_registered_workspace"
@@ -209,8 +207,7 @@
  ],
  "daecore.daemon.activation": [
   "_candidate_exe",
-  "_profile_payload_matches",
-  "_transition_authority"
+  "_profile_payload_matches"
  ],
  "daecore.daemon.assurance_provider": [
   "_legacy_relay_refusals",
@@ -525,8 +522,7 @@
   "_discard_generation",
   "_existing_index_is_populated",
   "_record_last_index_duration",
-  "_resolve_rebuild_source",
-  "_served_rebuild_nonce"
+  "_resolve_rebuild_source"
  ],
  "daecore.retrieval.build.identity": [
   "_file_sha256"

@@ -47,7 +47,7 @@ _REASON_ACTIONS = {
     "memory_projection_pending": "Run `daecore sync`.",
     "model_functional_probe_failed": "Run `daecore models prepare`.",
     "profile_activation_unfinished": "Run `daecore update --accelerator auto`.",
-    "profile_rebuild_pending": "Run `daecore refresh --all`.",
+    "profile_rebuild_pending": "Run `daecore update`.",
     "profile_state_invalid": "Run `daecore update --accelerator auto`.",
     "profile_suspect_degraded": "Run `daecore update --accelerator auto`.",
     "plaintext_residue_detected": (

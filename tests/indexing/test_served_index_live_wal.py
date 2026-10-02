@@ -88,13 +88,6 @@ def served_index_with_live_wal(tmp_path, monkeypatch):
         writer.close()
 
 
-def test_served_rebuild_nonce_reads_the_live_wal_snapshot(
-    served_index_with_live_wal: Path,
-):
-    """The narrow-gap token has to be the one a stopped daemon will leave."""
-    assert global_build._served_rebuild_nonce(served_index_with_live_wal) == LIVE
-
-
 def test_populated_probe_sees_an_index_a_daemon_is_serving(
     served_index_with_live_wal: Path,
 ):

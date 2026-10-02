@@ -612,55 +612,6 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
     assert read_maintenance_manifest() is None
 
 
-def test_offline_fence_admits_the_profile_transition_authority(
-    _isolated_control, tmp_path, monkeypatch
-):
-    # A staged execution-profile completion activates its runtime/index pair
-    # at the build's publication boundary, inside this fence. The activation
-    # enters `_transition_authority`, which must reuse the offline refresh's
-    # own operation context: a fresh operation scope is refused by the durable
-    # fence artifacts this branch itself wrote (`operation.maintenance_active`),
-    # so the transition could never complete on a host whose refresh escalates
-    # offline. Killing mutation: an offline refresh grant narrower than the
-    # authority the transition requires.
-    from daecore.daemon import activation
-    from daecore.daemon.maintenance import fence as fence_module
-    from daecore.daemon.maintenance.intent import read_maintenance_intent
-    from daecore.operations.context import current_operation_context
-
-    monkeypatch.setattr(
-        fence_module, "_quiesce_and_stop_daemon",
-        lambda _i, *, timeout_sec: fence_module.DaemonStopResult(False, "not running"),
-    )
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
-    monkeypatch.setattr(fence_module, "capture_installation_identity", lambda _c: _identity())
-    monkeypatch.setattr(fence_module, "verify_reopen_state", lambda *a, **k: _verification())
-    monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
-
-    observed = {}
-
-    def _fake_build(config, registry, *, precommit_validator=None, **kwargs):
-        assert read_maintenance_intent() is not None, "the fence must be armed here"
-        outer = current_operation_context()
-        with activation._transition_authority() as ctx:
-            observed["reused_context"] = ctx is outer
-        precommit_validator(config.index_path)
-        return {"chunk_count": 9}
-
-    monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _fake_build, raising=False)
-
-    rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(),
-        SimpleNamespace(index_path=tmp_path / "index.db"),
-        _offline_decision(),
-        reembed_only=False,
-        connected=True,
-    )
-
-    assert rc == exit_codes.OK
-    assert observed["reused_context"] is True
-
-
 # --- parser dispatch seam ---------------------------------------------------
 
 

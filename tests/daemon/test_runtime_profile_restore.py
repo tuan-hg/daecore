@@ -1,40 +1,17 @@
-"""Exact runtime-pointer restoration used by paired profile recovery."""
+"""Exact runtime-pointer restoration."""
 from __future__ import annotations
 
 import os
 
 import pytest
 
-from daecore.daemon import activation, runtime
+from daecore.daemon import runtime
 from daecore.operations.contract import Initiator
-from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
 
 
 def _transition_scope():
-    return operation_scope(
-        INTERNAL_OPERATION_TYPES['execution-profile-transition'],
-        initiator=Initiator.INTERNAL,
-    )
-
-
-def _offline_seams(**overrides):
-    """Owner seams that keep a transition off every real process boundary."""
-    defaults = {
-        'snapshot_alive': lambda: True,
-        'stop_daemon': lambda **_kwargs: True,
-        'wait_down': lambda: None,
-        'publish_relay': lambda _target: None,
-        'restart_daemon': lambda _exe: True,
-        'verify_daemon': lambda _exe, _profile_id: True,
-    }
-    defaults.update(overrides)
-    return activation.ActivationSeams(**defaults)
-
-
-def _candidate_exe(target):
-    name = 'Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore'
-    return str(target / name)
+    return operation_scope('daecore.cli.update', initiator=Initiator.CLI)
 
 
 def test_restore_sets_exact_target_without_leaving_a_rollback_marker(

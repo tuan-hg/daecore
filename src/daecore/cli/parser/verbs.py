@@ -100,12 +100,6 @@ def _wire_workspace_verbs(sub):
             'refuses and points you at `daecore absorb`'
         ),
     )
-    refresh_p.add_argument(
-        '--_complete-profile-transition',
-        dest='_complete_profile_transition',
-        action='store_true',
-        help=argparse.SUPPRESS,
-    )
     absorb_p = sub.add_parser(
         'absorb',
         help='Review, register, and index a workspace in the shared index',

@@ -312,35 +312,19 @@ class CmdUpdateFlowTests:
                 self._profile_after = execution_profile.load_state_strict()
         return rc, calls
 
-    def _run_journal(self, *, journal='__none__', recovered=None,
-                     recovery_lock='__real__'):
-        """Drive `cmd_update`'s transition-journal preflight and record order.
+    def _run_locked(self, *, update_lock='__real__'):
+        """Drive `cmd_update` up to its currency probe and record the order.
 
-        `journal` is the value `activation.read_transition_journal` produces
-        (or raises); `recovered` is what `recover_incomplete_transition`
-        produces (or raises). The returned order list proves the preflight
-        happens under the update lock and before any currency probe.
+        `update_lock` is what acquiring the update lock returns. The returned
+        order list proves the lock is held before any currency probe.
         """
         order: list[str] = []
         lock = mock.Mock()
         lock.release.side_effect = lambda: order.append('release')
-        stale = (
-            None if journal == '__none__'
-            else journal if isinstance(journal, BaseException)
-            else SimpleNamespace(owner_pid=4242)
-        )
 
         def _acquire(_path):
             order.append('lock')
-            return lock if recovery_lock == '__real__' else recovery_lock
-
-        def _recover(*, update_lock_held=False):
-            # The preflight holds its brief lock across this call.
-            assert update_lock_held is True
-            order.append('recover')
-            if isinstance(recovered, BaseException):
-                raise recovered
-            return recovered
+            return lock if update_lock == '__real__' else update_lock
 
         def _poll():
             order.append('currency')
@@ -349,15 +333,6 @@ class CmdUpdateFlowTests:
         stderr, stdout = io.StringIO(), io.StringIO()
         with mock.patch.object(
                  up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
-             mock.patch(
-                 'daecore.daemon.activation.read_transition_journal',
-                 side_effect=stale if isinstance(stale, BaseException) else None,
-                 return_value=None if isinstance(stale, BaseException) else stale,
-             ), \
-             mock.patch(
-                 'daecore.daemon.activation.recover_incomplete_transition',
-                 side_effect=_recover,
-             ), \
              mock.patch(
                  'daecore.daemon.update.acquire_update_lock', side_effect=_acquire,
              ) as acquire, \
@@ -836,15 +811,13 @@ class CmdUpdateFlowTests:
         # written in the live predecessor before that owner acquired its fence.
         assert self._profile_after is None
 
-    # --- The transition-journal preflight, before any currency reasoning. ---
+    # --- The update lock, before any currency reasoning. ---
 
-    def test_dead_journal_recovers_under_the_update_lock_before_currency(self):
-        result = self._run_journal(
-            journal='stale', recovered='restored the previous runtime pointer',
-        )
+    def test_currency_runs_under_the_update_lock(self):
+        result = self._run_locked()
 
         assert result.rc == 0
-        assert result.order[:3] == ['lock', 'recover', 'currency']
+        assert result.order[:2] == ['lock', 'currency']
         assert result.order[-1] == 'release'
         result.acquire.assert_called_once_with(activation.update_lock_path())
         result.transition.assert_not_called()
@@ -865,37 +838,10 @@ class CmdUpdateFlowTests:
         assert rc == 0
         assert released
 
-    def test_unreadable_journal_refuses_before_the_recovery_lock(self):
+    def test_update_lock_contention_refuses_before_currency(self):
         from daecore.cli import exit_codes
 
-        result = self._run_journal(
-            journal=activation.ActivationError('journal has an invalid shape'),
-        )
-
-        assert result.rc == exit_codes.FAILED
-        assert 'runtime transition recovery failed' in result.stderr
-        assert 'invalid shape' in result.stderr
-        # The command lock spans even refusal rendering and is then released.
-        assert result.order == ['lock', 'release']
-
-    def test_failed_recovery_releases_the_lock_and_starts_no_transition(self):
-        from daecore.cli import exit_codes
-
-        result = self._run_journal(
-            journal='stale',
-            recovered=activation.ActivationError('pointer state is unrelated'),
-        )
-
-        assert result.rc == exit_codes.FAILED
-        assert result.order == ['lock', 'recover', 'release']
-        assert 'pointer state is unrelated' in result.stderr
-        assert 'daecore doctor' in result.stderr
-        result.transition.assert_not_called()
-
-    def test_recovery_lock_contention_refuses_before_currency(self):
-        from daecore.cli import exit_codes
-
-        result = self._run_journal(journal='stale', recovery_lock=None)
+        result = self._run_locked(update_lock=None)
 
         assert result.rc == exit_codes.FAILED
         assert result.order == ['lock']

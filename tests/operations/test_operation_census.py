@@ -204,17 +204,12 @@ def test_install_owns_the_refresh_publication_it_composes() -> None:
     assert descriptor.resource_claim.profile == "model-heavy"
 
 
-def test_offline_refresh_holds_the_profile_transition_authority() -> None:
-    # `daecore refresh` completes a staged execution-profile transition inside
-    # the offline maintenance fence. The pair activation must reuse that
-    # context: a nested operation scope is refused by the fence's own durable
-    # artifacts, so the offline refresh grant has to cover every authority the
-    # transition exercises.
-    from daecore.daemon.activation import TRANSITION_AUTHORITY_CLAIMS
-
+def test_offline_refresh_never_replaces_the_runtime_or_host_integration() -> None:
+    # Only the update command moves the runtime; a rebuild publishes an index generation.
     descriptor = OPERATION_REGISTRY[REFRESH_OFFLINE_OPERATION_TYPE]
-    for authority, effect in TRANSITION_AUTHORITY_CLAIMS:
-        assert descriptor.permits(authority, effect), (authority, effect)
+    assert descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
+    assert not descriptor.permits(Authority.RUNTIME, Effect.REPLACE)
+    assert not descriptor.permits(Authority.HOST_INTEGRATION, Effect.MUTATE)
 
 
 def test_sync_modes_that_restart_declare_runtime_replacement() -> None:

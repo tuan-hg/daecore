@@ -163,9 +163,9 @@ Bare `daecore update` preserves the recorded profile. An explicit
 a real execution check, prepares the models **through the candidate before
 any pointer moves**, then activates and verifies the daemon — undoing the
 activation automatically if that immediate verification fails. A change to
-corpus embedding execution never activates over the existing index: the
-candidate stays pending until `daecore refresh` re-embeds the existing chunks
-and switches the runtime/index pair under one recovery journal. `daecore status`
+corpus embedding execution never activates over the existing index: the update
+rebuilds the index through the candidate, under the same recovery record,
+before the new runtime serves. `daecore status`
 shows a bounded model-serving posture, and `daecore doctor --verbose` shows
 the active profile, per-role placements, and any pending or degraded state.
 

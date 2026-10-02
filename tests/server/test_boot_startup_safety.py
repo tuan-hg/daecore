@@ -180,32 +180,6 @@ def test_model_open_never_retries_staging_after_read_only_refusal(monkeypatch):
         serving_context().embed('query')
 
 
-def test_reassert_prints_the_boot_recovery_deferral(
-    tmp_path, monkeypatch, capsys,
-):
-    """The boot wiring surfaces the activation owner's deferral verbatim.
-
-    A journaled transition the daemon must not touch is the one state where
-    silence would strand the operator; the exact reason and the converging
-    command reach stderr.
-    """
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.daemon import activation
-
-    (tmp_path / activation.JOURNAL_FILENAME).write_text('{}', encoding='utf-8')
-    monkeypatch.setattr(
-        activation, 'recover_at_daemon_boot',
-        lambda: (None, 'an interrupted runtime transition awaits recovery; '
-                       'run `daecore update` to resume it'),
-    )
-
-    transport._reassert_execution_profile()
-
-    err = capsys.readouterr().err
-    assert 'runtime transition recovery deferred' in err
-    assert 'daecore update' in err
-
-
 @pytest.mark.parametrize('disabled', [False, True])
 def test_background_drift_capture_has_real_publication_authority(tmp_path, monkeypatch, capsys, disabled):
     from types import SimpleNamespace

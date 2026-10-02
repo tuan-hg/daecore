@@ -172,9 +172,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
-        test_owner='tests/daemon/test_activation_journal.py', rows={
-            'src/daecore/daemon/activation.py:_JOURNAL_SCHEMA':
-                'daemon.activation-journal',
+        test_owner='tests/daemon/test_daemon_update.py', rows={
             'src/daecore/daemon/update.py:UPDATE_STATE_SCHEMA_VERSION':
                 'daemon.update-state',
         },

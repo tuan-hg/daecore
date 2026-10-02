@@ -85,12 +85,12 @@ def test_a_directml_runtime_fails_beside_the_required_provider(
     )
 
 
-def test_pending_profile_rebuild_is_a_distinct_warning(tmp_path, monkeypatch) -> None:
+def test_a_pending_profile_transition_is_a_distinct_warning(tmp_path, monkeypatch) -> None:
     profile = _seed_profile(tmp_path, monkeypatch)
     profile.record_pending(
         profile=profile.get_profile("cpu.r3"),
         runtime_target="daecore-9",
-        reason="corpus-execution-change",
+        reason="runtime-transition",
         served_generation=None,
     )
     provider = AccelerationProvider(

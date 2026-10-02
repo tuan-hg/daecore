@@ -129,9 +129,6 @@ def build_global_index(
         dict[str, tuple[tuple[Path, str], ...]] | None
     ) = None,
     precommit_validator: Callable[[Path], None] | None = None,
-    generation_activator: (
-        Callable[..., object] | None
-    ) = None,
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
 ) -> dict:
@@ -156,7 +153,6 @@ def build_global_index(
             workspace_config_overrides=workspace_config_overrides,
             workspace_source_preimages=workspace_source_preimages,
             precommit_validator=precommit_validator,
-            generation_activator=generation_activator,
             target_encryption_key=target_encryption_key,
             yield_to_manual_priority=yield_to_manual_priority,
         )
@@ -185,24 +181,6 @@ def _resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
         return base, True
 
 
-def _served_rebuild_nonce(index_path: str | Path) -> str | None:
-    """The current generation's narrow-gap mutation token, read-only.
-
-    Reads the committed WAL snapshot because the served generation is live: a
-    running daemon holds an uncheckpointed WAL almost continuously, and the
-    forensic default would refuse the read outright. The snapshot is also the
-    only value worth comparing. The paired check in `daemon.activation`
-    re-reads this nonce after the daemon stops and its WAL is folded into the
-    main file, so a pre-WAL read here would hand that check a stale token and
-    fail a healthy transition as a source that changed underneath it.
-    """
-    connection = connections.open_db_readonly(index_path, allow_wal=True)
-    try:
-        return metadata.get_meta(connection, 'rebuild_nonce')
-    finally:
-        connection.close()
-
-
 def _build_global_index_leased(
     config: Config,
     registry,
@@ -214,9 +192,6 @@ def _build_global_index_leased(
         dict[str, tuple[tuple[Path, str], ...]] | None
     ) = None,
     precommit_validator: Callable[[Path], None] | None = None,
-    generation_activator: (
-        Callable[..., object] | None
-    ) = None,
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
 ) -> dict:
@@ -401,12 +376,11 @@ def _build_global_index_leased(
                     result['publication_incomplete'] = config_withheld
                     return result
             with build_metrics.measure("commit"):
-                pointer = _activate_generation(
+                pointer = gens.commit_generation(
                     src_path,
                     target,
-                    generation_activator=generation_activator,
-                    target_encryption_key=target_encryption_key,
-                )
+                    encryption_key=target_encryption_key,
+                )  # quick_check + atomic pointer flip
             from daecore.testing.crashpoints import crashpoint
 
             crashpoint('post-flip-before-reconcile')
@@ -847,32 +821,6 @@ def _verify_before_commit(
         list(resolved_workspace_configs.values()),
         root_config=config,
         registry=registry,
-    )
-
-
-def _activate_generation(
-    src_path: Path,
-    target: Path,
-    *,
-    generation_activator: Callable[..., object] | None,
-    target_encryption_key: bytes | None,
-):
-    """Flip the pointer to the candidate, through the caller's activator when one is given."""
-    from daecore.storage.index import generations as gens
-
-    if generation_activator is None:
-        return gens.commit_generation(
-            src_path,
-            target,
-            encryption_key=target_encryption_key,
-        )  # quick_check + atomic pointer flip
-    return generation_activator(
-        src_path,
-        target,
-        target_encryption_key,
-        expected_source_rebuild_nonce=(
-            _served_rebuild_nonce(src_path)
-        ),
     )
 
 

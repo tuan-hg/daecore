@@ -303,3 +303,12 @@ def test_windows_reader_keeps_runtime_retirement_retryable(tmp_path, monkeypatch
     assert any(item.status == 'removed' for item in collect_runtime_artifacts(tmp_path))
     assert not stale.exists()
     assert (current / 'package.bin').read_bytes() == b'2.0'
+
+
+def test_runtime_collection_retries_a_prior_rename_residue(tmp_path):
+    residue = tmp_path / 'runtime' / 'daecore-0.8.gc-tmp'
+    residue.mkdir(parents=True)
+    (residue / 'leftover').write_text('x', encoding='utf-8')
+
+    assert gc_runtimes(residue.parent, keep=set()) == []
+    assert not residue.exists()

@@ -4,14 +4,13 @@ from __future__ import annotations
 import json
 import sys
 import time
-from collections.abc import Callable
 from pathlib import Path
 
 from daecore import term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.retrieval import embedders, freshness
-from daecore.retrieval.build import discovery, global_build
+from daecore.retrieval.build import global_build
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.state import BuildStateIntegrityError, clear_finalized_build_receipt
 from daecore.storage.index import chunk_projection, connections, metadata, model_policy, profiles
@@ -130,13 +129,7 @@ def write_checkpoint(conn, identity: dict, *, ready: bool) -> None:
     metadata.set_meta(conn, _CHECKPOINT_KEY, _json({'identity': identity, 'ready': ready}))
 
 
-def reembed_index(
-    config: Config,
-    *,
-    generation_activator: (
-        Callable[..., object] | None
-    ) = None,
-) -> dict:
+def reembed_index(config: Config) -> dict:
     """Re-embed every existing chunk's stored content with the configured
     embedder, swapping ONLY the dense vectors + embedder meta.
 
@@ -173,7 +166,7 @@ def reembed_index(
             detail='no populated index exists to re-embed',
             stream=sys.stderr,
         )
-        return _reembed_full_fallback(config, generation_activator)
+        return global_build.build_index(config)
 
     layout_drift = freshness._reembed_layout_drift(db_path)
     if layout_drift is not None:
@@ -183,7 +176,7 @@ def reembed_index(
             detail=str(layout_drift),
             stream=sys.stderr,
         )
-        return _reembed_full_fallback(config, generation_activator)
+        return global_build.build_index(config)
 
     # Content-drift guard: reembed re-vectors the EXISTING chunks and never
     # re-reads sources. If the corpus changed since the last build, advancing
@@ -202,7 +195,7 @@ def reembed_index(
             detail=f'{drift}; re-embed-only does not re-read sources',
             stream=sys.stderr,
         )
-        return _reembed_full_fallback(config, generation_activator)
+        return global_build.build_index(config)
 
     # Residency gate — after the two full-build fallbacks (which re-gate as
     # FULL inside build_index) and before this path's own embedder load. A
@@ -230,7 +223,7 @@ def reembed_index(
             detail=str(geometry_drift),
             stream=sys.stderr,
         )
-        return _reembed_full_fallback(config, generation_activator)
+        return global_build.build_index(config)
     embedding_fingerprint = embedding_semantic_sha256_for_config(
         config,
         embedder_bundle_path=staged_bundle,
@@ -265,7 +258,6 @@ def reembed_index(
             config, str(target), effective_embedder, effective_dim,
             embedding_fingerprint=embedding_fingerprint, checkpoint_identity=identity,
         )
-        source_rebuild_nonce = result.pop('_source_rebuild_nonce', None)
 
         def source_drift():
             if checkpoint.read_source_identity(db_path) != identity['source']:
@@ -275,38 +267,13 @@ def reembed_index(
         drift = source_drift()
         if drift is not None:
             raise checkpoint.ReembedSourceChanged(f'{drift}; repeat the refresh')
-        if generation_activator is None:
-            gens.commit_generation(base_path, target)
-        else:
-            generation_activator(
-                base_path, target, None,
-                expected_source_rebuild_nonce=source_rebuild_nonce,
-                source_drift_validator=source_drift,
-            )
+        gens.commit_generation(base_path, target)
         gens.prune_generations(base_path)
 
     duration_ms = (time.perf_counter() - started) * 1000
     result[global_build.LAST_INDEX_DURATION_MS_META] = duration_ms
     global_build._record_last_index_duration(str(target), duration_ms)
     return result
-
-
-def _reembed_full_fallback(config: Config, generation_activator) -> dict:
-    """Keep paired activation when re-embed must widen to a full rebuild."""
-    if generation_activator is None:
-        return global_build.build_index(config)
-    from daecore.workspace.registry import load_registry
-
-    registry = load_registry()
-    if registry is None or not registry.workspaces:
-        raise discovery.EmptyRebuildError(
-            "no workspace registered — nothing to rebuild for profile activation"
-        )
-    return global_build.build_global_index(
-        config,
-        registry,
-        generation_activator=generation_activator,
-    )
 
 
 def _reembed_core(
@@ -326,7 +293,6 @@ def _reembed_core(
     conn = connections.open_db(db_path)
     try:
         text_count = int(conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0])
-        source_rebuild_nonce = checkpoint_identity['source']['rebuild_nonce']
         ready = checkpoint.read_checkpoint(conn, checkpoint_identity)
         if ready is None:
             raise RuntimeError('re-embed checkpoint does not match this operation')
@@ -335,7 +301,7 @@ def _reembed_core(
             checkpoint.verify_coverage(conn)
             return {
                 'chunk_count': profiles.get_chunk_count(conn), 'cached': cached,
-                'embedded': 0, 'mode': 'reembed', '_source_rebuild_nonce': source_rebuild_nonce,
+                'embedded': 0, 'mode': 'reembed',
             }
 
         embedded = 0
@@ -423,7 +389,6 @@ def _reembed_core(
             'cached': cached,
             'embedded': embedded,
             'mode': 'reembed',
-            '_source_rebuild_nonce': source_rebuild_nonce,
         }
     finally:
         try:

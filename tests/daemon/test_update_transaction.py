@@ -44,7 +44,7 @@ def installation(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "publish_relay", lambda _: None)
     selected = profile.profile_for_mode('cpu')
     with operation_scope(
-        INTERNAL_OPERATION_TYPES["execution-profile-transition"], initiator=Initiator.INTERNAL
+        'daecore.cli.update', initiator=Initiator.CLI
     ):
         runtime.flip_to(old)
         record = profile.write_activation(
@@ -804,7 +804,7 @@ def test_missing_model_roles_cannot_be_treated_as_a_ready_preparation(installati
 def test_failed_first_adoption_restores_an_absent_profile(installation, monkeypatch):
     item = installation
     with operation_scope(
-        INTERNAL_OPERATION_TYPES["execution-profile-transition"], initiator=Initiator.INTERNAL
+        'daecore.cli.update', initiator=Initiator.CLI
     ):
         profile.remove_state()
     monkeypatch.setattr("daecore.inference.hardware.detect_runtime_mode", lambda python: "cpu")

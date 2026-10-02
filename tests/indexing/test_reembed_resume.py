@@ -225,8 +225,7 @@ def test_changed_inputs_cannot_resume_old_vectors(operation, monkeypatch, change
     assert _vectors(quarantined[0]) == saved
 
 
-@pytest.mark.parametrize('change_at', ['inference', 'activation'])
-def test_source_changes_prevent_publication(operation, monkeypatch, change_at):
+def test_source_changes_prevent_publication(operation, monkeypatch):
     config, base, _ = operation
     from daecore.storage.index.search_atoms import advance_search_revision
 
@@ -236,17 +235,11 @@ def test_source_changes_prevent_publication(operation, monkeypatch, change_at):
         conn.commit()
         conn.close()
 
-    model = Embedder(before_batch=change_source if change_at == 'inference' else None)
+    model = Embedder(before_batch=change_source)
     monkeypatch.setattr(embedders, 'make_embedder', lambda **_: model)
 
-    def activate(*args, source_drift_validator, **kwargs):
-        change_source()
-        drift = source_drift_validator()
-        assert drift is not None
-        raise reembed.ReembedSourceChanged(drift)
-
     with pytest.raises(reembed.ReembedSourceChanged, match='index changed'):
-        reembed_module.reembed_index(config, generation_activator=activate if change_at == 'activation' else None)
+        reembed_module.reembed_index(config)
     assert pointer.read_pointer(base) is None
     assert pointer.generation_path(base, 1).exists()
 

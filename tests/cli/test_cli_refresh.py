@@ -1417,3 +1417,45 @@ def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_pa
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
     assert rc == 0
+
+
+def _refresh_with_config(tmp_path) -> int:
+    return retrieval.cmd_refresh(
+        SimpleNamespace(reembed_only=False),
+        config_override=SimpleNamespace(index_path=tmp_path / 'index.db'),
+    )
+
+
+def test_a_pending_profile_transition_blocks_refresh_and_points_at_update(tmp_path, capsys):
+    # Refresh never builds over an interrupted update's transition; the update converges it.
+    from daecore.cli import exit_codes
+    from daecore.inference import profile
+
+    profile.invalidate_cache()
+    profile.write_activation(
+        requested_mode='cpu', requested_source='explicit', profile=profile.FLOOR_PROFILE,
+        runtime_target=str(tmp_path / 'runtime' / 'daecore-1.0.0'), onnx_runtime_version='1.24.4',
+        selection_reason='test', verification_detail='test',
+    )
+    profile.record_pending(
+        profile=profile.FLOOR_PROFILE, runtime_target=str(tmp_path / 'runtime' / 'daecore-1.1.0'),
+        reason='runtime-transition', served_generation=None,
+    )
+
+    assert _refresh_with_config(tmp_path) == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert 'pending profile transition cannot be completed' in err
+    assert "'runtime-transition'" in err
+    assert 'daecore update' in err
+
+
+def test_unreadable_profile_state_blocks_refresh(tmp_path, capsys):
+    from daecore.cli import exit_codes
+    from daecore.inference import profile
+
+    profile.state_path().parent.mkdir(parents=True, exist_ok=True)
+    profile.state_path().write_text('{broken', encoding='utf-8')
+    profile.invalidate_cache()
+
+    assert _refresh_with_config(tmp_path) == exit_codes.FAILED
+    assert 'execution-profile state is unreadable' in capsys.readouterr().err

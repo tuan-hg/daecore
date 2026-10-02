@@ -1114,51 +1114,6 @@ def _cmd_update(
         verify_runtime_provider,
     )
 
-    # Converge any transition a previous update crashed inside before
-    # reasoning about currency: an uncommitted transition restores its exact
-    # predecessor, so every later read describes a coherent pair. A journal a
-    # live process owns is a concurrent transition, not damage.
-    try:
-        stale_journal = activation.read_transition_journal()
-    except activation.ActivationError as exc:
-        term.step(
-            'fail',
-            'runtime transition recovery failed',
-            detail=(
-                f'{exc}; no new transition was started. Preserve the journal '
-                'and run `daecore doctor` before retrying the update'
-            ),
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    if stale_journal is not None:
-        try:
-            recovered_transition = activation.recover_incomplete_transition(
-                update_lock_held=True,
-            )
-        except Exception as exc:  # noqa: BLE001 - render every recovery failure
-            term.step(
-                'fail',
-                'runtime transition recovery failed',
-                detail=(
-                    f'{exc}; no new transition was started. Preserve the '
-                    'journal and run `daecore doctor` before retrying the '
-                    'update'
-                ),
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        if recovered_transition:
-            term.step(
-                'info',
-                'runtime transition recovery',
-                detail=(
-                    f'{recovered_transition}; the previous runtime and '
-                    'profile record are authoritative'
-                ),
-                stream=sys.stdout,
-            )
-
     profile_view = execution_profile.load_state()
     profile_record = profile_view.record
     profile_suspect = execution_profile.effective_suspect(execution_profile.active_profile()) is not None

@@ -143,10 +143,9 @@ makes the new pair durable. Any
 failure or interruption before commit restores and verifies the exact
 predecessor pair; a restoration that cannot complete is reported distinctly
 with its journal preserved for the next attempt to resume. A transition that
-changes corpus embedding execution stays pending — protected from garbage
-collection — until `daecore refresh` re-embeds the served chunks through the
-candidate and activates the runtime/index pair together under the same
-transaction. The staged candidate has a separate pending-provenance record;
+changes corpus embedding execution rebuilds the index through the candidate
+inside the same transaction, before the runtime pointer moves. The staged
+candidate has a separate pending-provenance record;
 commit promotes it to the active update record, while restoration puts back
 the exact prior active and pending records. The update lock remains held until
 host-template and required data convergence finish. A committed update clears

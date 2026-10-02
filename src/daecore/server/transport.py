@@ -1499,41 +1499,15 @@ def _execution_profile_health() -> dict | None:
 
 
 def _reassert_execution_profile() -> None:
-    """Boot-time convergence and realization check for the recorded profile.
+    """Boot-time realization check for the recorded profile.
 
-    Converges a dead-owned transition journal where doing so is coherent
-    (the activation owner's boot policy), then verifies this process's
-    in-process ONNX provider list actually realizes the recorded mode. A
-    mismatch is persisted as a profile-wide suspect marker naming the repair;
-    a clean match clears a stale one. Never re-derives the profile from
-    whatever provider happens to import. A journal owned by a live transition
-    — the normal state while an update verifies this very daemon — defers to
-    that owner and serves normally.
+    Verifies this process's in-process ONNX provider list actually realizes
+    the recorded mode. A mismatch is persisted as a profile-wide suspect
+    marker naming the repair; a clean match clears a stale one. Never
+    re-derives the profile from whatever provider happens to import.
     """
-    from daecore.daemon import activation
     from daecore.inference import profile as execution_profile
 
-    recovered = deferred = None
-    if activation.journal_path().exists():
-        from daecore.operations.contract import Initiator
-        from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-        from daecore.operations.runtime import operation_scope
-
-        with operation_scope(
-            INTERNAL_OPERATION_TYPES['execution-profile-transition'],
-            initiator=Initiator.INTERNAL,
-        ):
-            recovered, deferred = activation.recover_at_daemon_boot()
-    if recovered:
-        print(
-            f"daecore: runtime transition {recovered} at boot",
-            file=sys.stderr,
-        )
-    if deferred:
-        print(
-            f"daecore: runtime transition recovery deferred: {deferred}",
-            file=sys.stderr,
-        )
     active = execution_profile.active_profile()
     if active.provenance != 'record':
         if active.detail:

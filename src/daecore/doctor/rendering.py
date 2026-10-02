@@ -193,8 +193,8 @@ _REASON_MESSAGES = {
     "plaintext_residue_detected": "Unsupported plaintext storage residue was found.",
     "plaintext_residue_unverified": "Plaintext residue could not be compared with encrypted state.",
     "profile_rebuild_pending": (
-        "A staged execution-profile transition is waiting for its index "
-        "rebuild; run `daecore refresh`."
+        "An interrupted update left an execution-profile transition "
+        "pending; run `daecore update` to converge it."
     ),
     "profile_activation_unfinished": (
         "The requested execution profile did not finish activating; see "

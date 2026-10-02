@@ -206,28 +206,13 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     )
 
     # Normal update's candidate releases its complete offline fence before
-    # restoring service; the paired-activation contract below remains separate.
+    # restoring service.
     transaction = _function_source(
         'src/daecore/daemon/update_transaction.py', '_execute',
     )
     assert 'enter_offline_maintenance(' in transaction
     assert transaction.index('verify(') < transaction.index('restart_runtime_daemon(exe)')
     assert 'fence.restart_on_reopen = False' in transaction
-    verify = _function_source(
-        'src/daecore/daemon/activation.py', '_PairSwap.verify_and_commit',
-    )
-    assert verify.index('self.release_lease()') < verify.index(
-        'self.seams.restart_daemon',
-    )
-    # Restoration restarts the predecessor through the same spawn gate, so
-    # restore_pair must release the lease before its restart too — it is
-    # reached from paths that never enter verify_and_commit's release.
-    restore = _function_source(
-        'src/daecore/daemon/activation.py', '_PairSwap.restore_pair',
-    )
-    assert restore.index('self.release_lease()') < restore.index(
-        'self.seams.restart_daemon',
-    )
 
 
 def test_real_daemon_harnesses_route_through_authoritative_serve_gate() -> None:

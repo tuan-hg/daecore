@@ -81,7 +81,6 @@ UPDATE_PROTOCOL_REPLY = {'runtime_update_protocol': 1}
 # Command forms the old runtime starts with the candidate's interpreter.
 CANDIDATE_CLI_FORMS = (
     ('serve', '--host', '127.0.0.1', '--port', '8765', '--pidfile', 'daemon.pid', '--allow-remote'),
-    ('refresh', '--reembed-only', '--_complete-profile-transition'),
     ('update', '--accelerator', 'cpu'),
     ('update', '--source', 'candidate-source'),
     ('restart',),

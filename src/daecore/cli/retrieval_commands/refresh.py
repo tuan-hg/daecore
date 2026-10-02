@@ -18,57 +18,32 @@ def _hard_refresh_required(config) -> bool:
     return hard_refresh_required(config)
 
 
-def _maybe_complete_pending_profile_transition(*, cold: bool) -> int | None:
-    """Render the activation owner's candidate completion verdict."""
-    from daecore.daemon.activation import complete_pending_profile
+def _refuse_pending_profile_transition() -> int | None:
+    """Refuse to rebuild while an update's profile transition is pending.
 
-    def announce(profile_id: str) -> None:
-        term.step(
-            'info', 'completing the pending profile transition',
-            detail=f'{profile_id}: re-embed through the candidate, then switch the pair',
-            stream=sys.stdout,
-        )
-
-    result = complete_pending_profile(cold=cold, on_start=announce)
-    if result is None:
-        return None
-    if result.status == 'failed':
-        term.step('fail', result.label, detail=result.detail, stream=sys.stderr)
-        return exit_codes.FAILED
-    term.summary(result.label, stream=sys.stdout)
-    return exit_codes.DRIFT if result.status == 'drift' else exit_codes.OK
-
-
-def _render_pair_activation_failure(pair_activation) -> None:
-    """Render a failed pair verification with the owner's exact outcome.
-
-    A failed restoration is never an ordinary failure: the journal still
-    holds the exact predecessor and only `daecore update` resumes recovery,
-    so that state renders distinctly with its recovery hints.
+    Only the candidate the transition staged may build under it; any other
+    process leaves the interrupted transition to ``daecore update``.
     """
-    outcome = pair_activation.outcome
-    for note in (outcome.notes if outcome is not None else ()):
-        term.step('warn', 'restoration', detail=note, stream=sys.stderr)
-    if outcome is not None and outcome.status == 'restoration-failed':
-        term.step(
-            'fail',
-            'profile activation failed and automatic restoration is incomplete',
-            detail=outcome.detail,
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore update', stream=sys.stderr)
-        term.fix_hint('daecore doctor', stream=sys.stderr)
-        return
+    from daecore.inference import profile as execution_profile
+
+    try:
+        if execution_profile.active_profile().provenance == 'pending-candidate':
+            return None
+        record = execution_profile.load_state_strict()
+    except execution_profile.ProfileStateError as exc:
+        term.step('fail', 'execution-profile state is unreadable', detail=str(exc), stream=sys.stderr)
+        return exit_codes.FAILED
+    if record is None or record.pending is None:
+        return None
+    reason = str(record.pending.get('reason') or '')
     term.step(
         'fail',
-        'profile activation did not verify',
-        detail=(
-            outcome.detail
-            if outcome is not None
-            else 'the previous runtime and index were restored'
-        ),
+        'pending profile transition cannot be completed',
+        detail=f'the pending marker records reason {reason!r}; run `daecore update` to converge the '
+        'interrupted transition',
         stream=sys.stderr,
     )
+    return exit_codes.FAILED
 
 
 def _artifact_hygiene_enabled(config) -> bool:
@@ -583,42 +558,10 @@ def _cmd_refresh(
         config = getattr(args, '_daecore_resolved_config', None)
         if config is None:
             config = _pkg._load_config(args)
-    complete_profile_transition = bool(
-        getattr(args, '_complete_profile_transition', False)
-    )
-    if not reembed_only and not cold and not complete_profile_transition:
-        pending_rc = _maybe_complete_pending_profile_transition(cold=False)
+    if not reembed_only and not cold:
+        pending_rc = _refuse_pending_profile_transition()
         if pending_rc is not None:
             return pending_rc
-    pair_activation = None
-    if complete_profile_transition:
-        from daecore.daemon import activation
-        from daecore.inference import profile as execution_profile
-
-        plan = activation.plan_pending_completion()
-        active = execution_profile.active_profile()
-        if (
-            plan is None
-            or active.provenance != 'pending-candidate'
-            or Path(sys.prefix).resolve() != plan.candidate.resolve()
-        ):
-            term.step(
-                'fail',
-                'profile completion was not launched by its staged candidate',
-                detail='rerun `daecore refresh` from the active installation',
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        previous_record = execution_profile.load_state_strict()
-        if previous_record is None:
-            term.step(
-                'fail', 'pending profile transition disappeared',
-                detail='rerun `daecore update --accelerator auto`',
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        pair_activation = activation.PairActivationSession(plan, previous_record)
-        requested_all = True
     # Install has already approved one exact workspace, authority revision,
     # registry, and source snapshot, and hands them here as overrides. A missing
     # first generation is expected on that path and must not widen the approved
@@ -667,7 +610,7 @@ def _cmd_refresh(
         if isinstance(gate, int):
             return gate
         scoped_entry = gate
-    if reembed_only and hard_pending and not complete_profile_transition:
+    if reembed_only and hard_pending:
         # Re-embedding only rewrites vectors already present in the served
         # corpus. It cannot apply an index relocation, reranker change, or
         # LoRA geometry swap, so accepting it here would publish a misleading
@@ -680,7 +623,7 @@ def _cmd_refresh(
         )
         term.fix_hint('daecore refresh', stream=sys.stderr)
         return exit_codes.FAILED
-    if hard_pending and not complete_profile_transition:
+    if hard_pending:
         # The ordinary verb selects the minimum *correct* rebuild.  A hard
         # authority swap cannot reuse the prior generation safely, so promote
         # it internally to the one clean global path; operators need not know
@@ -734,59 +677,19 @@ def _cmd_refresh(
     from daecore.inference.residency import ResidencyMode
     _residency = getattr(args, '_daecore_residency_decision', None)
     if _residency is not None and _residency.mode is ResidencyMode.OFFLINE_REQUIRED:
-        if pair_activation is not None:
-            pair_activation.capture_daemon_state()
-        try:
-            offline_rc = _cmd_refresh_offline(
-                args,
-                config,
-                _residency,
-                reembed_only=reembed_only,
-                cold=cold,
-                registry_override=registry_override or live_registry,
-                workspace_config_overrides=workspace_config_overrides,
-                attempt_publication_recovery=refresh_all and not cold,
-                connected=connected,
-                flow=flow,
-                finish_flow=finish_flow,
-                pair_activation=pair_activation,
-            )
-        except BaseException:
-            # An interrupt escaping the offline scope after activation must
-            # restore the previous pair immediately, mirroring the online
-            # leg; crash recovery would converge it later, but the operator
-            # is still here.
-            if pair_activation is not None and pair_activation.activated:
-                pair_activation.rollback()
-            raise
-        if pair_activation is not None:
-            if not pair_activation.activated:
-                if offline_rc in (exit_codes.OK, exit_codes.DRIFT):
-                    # The build finished without reaching the publication
-                    # boundary (for example a withheld config-revision gate):
-                    # nothing moved, so a success claim would be false.
-                    term.step(
-                        'fail',
-                        'profile pair was not activated',
-                        detail=(
-                            'the rebuild finished without publishing the '
-                            'candidate pair; the candidate remains pending — '
-                            'rerun `daecore refresh`'
-                        ),
-                        stream=sys.stderr,
-                    )
-                    return exit_codes.FAILED
-            elif offline_rc in (exit_codes.OK, exit_codes.DRIFT):
-                if not pair_activation.verify_or_rollback(
-                    candidate_already_running=bool(
-                        pair_activation.daemon_was_running
-                    ),
-                ):
-                    _render_pair_activation_failure(pair_activation)
-                    return exit_codes.FAILED
-            else:
-                pair_activation.rollback()
-        return offline_rc
+        return _cmd_refresh_offline(
+            args,
+            config,
+            _residency,
+            reembed_only=reembed_only,
+            cold=cold,
+            registry_override=registry_override or live_registry,
+            workspace_config_overrides=workspace_config_overrides,
+            attempt_publication_recovery=refresh_all and not cold,
+            connected=connected,
+            flow=flow,
+            finish_flow=finish_flow,
+        )
 
     # Crash-after-flip recovery. A generation whose publication never completed
     # is ALREADY SERVED and strictly fresher than the one it replaced, so the
@@ -838,7 +741,6 @@ def _cmd_refresh(
             reembed_only=reembed_only,
             cold=cold,
             workspace_config_overrides=workspace_config_overrides,
-            generation_activator=pair_activation.activate if pair_activation is not None else None,
         )
 
     try:
@@ -855,10 +757,6 @@ def _cmd_refresh(
         # the operator to rerun — a rerun re-resolves residency and enters
         # offline maintenance automatically.
         return _refuse_live_residency_escalation(exc)
-    except BaseException:
-        if pair_activation is not None and pair_activation.activated:
-            pair_activation.rollback()
-        raise
     # A completed global rebuild proves this host had room for the build the
     # daemon may have deferred, so clear any durable residency-skip marker —
     # otherwise doctor/status nag forever on a host that has since recovered.
@@ -981,19 +879,7 @@ def _cmd_refresh(
     # immediately — restart is graceful (drain + spawn) and connected hosts
     # reattach through their relay on the next tool call.
     restart_failed = False
-    if pair_activation is not None:
-        if not pair_activation.activated:
-            term.step(
-                'fail',
-                'profile pair was not activated',
-                detail='the candidate remains pending; rerun `daecore refresh`',
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        restart_failed = not pair_activation.verify_or_rollback()
-        if restart_failed:
-            _render_pair_activation_failure(pair_activation)
-    elif chunk_count > 0 and not bool(getattr(args, '_skip_daemon_restart', False)):
+    if chunk_count > 0 and not bool(getattr(args, '_skip_daemon_restart', False)):
         alive = False
         try:
             from daecore.daemon.status import build_snapshot as _build_snap
@@ -1156,7 +1042,6 @@ def _cmd_refresh_offline(
     connected: bool = False,
     flow=None,
     finish_flow: bool = False,
-    pair_activation=None,
 ) -> int:
     """Rebuild the index under the exclusive offline maintenance fence.
 
@@ -1219,7 +1104,6 @@ def _cmd_refresh_offline(
                             cold=cold,
                             registry_override=registry_override,
                             workspace_config_overrides=workspace_config_overrides,
-                            generation_activator=pair_activation.activate if pair_activation is not None else None,
                         )
                 except BaseException as exc:
                     # A failure before cutover (or during rollback) reopens on
@@ -1295,11 +1179,7 @@ def _cmd_refresh_offline(
                         'schema_version': 1,
                         'operation_type': operation_type,
                         'journal_id': journal_id,
-                        'outcome': (
-                            'profile-pair-awaiting-verification'
-                            if pair_activation is not None
-                            else 'index-rebuilt'
-                        ),
+                        'outcome': 'index-rebuilt',
                         'mode': 'cold' if cold else (
                             'reembed' if reembed_only else 'full'
                         ),
