@@ -9,9 +9,10 @@ progress scope) are pinned once in ``test_model_assets.py`` /
 from __future__ import annotations
 
 import hashlib
-import unittest
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from daecore.inference.model import assets as ma
 from daecore.inference.roles import classifier as C
@@ -46,28 +47,14 @@ def _fixture_spec() -> C.ClassifierBundleSpec:
     )
 
 
-class ClassifierStagingTests(unittest.TestCase):
-    def setUp(self):
-        import tempfile
-
-        self._home = tempfile.TemporaryDirectory(
-            prefix='clf-home-', ignore_cleanup_errors=True,
-        )
-        self.addCleanup(self._home.cleanup)
-        env = mock.patch.dict(
-            'os.environ', {'DAECORE_HOME': self._home.name}, clear=False,
-        )
-        env.start()
-        self.addCleanup(env.stop)
-        import os
-
-        os.environ.pop('DAECORE_MODELS_HOME', None)
-        os.environ.pop('DAECORE_MODELS_READ_ONLY', None)
-        os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
+class ClassifierStagingTests:
+    @pytest.fixture(autouse=True)
+    def _staging_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        for name in ('DAECORE_MODELS_HOME', 'DAECORE_MODELS_READ_ONLY', 'DAECORE_CLASSIFIER_DIR'):
+            monkeypatch.delenv(name, raising=False)
         self.spec = _fixture_spec()
-        self.bundle_patch = mock.patch.object(C, 'CLASSIFIER_BUNDLE', self.spec)
-        self.bundle_patch.start()
-        self.addCleanup(self.bundle_patch.stop)
+        monkeypatch.setattr(C, 'CLASSIFIER_BUNDLE', self.spec)
         self.dest = self.spec.managed_bundle().dir()
         self.calls: list[str] = []
 
@@ -85,15 +72,15 @@ class ClassifierStagingTests(unittest.TestCase):
         self.dest.mkdir(parents=True)
         for name, data in _CONTENTS.items():
             (self.dest / name).write_bytes(data)
-        self.assertFalse(C.classifier_bundle_ready())
+        assert not C.classifier_bundle_ready()
         # Stage properly -> ready.
         with mock.patch('huggingface_hub.hf_hub_download', side_effect=self._ok_dl):
             C._ensure_classifier_staged()
-        self.assertTrue(C.classifier_bundle_ready())
+        assert C.classifier_bundle_ready()
         # A same-length rewrite is caught by exact verification.
         (self.dest / 'config.json').write_bytes(b'{"config": trie}')
         ma._VERIFIED_MEMO.clear()
-        self.assertFalse(C.classifier_bundle_ready())
+        assert not C.classifier_bundle_ready()
 
     def test_a_different_registered_revision_is_a_different_bundle(self):
         # The retired flat layout re-used one directory across revisions and
@@ -103,32 +90,30 @@ class ClassifierStagingTests(unittest.TestCase):
 
         with mock.patch('huggingface_hub.hf_hub_download', side_effect=self._ok_dl):
             C._ensure_classifier_staged()
-        self.assertTrue(C.classifier_bundle_ready())
+        assert C.classifier_bundle_ready()
         successor = dataclasses.replace(self.spec, revision='e' * 40)
-        self.assertNotEqual(
-            successor.managed_bundle().dir(), self.spec.managed_bundle().dir(),
-        )
+        assert successor.managed_bundle().dir() != self.spec.managed_bundle().dir()
         with mock.patch.object(C, 'CLASSIFIER_BUNDLE', successor):
-            self.assertFalse(C.classifier_bundle_ready())
-        self.assertTrue(C.classifier_bundle_ready())
+            assert not C.classifier_bundle_ready()
+        assert C.classifier_bundle_ready()
 
     # --- staging ---------------------------------------------------------
 
     def test_stages_flat_layout_with_sentinel_last(self):
         with mock.patch('huggingface_hub.hf_hub_download', side_effect=self._ok_dl):
             resolved = C._ensure_classifier_staged()
-        self.assertEqual(resolved, self.dest)
+        assert resolved == self.dest
         for name in _CONTENTS:
-            self.assertTrue((self.dest / name).is_file(), name)
-        self.assertTrue((self.dest / ma.BUNDLE_SENTINEL).is_file())
-        self.assertTrue(C.classifier_bundle_ready())
+            assert (self.dest / name).is_file(), name
+        assert (self.dest / ma.BUNDLE_SENTINEL).is_file()
+        assert C.classifier_bundle_ready()
 
     def test_idempotent_no_redownload(self):
         with mock.patch('huggingface_hub.hf_hub_download', side_effect=self._ok_dl):
             C._ensure_classifier_staged()
             first = len(self.calls)
             C._ensure_classifier_staged()  # already staged
-        self.assertEqual(len(self.calls), first)  # no new downloads
+        assert len(self.calls) == first  # no new downloads
 
     def test_checksum_mismatch_leaves_no_sentinel_and_raises(self):
         def corrupt_config(repo, filename, *, local_dir=None, **kw):
@@ -142,13 +127,13 @@ class ClassifierStagingTests(unittest.TestCase):
             return str(target)
 
         with mock.patch('huggingface_hub.hf_hub_download', side_effect=corrupt_config):
-            with self.assertRaisesRegex(RuntimeError, 'registered installed identity'):
+            with pytest.raises(RuntimeError, match='registered installed identity'):
                 C._ensure_classifier_staged()
         # A mismatched file must not cache: no sentinel, not staged, and the
         # corrupt copy is dropped so a retry re-downloads cleanly.
-        self.assertFalse((self.dest / ma.BUNDLE_SENTINEL).is_file())
-        self.assertFalse(C.classifier_bundle_ready())
-        self.assertFalse((self.dest / 'config.json').is_file())
+        assert not (self.dest / ma.BUNDLE_SENTINEL).is_file()
+        assert not C.classifier_bundle_ready()
+        assert not (self.dest / 'config.json').is_file()
 
     def test_download_failure_leaves_no_sentinel(self):
         def partial(repo, filename, **kw):
@@ -157,10 +142,10 @@ class ClassifierStagingTests(unittest.TestCase):
             return self._ok_dl(repo, filename, **kw)
 
         with mock.patch('huggingface_hub.hf_hub_download', side_effect=partial):
-            with self.assertRaises(RuntimeError):
+            with pytest.raises(RuntimeError):
                 C._ensure_classifier_staged()
-        self.assertFalse((self.dest / ma.BUNDLE_SENTINEL).is_file())
-        self.assertFalse(C.classifier_bundle_ready())
+        assert not (self.dest / ma.BUNDLE_SENTINEL).is_file()
+        assert not C.classifier_bundle_ready()
 
     def test_read_only_model_home_refuses_before_any_network(self):
         # The retired classifier path had NO read-only guard: it attempted
@@ -169,7 +154,7 @@ class ClassifierStagingTests(unittest.TestCase):
         with mock.patch.dict(
             'os.environ', {'DAECORE_MODELS_READ_ONLY': '1'}, clear=False,
         ), mock.patch('huggingface_hub.hf_hub_download') as download:
-            with self.assertRaisesRegex(RuntimeError, 'read-only model home'):
+            with pytest.raises(RuntimeError, match='read-only model home'):
                 C._ensure_classifier_staged()
         download.assert_not_called()
 
@@ -179,18 +164,14 @@ class ClassifierStagingTests(unittest.TestCase):
             revision=_REV, onnx_file='model.onnx',
             realizations=self.spec.realizations,
         )
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             bad.managed_bundle()
 
     def test_mutable_revision_refuses_to_stage(self):
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             C.ClassifierBundleSpec(
                 bundle_id='daecore/test-clf', hf_repo='org/test-clf',
                 revision='main', onnx_file='model.onnx',
                 realizations=self.spec.realizations,
                 artifacts=self.spec.artifacts,
             ).managed_bundle()
-
-
-if __name__ == '__main__':
-    unittest.main()

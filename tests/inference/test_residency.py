@@ -16,20 +16,13 @@ Pinned anchors used across the oracles (MiB):
 from __future__ import annotations
 
 import json
-import sys
 from dataclasses import FrozenInstanceError
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.inference import residency as residency_module  # noqa: E402
-from daecore.inference.hardware import MemorySnapshot  # noqa: E402
-from daecore.inference.residency import (  # noqa: E402
+from daecore.inference import residency as residency_module
+from daecore.inference.hardware import MemorySnapshot
+from daecore.inference.residency import (
     BuildClass,
     ResidencyDecision,
     ResidencyEscalationRequired,

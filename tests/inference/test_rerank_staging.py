@@ -11,9 +11,10 @@ import dataclasses
 import io
 import os
 import sys
-import unittest
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from daecore.filesystem_walk import logical_path
 from daecore.inference.model import assets as ma
@@ -29,14 +30,14 @@ from tests._helpers.rerank_staging import (
 )
 
 
-class RerankStagingTests(unittest.TestCase):
-    def setUp(self):
-        self._home = _ModelHome()
-        self._home.__enter__()
-        self.addCleanup(self._home.__exit__, None, None, None)
-        self.spec = _fixture_spec()
-        self.dest = self.spec.managed_bundle().dir()
-        self.calls = []
+class RerankStagingTests:
+    @pytest.fixture(autouse=True)
+    def _model_home(self):
+        with _ModelHome():
+            self.spec = _fixture_spec()
+            self.dest = self.spec.managed_bundle().dir()
+            self.calls = []
+            yield
 
     def _ok_dl(self, repo, filename, *, local_dir=None, **kw):
         self.calls.append(filename)
@@ -48,29 +49,29 @@ class RerankStagingTests(unittest.TestCase):
     def test_stages_flat_layout_with_shared_sentinel(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._ok_dl):
             resolved = L._stage_rerank_bundle(self.spec)
-        self.assertEqual(resolved, self.dest)
+        assert resolved == self.dest
         # ONNX flattened from the repo's onnx/ subdir to the bundle root.
-        self.assertTrue((self.dest / "model_int8.onnx").is_file())
+        assert (self.dest / "model_int8.onnx").is_file()
         for f in _COMPANIONS:
-            self.assertTrue((self.dest / f).is_file(), f)
+            assert (self.dest / f).is_file(), f
         # An unregistered fixture retains the conservative total-pair floor.
-        self.assertEqual(self.spec.max_seq_len, 512)
-        self.assertTrue((self.dest / ma.BUNDLE_SENTINEL).is_file())
-        self.assertTrue(L.rerank_bundle_ready(self.spec))
+        assert self.spec.max_seq_len == 512
+        assert (self.dest / ma.BUNDLE_SENTINEL).is_file()
+        assert L.rerank_bundle_ready(self.spec)
 
     def test_idempotent_no_redownload(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._ok_dl):
             L._stage_rerank_bundle(self.spec)
             first = len(self.calls)
             L._stage_rerank_bundle(self.spec)  # second call, already staged
-        self.assertEqual(len(self.calls), first)  # no new downloads
+        assert len(self.calls) == first  # no new downloads
 
     def test_read_only_model_home_refuses_incomplete_bundle(self):
         with mock.patch.dict(
             os.environ, {'DAECORE_MODELS_READ_ONLY': '1'}, clear=False,
         ):
             with mock.patch('huggingface_hub.hf_hub_download') as download:
-                with self.assertRaisesRegex(RuntimeError, 'read-only model home'):
+                with pytest.raises(RuntimeError, match='read-only model home'):
                     L._stage_rerank_bundle(self.spec)
             download.assert_not_called()
 
@@ -80,11 +81,11 @@ class RerankStagingTests(unittest.TestCase):
                 raise RuntimeError("simulated mid-download failure")
             return self._ok_dl(repo, filename, **kw)
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=partial):
-            with self.assertRaises(RuntimeError):
+            with pytest.raises(RuntimeError):
                 L._stage_rerank_bundle(self.spec)
         # A partial bundle must NOT be trusted: no sentinel -> not ready.
-        self.assertFalse((self.dest / ma.BUNDLE_SENTINEL).is_file())
-        self.assertFalse(L.rerank_bundle_ready(self.spec))
+        assert not (self.dest / ma.BUNDLE_SENTINEL).is_file()
+        assert not L.rerank_bundle_ready(self.spec)
 
     def test_content_tokenizer_drift_is_not_marked_ready(self):
         spec = dataclasses.replace(
@@ -98,12 +99,9 @@ class RerankStagingTests(unittest.TestCase):
             "content_tokenizer_fingerprint",
             return_value="b" * 64,
         ):
-            with self.assertRaisesRegex(
-                RuntimeError,
-                "content tokenizer does not match",
-            ):
+            with pytest.raises(RuntimeError, match="content tokenizer does not match"):
                 L._stage_rerank_bundle(spec)
-        self.assertFalse((spec.managed_bundle().dir() / ma.BUNDLE_SENTINEL).is_file())
+        assert not (spec.managed_bundle().dir() / ma.BUNDLE_SENTINEL).is_file()
 
     def test_registered_artifact_hash_mismatch_is_not_marked_ready(self):
         # The registered graph digest disagrees with what the hub serves:
@@ -117,12 +115,9 @@ class RerankStagingTests(unittest.TestCase):
         with mock.patch(
             "huggingface_hub.hf_hub_download", side_effect=self._ok_dl,
         ):
-            with self.assertRaisesRegex(
-                RuntimeError,
-                "registered installed identity",
-            ):
+            with pytest.raises(RuntimeError, match="registered installed identity"):
                 L._stage_rerank_bundle(spec)
-        self.assertFalse((spec.managed_bundle().dir() / ma.BUNDLE_SENTINEL).is_file())
+        assert not (spec.managed_bundle().dir() / ma.BUNDLE_SENTINEL).is_file()
 
     def test_realizations_coexist_instead_of_overwriting(self):
         # The retired flat layout kept ONE graph per bundle dir and unlinked
@@ -130,23 +125,17 @@ class RerankStagingTests(unittest.TestCase):
         # cost a full re-download. Realization-addressed bundles retain both.
         int8 = self.spec
         fp16 = _fixture_spec(onnx_file="onnx/model_fp16.onnx")
-        self.assertNotEqual(
-            int8.managed_bundle().dir(), fp16.managed_bundle().dir(),
-        )
+        assert int8.managed_bundle().dir() != fp16.managed_bundle().dir()
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._ok_dl):
             L._stage_rerank_bundle(int8)
             L._stage_rerank_bundle(fp16)
-        self.assertTrue(L.rerank_bundle_ready(int8))
-        self.assertTrue(L.rerank_bundle_ready(fp16))
-        self.assertTrue(
-            (int8.managed_bundle().dir() / "model_int8.onnx").is_file(),
-        )
-        self.assertTrue(
-            (fp16.managed_bundle().dir() / "model_fp16.onnx").is_file(),
-        )
+        assert L.rerank_bundle_ready(int8)
+        assert L.rerank_bundle_ready(fp16)
+        assert (int8.managed_bundle().dir() / "model_int8.onnx").is_file()
+        assert (fp16.managed_bundle().dir() / "model_fp16.onnx").is_file()
 
 
-class SingleCopyStagingTests(unittest.TestCase):
+class SingleCopyStagingTests:
     """Staging must leave ONE persistent copy of each artifact.
 
     Downloading through the global hub cache left every blob on disk twice —
@@ -155,13 +144,13 @@ class SingleCopyStagingTests(unittest.TestCase):
     bundles that duplicate ran to gigabytes.
     """
 
-    def setUp(self):
-        self._home = _ModelHome()
-        self._home.__enter__()
-        self.addCleanup(self._home.__exit__, None, None, None)
-        self.spec = _fixture_spec()
-        self.dest = self.spec.managed_bundle().dir()
-        self.local_dirs = []
+    @pytest.fixture(autouse=True)
+    def _model_home(self):
+        with _ModelHome():
+            self.spec = _fixture_spec()
+            self.dest = self.spec.managed_bundle().dir()
+            self.local_dirs = []
+            yield
 
     def _staged_dl(self, repo, filename, *, local_dir=None, **kw):
         """Materialize the file INSIDE the local_dir the caller supplied.
@@ -179,25 +168,20 @@ class SingleCopyStagingTests(unittest.TestCase):
     def test_download_never_touches_the_global_hub_cache(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):
             L._stage_rerank_bundle(self.spec)
-        self.assertTrue(self.local_dirs, "every download must be given a local_dir")
+        assert self.local_dirs, "every download must be given a local_dir"
         for local_dir in self.local_dirs:
-            self.assertEqual(logical_path(local_dir), ma.bundle_staging_dir(self.dest))
+            assert logical_path(local_dir) == ma.bundle_staging_dir(self.dest)
 
     def test_exactly_one_persistent_copy_survives(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):
             L._stage_rerank_bundle(self.spec)
-        self.assertTrue(L.rerank_bundle_ready(self.spec))
-        self.assertFalse(
-            ma.bundle_staging_dir(self.dest).exists(),
-            "the staging directory is duplication once the bundle is verified",
-        )
+        assert L.rerank_bundle_ready(self.spec)
+        assert not ma.bundle_staging_dir(self.dest).exists(), "the staging directory is duplication once the bundle is verified"
         # The staging dir is a SIBLING, so nothing that reads the bundle dir
         # can be perturbed by a stage that was interrupted. (The readiness
         # probe above left its persisted verification stamp behind.)
         expected = ["model_int8.onnx", ma.BUNDLE_SENTINEL, ma._VERIFIED_STAMP, *_COMPANIONS]
-        self.assertEqual(
-            sorted(p.name for p in self.dest.iterdir()), sorted(expected),
-        )
+        assert sorted(p.name for p in self.dest.iterdir()) == sorted(expected)
 
     def test_failed_stage_keeps_the_staging_dir_for_resume(self):
         def partial(repo, filename, **kw):
@@ -206,13 +190,13 @@ class SingleCopyStagingTests(unittest.TestCase):
             return self._staged_dl(repo, filename, **kw)
 
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=partial):
-            with self.assertRaises(RuntimeError):
+            with pytest.raises(RuntimeError):
                 L._stage_rerank_bundle(self.spec)
         # No sentinel, so the staging dir stays: the next attempt resumes from
         # what already landed instead of restarting the whole transfer — from
         # ANY process, because the directory name is stable.
-        self.assertFalse((self.dest / ma.BUNDLE_SENTINEL).is_file())
-        self.assertTrue(ma.bundle_staging_dir(self.dest).exists())
+        assert not (self.dest / ma.BUNDLE_SENTINEL).is_file()
+        assert ma.bundle_staging_dir(self.dest).exists()
 
     def test_ready_fast_path_preserves_shared_staging_state(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):
@@ -223,20 +207,20 @@ class SingleCopyStagingTests(unittest.TestCase):
         staging.mkdir(parents=True, exist_ok=True)
         (staging / "leftover").write_text("x", encoding="utf-8")
         L._stage_rerank_bundle(self.spec)
-        self.assertTrue(staging.exists())
+        assert staging.exists()
 
     def test_allow_list_is_enforced_before_any_network(self):
         # make_reranker checks the exact release id before staging, so a
         # typo-squat id can never reach the hub.
         with mock.patch.dict(os.environ, {}, clear=False), \
              mock.patch("huggingface_hub.hf_hub_download") as download:
-            with self.assertRaisesRegex(ValueError, "release model"):
+            with pytest.raises(ValueError, match="release model"):
                 L.make_reranker(model_id="evil/typosquat-reranker")
         download.assert_not_called()
 
 
 @mock.patch("daecore.inference.model.cache.record_runtime_bundle", lambda _bundle, **_kw: None)
-class MakeRerankerArchitectureAwareTests(unittest.TestCase):
+class MakeRerankerArchitectureAwareTests:
     """The exact registered bundle carries the serving contract."""
 
     def _captured_kwargs(self, model_id):
@@ -260,22 +244,16 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
 
     def test_known_modernbert_bundle_receives_registered_serving_contract(self):
         kwargs = self._captured_kwargs("daecore/ettin-150m-memory-reranker-ft-v1")
-        self.assertEqual(
-            kwargs.get("max_length"),
-            PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
-        )
-        self.assertIsNotNone(kwargs.get("sequence_profile"))
-        self.assertIsNotNone(kwargs.get("expected_content_tokenizer_sha256"))
-        self.assertEqual(kwargs.get("weights_name"), "model.onnx")
-        self.assertEqual(kwargs.get("required_provider"), "CUDAExecutionProvider")
-        self.assertEqual(kwargs["geometry"].max_rows, 16)
+        assert kwargs.get("max_length") == PRODUCTION_RERANK_PAIR_TOTAL_TOKENS
+        assert kwargs.get("sequence_profile") is not None
+        assert kwargs.get("expected_content_tokenizer_sha256") is not None
+        assert kwargs.get("weights_name") == "model.onnx"
+        assert kwargs.get("required_provider") == "CUDAExecutionProvider"
+        assert kwargs["geometry"].max_rows == 16
 
     def test_registered_bundle_refuses_cpu_before_staging(self):
         with mock.patch.object(L, "_stage_rerank_bundle") as staged:
-            with self.assertRaisesRegex(
-                L.RerankerProviderUnavailable,
-                "CUDAExecutionProvider",
-            ):
+            with pytest.raises(L.RerankerProviderUnavailable, match="CUDAExecutionProvider"):
                 L.make_reranker(
                     providers=["CPUExecutionProvider"],
                     model_id="daecore/ettin-150m-memory-reranker-ft-v1",
@@ -315,10 +293,10 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
                 model_id="daecore/ettin-150m-memory-reranker-ft-v1",
             )
 
-        self.assertEqual(events[:2], ["preload", "stage"])
+        assert events[:2] == ["preload", "stage"]
         runtime.preload_dlls.assert_called_once_with(directory="")
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertIn("preload diagnostic", stderr.getvalue())
+        assert stdout.getvalue() == ""
+        assert "preload diagnostic" in stderr.getvalue()
 
     def test_registered_bundle_refuses_silent_provider_fallback(self):
         class _Session:
@@ -336,10 +314,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
                  "_stage_rerank_bundle",
                  return_value=Path("C:/staged-reranker"),
              ):
-            with self.assertRaisesRegex(
-                L.RerankerProviderUnavailable,
-                "fell back",
-            ):
+            with pytest.raises(L.RerankerProviderUnavailable, match="fell back"):
                 L.make_reranker(
                     providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
                     model_id="daecore/ettin-150m-memory-reranker-ft-v1",
@@ -350,7 +325,7 @@ class _FakeTTY:
         return True
 
 
-class StagingProgressScopeTests(unittest.TestCase):
+class StagingProgressScopeTests:
     """A reranker stage may quiet its OWN download, never the next stage's.
 
     ``HF_HUB_DISABLE_PROGRESS_BARS`` doubles as operator intent: the embedder's
@@ -360,27 +335,23 @@ class StagingProgressScopeTests(unittest.TestCase):
     embedder download that follows in the same process.
     """
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def _model_home(self, monkeypatch):
         from huggingface_hub.utils import (
             are_progress_bars_disabled,
             disable_progress_bars,
             enable_progress_bars,
         )
-        self._home = _ModelHome()
-        self._home.__enter__()
-        self.addCleanup(self._home.__exit__, None, None, None)
-        # The hub's progress switch is a process-global, so restore whatever
-        # this process had: a suppression leaked from here would silently
-        # weaken every later staging test in the same interpreter.
-        self.addCleanup(
-            disable_progress_bars if are_progress_bars_disabled()
-            else enable_progress_bars
-        )
-        self._saved_server_context = ma._SERVER_CONTEXT
-        ma._SERVER_CONTEXT = False
-        self.addCleanup(setattr, ma, "_SERVER_CONTEXT", self._saved_server_context)
-        self.spec = _fixture_spec()
-        self.dest = self.spec.managed_bundle().dir()
+        with _ModelHome():
+            # The hub's progress switch is a process-global, so restore whatever
+            # this process had: a suppression leaked from here would silently
+            # weaken every later staging test in the same interpreter.
+            restore = disable_progress_bars if are_progress_bars_disabled() else enable_progress_bars
+            monkeypatch.setattr(ma, "_SERVER_CONTEXT", False)
+            self.spec = _fixture_spec()
+            self.dest = self.spec.managed_bundle().dir()
+            yield
+            restore()
 
     def _dl(self, repo, filename, *, local_dir=None, **kw):
         target = Path(local_dir) / Path(filename)
@@ -406,13 +377,13 @@ class StagingProgressScopeTests(unittest.TestCase):
                 mock.patch("huggingface_hub.utils.disable_progress_bars"), \
                 mock.patch("huggingface_hub.utils.enable_progress_bars") as enable:
             L._stage_rerank_bundle(self.spec)
-            self.assertNotIn("HF_HUB_DISABLE_PROGRESS_BARS", os.environ)
+            assert "HF_HUB_DISABLE_PROGRESS_BARS" not in os.environ
             # Ignore the scope's own restore; only the embedder stage that
             # follows is under test here.
             enable.reset_mock()
             ma.quiet_hub_download()
-            self.assertTrue(enable.called)
-            self.assertNotIn("HF_HUB_DISABLE_PROGRESS_BARS", os.environ)
+            assert enable.called
+            assert "HF_HUB_DISABLE_PROGRESS_BARS" not in os.environ
 
     def test_the_stage_download_itself_stays_quiet(self):
         # Kills a "fix" that drops the suppression instead of scoping it: with
@@ -427,7 +398,7 @@ class StagingProgressScopeTests(unittest.TestCase):
             # An ambient operator opt-out is bound into the hub at import; the
             # scope cannot (and must not) change it, so there is nothing here
             # left to prove.
-            self.skipTest("progress bars disabled by the ambient environment")
+            pytest.skip("progress bars disabled by the ambient environment")
         during: list[bool] = []
 
         def dl(repo, filename, **kw):
@@ -437,8 +408,8 @@ class StagingProgressScopeTests(unittest.TestCase):
         with self._without_hub_disable_vars(), \
                 mock.patch("huggingface_hub.hf_hub_download", side_effect=dl):
             L._stage_rerank_bundle(self.spec)
-        self.assertTrue(during and all(during))
-        self.assertFalse(are_progress_bars_disabled())
+        assert during and all(during)
+        assert not are_progress_bars_disabled()
 
     def test_a_failed_stage_still_restores_progress(self):
         # The checksum/completeness refusals raise out of the download loop; a
@@ -450,16 +421,16 @@ class StagingProgressScopeTests(unittest.TestCase):
         )
         enable_progress_bars()
         if are_progress_bars_disabled():
-            self.skipTest("progress bars disabled by the ambient environment")
+            pytest.skip("progress bars disabled by the ambient environment")
 
         def boom(repo, filename, **kw):
             raise RuntimeError("simulated mid-download failure")
 
         with self._without_hub_disable_vars(), \
                 mock.patch("huggingface_hub.hf_hub_download", side_effect=boom):
-            with self.assertRaises(RuntimeError):
+            with pytest.raises(RuntimeError):
                 L._stage_rerank_bundle(self.spec)
-        self.assertFalse(are_progress_bars_disabled())
+        assert not are_progress_bars_disabled()
 
     def test_an_operator_opt_out_survives_a_stage(self):
         # Scoping must not become a general env janitor: a variable the
@@ -468,8 +439,5 @@ class StagingProgressScopeTests(unittest.TestCase):
             os.environ, {"HF_HUB_DISABLE_PROGRESS_BARS": "1"}, clear=False,
         ), mock.patch("huggingface_hub.hf_hub_download", side_effect=self._dl):
             L._stage_rerank_bundle(self.spec)
-            self.assertEqual(os.environ.get("HF_HUB_DISABLE_PROGRESS_BARS"), "1")
+            assert os.environ.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
 
-
-if __name__ == "__main__":
-    unittest.main()

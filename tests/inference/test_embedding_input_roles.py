@@ -20,7 +20,7 @@ def embedding(tmp_path, request):
     from onnx import TensorProto, helper
     from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
-    from daecore.inference.batch_geometry import RealizationGeometry
+    from daecore.inference.model.registry import RealizationGeometry
     from daecore.inference.roles.embedding import ManagedTextEmbedding
 
     tokenizer = Tokenizer(models.WordLevel({'[UNK]': 0, '[CLS]': 1, '[SEP]': 2,

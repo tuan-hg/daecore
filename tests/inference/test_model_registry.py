@@ -15,17 +15,13 @@ import os
 import sys
 import tempfile
 import threading
-import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+import pytest
 
-from daecore.inference.model import assets as ma  # noqa: E402
-from daecore.inference.model import registry as mr  # noqa: E402
+from daecore.inference.model import assets as ma
+from daecore.inference.model import registry as mr
 
 MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
 
@@ -96,23 +92,23 @@ class _ModelHome:
 
 
 
-class StageModelTests(unittest.TestCase):
+class StageModelTests:
     def test_bundle_dir_lives_in_the_shared_managed_cache(self):
         spec, _ = _fixture_spec()
         with _ModelHome() as home:
             with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
                 resolved = mr.embed_bundle(MODEL)
-            self.assertIsNotNone(resolved)
+            assert resolved is not None
             expected_root = home.resolve() / "models" / "managed"
-            self.assertEqual(resolved.dir().parents[1], expected_root)
-            self.assertEqual(resolved.dir().parent.name, MODEL.replace("/", "--"))
+            assert resolved.dir().parents[1] == expected_root
+            assert resolved.dir().parent.name == MODEL.replace("/", "--")
             # The explicit model-home override relocates the whole cache.
             override = home / "shared-models"
             with mock.patch.dict(
                 "os.environ", {"DAECORE_MODELS_HOME": str(override)}, clear=False,
             ), mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
                 relocated = mr.embed_bundle(MODEL).dir()
-            self.assertEqual(relocated.parents[1], override.resolve() / "managed")
+            assert relocated.parents[1] == override.resolve() / "managed"
 
     def test_read_only_model_home_refuses_missing_bundle_before_network(self):
         spec, _ = _fixture_spec()
@@ -120,7 +116,7 @@ class StageModelTests(unittest.TestCase):
             with mock.patch.dict(
                 "os.environ", {"DAECORE_MODELS_READ_ONLY": "1"}, clear=False,
             ), mock.patch("huggingface_hub.hf_hub_download") as download:
-                with self.assertRaisesRegex(RuntimeError, "read-only model home"):
+                with pytest.raises(RuntimeError, match="read-only model home"):
                     mr._stage_model(spec)
                 download.assert_not_called()
 
@@ -139,23 +135,20 @@ class StageModelTests(unittest.TestCase):
                 # config.json and special_tokens_map.json are identical in
                 # this fixture; the second path is hard-linked from the
                 # content-addressed pool instead of downloaded again.
-                self.assertEqual(
-                    sorted(calls),
-                    sorted(set(contents) - {'special_tokens_map.json'}),
-                )
-                self.assertTrue((dest / 'special_tokens_map.json').is_file())
-                self.assertTrue((dest / spec.onnx_file).is_file())
+                assert sorted(calls) == sorted(set(contents) - {'special_tokens_map.json'})
+                assert (dest / 'special_tokens_map.json').is_file()
+                assert (dest / spec.onnx_file).is_file()
                 tc = json.loads((dest / "tokenizer_config.json").read_text())
-                self.assertEqual(tc["model_max_length"], spec.max_seq_len)
-                self.assertTrue((dest / ma.BUNDLE_SENTINEL).is_file())
+                assert tc["model_max_length"] == spec.max_seq_len
+                assert (dest / ma.BUNDLE_SENTINEL).is_file()
 
                 # Idempotent: a verified staged dir is reused without any
                 # re-download (a re-download would restore the unclamped
                 # tokenizer config).
                 calls.clear()
                 dest2 = mr._stage_model(spec)
-                self.assertEqual(calls, [])
-                self.assertEqual(dest, dest2)
+                assert calls == []
+                assert dest == dest2
 
     def test_wrong_content_tokenizer_identity_blocks_the_sentinel(self):
         spec, contents = _fixture_spec()
@@ -166,10 +159,10 @@ class StageModelTests(unittest.TestCase):
             ), mock.patch.object(
                 mr, "content_tokenizer_fingerprint", return_value="0" * 64,
             ):
-                with self.assertRaisesRegex(RuntimeError, "content tokenizer"):
+                with pytest.raises(RuntimeError, match="content tokenizer"):
                     mr._stage_model(spec)
             with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
-                self.assertIsNone(mr.staged_embed_onnx_path(MODEL))
+                assert mr.staged_embed_onnx_path(MODEL) is None
 
     def test_changed_registered_geometry_stages_beside_the_old_bundle(self):
         # A max_seq_len change flows into the clamped installed identity, so
@@ -194,15 +187,15 @@ class StageModelTests(unittest.TestCase):
                 return_value=new_spec.content_tokenizer_sha256,
             ):
                 new_dest = mr._stage_model(new_spec)
-            self.assertNotEqual(old_dest, new_dest)
-            self.assertTrue((old_dest / ma.BUNDLE_SENTINEL).is_file())
-            self.assertTrue((new_dest / ma.BUNDLE_SENTINEL).is_file())
+            assert old_dest != new_dest
+            assert (old_dest / ma.BUNDLE_SENTINEL).is_file()
+            assert (new_dest / ma.BUNDLE_SENTINEL).is_file()
 
     def test_staged_embed_onnx_path_requires_full_verification(self):
         spec, contents = _fixture_spec()
         with _ModelHome():
             with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
-                self.assertIsNone(mr.staged_embed_onnx_path(MODEL))
+                assert mr.staged_embed_onnx_path(MODEL) is None
                 with mock.patch(
                     "huggingface_hub.hf_hub_download",
                     side_effect=_fake_download(contents),
@@ -212,16 +205,16 @@ class StageModelTests(unittest.TestCase):
                 ):
                     dest = mr._stage_model(spec)
                 resolved = mr.staged_embed_onnx_path(MODEL)
-                self.assertEqual(resolved, dest / spec.onnx_file)
+                assert resolved == dest / spec.onnx_file
                 # Same-sized corruption after readiness: exact verification
                 # (not the sentinel, not timestamps) is what gates serving.
                 graph = dest / spec.onnx_file
                 graph.write_bytes(b"tiny-int8-grapX")
                 ma._VERIFIED_MEMO.clear()
-                self.assertIsNone(mr.staged_embed_onnx_path(MODEL))
+                assert mr.staged_embed_onnx_path(MODEL) is None
 
 
-class StagingConcurrencyTests(unittest.TestCase):
+class StagingConcurrencyTests:
     """A caller on a deadline must be told "staging", never parked behind it.
 
     An un-warmed daemon stages ~150 MB on its warmup thread. A tool call that
@@ -244,7 +237,7 @@ class StagingConcurrencyTests(unittest.TestCase):
 
         thread = threading.Thread(target=hold, daemon=True)
         thread.start()
-        self.assertTrue(holder.wait(10))
+        assert holder.wait(10)
         return release, thread
 
     def test_probe_reports_a_held_stage_lock_without_waiting(self):
@@ -253,17 +246,17 @@ class StagingConcurrencyTests(unittest.TestCase):
         spec, _ = _fixture_spec()
         with _ModelHome():
             with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
-                self.assertFalse(models_staging_in_progress())
+                assert not models_staging_in_progress()
                 dest = mr.embed_bundle(MODEL).dir()
                 release, thread = self._hold_bundle_lock(dest)
                 try:
-                    self.assertTrue(models_staging_in_progress())
+                    assert models_staging_in_progress()
                 finally:
                     release.set()
                     thread.join(timeout=10)
                 # The probe gives the lock straight back, so it never becomes
                 # the blocking it exists to detect.
-                self.assertFalse(models_staging_in_progress())
+                assert not models_staging_in_progress()
 
     def test_wait_false_refuses_instead_of_queueing(self):
         spec, _ = _fixture_spec()
@@ -273,14 +266,14 @@ class StagingConcurrencyTests(unittest.TestCase):
                 release, thread = self._hold_bundle_lock(dest)
                 try:
                     with mock.patch("huggingface_hub.hf_hub_download") as dl:
-                        with self.assertRaises(mr.ModelStagingInProgress) as caught:
+                        with pytest.raises(mr.ModelStagingInProgress) as caught:
                             mr._stage_model(spec, wait=False)
                     dl.assert_not_called()
                     # The refusal keeps the lock layer's own diagnosis — the
                     # wait=True timeout names the lock file and stall hint,
                     # which must reach the operator, not only __cause__.
-                    self.assertIn("already being staged", str(caught.exception))
-                    with self.assertRaises(mr.ModelStagingInProgress):
+                    assert "already being staged" in str(caught.value)
+                    with pytest.raises(mr.ModelStagingInProgress):
                         with mock.patch.object(mr, "_register_custom"):
                             mr.register_embed_model(spec.model_id, wait=False)
                 finally:
@@ -299,7 +292,7 @@ class StagingConcurrencyTests(unittest.TestCase):
                 return_value=spec.content_tokenizer_sha256,
             ):
                 dest = mr._stage_model(spec)  # no wait= -> blocking default
-            self.assertTrue((dest / ma.BUNDLE_SENTINEL).is_file())
+            assert (dest / ma.BUNDLE_SENTINEL).is_file()
 
     def test_lock_is_released_when_staging_raises(self):
         # A checksum/completeness refusal raises OUT of the critical section.
@@ -316,9 +309,9 @@ class StagingConcurrencyTests(unittest.TestCase):
                     "huggingface_hub.hf_hub_download",
                     side_effect=_fake_download(tampered),
                 ):
-                    with self.assertRaises(RuntimeError):
+                    with pytest.raises(RuntimeError):
                         mr._stage_model(spec)
-                self.assertFalse(models_staging_in_progress())
+                assert not models_staging_in_progress()
 
 
 class _FakeTTY:
@@ -331,20 +324,16 @@ class _FakePipe:
         return False
 
 
-class StagingProgressTests(unittest.TestCase):
+class StagingProgressTests:
     """Progress belongs to an operator watching a terminal — and only there.
 
     The posture helpers moved into the shared managed layer with the staging
     engine; the behaviors they pin are unchanged.
     """
 
-    def setUp(self):
-        self._saved_server_context = ma._SERVER_CONTEXT
-        ma._SERVER_CONTEXT = False
-        self.addCleanup(self._restore)
-
-    def _restore(self):
-        ma._SERVER_CONTEXT = self._saved_server_context
+    @pytest.fixture(autouse=True)
+    def _outside_the_server(self, monkeypatch):
+        monkeypatch.setattr(ma, "_SERVER_CONTEXT", False)
 
     def _quiet(self, stream, env=None):
         """Run quiet_hub_download against `stream`; return (env, enabled?)."""
@@ -366,51 +355,51 @@ class StagingProgressTests(unittest.TestCase):
 
     def test_tty_outside_a_server_shows_progress(self):
         env, enabled, disabled = self._quiet(_FakeTTY())
-        self.assertNotIn("HF_HUB_DISABLE_PROGRESS_BARS", env)
-        self.assertTrue(enabled)   # undo any sticky disable from an earlier stage
-        self.assertFalse(disabled)
+        assert "HF_HUB_DISABLE_PROGRESS_BARS" not in env
+        assert enabled   # undo any sticky disable from an earlier stage
+        assert not disabled
         # Telemetry / symlink chatter stays suppressed either way.
-        self.assertEqual(env.get("HF_HUB_DISABLE_TELEMETRY"), "1")
-        self.assertEqual(env.get("HF_HUB_DISABLE_SYMLINKS_WARNING"), "1")
+        assert env.get("HF_HUB_DISABLE_TELEMETRY") == "1"
+        assert env.get("HF_HUB_DISABLE_SYMLINKS_WARNING") == "1"
 
     def test_server_context_suppresses_progress_even_on_a_tty(self):
         ma.suppress_staging_progress()
         env, enabled, disabled = self._quiet(_FakeTTY())
-        self.assertEqual(env.get("HF_HUB_DISABLE_PROGRESS_BARS"), "1")
-        self.assertTrue(disabled)
-        self.assertFalse(enabled)
+        assert env.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
+        assert disabled
+        assert not enabled
 
     def test_redirected_stream_suppresses_progress(self):
         env, enabled, disabled = self._quiet(_FakePipe())
-        self.assertEqual(env.get("HF_HUB_DISABLE_PROGRESS_BARS"), "1")
-        self.assertTrue(disabled)
-        self.assertFalse(enabled)
+        assert env.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
+        assert disabled
+        assert not enabled
 
     def test_progress_run_suspends_an_active_cli_rail(self):
         # A progress bar is a direct third-party write to the same terminal;
         # without suspending, the rail repaints over it and leaves stale rows.
         with mock.patch.object(sys, "stderr", _FakeTTY()):
             guard = ma._staging_output_guard()
-        self.assertIsNotNone(getattr(guard, "__enter__", None))
-        self.assertNotIsInstance(guard, contextlib.nullcontext)
+        assert getattr(guard, "__enter__", None) is not None
+        assert not isinstance(guard, contextlib.nullcontext)
 
     def test_suppressed_run_leaves_the_renderer_alone(self):
         ma.suppress_staging_progress()
         with mock.patch.object(sys, "stderr", _FakeTTY()):
-            self.assertIsInstance(ma._staging_output_guard(), contextlib.nullcontext)
+            assert isinstance(ma._staging_output_guard(), contextlib.nullcontext)
 
     def test_explicit_operator_opt_out_outranks_the_terminal(self):
         env, enabled, _disabled = self._quiet(
             _FakeTTY(), env={"HF_HUB_DISABLE_PROGRESS_BARS": "1"},
         )
-        self.assertEqual(env.get("HF_HUB_DISABLE_PROGRESS_BARS"), "1")
-        self.assertFalse(enabled)
+        assert env.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
+        assert not enabled
 
 
-class RegisterRoutingTests(unittest.TestCase):
+class RegisterRoutingTests:
     def test_any_non_release_model_is_refused(self):
         for model_id in ("daecore/bge-base-lora", "BAAI/bge-base-en-v1.5"):
-            with self.assertRaisesRegex(ValueError, 'not registered'):
+            with pytest.raises(ValueError, match='not registered'):
                 mr.register_embed_model(model_id)
 
     def test_spec_model_registers_and_returns_staged_path(self):
@@ -418,7 +407,7 @@ class RegisterRoutingTests(unittest.TestCase):
              mock.patch.object(mr, "_stage_model", return_value=Path("X")) as stg, \
             mock.patch("daecore.inference.model.cache.record_runtime_bundle") as own:
             out = mr.register_embed_model(MODEL)
-            self.assertEqual((out, reg.call_count, stg.call_count), (str(Path("X")), 1, 1))
+            assert (out, reg.call_count, stg.call_count) == (str(Path("X")), 1, 1)
             own.assert_called_once_with(mr.embed_bundle(MODEL), wait=True)
 
     def test_serving_open_never_stages_or_records_ownership(self):
@@ -431,7 +420,7 @@ class RegisterRoutingTests(unittest.TestCase):
              mock.patch("daecore.inference.model.cache.record_runtime_bundle") as own:
             out = mr.open_registered_embed_model(MODEL)
 
-        self.assertEqual(out, str(Path("X")))
+        assert out == str(Path("X"))
         register.assert_called_once_with(mr.get_embed_spec(MODEL))
         stage.assert_not_called()
         own.assert_not_called()
@@ -442,12 +431,12 @@ class RegisterRoutingTests(unittest.TestCase):
         with mock.patch.object(mr, "embed_bundle", return_value=bundle), \
              mock.patch.object(mr, "bundle_ready", return_value=False), \
              mock.patch.object(mr, "_register_custom") as register:
-            with self.assertRaisesRegex(FileNotFoundError, "missing or incomplete"):
+            with pytest.raises(FileNotFoundError, match="missing or incomplete"):
                 mr.open_registered_embed_model(MODEL)
         register.assert_not_called()
 
 
-class RegisterCustomTests(unittest.TestCase):
+class RegisterCustomTests:
     def test_add_custom_model_called_when_not_yet_known(self):
         import fastembed
         spec = mr.EMBED_MODEL_SPECS[MODEL]
@@ -456,9 +445,9 @@ class RegisterCustomTests(unittest.TestCase):
             mr._register_custom(spec)
             add.assert_called_once()
             kwargs = add.call_args.kwargs
-            self.assertEqual(kwargs["model"], MODEL)
-            self.assertEqual(kwargs["dim"], 768)
-            self.assertEqual(kwargs["model_file"], "model.onnx")
+            assert kwargs["model"] == MODEL
+            assert kwargs["dim"] == 768
+            assert kwargs["model_file"] == "model.onnx"
 
     def test_add_custom_model_skipped_when_already_registered(self):
         import fastembed
@@ -470,7 +459,7 @@ class RegisterCustomTests(unittest.TestCase):
             add.assert_not_called()
 
 
-class PrepareEmbedderWiringTests(unittest.TestCase):
+class PrepareEmbedderWiringTests:
     """prepare_embedder threads registry paths into the serving constructor."""
 
     def _run(self, model_id, staged):
@@ -490,32 +479,27 @@ class PrepareEmbedderWiringTests(unittest.TestCase):
 
     def test_specific_model_path_passed_for_staged_model(self):
         cap = self._run(MODEL, "/staged/gte")
-        self.assertEqual(cap["model"], MODEL)
-        self.assertEqual(cap["kwargs"].get("specific_model_path"), "/staged/gte")
+        assert cap["model"] == MODEL
+        assert cap["kwargs"].get("specific_model_path") == "/staged/gte"
 
-class ProviderFilterTests(unittest.TestCase):
+class ProviderFilterTests:
     """`filter_embed_providers` — the registered graph's provider exclusions."""
 
     def test_registered_graph_keeps_vulkan(self):
         filtered = mr.filter_embed_providers(
             MODEL, ["WebGpuExecutionProvider", "CPUExecutionProvider"],
         )
-        self.assertEqual(filtered, ["WebGpuExecutionProvider", "CPUExecutionProvider"])
+        assert filtered == ["WebGpuExecutionProvider", "CPUExecutionProvider"]
 
     def test_registered_graph_keeps_cuda(self):
         filtered = mr.filter_embed_providers(
             MODEL, ["CUDAExecutionProvider", "CPUExecutionProvider"],
         )
-        self.assertEqual(
-            filtered, ["CUDAExecutionProvider", "CPUExecutionProvider"],
-        )
+        assert filtered == ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
     def test_unknown_model_passes_through_unchanged(self):
         providers = ["WebGpuExecutionProvider", "CPUExecutionProvider"]
-        self.assertEqual(
-            mr.filter_embed_providers("BAAI/bge-small-en-v1.5", providers),
-            providers,
-        )
+        assert mr.filter_embed_providers("BAAI/bge-small-en-v1.5", providers) == providers
 
     def test_filtering_never_returns_empty(self):
         from dataclasses import replace
@@ -524,21 +508,9 @@ class ProviderFilterTests(unittest.TestCase):
         # empty providers list would make ORT pick its own default).
         spec = replace(mr.get_embed_spec(MODEL), unsupported_providers=("WebGpuExecutionProvider",))
         with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
-            self.assertEqual(
-                mr.filter_embed_providers(MODEL, ["WebGpuExecutionProvider"]),
-                ["CPUExecutionProvider"],
-            )
+            assert mr.filter_embed_providers(MODEL, ["WebGpuExecutionProvider"]) == ["CPUExecutionProvider"]
 
     def test_release_spec_has_measured_geometry_for_each_qualified_provider(self):
         spec = mr.get_embed_spec(MODEL)
-        self.assertEqual(spec.unsupported_providers, ())
-        self.assertEqual(
-            {provider for provider, _ in spec.batch_geometry},
-            {"CPUExecutionProvider", "CUDAExecutionProvider", "WebGpuExecutionProvider"},
-        )
-
-
-
-
-if __name__ == "__main__":
-    unittest.main()
+        assert spec.unsupported_providers == ()
+        assert {provider for provider, _ in spec.batch_geometry} == {"CPUExecutionProvider", "CUDAExecutionProvider", "WebGpuExecutionProvider"}

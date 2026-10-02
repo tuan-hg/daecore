@@ -25,14 +25,6 @@ def _download(_repo, filename, *, local_dir=None, **_kwargs):
     return str(target)
 
 
-@pytest.fixture
-def model_home(monkeypatch, tmp_path):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
-    monkeypatch.delenv("DAECORE_MODELS_READ_ONLY", raising=False)
-    return tmp_path / "home"
-
-
 def test_cpu_fallback_policy_changes_the_serving_identity() -> None:
     realization = _fixture_realization(
         required_provider="WebGpuExecutionProvider",

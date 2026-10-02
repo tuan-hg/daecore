@@ -24,8 +24,7 @@ def _content(filename: str) -> bytes:
 
 
 def _fixture_realization(onnx_file: str = "onnx/model_int8.onnx", **overrides):
-    from daecore.inference.batch_geometry import RealizationGeometry
-    from daecore.inference.roles.lora_reranker import RerankRealization
+    from daecore.inference.roles.lora_reranker import RealizationGeometry, RerankRealization
 
     return RerankRealization(**{
         "onnx_file": onnx_file,

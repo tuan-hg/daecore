@@ -22,15 +22,6 @@ _REV_A = "a" * 40
 _REV_B = "b" * 40
 
 
-@pytest.fixture
-def model_home(monkeypatch, tmp_path):
-    root = tmp_path / "home"
-    monkeypatch.setenv("DAECORE_HOME", str(root))
-    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
-    monkeypatch.delenv("DAECORE_MODELS_READ_ONLY", raising=False)
-    return root / "models"
-
-
 def _bundle(name: str, revision: str, content: bytes) -> ManagedBundle:
     return ManagedBundle(
         bundle=name,
@@ -56,7 +47,7 @@ def _download(content: bytes):
 
 
 def test_tampered_lease_fails_closed_and_the_owner_can_repair_it(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     bundle = _bundle("role", _REV_A, b"payload")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"payload"))
@@ -82,12 +73,12 @@ def test_tampered_lease_fails_closed_and_the_owner_can_repair_it(
 
 
 def test_bundle_inventory_accepts_a_lexically_unresolved_models_home(
-    model_home, monkeypatch,
+    models_home, monkeypatch,
 ) -> None:
     bundle = _bundle("role", _REV_A, b"payload")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"payload"))
     stage_managed_bundle(bundle, quiet=True)
-    aliased = model_home / "unused-component" / ".."
+    aliased = models_home / "unused-component" / ".."
     monkeypatch.setattr(cache_mod, "models_home", lambda: aliased)
 
     paths = cache_mod._bundle_dirs()
@@ -96,7 +87,7 @@ def test_bundle_inventory_accepts_a_lexically_unresolved_models_home(
 
 
 def test_degraded_lease_write_preserves_prior_valid_bundles(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     first = _bundle("embedder", _REV_A, b"embedder")
     second = _bundle("reranker", _REV_B, b"reranker")
@@ -117,7 +108,7 @@ def test_degraded_lease_write_preserves_prior_valid_bundles(
 
 
 def test_degraded_prepare_replaces_an_invalid_prior_lease(
-    model_home, tmp_path,
+    models_home, tmp_path,
 ) -> None:
     runtime = tmp_path / "runtime"
     runtime.mkdir()
@@ -131,7 +122,7 @@ def test_degraded_prepare_replaces_an_invalid_prior_lease(
 
 
 def test_prepare_marks_a_supported_degradation_as_lease_preserving(
-    model_home, monkeypatch,
+    models_home, monkeypatch,
 ) -> None:
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
 
@@ -165,7 +156,7 @@ def test_prepare_marks_a_supported_degradation_as_lease_preserving(
 
 
 def test_unreadable_cache_directory_stops_before_any_deletion(
-    model_home, monkeypatch,
+    models_home, monkeypatch,
 ) -> None:
     real_children = cache_mod._children
 

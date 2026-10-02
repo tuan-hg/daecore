@@ -5,8 +5,6 @@ import hashlib
 import os
 from pathlib import Path
 
-import pytest
-
 from daecore.inference.model import blob_store
 from daecore.inference.model import cache as cache_mod
 from daecore.inference.model._file_identity import file_stamp
@@ -14,17 +12,8 @@ from daecore.inference.model.blob_store import blob_guard, blob_path
 from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
 
 
-@pytest.fixture
-def model_home(monkeypatch, tmp_path):
-    root = tmp_path / "home"
-    monkeypatch.setenv("DAECORE_HOME", str(root))
-    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
-    monkeypatch.delenv("DAECORE_MODELS_READ_ONLY", raising=False)
-    return root / "models"
-
-
 def test_pool_adoption_requires_the_callers_verified_file_identity(
-    model_home, tmp_path,
+    models_home, tmp_path,
 ) -> None:
     good = b"verified-payload"
     source = tmp_path / "model.onnx"
@@ -44,7 +33,7 @@ def test_pool_adoption_requires_the_callers_verified_file_identity(
 
 
 def test_verified_blob_remains_usable_when_receipt_refresh_fails(
-    model_home, monkeypatch,
+    models_home, monkeypatch,
 ) -> None:
     content = b"verified-without-receipt"
     digest = hashlib.sha256(content).hexdigest()
@@ -58,7 +47,7 @@ def test_verified_blob_remains_usable_when_receipt_refresh_fails(
 
 
 def test_materialization_never_reports_success_after_its_target_is_removed(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     content = b"stable-payload"
     digest = hashlib.sha256(content).hexdigest()
@@ -86,7 +75,7 @@ def test_materialization_never_reports_success_after_its_target_is_removed(
 
 
 def test_collection_acquires_one_lock_per_blob_stripe(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     first = "aa" + "0" * 62
     second = "aa" + "0" * 61 + "1"

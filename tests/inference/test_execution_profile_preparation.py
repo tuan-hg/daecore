@@ -6,15 +6,6 @@ import pytest
 from daecore.inference import model_preparation as prepare_mod
 
 
-@pytest.fixture
-def model_home(monkeypatch, tmp_path):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
-    monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
-    monkeypatch.delenv('DAECORE_MODELS_READ_ONLY', raising=False)
-    return tmp_path / 'home'
-
-
 def test_accelerated_classifier_also_probes_the_cpu_write_path(
     tmp_path, monkeypatch,
 ):

@@ -6,9 +6,10 @@ otherwise callers degrade to deterministic/observation stamping.
 from __future__ import annotations
 
 import json
-import unittest
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from daecore.inference.roles import classifier as C
 
@@ -25,27 +26,23 @@ def _fake_onnx_bundle(d: Path) -> None:
     )
 
 
-class ResolutionPrecedenceTests(unittest.TestCase):
-    def setUp(self):
-        import tempfile
-        self.tmp = Path(tempfile.mkdtemp(prefix='clf-resolve-'))
-
-    def tearDown(self):
-        import shutil
-        shutil.rmtree(self.tmp, ignore_errors=True)
+class ResolutionPrecedenceTests:
+    @pytest.fixture(autouse=True)
+    def _tmp(self, tmp_path):
+        self.tmp = tmp_path
 
     def test_staged_dir_resolves(self):
         staged_dir = self.tmp / 'staged-bundle'
         _fake_onnx_bundle(staged_dir)
         with mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
                 mock.patch.object(C, 'classifier_bundle_ready', return_value=True):
-            self.assertEqual(C._resolve_model_dir(), staged_dir)
+            assert C._resolve_model_dir() == staged_dir
 
     def test_none_when_not_staged(self):
         staged_dir = self.tmp / 'staged-bundle'  # never created
         with mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
                 mock.patch.object(C, 'classifier_bundle_ready', return_value=False):
-            self.assertIsNone(C._resolve_model_dir())
+            assert C._resolve_model_dir() is None
 
     def test_load_default_returns_none_fail_soft_when_nothing_staged(self):
         # The headline fail-soft guarantee: no staged bundle -> None,
@@ -53,8 +50,8 @@ class ResolutionPrecedenceTests(unittest.TestCase):
         staged_dir = self.tmp / 'staged-bundle'
         with mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
                 mock.patch.object(C, 'classifier_bundle_ready', return_value=False):
-            self.assertIsNone(C.load_default())
-            self.assertFalse(C.available())
+            assert C.load_default() is None
+            assert not C.available()
 
     def test_load_default_constructs_classifier_from_staged_dir(self):
         staged_dir = self.tmp / 'staged-bundle'
@@ -63,10 +60,10 @@ class ResolutionPrecedenceTests(unittest.TestCase):
                 mock.patch.object(C, 'classifier_bundle_ready', return_value=True), \
                 mock.patch('daecore.inference.model.cache.record_runtime_bundle') as own:
             clf = C.load_default()
-        self.assertIsInstance(clf, C.FacetClassifier)
-        self.assertEqual(clf.model_dir, staged_dir)
+        assert isinstance(clf, C.FacetClassifier)
+        assert clf.model_dir == staged_dir
         # The stable tag does not inherit the revision-addressed directory name.
-        self.assertEqual(clf._version_tag, C._CLASSIFIER_BUNDLE_TAG)
+        assert clf._version_tag == C._CLASSIFIER_BUNDLE_TAG
         own.assert_called_once_with(C.CLASSIFIER_BUNDLE.managed_bundle())
 
     def test_unresolved_architecture_is_unavailable_and_loads_fail_soft(self):
@@ -75,8 +72,8 @@ class ResolutionPrecedenceTests(unittest.TestCase):
         (incomplete / 'model.onnx').write_bytes(b'x')
         (incomplete / 'tokenizer.json').write_text('{}', encoding='utf-8')
         with mock.patch.object(C, '_resolve_model_dir', return_value=incomplete):
-            self.assertFalse(C.available())
-            self.assertIsNone(C.load_default())
+            assert not C.available()
+            assert C.load_default() is None
 
     def test_direct_config_conflict_is_unavailable_before_model_load(self):
         direct = self.tmp / 'direct'
@@ -104,9 +101,5 @@ class ResolutionPrecedenceTests(unittest.TestCase):
             encoding='utf-8',
         )
         with mock.patch.object(C, '_resolve_model_dir', return_value=direct):
-            self.assertFalse(C.available())
-            self.assertIsNone(C.load_default())
-
-
-if __name__ == '__main__':
-    unittest.main()
+            assert not C.available()
+            assert C.load_default() is None

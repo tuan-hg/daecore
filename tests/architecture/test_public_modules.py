@@ -12,7 +12,10 @@ private from the rest of that package too. Storage publishes the modules other
 packages use, and its database is one deep module listed the same way. A few
 storage internals are reached only by named implementation tests that fake
 conditions no test machine produces; ``FAULT_TEST_INTERNALS`` names each test
-with the failure it fakes, and it only shrinks.
+with the failure it fakes, and it only shrinks. Inference publishes the modules
+other packages use, and its execution profile is one deep module listed the
+same way; the same list names the implementation tests that may reach an
+inference internal, each with the hardware or failure it fakes.
 The check reads source, every test (the package's own included), scripts, and
 eval code. It follows imports at any depth, relative imports, names bound to
 the package and the attributes read through them, calls of ``getattr``,
@@ -54,6 +57,31 @@ from tests.architecture import _census
 # Package -> the modules code outside it may import.
 PUBLIC_MODULES = {
     'daecore.config': frozenset({'daecore.config'}),
+    'daecore.inference': frozenset({
+        'daecore.inference',
+        'daecore.inference.accelerator',
+        'daecore.inference.admission_teacher',
+        'daecore.inference.execution',
+        'daecore.inference.hardware',
+        'daecore.inference.model',
+        'daecore.inference.model.assets',
+        'daecore.inference.model.cache',
+        'daecore.inference.model.registry',
+        'daecore.inference.model_preparation',
+        'daecore.inference.model_progress',
+        'daecore.inference.model_status',
+        'daecore.inference.profile',
+        'daecore.inference.providers',
+        'daecore.inference.residency',
+        'daecore.inference.roles',
+        'daecore.inference.roles.classifier',
+        'daecore.inference.roles.embedding',
+        'daecore.inference.roles.lora_reranker',
+        'daecore.inference.sequence_budget',
+        'daecore.inference.sessions',
+        'daecore.inference.sessions.accelerator_worker',
+    }),
+    'daecore.inference.profile': frozenset({'daecore.inference.profile'}),
     'daecore.memory': frozenset({
         'daecore.memory',
         'daecore.memory.action_preflight',
@@ -192,9 +220,69 @@ TEST_INTERNALS = {
     }),
 }
 TEST_IMPORTERS = ('tests/', 'eval/')
-# Internal module -> the implementation tests that may reach it, each with the failure it fakes. Nothing else
-# reaches these modules, and a test that no longer does leaves the list.
+# Internal module -> the implementation tests that may reach it, each with the hardware or failure it fakes.
+# Nothing else reaches these modules, and a test that no longer does leaves the list.
 FAULT_TEST_INTERNALS = {
+    'daecore.inference.assurance_provider': {
+        'tests/inference/test_execution_profile_preparation.py':
+            'accelerated corpus routes beside CPU query and write proofs, on a machine without that hardware',
+        'tests/inference/test_placement_policy.py':
+            'unloaded providers, whole-graph CPU fallback, and malformed outputs or session profiles',
+        'tests/inference/test_shape_placement_policy.py':
+            'session traces with oversized, floating-point or material CPU work under an accelerated lead',
+    },
+    'daecore.inference.batch_geometry': {
+        'tests/inference/test_batch_geometry.py':
+            'changing VRAM and process budgets, stale readings, refused allocations and paging',
+        'tests/inference/test_classifier_batch_planning.py':
+            'per-length learning, paging and session replacement while rows remain pending',
+        'tests/inference/test_reranker_batches.py':
+            'refused allocations and session replacement while unpublished pairs remain queued',
+    },
+    'daecore.inference.device_memory': {
+        'tests/inference/test_accelerator_worker.py':
+            'worker budgets changing after readiness, exhausted or unknown capacity, and stale memory replies',
+        'tests/inference/test_batch_geometry.py':
+            'missing native libraries, partial or ambiguous adapter evidence, and changing readings',
+        'tests/inference/test_classifier_batch_planning.py': 'device budgets that shrink or vanish between batches',
+        'tests/inference/test_embedding_batches.py':
+            'synthetic per-provider budgets and exhausted headroom between embedding calls',
+        'tests/inference/test_reranker_batches.py': 'worker and parent device readings on a Vulkan host',
+        'tests/inference/test_vulkan.py':
+            'synthetic native adapters, ambiguous enumeration, enumeration failure and handle release',
+    },
+    'daecore.inference.model._file_identity': {
+        'tests/inference/test_model_cache_integrity.py': 'a file whose identity changes between verification and adoption',
+    },
+    'daecore.inference.model._locking': {
+        'tests/inference/test_model_cache_hardening.py': 'a lock-held error raised inside an acquired critical section',
+        'tests/inference/test_model_cache_ownership.py':
+            'process-lock contention after part of the timeout went to the thread lock',
+    },
+    'daecore.inference.model.blob_store': {
+        'tests/inference/test_model_cache_integrity.py':
+            'a failed receipt refresh and a source file changing during publication',
+        'tests/inference/test_model_cache_ownership.py':
+            'a stripe acquisition that refuses an already-held global cache guard',
+    },
+    'daecore.inference.profile.incidents': {
+        'tests/inference/test_provider_incident_concurrency.py':
+            'a failed ledger publication and overlapping writer processes',
+    },
+    'daecore.inference.sessions._locked_session': {
+        'tests/inference/test_locked_session.py':
+            'concurrent accelerator calls, CPU overlap, CUDA arena release and native timing',
+    },
+    'daecore.inference.sessions.provider_faults': {
+        'tests/inference/test_provider_incidents.py': 'native fault messages and types from each provider failure class',
+    },
+    'daecore.inference.vulkan': {
+        'tests/inference/test_placement_policy.py':
+            'plugin devices and sessions that claim an accelerated provider but run material work on CPU',
+        'tests/inference/test_vulkan.py':
+            'mismatched runtime and plugin versions, a missing system loader, registration retries and changed devices',
+        'tests/server/test_execution_profile_boot.py': 'a registered Vulkan plugin device on a host without one',
+    },
     'daecore.storage.database.fs_safety': {
         'tests/storage/test_fs_safety.py':
             'drive types, reparse points, mount evidence and the cache clock a test machine cannot produce',
@@ -796,6 +884,13 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         ('tests/memory/test_example.py',
          "monkeypatch.setattr('daecore.storage.database.fs_safety.ensure_active_store_fs', f)\n"),
         ('tests/cli/test_example.py', "CODE = 'from daecore.storage.database import encrypted'\n"),
+        ('src/daecore/retrieval/example.py', 'from daecore.inference.profile.circuit import note_failure\n'),
+        ('src/daecore/inference/roles/example.py', 'from daecore.inference.profile import incidents\n'),
+        ('tests/server/test_example.py', "monkeypatch.setattr('daecore.inference.profile.state.active_profile', f)\n"),
+        ('tests/inference/test_example.py', 'from daecore.inference.batch_geometry import RealizationGeometry\n'),
+        ('tests/inference/test_vulkan.py', 'from daecore.inference.batch_geometry import RealizationGeometry\n'),
+        ('eval/example.py', 'from daecore.inference.vulkan import registered_devices\n'),
+        ('tests/inference/test_example.py', 'from daecore.inference.assurance_provider import placement_failure\n'),
     ],
 )
 def test_a_private_module_reach_is_refused(rel, source):
@@ -852,6 +947,12 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('src/daecore/cli/example.py', 'from daecore.storage.index.connections import open_db\n'),
         ('tests/storage/test_fs_safety.py', 'from daecore.storage.database import fs_safety\n'),
         ('tests/storage/test_shared_objects.py', 'from daecore.storage.index.shared_objects import SharedObjects\n'),
+        ('src/daecore/retrieval/example.py', 'from daecore.inference.profile import note_failure\n'),
+        ('src/daecore/inference/profile/example.py', 'from daecore.inference.profile.circuit import note_failure\n'),
+        ('tests/inference/test_example.py', 'from daecore.inference.model.registry import RealizationGeometry\n'),
+        ('src/daecore/inference/roles/example.py', 'from daecore.inference.batch_geometry import plan_batches\n'),
+        ('tests/inference/test_vulkan.py', 'from daecore.inference import vulkan\n'),
+        ('tests/assurance/test_example.py', 'from daecore.inference.assurance_provider import placement_failure\n'),
     ],
 )
 def test_the_interface_and_plugins_stay_reachable(rel, source):

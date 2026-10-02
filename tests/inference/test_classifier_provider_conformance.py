@@ -17,15 +17,7 @@ surfaces, that is signal to report, not noise to smooth over.
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 # CPU vs accelerated fp32 execution of the same ONNX graph agrees to ~1e-6 in
 # practice (measured); a small, meaningful bound guards against a provider-

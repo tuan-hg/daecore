@@ -8,7 +8,6 @@ import contextlib
 import io
 import json
 import tempfile
-import unittest
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,8 +54,9 @@ def _committed_transition(requests, promoted):
     return commit
 
 
-class CmdUpdateFlowTests(unittest.TestCase):
-    def setUp(self):
+class CmdUpdateFlowTests:
+    @pytest.fixture(autouse=True)
+    def _deterministic_update_host(self):
         artifacts = runtime.RuntimeArtifacts(
             runtime_root=Path('runtime'),
             relay=runtime.ArtifactState(True, True, 'current in unit test'),
@@ -66,23 +66,26 @@ class CmdUpdateFlowTests(unittest.TestCase):
         from daecore.inference.profile import HardwareSnapshot
 
         execution_profile.invalidate_cache()
-        self.addCleanup(execution_profile.invalidate_cache)
         from tests._helpers.execution_profile import write_execution_profile
         self._write_execution_profile = write_execution_profile
         self._write_execution_profile()
-        for patcher in (
-            # Deterministic hardware: a Windows x64 NVIDIA machine, so every
-            # explicit mode is resolvable regardless of the test host.
-            mock.patch(
-                'daecore.inference.profile.resolve.probe_hardware',
-                return_value=HardwareSnapshot(
-                    platform='win32',
-                    machine='AMD64',
-                    gpu_detected=True,
-                    gpu_detail='NVIDIA GeForce RTX 3060 Ti',
-                    gpu_vendor='nvidia',
-                ),
-            ),
+        # Deterministic hardware: a Windows x64 NVIDIA machine, so every
+        # explicit mode is resolvable regardless of the test host. The real
+        # resolver still decides from that snapshot.
+        host = HardwareSnapshot(
+            platform='win32',
+            machine='AMD64',
+            gpu_detected=True,
+            gpu_detail='NVIDIA GeForce RTX 3060 Ti',
+            gpu_vendor='nvidia',
+        )
+        resolve_requested = execution_profile.resolve_requested
+
+        def resolve_on_the_test_host(requested_mode, hardware=None):
+            return resolve_requested(requested_mode, hardware or host)
+
+        patchers = (
+            mock.patch.object(execution_profile, 'resolve_requested', resolve_on_the_test_host),
             mock.patch(
                 'daecore.inference.hardware.inspect_runtime_identity',
                 return_value=('cpu', '1.24.4'),
@@ -104,9 +107,12 @@ class CmdUpdateFlowTests(unittest.TestCase):
             # A published-runtime flow is reachable only when an index resolved
             # this runtime; the test interpreter has no daecore distribution.
             mock.patch.object(update, 'direct_artifact_origin', return_value=None),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        )
+        with contextlib.ExitStack() as stack:
+            for patcher in patchers:
+                stack.enter_context(patcher)
+            yield
+        execution_profile.invalidate_cache()
 
     def _args(self, **kw):
         base = {'source': None, 'check': False, 'full': False}
@@ -385,10 +391,10 @@ class CmdUpdateFlowTests(unittest.TestCase):
             provider_results=((False, 'CPU only'), (True, '')),
         )
 
-        self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9+cuda'])
-        self.assertEqual(self._install_requirements, ['9.9.9'])
-        self.assertEqual(self._requests[0].requested_mode, 'cuda')
+        assert rc == 0
+        assert self._install_versions == ['9.9.9+cuda']
+        assert self._install_requirements == ['9.9.9']
+        assert self._requests[0].requested_mode == 'cuda'
 
     def test_matching_accelerator_does_not_suffix_the_target(self):
         # cuda requested while the runtime already serves cuda: nothing is
@@ -399,15 +405,15 @@ class CmdUpdateFlowTests(unittest.TestCase):
             provider_results=((True, ''), (True, '')),
         )
 
-        self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9'])
+        assert rc == 0
+        assert self._install_versions == ['9.9.9']
 
     def test_explicit_update_may_cross_a_breaking_version(self):
         rc, _calls = self._run_full(latest_version='10.0.0', active_version='9.9.9')
 
-        self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['10.0.0'])
-        self.assertEqual(self._install_requirements, ['10.0.0'])
+        assert rc == 0
+        assert self._install_versions == ['10.0.0']
+        assert self._install_requirements == ['10.0.0']
 
     def test_matching_provider_with_wrong_runtime_contract_is_rebuilt(self):
         rc, _calls = self._run_full(
@@ -417,8 +423,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
             current_runtime_name='daecore-9.9.9',
         )
 
-        self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9+vulkan'])
+        assert rc == 0
+        assert self._install_versions == ['9.9.9+vulkan']
 
     def test_explicit_accelerator_repairs_an_unprobeable_active_runtime(self):
         rc, _calls = self._run_full(
@@ -427,8 +433,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
             provider_results=((False, 'onnxruntime cannot import'), (True, '')),
         )
 
-        self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9+vulkan'])
+        assert rc == 0
+        assert self._install_versions == ['9.9.9+vulkan']
 
     def test_broken_active_flavor_rebuilds_into_a_fresh_sibling(self):
         rc, _calls = self._run_full(
@@ -438,11 +444,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
             current_runtime_name='daecore-9.9.9+vulkan',
         )
 
-        self.assertEqual(rc, 0)
+        assert rc == 0
         # The active directory cannot be rebuilt in place; the sibling takes
         # the shortest suffix so the deepest installed file stays inside the
         # classic Windows path limit.
-        self.assertEqual(self._install_versions, ['9.9.9+vulkan.r1'])
+        assert self._install_versions == ['9.9.9+vulkan.r1']
 
     def test_stale_inactive_flavor_is_reclaimed_and_rebuilt_under_its_name(self):
         # A directory left by an interrupted or failed attempt is removed and
@@ -456,20 +462,19 @@ class CmdUpdateFlowTests(unittest.TestCase):
             occupied_target_name='daecore-9.9.9+vulkan',
         )
 
-        self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9+vulkan'])
+        assert rc == 0
+        assert self._install_versions == ['9.9.9+vulkan']
 
     def test_restart_and_skip_model_choices_ride_the_activation_request(self):
         # Daemon restart and model preparation are the owner's to perform;
         # the operator's choice about each still has to reach it.
         rc, _calls = self._run_full(no_restart=True, skip_models=True)
 
-        self.assertEqual(rc, 0)
+        assert rc == 0
         request = self._requests[0]
-        self.assertFalse(request.restart_daemon)
-        self.assertTrue(request.skip_models)
-        self.assertTrue(str(request.predecessor_exe).endswith('daecore.exe')
-                        or str(request.predecessor_exe).endswith('daecore'))
+        assert not request.restart_daemon
+        assert request.skip_models
+        assert str(request.predecessor_exe).endswith('daecore.exe') or str(request.predecessor_exe).endswith('daecore')
 
     def test_source_wheels_feed_a_pip_install_closure(self):
         # A local --source tree builds its wheel exactly once and hands the
@@ -510,11 +515,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', return_value=0):
                 rc = up.cmd_update(self._args(source=str(src), no_restart=True))
-            self.assertEqual(rc, 0)
+            assert rc == 0
             build_once.assert_called_once()
-            self.assertIsNotNone(requests[0].pip_install)
+            assert requests[0].pip_install is not None
 
-    def test_a_core_built_this_run_is_published_only_for_a_selected_runtime_that_records_it(self):
+    def test_a_core_built_this_run_is_published_only_for_a_selected_runtime_that_records_it(self, subtests):
         # The cache must never serve a core no update has run: a wheel that
         # builds but fails candidate validation would otherwise be reused on
         # every retry. The selected runtime's own record decides, so an adopted
@@ -528,7 +533,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
             ('committed', None, False, False),
             ('failed', identity, False, False),
         ):
-            with self.subTest(status=status, recorded=recorded, reused=reused):
+            with subtests.test(status=status, recorded=recorded, reused=reused):
                 self._assert_core_publication(status, recorded=recorded, reused=reused, published=published)
 
     def _assert_core_publication(self, status, *, recorded, reused, published):
@@ -568,8 +573,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', return_value=0):
                 rc = up.cmd_update(self._args(source=str(src), no_restart=True))
-        self.assertEqual(rc == 0, status == 'committed')
-        self.assertEqual(store.call_args_list, [mock.call('f' * 64, wheel)] if published else [])
+        assert (rc == 0) == (status == 'committed')
+        assert store.call_args_list == ([mock.call('f' * 64, wheel)] if published else [])
 
     def test_published_spec_never_builds_a_wheel_and_passes_no_pip_install_override(self):
         # No --source, no recorded source receipt -> the published `daecore`
@@ -605,8 +610,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', return_value=0):
                 rc = up.cmd_update(self._args(no_restart=True))
-            self.assertEqual(rc, 0)
-            self.assertIsNone(requests[0].pip_install)
+            assert rc == 0
+            assert requests[0].pip_install is None
 
     # --- Rendering one typed outcome per status. ---
 
@@ -615,22 +620,19 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch('sys.stdout', output):
             rc, calls = self._run_full()
 
-        self.assertEqual(rc, 0)
-        self.assertEqual(self._transition_calls, 1)
-        self.assertEqual(self._marker_writes, 1)
-        self.assertIn('Daecore is updated', output.getvalue())
-        self.assertTrue(any(
-            c[-4:] == ['setup', '--refresh-templates', '--yes', '--force']
-            for c in calls
-        ), calls)
+        assert rc == 0
+        assert self._transition_calls == 1
+        assert self._marker_writes == 1
+        assert 'Daecore is updated' in output.getvalue()
+        assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
 
     def test_update_renders_adopted_existing_runtime_as_the_settled_action(self):
         output = io.StringIO()
         with mock.patch('sys.stdout', output):
             rc, _calls = self._run_full(reused_existing=True)
 
-        self.assertEqual(rc, 0)
-        self.assertIn('used existing daecore-9.9.9', output.getvalue())
+        assert rc == 0
+        assert 'used existing daecore-9.9.9' in output.getvalue()
 
     def test_failed_transition_names_the_activation_failure_without_a_receipt(self):
         from daecore.cli import exit_codes
@@ -641,23 +643,23 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 status='failed', notes=('a staged candidate was left behind',),
             )
 
-        self.assertEqual(rc, exit_codes.FAILED)
+        assert rc == exit_codes.FAILED
         rendered = stderr.getvalue()
-        self.assertIn('could not switch to the new version', rendered)
-        self.assertIn('a staged candidate was left behind', rendered)
-        self.assertEqual(self._marker_writes, 0)
-        self.assertEqual(calls, [])
+        assert 'could not switch to the new version' in rendered
+        assert 'a staged candidate was left behind' in rendered
+        assert self._marker_writes == 0
+        assert calls == []
 
     def test_failed_restored_transition_writes_no_update_state(self):
         from daecore.cli import exit_codes
 
         rc, calls = self._run_full(status='failed-restored')
 
-        self.assertEqual(rc, exit_codes.FAILED)
+        assert rc == exit_codes.FAILED
         # A restored predecessor still serves the pair the receipt would have
         # named, so no provenance may be recorded and nothing may converge.
-        self.assertEqual(self._marker_writes, 0)
-        self.assertEqual(calls, [])
+        assert self._marker_writes == 0
+        assert calls == []
 
     def test_restoration_failure_is_not_rendered_as_an_ordinary_failure(self):
         from daecore.cli import exit_codes
@@ -666,14 +668,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch.object(up.sys, 'stderr', stderr):
             rc, _calls = self._run_full(status='restoration-failed')
 
-        self.assertEqual(rc, exit_codes.FAILED)
+        assert rc == exit_codes.FAILED
         rendered = stderr.getvalue()
-        self.assertIn('previous version was not fully restored', rendered)
-        self.assertIn('fix: daecore update', rendered)
-        self.assertIn('fix: daecore doctor', rendered)
-        self.assertNotIn('could not switch to the new version', rendered)
-        self.assertNotIn('the previous version was restored', rendered)
-        self.assertEqual(self._marker_writes, 0)
+        assert 'previous version was not fully restored' in rendered
+        assert 'fix: daecore update' in rendered
+        assert 'fix: daecore doctor' in rendered
+        assert 'could not switch to the new version' not in rendered
+        assert 'the previous version was restored' not in rendered
+        assert self._marker_writes == 0
 
 
     def test_refused_downgrade_names_the_older_candidate(self):
@@ -683,11 +685,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch.object(up.sys, 'stderr', stderr):
             rc, _calls = self._run_full(status='refused-downgrade')
 
-        self.assertEqual(rc, exit_codes.FAILED)
+        assert rc == exit_codes.FAILED
         rendered = stderr.getvalue()
-        self.assertIn('older version refused', rendered)
-        self.assertIn('the candidate runtime is 9.9.8', rendered)
-        self.assertEqual(self._marker_writes, 0)
+        assert 'older version refused' in rendered
+        assert 'the candidate runtime is 9.9.8' in rendered
+        assert self._marker_writes == 0
 
     def test_refused_state_reports_an_activation_refusal(self):
         from daecore.cli import exit_codes
@@ -696,9 +698,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch.object(up.sys, 'stderr', stderr):
             rc, _calls = self._run_full(status='refused-state')
 
-        self.assertEqual(rc, exit_codes.FAILED)
-        self.assertIn('could not switch to the new version', stderr.getvalue())
-        self.assertNotIn('downgrade', stderr.getvalue())
+        assert rc == exit_codes.FAILED
+        assert 'could not switch to the new version' in stderr.getvalue()
+        assert 'downgrade' not in stderr.getvalue()
 
     def test_refused_maintenance_emits_the_owner_lifecycle_payload(self):
         """The external lifecycle lease linearizes update against uninstall.
@@ -713,12 +715,12 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch.object(up.sys, 'stderr', stderr):
             rc, _calls = self._run_full(status='refused-maintenance')
 
-        self.assertEqual(rc, exit_codes.FAILED)
+        assert rc == exit_codes.FAILED
         payload = json.loads(stderr.getvalue().strip())
-        self.assertEqual(payload['kind'], 'daecore.lifecycle.maintenance')
-        self.assertEqual(payload['mode'], 'maintenance')
-        self.assertEqual(payload['operation'], 'uninstall')
-        self.assertEqual(self._marker_writes, 0)
+        assert payload['kind'] == 'daecore.lifecycle.maintenance'
+        assert payload['mode'] == 'maintenance'
+        assert payload['operation'] == 'uninstall'
+        assert self._marker_writes == 0
 
     def test_refusal_without_a_payload_still_declares_the_update_operation(self):
         stderr = io.StringIO()
@@ -726,10 +728,10 @@ class CmdUpdateFlowTests(unittest.TestCase):
             self._run_full(status='refused-maintenance', maintenance_payload=None)
 
         payload = json.loads(stderr.getvalue().strip())
-        self.assertEqual(payload['operation'], 'update')
-        self.assertTrue(payload['active'])
-        self.assertTrue(payload['retryable'])
-        self.assertEqual(payload['reason'], _OUTCOME_DETAIL['refused-maintenance'])
+        assert payload['operation'] == 'update'
+        assert payload['active']
+        assert payload['retryable']
+        assert payload['reason'] == _OUTCOME_DETAIL['refused-maintenance']
 
     def test_update_elapsed_spans_the_whole_transaction(self):
         events = []
@@ -747,9 +749,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
              mock.patch.object(up, '_update_receipt') as receipt:
             rc, _calls = self._run_full()
 
-        self.assertEqual(rc, 0)
-        self.assertEqual(events, ['clock', 'clock'])
-        self.assertEqual(receipt.call_args.args[2], '5.0s')
+        assert rc == 0
+        assert events == ['clock', 'clock']
+        assert receipt.call_args.args[2] == '5.0s'
 
     # --- Post-commit convergence: still the installation's, not the pair's. ---
 
@@ -761,24 +763,24 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch('sys.stdout', output):
             rc, _ = self._run_full(remaining_rules=['schema'])
         rendered = output.getvalue()
-        self.assertEqual(rc, 0)
-        self.assertEqual(rendered.count('D A E C'), 1)
-        self.assertLess(rendered.index('Update Daecore'), rendered.index('Daecore is updated'))
-        self.assertLess(rendered.index('Daecore is updated'), rendered.index('D A E C'))
-        self.assertIn('v9.9.9', rendered[rendered.index('D A E C'):])
+        assert rc == 0
+        assert rendered.count('D A E C') == 1
+        assert rendered.index('Update Daecore') < rendered.index('Daecore is updated')
+        assert rendered.index('Daecore is updated') < rendered.index('D A E C')
+        assert 'v9.9.9' in rendered[rendered.index('D A E C'):]
 
     def test_required_migration_finishes_inside_one_update_verdict(self):
         output = io.StringIO()
         with mock.patch('sys.stdout', output):
             rc, calls = self._run_full(remaining_rules=['schema'])
 
-        self.assertEqual(rc, 0)
-        self.assertFalse(any('refresh' in c or 'reclassify' in c for c in calls), calls)
+        assert rc == 0
+        assert not any('refresh' in c or 'reclassify' in c for c in calls), calls
         rendered = output.getvalue()
-        self.assertEqual(rendered.count('lifecycle: Update Daecore'), 1)
-        self.assertNotIn('lifecycle: daecore reconcile', rendered)
-        self.assertNotIn('data migration pending', rendered)
-        self.assertIn('Daecore is updated', rendered)
+        assert rendered.count('lifecycle: Update Daecore') == 1
+        assert 'lifecycle: daecore reconcile' not in rendered
+        assert 'data migration pending' not in rendered
+        assert 'Daecore is updated' in rendered
 
 
 
@@ -790,10 +792,10 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # Package-data currency belongs to the installation, not cwd. The
         # global probe runs even when update is launched from an unrelated dir.
         rc, calls = self._run_full(workspace=False)
-        self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
-        self.assertEqual(len(self._requests), 1)
-        self.assertFalse(any('refresh' in c for c in calls))
+        assert rc == 0
+        assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
+        assert len(self._requests) == 1
+        assert not any('refresh' in c for c in calls)
 
 
     def test_host_step_renders_setup_not_install_bootstrap(self):
@@ -802,9 +804,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # only) — NOT the 5-verb `install` bootstrap that prepares models + runs a
         # full re-embed. The latter was the 7m45s "host templates" regression.
         rc, calls = self._run_full()
-        self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
-        self.assertFalse(any(len(c) == 2 and c[1] == 'install' for c in calls), calls)
+        assert rc == 0
+        assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
+        assert not any(len(c) == 2 and c[1] == 'install' for c in calls), calls
 
     def test_host_refresh_failure_never_unwinds_the_committed_pair(self):
         # Host wiring can fail after the pair is committed. The update must
@@ -814,9 +816,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
         rc, _calls = self._run_full(
             run_override=lambda cmd: 9 if 'setup' in cmd else None,
         )
-        self.assertNotEqual(rc, 0)
-        self.assertEqual(self._marker_writes, 1)
-        self.assertEqual(self._transition_calls, 1)
+        assert rc != 0
+        assert self._marker_writes == 1
+        assert self._transition_calls == 1
 
     # --- Refusals and adoption before any transition starts. ---
 
@@ -828,11 +830,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
             profile_record=False,
             served_compat_contract=up._UNREADABLE_EMBEDDING_IDENTITY,
         )
-        self.assertEqual(rc, 0)
-        self.assertEqual(self._transition_calls, 1)
+        assert rc == 0
+        assert self._transition_calls == 1
         # The transition is isolated by this adapter fixture. No profile was
         # written in the live predecessor before that owner acquired its fence.
-        self.assertIsNone(self._profile_after)
+        assert self._profile_after is None
 
     # --- The transition-journal preflight, before any currency reasoning. ---
 
@@ -841,9 +843,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
             journal='stale', recovered='restored the previous runtime pointer',
         )
 
-        self.assertEqual(result.rc, 0)
-        self.assertEqual(result.order[:3], ['lock', 'recover', 'currency'])
-        self.assertEqual(result.order[-1], 'release')
+        assert result.rc == 0
+        assert result.order[:3] == ['lock', 'recover', 'currency']
+        assert result.order[-1] == 'release'
         result.acquire.assert_called_once_with(activation.update_lock_path())
         result.transition.assert_not_called()
 
@@ -855,12 +857,13 @@ class CmdUpdateFlowTests(unittest.TestCase):
             released = True
         lock.release.side_effect = release
 
+        def run(_cmd):
+            assert not released
+
         with mock.patch.object(update, 'acquire_update_lock', return_value=lock):
-            rc, _calls = self._run_full(
-                run_override=lambda _cmd: self.assertFalse(released),
-            )
-        self.assertEqual(rc, 0)
-        self.assertTrue(released)
+            rc, _calls = self._run_full(run_override=run)
+        assert rc == 0
+        assert released
 
     def test_unreadable_journal_refuses_before_the_recovery_lock(self):
         from daecore.cli import exit_codes
@@ -869,11 +872,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
             journal=activation.ActivationError('journal has an invalid shape'),
         )
 
-        self.assertEqual(result.rc, exit_codes.FAILED)
-        self.assertIn('runtime transition recovery failed', result.stderr)
-        self.assertIn('invalid shape', result.stderr)
+        assert result.rc == exit_codes.FAILED
+        assert 'runtime transition recovery failed' in result.stderr
+        assert 'invalid shape' in result.stderr
         # The command lock spans even refusal rendering and is then released.
-        self.assertEqual(result.order, ['lock', 'release'])
+        assert result.order == ['lock', 'release']
 
     def test_failed_recovery_releases_the_lock_and_starts_no_transition(self):
         from daecore.cli import exit_codes
@@ -883,10 +886,10 @@ class CmdUpdateFlowTests(unittest.TestCase):
             recovered=activation.ActivationError('pointer state is unrelated'),
         )
 
-        self.assertEqual(result.rc, exit_codes.FAILED)
-        self.assertEqual(result.order, ['lock', 'recover', 'release'])
-        self.assertIn('pointer state is unrelated', result.stderr)
-        self.assertIn('daecore doctor', result.stderr)
+        assert result.rc == exit_codes.FAILED
+        assert result.order == ['lock', 'recover', 'release']
+        assert 'pointer state is unrelated' in result.stderr
+        assert 'daecore doctor' in result.stderr
         result.transition.assert_not_called()
 
     def test_recovery_lock_contention_refuses_before_currency(self):
@@ -894,11 +897,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
         result = self._run_journal(journal='stale', recovery_lock=None)
 
-        self.assertEqual(result.rc, exit_codes.FAILED)
-        self.assertEqual(result.order, ['lock'])
-        self.assertIn(
-            'another daecore update is already in flight', result.stderr,
-        )
+        assert result.rc == exit_codes.FAILED
+        assert result.order == ['lock']
+        assert 'another daecore update is already in flight' in result.stderr
         result.transition.assert_not_called()
 
     # --- Currency: nothing to install, or nothing to do at all. ---
@@ -912,7 +913,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  'daecore.daemon.activation.run_update_transition') as transition, \
              mock.patch.object(up, '_run') as run:
             rc = up.cmd_update(self._args())
-        self.assertEqual(rc, 0)
+        assert rc == 0
         transition.assert_not_called()  # nothing stale -> no transaction at all
         run.assert_not_called()         # ...nor any convergence child
 
@@ -930,10 +931,10 @@ class CmdUpdateFlowTests(unittest.TestCase):
             self._assert_bare_published_same_version(out)
         rendered = out.getvalue()
         visible = terminal_screen(rendered)
-        self.assertEqual(len(visible), 1, visible)
-        self.assertIn('already up to date (v1.2.3)', visible[0])
-        self.assertNotIn('D A E C', rendered)
-        self.assertNotIn('Checking installed runtime', '\n'.join(visible))
+        assert len(visible) == 1, visible
+        assert 'already up to date (v1.2.3)' in visible[0]
+        assert 'D A E C' not in rendered
+        assert 'Checking installed runtime' not in '\n'.join(visible)
 
     def _assert_bare_published_same_version(self, out):
         from daecore.daemon import update as au
@@ -985,9 +986,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
              mock.patch.object(up, '_run') as run, \
              mock.patch.object(up.sys, 'stdout', out):
             rc = up.cmd_update(self._args())
-        self.assertEqual(rc, 0)
-        self.assertIn('Daecore is already up to date', out.getvalue())
-        self.assertNotIn('Success!', out.getvalue())
+        assert rc == 0
+        assert 'Daecore is already up to date' in out.getvalue()
+        assert 'Success!' not in out.getvalue()
         poll.assert_called_once_with()
         update_lock.assert_called_once_with(activation.update_lock_path())
         update_lock.return_value.release.assert_called_once_with()
@@ -1012,18 +1013,18 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  'daecore.daemon.activation.run_update_transition') as transition, \
              mock.patch.object(up, '_run', side_effect=_record):
             rc = up.cmd_update(self._args())
-        self.assertEqual(rc, 0)
+        assert rc == 0
         transition.assert_not_called()
-        self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
-        self.assertEqual(len(calls), 1, calls)   # the setup refresh only — no install pipeline
+        assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
+        assert len(calls) == 1, calls   # the setup refresh only — no install pipeline
 
-    def test_current_runtime_artifact_publication_controls_the_update_verdict(self):
+    def test_current_runtime_artifact_publication_controls_the_update_verdict(self, subtests):
         from daecore.cli import exit_codes
 
         for artifact in ('relay', 'launcher'):
             for assessed in (True, False):
                 for fails in (False, True):
-                    with self.subTest(artifact=artifact, assessed=assessed, fails=fails):
+                    with subtests.test(artifact=artifact, assessed=assessed, fails=fails):
                         with tempfile.TemporaryDirectory() as tmp:
                             root = Path(tmp) / 'runtime' / 'daecore-1'
                             self._write_execution_profile('cpu', root)
@@ -1038,7 +1039,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                             published = root / f'{artifact}-published'
 
                             def publish(target, expected=root, fails=fails, published=published):
-                                self.assertEqual(target, expected)
+                                assert target == expected
                                 if fails:
                                     raise runtime.RuntimeCustodyError('publication refused')
                                 published.parent.mkdir(parents=True, exist_ok=True)
@@ -1058,12 +1059,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
                                  mock.patch('sys.stdout', stdout), mock.patch('sys.stderr', stderr):
                                 rc = up.cmd_update(self._args())
 
-                            self.assertEqual(rc, exit_codes.FAILED if fails else exit_codes.OK)
-                            self.assertEqual(published.exists(), not fails)
+                            assert rc == (exit_codes.FAILED if fails else exit_codes.OK)
+                            assert published.exists() == (not fails)
                             if fails:
-                                self.assertIn('the MCP relay' if artifact == 'relay'
-                                              else 'the Daecore command', stdout.getvalue())
-                                self.assertIn('publication refused', stderr.getvalue())
+                                assert ('the MCP relay' if artifact == 'relay' else 'the Daecore command') in stdout.getvalue()
+                                assert 'publication refused' in stderr.getvalue()
                             transition.assert_not_called()
                             child.assert_not_called()
 
@@ -1075,7 +1075,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
              mock.patch('daecore.daemon.activation.run_update_transition'), \
              mock.patch.object(up, '_run', return_value=9):
             rc = up.cmd_update(self._args())
-        self.assertNotEqual(rc, 0)
+        assert rc != 0
 
     def test_template_probe_runs_without_a_workspace(self):
         # Installation-owned host templates are checked even when update was
@@ -1093,9 +1093,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
              mock.patch('daecore.daemon.activation.run_update_transition'), \
              mock.patch.object(up, '_run') as run:
             rc = up.cmd_update(self._args())
-        self.assertEqual(rc, 0)
+        assert rc == 0
         run.assert_not_called()
-        self.assertEqual(len(probed), 1)
+        assert len(probed) == 1
 
     def test_empty_reconcile_plan_exits_ok_without_warning(self):
         # Post-commit: when the NEW runtime's plan-only probe reports nothing
@@ -1104,9 +1104,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
         output = io.StringIO()
         with mock.patch('sys.stdout', output):
             rc, calls = self._run_full(remaining_rules=[])
-        self.assertEqual(rc, 0)
-        self.assertFalse(any(c and c[-1] == 'reconcile' for c in calls), calls)
-        self.assertNotIn('data migration pending', output.getvalue())
+        assert rc == 0
+        assert not any(c and c[-1] == 'reconcile' for c in calls), calls
+        assert 'data migration pending' not in output.getvalue()
 
     def test_current_code_routes_global_data_to_the_candidate_without_reinstall(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1120,14 +1120,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch('daecore.daemon.activation.run_update_transition') as install, \
                  mock.patch.object(up, '_run') as child:
                 rc = up.cmd_update(self._args(no_restart=True, skip_models=True))
-        self.assertEqual(rc, 0)
+        assert rc == 0
         install.assert_not_called()
         child.assert_not_called()
-        self.assertEqual(probe.call_count, 1)
-        self.assertEqual(converge.call_args.args[1], [_REFRESH_ACTION])
-        self.assertIs(converge.call_args.kwargs['skip_models'], True)
-        self.assertIs(converge.call_args.kwargs['restart_daemon'], False)
-        self.assertIsNotNone(converge.call_args.kwargs['update_lock'])
+        assert probe.call_count == 1
+        assert converge.call_args.args[1] == [_REFRESH_ACTION]
+        assert converge.call_args.kwargs['skip_models'] is True
+        assert converge.call_args.kwargs['restart_daemon'] is False
+        assert converge.call_args.kwargs['update_lock'] is not None
 
     def test_current_code_fails_when_global_data_plan_is_unreadable(self):
         from daecore.cli import exit_codes
@@ -1141,9 +1141,5 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_run') as run:
                 rc = up.cmd_update(self._args())
 
-        self.assertEqual(rc, exit_codes.FAILED)
+        assert rc == exit_codes.FAILED
         run.assert_not_called()
-
-
-if __name__ == '__main__':
-    unittest.main()

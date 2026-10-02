@@ -580,8 +580,8 @@ def test_worker_admission_prevents_native_execution_when_memory_drops(monkeypatc
     import numpy as np
     import onnxruntime as ort
 
-    from daecore.inference.batch_geometry import RealizationGeometry
     from daecore.inference.device_memory import DeviceMemory
+    from daecore.inference.model.registry import RealizationGeometry
 
     calls = []
     session = SimpleNamespace(

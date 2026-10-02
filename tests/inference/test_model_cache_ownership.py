@@ -28,15 +28,6 @@ _REV_A = "a" * 40
 _REV_B = "b" * 40
 
 
-@pytest.fixture
-def model_home(monkeypatch, tmp_path):
-    root = tmp_path / "home"
-    monkeypatch.setenv("DAECORE_HOME", str(root))
-    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
-    monkeypatch.delenv("DAECORE_MODELS_READ_ONLY", raising=False)
-    return root / "models"
-
-
 def _bundle(name: str, revision: str, content: bytes) -> ManagedBundle:
     return ManagedBundle(
         bundle=name,
@@ -69,7 +60,7 @@ def _age(path: Path, when: float) -> None:
 
 
 def test_runtime_bundle_claim_is_additive_and_proved_under_the_cache_guard(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     first = _bundle("embedder", _REV_A, b"embedder")
     second = _bundle("reranker", _REV_B, b"reranker")
@@ -96,7 +87,7 @@ def test_runtime_bundle_claim_is_additive_and_proved_under_the_cache_guard(
 
 
 def test_an_unchanged_claim_needs_no_lease_rewrite(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     bundle = _bundle("embedder", _REV_A, b"embedder")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"embedder"))
@@ -116,7 +107,7 @@ def test_an_unchanged_claim_needs_no_lease_rewrite(
 
 
 def test_deadline_bound_claim_refuses_a_busy_cache_guard_without_waiting(
-    model_home,
+    models_home,
 ) -> None:
     bundle = _bundle("embedder", _REV_A, b"embedder")
     cache_mod._CACHE_THREAD_LOCK.acquire()
@@ -167,7 +158,7 @@ def test_reranker_claims_the_selected_realization_after_staging(
 
 
 def test_failed_ownership_publication_degrades_prepare_and_skips_collection(
-    model_home, monkeypatch,
+    models_home, monkeypatch,
 ) -> None:
     config = SimpleNamespace(
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
@@ -196,7 +187,7 @@ def test_failed_ownership_publication_degrades_prepare_and_skips_collection(
 
 
 def test_runtime_return_clears_the_old_absence_window(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     current = tmp_path / "current"
     other = tmp_path / "other"
@@ -222,7 +213,7 @@ def test_runtime_return_clears_the_old_absence_window(
 
 
 def test_absent_runtime_keeps_its_bundle_until_absence_exceeds_grace(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     bundle = _bundle("shared", _REV_A, b"shared")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
@@ -247,7 +238,7 @@ def test_absent_runtime_keeps_its_bundle_until_absence_exceeds_grace(
 
 
 def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     bundle = _bundle("shared", _REV_A, b"shared")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
@@ -272,9 +263,9 @@ def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
 
 
 def test_unknown_bundle_is_reported_without_disabling_safe_blob_cleanup(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
-    unknown = model_home / "managed" / "future" / f"{_REV_A[:12]}-{'1' * 12}"
+    unknown = models_home / "managed" / "future" / f"{_REV_A[:12]}-{'1' * 12}"
     unknown.mkdir(parents=True)
     (unknown / "opaque-model-file").write_bytes(b"owned by the directory")
     digest = hashlib.sha256(b"unreferenced").hexdigest()
@@ -297,7 +288,7 @@ def test_unknown_bundle_is_reported_without_disabling_safe_blob_cleanup(
 
 
 def test_pool_crash_residue_is_counted_and_collected(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     digest = hashlib.sha256(b"orphaned-hard-link").hexdigest()
     residue = blob_path(digest).with_name(f".{digest}.link-{'1' * 32}")
@@ -320,7 +311,7 @@ def test_pool_crash_residue_is_counted_and_collected(
 
 
 def test_blob_collection_does_not_hold_the_global_cache_guard(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     digest = hashlib.sha256(b"unreferenced").hexdigest()
     pooled = blob_path(digest)
@@ -343,7 +334,7 @@ def test_blob_collection_does_not_hold_the_global_cache_guard(
 
 
 def test_failed_recursive_removal_never_restores_a_partial_serving_bundle(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     bundle = _bundle("obsolete", _REV_A, b"payload")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"payload"))
@@ -405,9 +396,9 @@ def test_retry_exclusive_uses_one_total_timeout_budget(monkeypatch, tmp_path) ->
 
 
 def test_read_only_model_home_never_reports_an_unprovable_active_stage(
-    model_home, monkeypatch,
+    models_home, monkeypatch,
 ) -> None:
-    destination = model_home / "managed" / "role" / f"{_REV_A[:12]}-{'1' * 12}"
+    destination = models_home / "managed" / "role" / f"{_REV_A[:12]}-{'1' * 12}"
     assets_mod.bundle_staging_dir(destination).mkdir(parents=True)
     monkeypatch.setenv("DAECORE_MODELS_READ_ONLY", "1")
     monkeypatch.setattr(

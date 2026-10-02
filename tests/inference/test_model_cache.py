@@ -15,7 +15,6 @@ from daecore.inference.model.assets import (
     model_stage_lock,
     stage_managed_bundle,
 )
-from daecore.inference.model.blob_store import blob_path
 from daecore.inference.model.cache import (
     collect_model_cache,
     inspect_model_cache,
@@ -25,15 +24,6 @@ from daecore.inference.model.cache import (
 _REV_A = "a" * 40
 _REV_B = "b" * 40
 _REV_C = "c" * 40
-
-
-@pytest.fixture
-def model_home(monkeypatch, tmp_path):
-    root = tmp_path / "home"
-    monkeypatch.setenv("DAECORE_HOME", str(root))
-    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
-    monkeypatch.delenv("DAECORE_MODELS_READ_ONLY", raising=False)
-    return root / "models"
 
 
 def _bundle(name: str, revision: str, content: bytes) -> ManagedBundle:
@@ -64,6 +54,11 @@ def _download(content: bytes, calls: list[str] | None = None):
     return download
 
 
+def _pooled(models_home: Path, sha256: str) -> list[Path]:
+    """The pooled copies of one payload: files under the models directory named by its digest."""
+    return [path for path in models_home.rglob(sha256) if path.is_file()]
+
+
 def _age_tree(path: Path, when: float) -> None:
     for root, dirs, files in os.walk(path):
         for name in (*dirs, *files):
@@ -72,7 +67,7 @@ def _age_tree(path: Path, when: float) -> None:
 
 
 def test_new_revision_reuses_identical_payload_without_network_or_copy(
-    model_home, monkeypatch,
+    models_home, monkeypatch,
 ) -> None:
     content = b"shared-model-payload"
     first = _bundle("role", _REV_A, content)
@@ -91,7 +86,8 @@ def test_new_revision_reuses_identical_payload_without_network_or_copy(
     stage_managed_bundle(second, quiet=True)
     digest = hashlib.sha256(content).hexdigest()
     assert os.path.samefile(first.dir() / "model.onnx", second.dir() / "model.onnx")
-    assert os.path.samefile(first.dir() / "model.onnx", blob_path(digest))
+    pooled = _pooled(models_home, digest)
+    assert len(pooled) == 1 and os.path.samefile(first.dir() / "model.onnx", pooled[0])
 
     inventory = inspect_model_cache(grace_seconds=10**9)
     assert inventory.logical_bundle_bytes == len(content) * 2
@@ -100,7 +96,7 @@ def test_new_revision_reuses_identical_payload_without_network_or_copy(
 
 
 def test_filesystem_without_hardlinks_keeps_one_complete_bundle_per_revision(
-    model_home, monkeypatch,
+    models_home, monkeypatch,
 ) -> None:
     content = b"portable-fallback"
     first = _bundle("role", _REV_A, content)
@@ -113,11 +109,11 @@ def test_filesystem_without_hardlinks_keeps_one_complete_bundle_per_revision(
     stage_managed_bundle(first, quiet=True)
     stage_managed_bundle(second, quiet=True)
     assert calls == ["model.onnx", "model.onnx"]
-    assert not blob_path(hashlib.sha256(content).hexdigest()).exists()
+    assert _pooled(models_home, hashlib.sha256(content).hexdigest()) == []
 
 
 def test_collection_keeps_current_and_rollback_leases_only(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     current = _bundle("role", _REV_A, b"current")
     rollback = _bundle("role", _REV_B, b"rollback")
@@ -155,7 +151,7 @@ def test_collection_keeps_current_and_rollback_leases_only(
 
 
 def test_missing_rollback_lease_blocks_complete_bundle_collection(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     current = _bundle("role", _REV_A, b"current")
     obsolete = _bundle("role", _REV_B, b"obsolete")
@@ -182,7 +178,7 @@ def test_missing_rollback_lease_blocks_complete_bundle_collection(
 
 
 def test_existing_runtime_in_a_shared_model_home_protects_its_bundle(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     shared = _bundle("role", _REV_A, b"shared-runtime")
     monkeypatch.setattr(
@@ -207,7 +203,7 @@ def test_existing_runtime_in_a_shared_model_home_protects_its_bundle(
 
 
 def test_lease_is_collected_only_after_its_runtime_is_gone_and_grace_passes(
-    model_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     current_runtime = tmp_path / "runtime-current"
     retired_runtime = tmp_path / "runtime-retired"
@@ -229,7 +225,7 @@ def test_lease_is_collected_only_after_its_runtime_is_gone_and_grace_passes(
     assert not retired_lease.exists()
 
 def test_unreadable_runtime_pointer_state_blocks_collection(
-    model_home, monkeypatch,
+    models_home, monkeypatch,
 ) -> None:
     bundle = _bundle("role", _REV_A, b"payload")
     monkeypatch.setattr(
@@ -250,7 +246,7 @@ def test_unreadable_runtime_pointer_state_blocks_collection(
 
 @pytest.mark.parametrize("contents", [b"", b" \n", b"\x81", b"relative-runtime"])
 def test_damaged_rollback_marker_pauses_collection_until_removed(
-    model_home, monkeypatch, contents,
+    models_home, monkeypatch, contents,
 ) -> None:
     from daecore.daemon import runtime
 
@@ -262,7 +258,7 @@ def test_damaged_rollback_marker_pauses_collection_until_removed(
     _age_tree(bundle.dir(), 1_000.0)
     # Record the actual test interpreter's lease in the isolated model home.
     record_runtime_lease(())
-    marker = model_home.parent / "runtime" / "current.rollback"
+    marker = models_home.parent / "runtime" / "current.rollback"
     marker.parent.mkdir()
     marker.write_bytes(contents)
 
@@ -284,8 +280,8 @@ def test_damaged_rollback_marker_pauses_collection_until_removed(
     assert not bundle.dir().exists()
 
 
-def test_active_stage_is_never_collected(model_home, monkeypatch, tmp_path) -> None:
-    destination = model_home / "managed" / "role" / f"{_REV_A[:12]}-{'1' * 12}"
+def test_active_stage_is_never_collected(models_home, monkeypatch, tmp_path) -> None:
+    destination = models_home / "managed" / "role" / f"{_REV_A[:12]}-{'1' * 12}"
     staging = bundle_staging_dir(destination)
     staging.mkdir(parents=True)
     partial = staging / "partial.incomplete"
@@ -319,7 +315,7 @@ def test_active_stage_is_never_collected(model_home, monkeypatch, tmp_path) -> N
     assert partial.is_file()
 
 
-def test_read_only_model_home_never_collects(model_home, monkeypatch) -> None:
+def test_read_only_model_home_never_collects(models_home, monkeypatch) -> None:
     monkeypatch.setenv("DAECORE_MODELS_READ_ONLY", "1")
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
     assert report.deleted == 0

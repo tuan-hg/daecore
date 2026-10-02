@@ -28,14 +28,15 @@ CPU = 'CPUExecutionProvider'
 def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch):
     from contextlib import contextmanager
 
+    from daecore.inference import execution
     from daecore.inference.execution import AcceleratorError
 
     @contextmanager
-    def busy(_providers):
-        raise AcceleratorError('gpu_queue_timeout', operation='provider proof')
+    def refused(*, operation='inference', **_kwargs):
+        raise AcceleratorError('gpu_queue_timeout', operation=operation)
         yield
 
-    monkeypatch.setattr('daecore.inference.sessions._locked_session.device_serialization', busy)
+    monkeypatch.setattr(execution.ACCELERATOR_GATE, 'hold', refused)
     with pytest.raises(AcceleratorError) as caught:
         assurance_provider.placement_failure(tmp_path / 'model.onnx', [CUDA])
     assert caught.value.code == 'gpu_queue_timeout'

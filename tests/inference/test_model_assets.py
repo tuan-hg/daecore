@@ -37,14 +37,6 @@ _REV = 'a' * 40
 _REV_B = 'b' * 40
 
 
-@pytest.fixture
-def model_home(monkeypatch, tmp_path):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
-    monkeypatch.delenv('DAECORE_MODELS_READ_ONLY', raising=False)
-    return tmp_path / 'home'
-
-
 def _artifact(
     source: str,
     content: bytes,

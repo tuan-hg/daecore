@@ -6,11 +6,11 @@ import json
 import sys
 import tempfile
 import threading
-import unittest
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
+import pytest
 
 import daecore.inference.roles.classifier as cc
 from daecore.inference.roles.classifier import (
@@ -151,92 +151,72 @@ def _write_gliclass_artifact(
     return metadata
 
 
-class InstrumentContractTests(unittest.TestCase):
+class InstrumentContractTests:
     """Pin the training-instrument constants byte-for-byte. The τ tables were
     calibrated against EXACTLY these hypothesis strings; a drifted word
     silently invalidates every threshold, so the contract is asserted here."""
 
     def test_facet_set_and_order(self):
-        self.assertEqual(
-            FACETS, ('trap', 'decision', 'constraint', 'mechanism', 'procedure'),
-        )
+        assert FACETS == ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
     def test_hypotheses_are_byte_identical_to_the_calibrated_instrument(self):
-        self.assertEqual(FACET_HYPOTHESES, {
-            'trap': 'This text warns about a specific bug, mistake, or pitfall.',
-            'decision': 'This text records a decision that chooses one option over alternatives, with a reason.',
-            'constraint': 'This text states a rule, constraint, policy, convention, or invariant that must be followed.',
-            'mechanism': 'This text explains how a system, component, schema, API, or mechanism is structured, connected, or works.',
-            'procedure': 'This text gives sequenced actions, commands, or checklist steps for carrying out a task, runbook, operation, or migration.',
-        })
+        assert FACET_HYPOTHESES == {'trap': 'This text warns about a specific bug, mistake, or pitfall.', 'decision': 'This text records a decision that chooses one option over alternatives, with a reason.', 'constraint': 'This text states a rule, constraint, policy, convention, or invariant that must be followed.', 'mechanism': 'This text explains how a system, component, schema, API, or mechanism is structured, connected, or works.', 'procedure': 'This text gives sequenced actions, commands, or checklist steps for carrying out a task, runbook, operation, or migration.'}
 
     def test_tau_tables_match_the_calibration(self):
-        self.assertEqual(TAU_RECALL_LEANING, {
-            'trap': 0.6419, 'decision': 0.4152, 'constraint': 0.7226,
-            'mechanism': 0.7077, 'procedure': 0.0602,
-        })
-        self.assertEqual(TAU_CONTRACT, {
-            'trap': 0.8315, 'decision': 0.5773, 'constraint': 0.8878,
-            'mechanism': 0.7077, 'procedure': 0.2870,
-        })
-        self.assertEqual(TAU_VERSION_RECALL_LEANING, 'mb5-v0-interim-recall')
-        self.assertEqual(TAU_VERSION_CONTRACT, 'mb5-v0-interim-contract')
+        assert TAU_RECALL_LEANING == {'trap': 0.6419, 'decision': 0.4152, 'constraint': 0.7226, 'mechanism': 0.7077, 'procedure': 0.0602}
+        assert TAU_CONTRACT == {'trap': 0.8315, 'decision': 0.5773, 'constraint': 0.8878, 'mechanism': 0.7077, 'procedure': 0.287}
+        assert TAU_VERSION_RECALL_LEANING == 'mb5-v0-interim-recall'
+        assert TAU_VERSION_CONTRACT == 'mb5-v0-interim-contract'
 
     def test_every_facet_has_a_hypothesis_and_both_taus(self):
         for facet in FACETS:
-            self.assertIn(facet, FACET_HYPOTHESES)
-            self.assertIn(facet, TAU_RECALL_LEANING)
-            self.assertIn(facet, TAU_CONTRACT)
+            assert facet in FACET_HYPOTHESES
+            assert facet in TAU_RECALL_LEANING
+            assert facet in TAU_CONTRACT
 
 
-class EntailmentIndexResolutionTests(unittest.TestCase):
+class EntailmentIndexResolutionTests:
     def test_lowercase_label_resolves(self):
-        self.assertEqual(
-            _resolve_entailment_index({'entailment': 0, 'not_entailment': 1}), 0,
-        )
+        assert _resolve_entailment_index({'entailment': 0, 'not_entailment': 1}) == 0
 
     def test_uppercase_label_resolves_case_insensitively(self):
-        self.assertEqual(
-            _resolve_entailment_index({'CONTRADICTION': 0, 'ENTAILMENT': 2, 'NEUTRAL': 1}), 2,
-        )
+        assert _resolve_entailment_index({'CONTRADICTION': 0, 'ENTAILMENT': 2, 'NEUTRAL': 1}) == 2
 
     def test_swapped_label_order_resolves_by_name_not_position(self):
         # index 0 is commonly the contradiction class on NLI heads — a
         # positional default would invert every posterior.
-        self.assertEqual(
-            _resolve_entailment_index({'not_entailment': 0, 'entailment': 1}), 1,
-        )
+        assert _resolve_entailment_index({'not_entailment': 0, 'entailment': 1}) == 1
 
     def test_missing_entailment_label_fails_closed(self):
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             _resolve_entailment_index({'positive': 0, 'negative': 1})
 
     def test_empty_or_none_label_map_fails_closed(self):
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             _resolve_entailment_index({})
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             _resolve_entailment_index(None)
 
 
-class StampThresholdingTests(unittest.TestCase):
+class StampThresholdingTests:
     def test_facets_clearing_tau_become_the_stamp_set(self):
         s = stamps_from_posteriors(
             {'trap': 0.9, 'decision': 0.3, 'constraint': 0.1,
              'mechanism': 0.99, 'procedure': 0.01},
             tau=TAU_RECALL_LEANING, classifier_version='v', tau_version='t',
         )
-        self.assertEqual(s.content_types, ('mechanism', 'trap'))
-        self.assertEqual(set(s.posteriors), set(FACETS))
+        assert s.content_types == ('mechanism', 'trap')
+        assert set(s.posteriors) == set(FACETS)
 
     def test_nothing_clearing_tau_yields_observation_residual(self):
         s = stamps_from_posteriors(
             {f: 0.0 for f in FACETS},
             tau=TAU_CONTRACT, classifier_version='v', tau_version='t',
         )
-        self.assertEqual(s.content_types, ('observation',))
+        assert s.content_types == ('observation',)
 
 
-class BackendSelectionTests(unittest.TestCase):
+class BackendSelectionTests:
     """ONNX is the preferred engine; torch is the fallback for unexported
     checkpoints. Detection is file-shape only."""
 
@@ -245,28 +225,28 @@ class BackendSelectionTests(unittest.TestCase):
             d = Path(tmp)
             (d / 'model.onnx').write_bytes(b'x')
             (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
-            self.assertEqual(_detect_backend(d), 'onnx')
+            assert _detect_backend(d) == 'onnx'
 
     def test_onnx_without_tokenizer_falls_back_to_torch(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / 'model.onnx').write_bytes(b'x')
-            self.assertEqual(_detect_backend(d), 'torch')
+            assert _detect_backend(d) == 'torch'
 
     def test_plain_checkpoint_uses_torch(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(_detect_backend(Path(tmp)), 'torch')
+            assert _detect_backend(Path(tmp)) == 'torch'
 
     def test_explicit_backend_pins_engine(self):
         clf = FacetClassifier('C:/nonexistent', backend='torch')
-        self.assertEqual(clf._backend, 'torch')
+        assert clf._backend == 'torch'
 
     def test_unknown_backend_rejected(self):
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             FacetClassifier('C:/nonexistent', backend='tensorflow')
 
 
-class OnnxConstructionBoundaryTests(unittest.TestCase):
+class OnnxConstructionBoundaryTests:
     def test_vulkan_classifier_uses_the_isolated_session_constructor(self):
         captured = {}
 
@@ -340,23 +320,20 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
             ):
                 classifier._load_onnx()
 
-        self.assertEqual(captured['path'], model_dir / 'model.onnx')
-        self.assertEqual(captured['providers'], [
-            'WebGpuExecutionProvider',
-            'CPUExecutionProvider',
-        ])
-        self.assertEqual(captured['log_severity_level'], 3)
+        assert captured['path'] == model_dir / 'model.onnx'
+        assert captured['providers'] == ['WebGpuExecutionProvider', 'CPUExecutionProvider']
+        assert captured['log_severity_level'] == 3
         # The pinned Vulkan realization plans its batches against the
         # worker's device budget and owns its own retry. The same qualified
         # geometry must reach final worker-side admission.
-        self.assertEqual(captured['geometry'], classifier._geometry.geometry)
-        self.assertFalse(captured['retry_on_crash'])
-        self.assertIsNotNone(classifier._geometry)
-        self.assertEqual(classifier._geometry.geometry.max_rows, 8)
+        assert captured['geometry'] == classifier._geometry.geometry
+        assert not captured['retry_on_crash']
+        assert classifier._geometry is not None
+        assert classifier._geometry.geometry.max_rows == 8
 
 
-class ArtifactMetadataContractTests(unittest.TestCase):
-    def test_direct_artifact_requires_exact_metadata_contract(self):
+class ArtifactMetadataContractTests:
+    def test_direct_artifact_requires_exact_metadata_contract(self, subtests):
         malformed = (
             '{',
             json.dumps({
@@ -380,12 +357,12 @@ class ArtifactMetadataContractTests(unittest.TestCase):
             }),
         )
         for raw in malformed:
-            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp:
+            with subtests.test(raw=raw), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
                 (d / 'classifier-metadata.json').write_text(
                     raw, encoding='utf-8',
                 )
-                with self.assertRaisesRegex(ValueError, 'classifier metadata'):
+                with pytest.raises(ValueError, match='classifier metadata'):
                     FacetClassifier(d, backend='onnx')
 
     def test_metadata_free_direct_head_is_not_mistaken_for_legacy_nli(self):
@@ -399,10 +376,10 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                 }),
                 encoding='utf-8',
             )
-            with self.assertRaisesRegex(ValueError, 'classifier metadata'):
+            with pytest.raises(ValueError, match='classifier metadata'):
                 FacetClassifier(d, backend='onnx')
 
-    def test_direct_artifact_rejects_legacy_or_missing_calibration(self):
+    def test_direct_artifact_rejects_legacy_or_missing_calibration(self, subtests):
         bad_calibrations = (
             {},
             {
@@ -412,7 +389,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
         )
         for calibration in bad_calibrations:
             with (
-                self.subTest(calibration=calibration),
+                subtests.test(calibration=calibration),
                 tempfile.TemporaryDirectory() as tmp,
             ):
                 d = Path(tmp)
@@ -427,10 +404,10 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                     json.dumps(metadata),
                     encoding='utf-8',
                 )
-                with self.assertRaisesRegex(ValueError, 'metadata'):
+                with pytest.raises(ValueError, match='metadata'):
                     FacetClassifier(d, backend='onnx')
 
-    def test_direct_artifact_rejects_each_conflicting_config_declaration(self):
+    def test_direct_artifact_rejects_each_conflicting_config_declaration(self, subtests):
         conflicts = (
             {'id2label': {
                 str(index): facet
@@ -442,7 +419,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
         )
         for conflict in conflicts:
             with (
-                self.subTest(conflict=conflict),
+                subtests.test(conflict=conflict),
                 tempfile.TemporaryDirectory() as tmp,
             ):
                 d = Path(tmp)
@@ -458,7 +435,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                     json.dumps(config),
                     encoding='utf-8',
                 )
-                with self.assertRaisesRegex(ValueError, 'config'):
+                with pytest.raises(ValueError, match='config'):
                     FacetClassifier(d, backend='onnx')
 
     def test_the_pinned_identity_must_carry_the_pinned_contract_table(self):
@@ -477,7 +454,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
             (d / 'classifier-metadata.json').write_text(
                 json.dumps(metadata), encoding='utf-8',
             )
-            with self.assertRaisesRegex(ValueError, 'contract threshold table differs'):
+            with pytest.raises(ValueError, match='contract threshold table differs'):
                 FacetClassifier(d, backend='onnx')
             metadata['threshold_tables']['contract']['values'] = (
                 CLASSIFIER_BUNDLE.contract_tau
@@ -486,10 +463,8 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                 json.dumps(metadata), encoding='utf-8',
             )
             classifier = FacetClassifier(d, backend='onnx')
-            self.assertEqual(classifier.contract_tau, CLASSIFIER_BUNDLE.contract_tau)
-            self.assertEqual(
-                classifier.contract_tau_version, CLASSIFIER_BUNDLE.contract_tau_version,
-            )
+            assert classifier.contract_tau == CLASSIFIER_BUNDLE.contract_tau
+            assert classifier.contract_tau_version == CLASSIFIER_BUNDLE.contract_tau_version
 
     def test_gliclass_requires_its_own_two_threshold_tables(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -502,7 +477,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                 json.dumps(metadata),
                 encoding='utf-8',
             )
-            with self.assertRaisesRegex(ValueError, 'GLiClass.*threshold'):
+            with pytest.raises(ValueError, match='GLiClass.*threshold'):
                 FacetClassifier(d, backend='onnx')
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -512,7 +487,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                 recall_tau=TAU_RECALL_LEANING,
                 contract_tau=TAU_CONTRACT,
             )
-            with self.assertRaisesRegex(ValueError, 'interim NLI'):
+            with pytest.raises(ValueError, match='interim NLI'):
                 FacetClassifier(d, backend='onnx')
 
     def test_gliclass_rejects_a_changed_hash_bound_file(self):
@@ -521,7 +496,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
             _write_gliclass_artifact(d)
             FacetClassifier(d, backend='onnx')
             (d / 'model.onnx').write_bytes(b'changed-gliclass-onnx')
-            with self.assertRaisesRegex(ValueError, 'checksum|size'):
+            with pytest.raises(ValueError, match='checksum|size'):
                 FacetClassifier(d, backend='onnx')
 
     def test_gliclass_uses_the_bound_classifier_version(self):
@@ -529,10 +504,10 @@ class ArtifactMetadataContractTests(unittest.TestCase):
             d = Path(tmp)
             _write_gliclass_artifact(d)
             classifier = FacetClassifier(d, backend='onnx')
-            self.assertEqual(classifier.version, 'gliclass-768-test-v1')
+            assert classifier.version == 'gliclass-768-test-v1'
 
 
-class VersionIdentityTests(unittest.TestCase):
+class VersionIdentityTests:
     def test_version_prefers_safetensors_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -542,18 +517,18 @@ class VersionIdentityTests(unittest.TestCase):
             (d / 'model.onnx').write_bytes(b'engine-reexported')
             v2 = FacetClassifier(d).version
         # Re-exporting the engine must not change the instrument identity.
-        self.assertEqual(v1, v2)
-        self.assertIn('@', v1)
+        assert v1 == v2
+        assert '@' in v1
 
     def test_version_falls_back_to_onnx_hash_without_safetensors(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / 'model.onnx').write_bytes(b'engine')
             v = FacetClassifier(d).version
-        self.assertIn('@', v)
+        assert '@' in v
 
 
-class ClassifyBatchOrderTests(unittest.TestCase):
+class ClassifyBatchOrderTests:
     """classify_batch iterates premises length-sorted (padding efficiency);
     the posteriors MUST scatter back to input positions — a shifted index
     would stamp one chunk with another chunk's facets."""
@@ -587,11 +562,11 @@ class ClassifyBatchOrderTests(unittest.TestCase):
         for t, s in zip(texts, stamps, strict=False):
             expected = min(len(t), cc.PREMISE_CHARS) / 10000.0
             for facet in FACETS:
-                self.assertAlmostEqual(s.posteriors[facet], expected)
+                assert s.posteriors[facet] == pytest.approx(expected, abs=5e-8)
         # And the pass really ran length-descending within each facet.
         per_facet = len(seen_batches) // len(FACETS)
         flat = [n for batch in seen_batches[:per_facet] for n in batch]
-        self.assertEqual(flat, sorted(flat, reverse=True))
+        assert flat == sorted(flat, reverse=True)
 
     def test_progress_units_unchanged_by_sorting(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -604,11 +579,11 @@ class ClassifyBatchOrderTests(unittest.TestCase):
                     on_progress=lambda done, total: calls.append((done, total)),
                 )
         # ceil(4/3)=2 batches x 5 facets = 10 units, monotonically advanced.
-        self.assertEqual(calls[-1], (10, 10))
-        self.assertEqual([d for d, _ in calls], list(range(1, 11)))
+        assert calls[-1] == (10, 10)
+        assert [d for d, _ in calls] == list(range(1, 11))
 
 
-class DirectMultilabelServingTests(unittest.TestCase):
+class DirectMultilabelServingTests:
     class _Encoding:
         def __init__(self, marker: int):
             self.ids = [marker, 1]
@@ -670,27 +645,17 @@ class DirectMultilabelServingTests(unittest.TestCase):
                     on_progress=lambda done, total: progress.append((done, total)),
                 )
 
-        self.assertEqual(len(clf._session.calls), 2)
-        self.assertEqual(progress, [(1, 2), (2, 2)])
-        self.assertTrue(all(
-            isinstance(value, str)
-            for batch in clf._tok.batches
-            for value in batch
-        ))
+        assert len(clf._session.calls) == 2
+        assert progress == [(1, 2), (2, 2)]
+        assert all(isinstance(value, str) for batch in clf._tok.batches for value in batch)
         expected = {
             facet: round(float(1.0 / (1.0 + np.exp(-logit))), 6)
             for facet, logit in zip(FACETS, logits, strict=True)
         }
-        self.assertEqual(
-            [stamp.posteriors for stamp in stamps],
-            [expected, expected, expected],
-        )
-        self.assertEqual(
-            {stamp.tau_version for stamp in stamps},
-            {'test-direct-calibration-v1'},
-        )
+        assert [stamp.posteriors for stamp in stamps] == [expected, expected, expected]
+        assert {stamp.tau_version for stamp in stamps} == {'test-direct-calibration-v1'}
 
-    def test_direct_mode_rejects_wrong_logit_shape(self):
+    def test_direct_mode_rejects_wrong_logit_shape(self, subtests):
         bad_outputs = (
             np.zeros((2, len(FACETS) - 1), dtype=np.float32),
             np.zeros((1, len(FACETS)), dtype=np.float32),
@@ -698,16 +663,13 @@ class DirectMultilabelServingTests(unittest.TestCase):
             np.full((2, len(FACETS)), np.nan, dtype=np.float32),
         )
         for output in bad_outputs:
-            with self.subTest(shape=output.shape), tempfile.TemporaryDirectory() as tmp:
+            with subtests.test(shape=output.shape), tempfile.TemporaryDirectory() as tmp:
                 clf = self._classifier(tmp, output)
-                with self.assertRaisesRegex(
-                    ValueError,
-                    'logits (?:shape|contain non-finite)',
-                ):
+                with pytest.raises(ValueError, match='logits (?:shape|contain non-finite)'):
                     clf.classify_batch(['aa', 'b'])
 
 
-class GLiClassServingTests(unittest.TestCase):
+class GLiClassServingTests:
     class _Encoding:
         def __init__(self, marker: int):
             self.ids = [marker, 1]
@@ -787,16 +749,10 @@ class GLiClassServingTests(unittest.TestCase):
             f'<<LABEL>>{GLICLASS_LABEL_PROMPTS[facet]}'
             for facet in FACETS
         )
-        self.assertEqual(
-            classifier._tok.batches,
-            [[f'{expected_prompt}<<SEP>>body']],
-        )
-        self.assertEqual(len(classifier._session.calls), 1)
-        self.assertEqual(
-            stamps[0].posteriors,
-            {facet: 0.5 for facet in FACETS},
-        )
-        self.assertEqual(stamps[0].tau_version, 'gliclass-768-test-recall-v1')
+        assert classifier._tok.batches == [[f'{expected_prompt}<<SEP>>body']]
+        assert len(classifier._session.calls) == 1
+        assert stamps[0].posteriors == {facet: 0.5 for facet in FACETS}
+        assert stamps[0].tau_version == 'gliclass-768-test-recall-v1'
 
     def test_single_pass_applies_bound_probability_calibration(self):
         temperatures = {
@@ -820,25 +776,22 @@ class GLiClassServingTests(unittest.TestCase):
             stamp = classifier.classify('body')
 
         expected = round(float(1.0 / (1.0 + np.exp(-1.0))), 6)
-        self.assertEqual(
-            stamp.posteriors,
-            {facet: expected for facet in FACETS},
-        )
+        assert stamp.posteriors == {facet: expected for facet in FACETS}
 
     def test_dynamic_onnx_geometry_is_required(self):
         _validate_onnx_session_geometry(self._GeometrySession())
 
-        with self.assertRaisesRegex(ValueError, 'dynamic'):
+        with pytest.raises(ValueError, match='dynamic'):
             _validate_onnx_session_geometry(
                 self._GeometrySession(sequence_dim=768),
             )
-        with self.assertRaisesRegex(ValueError, 'five'):
+        with pytest.raises(ValueError, match='five'):
             _validate_onnx_session_geometry(
                 self._GeometrySession(classes=25),
             )
 
 
-class LegacyNliPreservationTests(unittest.TestCase):
+class LegacyNliPreservationTests:
     def test_metadata_free_entailment_head_keeps_five_hypothesis_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -865,19 +818,6 @@ class LegacyNliPreservationTests(unittest.TestCase):
             text = 'x' * (cc.PREMISE_CHARS + 50)
             stamp = clf.classify(text)
 
-        self.assertEqual(
-            [hypothesis for _, hypothesis in calls],
-            list(FACET_HYPOTHESES.values()),
-        )
-        self.assertTrue(all(
-            premises == ['x' * cc.PREMISE_CHARS]
-            for premises, _ in calls
-        ))
-        self.assertEqual(
-            stamp.posteriors,
-            {facet: (index + 1) / 10 for index, facet in enumerate(FACETS)},
-        )
-
-
-if __name__ == '__main__':
-    unittest.main()
+        assert [hypothesis for _, hypothesis in calls] == list(FACET_HYPOTHESES.values())
+        assert all(premises == ['x' * cc.PREMISE_CHARS] for premises, _ in calls)
+        assert stamp.posteriors == {facet: (index + 1) / 10 for index, facet in enumerate(FACETS)}

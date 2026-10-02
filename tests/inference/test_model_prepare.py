@@ -17,15 +17,6 @@ from daecore.inference.model_preparation import (
 
 
 @pytest.fixture
-def model_home(monkeypatch, tmp_path):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
-    monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
-    monkeypatch.delenv('DAECORE_MODELS_READ_ONLY', raising=False)
-    return tmp_path / 'home'
-
-
-@pytest.fixture
 def config():
     return SimpleNamespace(
         embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
@@ -184,18 +175,34 @@ def test_managed_classifier_bundle_gets_the_functional_probe(
     # Byte identity cannot prove a session still constructs after a runtime
     # change: the managed bundle's staged graph gets the same functional
     # probe, and a probe failure must surface.
+    import onnx
+    import onnxruntime as ort
+    from onnx import TensorProto, helper
+
     staged = tmp_path / 'managed-classifier'
     staged.mkdir()
+    # A graph that builds and runs on CPU but answers NaN for any input.
+    graph = helper.make_graph(
+        [helper.make_node('Add', ['x', 'nan'], ['y'])],
+        'nan-classifier',
+        [helper.make_tensor_value_info('x', TensorProto.FLOAT, [1])],
+        [helper.make_tensor_value_info('y', TensorProto.FLOAT, [1])],
+        initializer=[helper.make_tensor('nan', TensorProto.FLOAT, [1], [float('nan')])],
+    )
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)], ir_version=8),
+              str(staged / 'model.onnx'))
     probed: list[tuple[Path, tuple[str, ...]]] = []
+    session = ort.InferenceSession
+
+    def recorded_session(path, *args, **kwargs):
+        providers = kwargs.get('providers') or ()
+        probed.append((Path(path), tuple(entry if isinstance(entry, str) else entry[0] for entry in providers)))
+        return session(path, *args, **kwargs)
+
     monkeypatch.setattr(
         'daecore.inference.roles.classifier._ensure_classifier_staged', lambda: staged,
     )
-    monkeypatch.setattr(
-        'daecore.inference.assurance_provider.placement_failure',
-        lambda path, providers=None: probed.append(
-            (path, tuple(providers or ())),
-        ) or 'the graph produced empty or non-finite outputs',
-    )
+    monkeypatch.setattr(ort, 'InferenceSession', recorded_session)
     with pytest.raises(
         RuntimeError,
         match='classifier functional probe: the graph produced empty',

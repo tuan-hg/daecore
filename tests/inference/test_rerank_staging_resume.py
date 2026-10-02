@@ -11,14 +11,6 @@ from daecore.inference.sequence_budget import tokenizer_identity_fingerprints
 from tests._helpers.rerank_staging import _fixture_realization, build_pair_tokenizer, copy_download
 
 
-@pytest.fixture
-def model_home(monkeypatch, tmp_path):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
-    monkeypatch.delenv("DAECORE_MODELS_READ_ONLY", raising=False)
-    return tmp_path / "home"
-
-
 @pytest.mark.parametrize('transfer_name', ['model.onnx.incomplete', 'model.onnx'])
 def test_tokenizer_only_stage_preserves_graph_transfer_state(
     model_home, monkeypatch, tmp_path, transfer_name,

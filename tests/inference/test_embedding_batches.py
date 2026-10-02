@@ -4,9 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.batch_geometry import RealizationGeometry
 from daecore.inference.device_memory import DeviceMemory
-from daecore.inference.model.registry import EMBED_MODEL_SPECS
+from daecore.inference.model.registry import EMBED_MODEL_SPECS, RealizationGeometry
 from daecore.inference.roles import embedding
 
 

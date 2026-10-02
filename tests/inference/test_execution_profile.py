@@ -9,11 +9,15 @@ restate.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
 import daecore.inference.profile as profile
-from daecore.inference.profile import HardwareSnapshot, ModelRole, circuit
+from daecore.inference.profile import HardwareSnapshot, ModelRole
+
+# Capacity, queue and request-budget pressure cools for its specified two seconds.
+CAPACITY_COOLDOWN_SECONDS = 2.0
 
 
 def _hw(platform, machine, detected, detail):
@@ -319,23 +323,23 @@ class TestPersistedState:
 class TestCircuitBreaker:
     @pytest.fixture(autouse=True)
     def _fresh(self):
-        circuit.reset_breakers_for_tests()
+        profile.reset_breakers_for_tests()
         yield
-        circuit.reset_breakers_for_tests()
+        profile.reset_breakers_for_tests()
 
     def test_failures_cool_down_then_latch_and_success_clears(self):
         role = ModelRole.RERANKING
-        assert circuit.should_attempt(role)
-        snapshot = circuit.note_failure(role, 'boom')
+        assert profile.should_attempt(role)
+        snapshot = profile.note_failure(role, 'boom')
         assert snapshot.state == 'cooling'
-        assert not circuit.should_attempt(role)
-        for index in range(circuit.LATCH_AFTER_CONSECUTIVE_FAILURES - 1):
-            snapshot = circuit.note_failure(role, f'boom {index}')
+        assert not profile.should_attempt(role)
+        for index in range(profile.LATCH_AFTER_CONSECUTIVE_FAILURES - 1):
+            snapshot = profile.note_failure(role, f'boom {index}')
         assert snapshot.state == 'latched'
-        assert not circuit.should_attempt(role)
-        circuit.note_success(role)
-        assert circuit.should_attempt(role)
-        assert circuit.breaker_snapshots() == {}
+        assert not profile.should_attempt(role)
+        profile.note_success(role)
+        assert profile.should_attempt(role)
+        assert profile.breaker_snapshots() == {}
 
     @pytest.mark.parametrize('code', [
         'gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_capacity_unknown', 'gpu_queue_timeout',
@@ -345,30 +349,30 @@ class TestCircuitBreaker:
         from daecore.inference.execution import AcceleratorError
 
         clock = [100.]
-        monkeypatch.setattr('daecore.inference.profile.circuit.time.monotonic', lambda: clock[0])
+        monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
         role = ModelRole.RERANKING
         pressure = AcceleratorError(code, provider='CUDAExecutionProvider')
-        for _ in range(circuit.LATCH_AFTER_CONSECUTIVE_FAILURES + 1):
-            snapshot = circuit.note_failure(role, pressure)
+        for _ in range(profile.LATCH_AFTER_CONSECUTIVE_FAILURES + 1):
+            snapshot = profile.note_failure(role, pressure)
             assert snapshot.state == 'cooling' and snapshot.temporary
             assert snapshot.consecutive_failures == 0
-            assert circuit.breaker_snapshots()[role.value]['temporary'] is True
-            clock[0] += circuit.CAPACITY_RETRY_COOLDOWN_SECONDS
-            assert circuit.should_attempt(role)
-        circuit.note_failure(role, RuntimeError('device lost'))
+            assert profile.breaker_snapshots()[role.value]['temporary'] is True
+            clock[0] += CAPACITY_COOLDOWN_SECONDS
+            assert profile.should_attempt(role)
+        profile.note_failure(role, RuntimeError('device lost'))
         clock[0] += 1
-        snapshot = circuit.note_failure(role, pressure)
+        snapshot = profile.note_failure(role, pressure)
         assert not snapshot.temporary and snapshot.last_failure_reason == 'RuntimeError: device lost'
         assert snapshot.consecutive_failures == 1
-        clock[0] += circuit.CAPACITY_RETRY_COOLDOWN_SECONDS
-        assert not circuit.should_attempt(role), 'pressure cannot shorten a provider-fault cooldown'
-        clock[0] += circuit.RETRY_COOLDOWN_SECONDS
-        assert circuit.should_attempt(role)
-        snapshot = circuit.note_failure(role, pressure)
+        clock[0] += CAPACITY_COOLDOWN_SECONDS
+        assert not profile.should_attempt(role), 'pressure cannot shorten a provider-fault cooldown'
+        clock[0] += profile.RETRY_COOLDOWN_SECONDS
+        assert profile.should_attempt(role)
+        snapshot = profile.note_failure(role, pressure)
         assert not snapshot.temporary and snapshot.last_failure_reason == 'RuntimeError: device lost'
         assert snapshot.consecutive_failures == 1, 'expiry of cooldown is not proof of recovery'
-        circuit.note_success(role)
-        assert circuit.should_attempt(role) and circuit.breaker_snapshots() == {}
+        profile.note_success(role)
+        assert profile.should_attempt(role) and profile.breaker_snapshots() == {}
 
     def test_latching_persists_a_suspect_marker_when_a_record_exists(
         self, tmp_path, monkeypatch,
@@ -384,12 +388,12 @@ class TestCircuitBreaker:
             selection_reason='test',
             verification_detail='test',
         )
-        for index in range(circuit.LATCH_AFTER_CONSECUTIVE_FAILURES):
-            circuit.note_failure(ModelRole.RERANKING, f'device lost {index}')
+        for index in range(profile.LATCH_AFTER_CONSECUTIVE_FAILURES):
+            profile.note_failure(ModelRole.RERANKING, f'device lost {index}')
         record = profile.load_state_strict()
         assert record.suspect is not None
         assert 'reranking' in record.suspect
-        circuit.note_success(ModelRole.RERANKING)
+        profile.note_success(ModelRole.RERANKING)
         assert profile.load_state_strict().suspect is None
 
     def test_first_success_after_restart_clears_the_durable_marker(
@@ -407,9 +411,9 @@ class TestCircuitBreaker:
             verification_detail='test',
         )
         profile.record_suspect(ModelRole.RERANKING, 'prior process failed')
-        circuit.reset_breakers_for_tests()
+        profile.reset_breakers_for_tests()
 
-        circuit.note_success(ModelRole.RERANKING)
+        profile.note_success(ModelRole.RERANKING)
 
         assert profile.load_state_strict().suspect is None
 

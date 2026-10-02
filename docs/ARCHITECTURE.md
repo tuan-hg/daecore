@@ -179,7 +179,12 @@ flows that probe the roles: model preparation behind `daecore models prepare`,
 install and update; the read-only per-role model status every reporting
 surface consumes; preparation progress; and the assurance plug-ins. Doctor
 names the preparation command without running it, and the daemon recovers the
-embedder and reranker on first use through the staging layer directly.
+embedder and reranker on first use through the staging layer directly. Code
+outside inference, tests and eval included, imports only the modules inference
+publishes, and the execution profile only through its interface. The named
+list in `tests/architecture/test_public_modules.py` gives the implementation
+tests that may reach an inference internal to fake hardware or failures no
+test machine produces, each with that condition, and it only shrinks.
 
 ## Package layering
 
