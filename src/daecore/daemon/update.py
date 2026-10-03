@@ -675,6 +675,7 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
                 errors='replace',
                 timeout=120,
                 env=probe_env,
+                **no_window_kwargs(),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RuntimeError(f'{label} could not run: {exc}') from exc

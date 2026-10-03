@@ -91,6 +91,7 @@ ALLOWED: dict[str, set[str]] = {
         "setup",
         "status",
         "storage",
+        "subprocesses",  # Update and relocation start child processes without a window.
         "sync",
         "transfer",
     },
@@ -167,12 +168,14 @@ ALLOWED: dict[str, set[str]] = {
         "security",
         "sentinel",
         "storage",  # The install preflight uses storage's filesystem virtualization probe.
+        "subprocesses",  # The approved-refresh worker runs without a window.
     },
     "sync": {"_atomic_file", "daemon", "memory", "workspace"},
     # Continuity transfer publishes through the offline fence; its recovery
     # adapter binds the journal-bound rollback-snapshot primitives, while its
-    # wire validator uses memory's canonical record/reference rules.
-    "transfer": {"memory", "operations", "work"},
+    # wire validator uses memory's canonical record/reference rules; its
+    # fresh-process verifier runs without a window.
+    "transfer": {"memory", "operations", "subprocesses", "work"},
     # operations: canonical-store and recovery-artifact guards on writers.
     "storage": {"_atomic_file", "assurance", "operations", "work"},
     # Workspace identity reads git without a console window.

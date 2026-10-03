@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from daecore.subprocesses import no_window_kwargs
 from daecore.time_utils import utc_now
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
@@ -825,6 +826,7 @@ def _verify_in_fresh_process(
             timeout=timeout,
             env=env,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise TransferError(f'fresh-process verification could not run: {type(exc).__name__}') from exc

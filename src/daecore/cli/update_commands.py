@@ -50,6 +50,7 @@ from daecore._atomic_file import atomic_copy_file
 from daecore.cli import core_wheels, data
 from daecore.package_install import runtime_executable as _exe
 from daecore.relay import maintenance_refusal
+from daecore.subprocesses import no_window_kwargs
 
 # Terminal presentation rides `daecore.term` exclusively: the captured
 # install stages flow through one live phase group, with `term.step`/
@@ -219,7 +220,7 @@ def _installed_version(venv_root: Path) -> str | None:
             [str(_exe(venv_root, 'python')), '-c',
              'import importlib.metadata as m; print(m.version("daecore"))'],
             capture_output=True, text=True, encoding='utf-8', errors='replace',
-            env=_isolated_runtime_env(),
+            env=_isolated_runtime_env(), **no_window_kwargs(),
         )
     except OSError:
         return None
@@ -271,6 +272,7 @@ def _templates_current(daecore_exe: str) -> bool:
         capture_output=True, text=True,
         encoding='utf-8', errors='replace',
         env=_isolated_runtime_env(_update_convergence_env()),
+        **no_window_kwargs(),
     )
     return proc.returncode == 0
 
@@ -391,7 +393,7 @@ def _remaining_reconcile_rules(
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', cwd=cwd,
                               env=_isolated_runtime_env(_update_convergence_env()),
-                              timeout=_DRIFT_PLAN_TIMEOUT_SEC)
+                              timeout=_DRIFT_PLAN_TIMEOUT_SEC, **no_window_kwargs())
         if proc.returncode not in (0, 3):
             return None
         # One JSON object and nothing else: json.loads refuses trailing text,
@@ -509,7 +511,7 @@ def _run(
         # complete log per failure, while the terminal shows only its final detail.
         with TemporaryFile() as transcript:
             proc = subprocess.run(cmd, stdout=transcript, stderr=subprocess.STDOUT,
-                                  env=merged_env, cwd=cwd)
+                                  env=merged_env, cwd=cwd, **no_window_kwargs())
             if proc.returncode != 0:
                 detail = failure_output(transcript)
                 if detail:

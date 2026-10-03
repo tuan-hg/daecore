@@ -1209,3 +1209,27 @@ def test_relocate_backup_with_corrupted_marker_refused_for_active_use(tmp_path):
     assert verdict.rule == "retired-marker"
     with pytest.raises(database.StoreFsUnsafeError, match="retired-marker"):
         database.ensure_active_store_fs(backup)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="console windows exist only on Windows")
+def test_relocation_restart_starts_its_launcher_without_a_window(monkeypatch, tmp_path):
+    import subprocess
+    import sys
+
+    from daecore.cli import relocate_commands
+
+    launched: list[tuple[list[str], int]] = []
+    monkeypatch.setattr("daecore.daemon.spawn_guard.daemon_spawn_refusal", lambda: None)
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda cmd, **kwargs: launched.append((cmd, kwargs.get("creationflags", 0))),
+    )
+
+    assert relocate_commands.restart_daemon(tmp_path / "home") is True
+
+    [(cmd, flags)] = launched
+    assert flags & subprocess.CREATE_NO_WINDOW
+    assert not flags & subprocess.DETACHED_PROCESS
+    windowless = Path(sys.executable).with_name("pythonw.exe")
+    assert cmd[0] == str(windowless if windowless.is_file() else Path(sys.executable))

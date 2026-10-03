@@ -73,6 +73,7 @@ from daecore.cli.relocation_state import (
 )
 from daecore.paths import home as daecore_home
 from daecore.storage.database import invalidate_path
+from daecore.subprocesses import no_window_kwargs
 
 _DAEMON_STOP_TIMEOUT = 5.0
 
@@ -354,6 +355,7 @@ def _send_terminate(pid: int) -> None:
             capture_output=True,
             check=False,
             timeout=5.0,
+            **no_window_kwargs(),
         )
         return
     try:
@@ -369,6 +371,7 @@ def _send_force_kill(pid: int) -> None:
             capture_output=True,
             check=False,
             timeout=5.0,
+            **no_window_kwargs(),
         )
         return
     try:
@@ -431,8 +434,14 @@ def restart_daemon(target: Path) -> bool:
         "env": env,
     }
     if os.name == "nt":
+        # A detached console interpreter gets a visible console window of its
+        # own. The sibling windowless interpreter has none; if it is missing,
+        # a hidden console keeps the console interpreter out of sight.
+        windowless = Path(sys.executable).with_name("pythonw.exe")
+        if windowless.is_file():
+            cmd[0] = str(windowless)
         kwargs["creationflags"] = (
-            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
             | subprocess.CREATE_NEW_PROCESS_GROUP
         )
     else:

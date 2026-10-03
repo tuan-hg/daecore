@@ -9,6 +9,7 @@ import pytest
 
 from daecore.cli import update_commands as up
 from daecore.daemon import update_state
+from daecore.subprocesses import no_window_kwargs
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
@@ -93,7 +94,10 @@ class ReconcilePlanProbeTests:
         kwargs = run.call_args.kwargs
         env = kwargs.pop('env')
         assert command == ['C:/runtime/daecore.exe', '_drift-plan']
-        assert kwargs == {'capture_output': True, 'text': True, 'encoding': 'utf-8', 'errors': 'replace', 'cwd': 'C:/unregistered-cwd', 'timeout': up._DRIFT_PLAN_TIMEOUT_SEC}
+        assert kwargs == {
+            'capture_output': True, 'text': True, 'encoding': 'utf-8', 'errors': 'replace',
+            'cwd': 'C:/unregistered-cwd', 'timeout': up._DRIFT_PLAN_TIMEOUT_SEC, **no_window_kwargs(),
+        }
         assert 'PYTHONPATH' not in env
         assert 'PYTHONHOME' not in env
         assert env['DAECORE_UPDATE_CONVERGENCE'] == '1'
