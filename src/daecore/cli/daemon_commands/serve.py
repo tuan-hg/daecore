@@ -369,9 +369,10 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # The pidfile publishes this run's attach secret and the relay
             # directory holds the script every host launches, so both must
             # stay private to the owning user. POSIX mode bits are repaired
-            # here; Windows access-control lists are observed only and surface
-            # through Doctor, with the principals the operator declared in
-            # `[posture] trusted_principals` counted as trusted.
+            # and reported here. Windows access-control lists are observed
+            # only, and judging them needs the managed hosts' sandbox
+            # principals, which the daemon plans off the startup path; the
+            # daemon reports them there and Doctor reads the same judgment.
             from daecore.paths import home as _daecore_home
             from daecore.security.posture import (
                 configured_trusted_principals,
@@ -390,19 +391,12 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                     detail=f'{type(exc).__name__}: {exc}', stream=sys.stderr,
                 )
             else:
-                if not posture_report.private:
-                    # Windows is observe-only, and a POSIX path another user
-                    # owns cannot be repaired from here: say so at boot rather
-                    # than serving silently.
+                if not posture_report.private and _os.name != 'nt':
+                    # A POSIX path another user owns cannot be repaired from
+                    # here: say so at boot rather than serving silently.
                     term.step(
                         'warn', 'home posture not private',
-                        detail=', '.join(
-                            f'{item.label}: {item.detail or item.state}'
-                            for item in (
-                                *posture_report.exposed, *posture_report.unverified,
-                            )
-                        ),
-                        stream=sys.stderr,
+                        detail=posture_report.concerns, stream=sys.stderr,
                     )
             from daecore.security import lock_state as _lock_state
             from daecore.security.key_material import KeyMaterialUnavailableError

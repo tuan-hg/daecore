@@ -16,6 +16,7 @@ from watchdog.observers.polling import PollingObserver
 from daecore import paths
 from daecore.daemon import sync_policy
 from daecore.observability.query_log import reindex_log_path
+from daecore.security import posture
 from daecore.server import lifecycle, transport
 from tests._helpers.serving_index import config_for_index, create_index
 
@@ -97,14 +98,81 @@ def test_background_services_are_independent_of_readiness_and_each_other(monkeyp
         if corpus_fails:
             raise RuntimeError('observer unavailable')
 
+    def sandboxes(*, wait=False, **_kw):
+        if wait:
+            calls.append('sandboxes')
+        return ()
+
+    def judged(*_args, **_kwargs):
+        calls.append('posture')
+        return _posture_report()
+
     monkeypatch.setattr(serving, 'warm', lambda: pytest.fail('housekeeping performed model warm-up'))
     monkeypatch.setattr(serving.watchers, 'start_corpus', corpus)
     monkeypatch.setattr(serving.watchers, 'start_native', lambda: calls.append('native'))
     monkeypatch.setattr(transport, '_accelerator_info_cached', lambda: calls.append('hardware'))
-    monkeypatch.setattr(transport, '_host_sandboxes_cached', lambda **_kw: None)
+    monkeypatch.setattr(transport, '_host_sandboxes_cached', sandboxes)
+    monkeypatch.setattr(posture, 'inspect_posture', judged)
     monkeypatch.setattr(transport, '_run_boot_housekeeping', lambda _profile: calls.append('housekeeping'))
     transport._background_boot(start_lifecycle_services=lifecycle_services)
-    assert calls == (['hardware', 'corpus', 'native', 'housekeeping'] if lifecycle_services else ['housekeeping'])
+    # Windows posture is judged once host sandboxes are known; serve judges POSIX.
+    windows_posture = ['posture'] if os.name == 'nt' else []
+    assert calls == (
+        ['hardware', 'sandboxes', *windows_posture, 'corpus', 'native', 'housekeeping']
+        if lifecycle_services else ['housekeeping']
+    )
+
+
+def _posture_report(*exposed):
+    return posture.PostureReport('nt', tuple(
+        posture.PostureItem(label, posture.KIND_DIR, posture.STATE_EXPOSED, detail)
+        for label, detail in exposed
+    ))
+
+
+def _boot_judging_posture(monkeypatch, judged):
+    """Run the lifecycle boot with every other background step stubbed."""
+    serving = lifecycle.get_context()
+    monkeypatch.setattr(serving.watchers, 'start_corpus', lambda: None)
+    monkeypatch.setattr(serving.watchers, 'start_native', lambda: None)
+    monkeypatch.setattr(transport, '_accelerator_info_cached', lambda: None)
+    monkeypatch.setattr(transport, '_host_sandboxes_cached', lambda **_kw: ())
+    monkeypatch.setattr(transport, '_run_boot_housekeeping', lambda _profile: None)
+    monkeypatch.setattr(posture, 'inspect_posture', judged)
+    transport._background_boot(start_lifecycle_services=True)
+
+
+def _posture_lines(capsys):
+    return [line for line in capsys.readouterr().err.splitlines() if 'home posture' in line]
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='serve judges POSIX posture before the daemon boots')
+def test_windows_posture_is_reported_with_the_health_reads_judgment(monkeypatch, capsys):
+    exposed = _posture_report(('relay', 'access granted to OtherUsers'))
+    _boot_judging_posture(monkeypatch, lambda *_args, **_kwargs: exposed)
+    assert _posture_lines(capsys) == [
+        'daecore: home posture not private (relay: access granted to OtherUsers)',
+    ]
+
+    _boot_judging_posture(monkeypatch, lambda *_args, **_kwargs: _posture_report())
+    assert _posture_lines(capsys) == []
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='serve judges POSIX posture before the daemon boots')
+def test_an_unreadable_windows_posture_is_reported_as_unverified(monkeypatch, capsys):
+    def unreadable(*_args, **_kwargs):
+        raise OSError('access denied')
+
+    _boot_judging_posture(monkeypatch, unreadable)
+    assert _posture_lines(capsys) == ['daecore: home posture unverified (access denied)']
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Windows posture waits for host sandbox planning')
+def test_posix_posture_is_left_to_serves_boot_repair(monkeypatch, capsys):
+    _boot_judging_posture(
+        monkeypatch, lambda *_args, **_kwargs: pytest.fail('POSIX posture was judged twice'),
+    )
+    assert _posture_lines(capsys) == []
 
 
 @pytest.mark.parametrize('kind', ['http', 'stdio'])

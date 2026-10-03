@@ -81,6 +81,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             _profile('host_sandboxes_plan', (time.perf_counter() - t) * 1000)
         except Exception as exc:  # noqa: BLE001 - a grant then reads as exposure
             print(f"daecore: host sandbox recognition skipped ({exc})", file=sys.stderr)
+        _report_home_posture()
         try:
             t = time.perf_counter()
             get_context().watchers.start_corpus()
@@ -1652,6 +1653,47 @@ def _plan_host_sandboxes(stamp: tuple) -> None:
         _HOST_SANDBOXES_PLANNING = False
 
 
+def _home_posture():
+    """The home's private-file posture, judged the same way for every reader.
+
+    The declared principals come from configuration and the recognised host
+    sandboxes from the managed-host plan. A fault reading the declared ones
+    must not hide an exposure, so it leaves the built-in trusted set in place.
+    """
+    from daecore.paths import home
+    from daecore.security.posture import configured_trusted_principals, inspect_posture
+
+    trusted_principals: tuple[str, ...] = ()
+    try:
+        trusted_principals = configured_trusted_principals(get_context().config())
+    except Exception:  # noqa: BLE001 - a declared grant then reads as exposure
+        pass
+    return inspect_posture(
+        home(),
+        trusted_principals=trusted_principals,
+        host_sandboxes=_host_sandboxes_cached(),
+    )
+
+
+def _report_home_posture() -> None:
+    """Report a Windows home that is not private, once host sandboxes are known.
+
+    Windows access-control lists can be judged only with the managed hosts'
+    sandbox principals, so the warning waits for that plan and uses the same
+    judgment as an authenticated health read. serve's boot check repairs and
+    reports POSIX posture itself.
+    """
+    if os.name != 'nt':
+        return
+    try:
+        report = _home_posture()
+    except Exception as exc:  # noqa: BLE001 - posture is observed; boot never depends on it
+        print(f"daecore: home posture unverified ({exc})", file=sys.stderr)
+        return
+    if not report.private:
+        print(f"daecore: home posture not private ({report.concerns})", file=sys.stderr)
+
+
 def _host_sandboxes_cached(
     *,
     wait: bool = False,
@@ -1904,25 +1946,8 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
     # Observed on authenticated reads so Doctor and ``status`` see an exposure
     # the moment it appears; never repaired from here.
     posture_block: dict | None = None
-    # The declared principals come from configuration and the recognised
-    # host sandboxes from the managed-host plan. A fault in either must
-    # not hide an exposure, so it leaves the built-in trusted set in
-    # place and the posture is still reported.
-    trusted_principals: tuple[str, ...] = ()
     try:
-        from daecore.security.posture import configured_trusted_principals
-
-        trusted_principals = configured_trusted_principals(get_context().config())
-    except Exception:  # noqa: BLE001 - a declared grant then reads as exposure
-        pass
-    try:
-        from daecore.security.posture import inspect_posture
-
-        posture_block = inspect_posture(
-            _daecore_home_path(),
-            trusted_principals=trusted_principals,
-            host_sandboxes=_host_sandboxes_cached(),
-        ).as_dict()
+        posture_block = _home_posture().as_dict()
     except Exception as exc:  # noqa: BLE001 untriaged
         posture_block = {'error': str(exc)}
 

@@ -90,6 +90,14 @@ class PostureReport:
         is not proven private."""
         return not self.exposed and not self.unverified
 
+    @property
+    def concerns(self) -> str:
+        """The exposed and unverified paths, as one warning's detail."""
+        return ', '.join(
+            f'{item.label}: {item.detail or item.state}'
+            for item in (*self.exposed, *self.unverified)
+        )
+
     def as_dict(self) -> dict[str, object]:
         return {
             'platform': self.platform,

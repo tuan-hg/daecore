@@ -381,6 +381,16 @@ def test_principal_matching_accepts_a_local_name_without_its_machine_prefix():
     )
 
 
+def test_concerns_name_every_exposed_and_unverified_path():
+    report = posture.PostureReport('nt', (
+        posture.PostureItem('home', posture.KIND_DIR, posture.STATE_PRIVATE),
+        posture.PostureItem('relay', posture.KIND_DIR, posture.STATE_EXPOSED, 'access granted to OtherUsers'),
+        posture.PostureItem('pidfile', posture.KIND_FILE, posture.STATE_UNVERIFIED),
+    ))
+    assert report.concerns == 'relay: access granted to OtherUsers, pidfile: unverified'
+    assert posture.PostureReport('nt', ()).concerns == ''
+
+
 def test_configured_trusted_principals_reads_the_posture_table():
     from types import SimpleNamespace
 
