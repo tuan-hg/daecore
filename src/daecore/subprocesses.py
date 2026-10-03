@@ -159,4 +159,97 @@ def no_window_kwargs() -> dict[str, int]:
     return {}
 
 
-__all__ = ["collect_failure_logs", "failure_output", "no_window_kwargs"]
+def console_handoff_kwargs() -> dict[str, object]:
+    """Share an existing console, otherwise preserve usable host pipes without one."""
+    if os.name != 'nt':
+        return {}
+    import ctypes
+
+    console_window = ctypes.windll.kernel32.GetConsoleWindow
+    console_window.restype = ctypes.c_void_p
+    if console_window():
+        return {}
+    kwargs: dict[str, object] = {'creationflags': subprocess.CREATE_NO_WINDOW}
+    for name in ('stdin', 'stdout', 'stderr'):
+        stream = getattr(sys, name, None)
+        try:
+            os.fstat(stream.fileno())
+        except (AttributeError, OSError, TypeError, ValueError):
+            stream = subprocess.DEVNULL
+        kwargs[name] = stream
+    return kwargs
+
+
+def windowless_spawn_context():
+    """Spawn background IPC workers without changing process-global settings."""
+    import multiprocessing
+
+    if os.name == 'nt':
+        return _WindowlessSpawnContext()
+    return multiprocessing.get_context('spawn')
+
+
+if os.name == 'nt':
+    import _winapi
+    import msvcrt
+    from multiprocessing import popen_spawn_win32, spawn, util
+    from multiprocessing.context import SpawnContext, SpawnProcess, reduction, set_spawning_popen
+
+    class _WindowlessPopen(popen_spawn_win32.Popen):
+        """CPython's Windows spawn handshake with a windowless creation flag.
+
+        Keep its venv redirector bypass: selecting a sibling pythonw redirector
+        instead makes Process.pid and terminate() address the intermediary.
+        This adapts CPython's multiprocessing.popen_spawn_win32 (PSF license);
+        wait, terminate, handle duplication and close remain stdlib-owned.
+        """
+
+        def __init__(self, process_obj):
+            prep_data = spawn.get_preparation_data(process_obj.name)
+            read_handle, write_handle = _winapi.CreatePipe(None, 0)
+            write_fd = msvcrt.open_osfhandle(write_handle, 0)
+            command = spawn.get_command_line(parent_pid=os.getpid(), pipe_handle=read_handle)
+            executable = spawn.get_executable()
+            if popen_spawn_win32.WINENV and popen_spawn_win32._path_eq(executable, sys.executable):
+                command[0] = executable = sys._base_executable
+                env = dict(os.environ, __PYVENV_LAUNCHER__=sys.executable)
+            else:
+                env = None
+            command_line = ' '.join(f'"{part}"' for part in command)
+            with open(write_fd, 'wb', closefd=True) as to_child:
+                try:
+                    handle, thread, pid, _tid = _winapi.CreateProcess(
+                        executable, command_line, None, None, False,
+                        subprocess.CREATE_NO_WINDOW, env, None, None,
+                    )
+                    _winapi.CloseHandle(thread)
+                except BaseException:
+                    _winapi.CloseHandle(read_handle)
+                    raise
+                self.pid = pid
+                self.returncode = None
+                self._handle = handle
+                self.sentinel = int(handle)
+                self.finalizer = util.Finalize(
+                    self, popen_spawn_win32._close_handles, (self.sentinel, int(read_handle)),
+                )
+                set_spawning_popen(self)
+                try:
+                    reduction.dump(prep_data, to_child)
+                    reduction.dump(process_obj, to_child)
+                finally:
+                    set_spawning_popen(None)
+
+    class _WindowlessProcess(SpawnProcess):
+        @staticmethod
+        def _Popen(process_obj):
+            return _WindowlessPopen(process_obj)
+
+    class _WindowlessSpawnContext(SpawnContext):
+        Process = _WindowlessProcess
+
+
+__all__ = [
+    "collect_failure_logs", "console_handoff_kwargs", "failure_output",
+    "no_window_kwargs", "windowless_spawn_context",
+]

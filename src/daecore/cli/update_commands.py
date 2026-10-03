@@ -50,7 +50,7 @@ from daecore._atomic_file import atomic_copy_file
 from daecore.cli import core_wheels, data
 from daecore.package_install import runtime_executable as _exe
 from daecore.relay import maintenance_refusal
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import console_handoff_kwargs, no_window_kwargs
 
 # Terminal presentation rides `daecore.term` exclusively: the captured
 # install stages flow through one live phase group, with `term.step`/
@@ -502,23 +502,7 @@ def _run(
         if isolated_python
         else ({**os.environ, **env} if env else None)
     )
-    kwargs = {}
-    if os.name == 'nt':
-        import ctypes
-
-        console_window = ctypes.windll.kernel32.GetConsoleWindow
-        console_window.restype = ctypes.c_void_p
-        if not console_window():
-            # Share a real console normally. A detached caller instead passes
-            # its usable stdio descriptors without giving the child a window.
-            kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
-            for name in ('stdin', 'stdout', 'stderr'):
-                stream = getattr(sys, name, None)
-                try:
-                    os.fstat(stream.fileno())
-                except (AttributeError, OSError, TypeError, ValueError):
-                    stream = subprocess.DEVNULL
-                kwargs[name] = stream
+    kwargs = console_handoff_kwargs()
     if quiet:
         from tempfile import TemporaryFile
 

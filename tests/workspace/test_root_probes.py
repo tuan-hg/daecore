@@ -1,9 +1,32 @@
 """An actually blocked helper cannot hold healthy roots or accumulate workers."""
+import os
 import time
+
+import pytest
 
 from daecore.workspace.filesystem import RootObservation
 from daecore.workspace.probes import RootProbePool, probe_workspaces
 from daecore.workspace.registry import WorkspaceEntry
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows worker creation flags')
+def test_probe_start_uses_windowless_spawn_policy(monkeypatch):
+    import _winapi
+    import subprocess
+
+    events = []
+    def start(*args):
+        events.append(args[5])
+        raise OSError('mocked worker start')
+
+    monkeypatch.setattr(_winapi, 'CreateProcess', start)
+    pool = RootProbePool()
+    try:
+        with pytest.raises(OSError, match='mocked worker start'):
+            pool.poll((WorkspaceEntry('ws-windowless', 'test', 'uninspected'),))
+    finally:
+        pool.close()
+    assert events == [subprocess.CREATE_NO_WINDOW]
 
 
 def _probe(root, identity):

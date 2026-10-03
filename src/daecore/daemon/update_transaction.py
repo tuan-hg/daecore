@@ -269,7 +269,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
     from daecore.daemon.switching import ActivationOutcome, _candidate_exe, update_lock_path
     from daecore.lifecycle_gate import process_start_identity
     from daecore.operations.runtime import yield_operation_admission
-    from daecore.subprocesses import no_window_kwargs
+    from daecore.subprocesses import console_handoff_kwargs
 
     if not update_lock.is_held or update_lock.path.resolve() != update_lock_path().resolve():
         raise RuntimeError("update continuation requires the actual held update lock")
@@ -294,12 +294,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
             env=_child_environment(),
             cwd=request["home"],
             check=False,
-            stdout=sys.stdout,
-            stderr=sys.stderr,
-            # CREATE_NO_WINDOW discards an inherited Windows console even
-            # with explicit output handles. Foreground work shares that console;
-            # redirected/background recovery must still avoid opening a window.
-            **(no_window_kwargs() if not (sys.stdout.isatty() or sys.stderr.isatty()) else {}),
+            **console_handoff_kwargs(),
         )
         _write(
             directory / "child-exit.json",

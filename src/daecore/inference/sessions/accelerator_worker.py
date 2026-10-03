@@ -15,7 +15,6 @@ from __future__ import annotations
 import atexit
 import logging
 import math
-import multiprocessing
 import socket
 import threading
 import time
@@ -38,6 +37,7 @@ from daecore.inference.execution import (
     request_lock,
     wait_for_availability,
 )
+from daecore.subprocesses import windowless_spawn_context
 
 _PROTOCOL_SCHEMA = 3
 _START_TIMEOUT_SEC = 20.0
@@ -423,7 +423,7 @@ class _WorkerClient:
             return
         self._discard_locked(terminate=False)
         self._quarantined = False
-        context = multiprocessing.get_context("spawn")
+        context = windowless_spawn_context()
         # A connected socket has no outstanding overlapped write buffer when
         # its peer exits. That makes deadline cancellation safe even during a
         # large send, including subsequent garbage collection on Windows.

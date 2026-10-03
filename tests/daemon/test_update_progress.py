@@ -8,6 +8,42 @@ from pathlib import Path
 
 import pytest
 
+from daecore.subprocesses import no_window_kwargs
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows NUL is a tty without proving a console')
+def test_consoleless_nul_dispatch_cannot_allocate_a_console(tmp_path, monkeypatch):
+    import contextlib
+    import ctypes
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from daecore import term
+    from daecore.daemon import switching
+    from daecore.daemon import update_transaction as tx
+    from daecore.operations import runtime
+
+    request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
+    monkeypatch.setattr(tx, '_read_request', lambda _: (request, tmp_path))
+    monkeypatch.setattr(switching, 'update_lock_path', lambda: tmp_path / 'update.lock')
+    monkeypatch.setattr(switching, '_candidate_exe', lambda *args: sys.executable)
+    monkeypatch.setattr(runtime, 'yield_operation_admission', contextlib.nullcontext)
+    monkeypatch.setattr(term, 'suspend_live_output', lambda **kwargs: contextlib.nullcontext())
+    monkeypatch.setattr(ctypes.windll.kernel32, 'GetConsoleWindow', Mock(return_value=0))
+    run = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(tx.subprocess, 'run', run)
+    with open(os.devnull, 'w') as output, monkeypatch.context() as child:
+        assert output.isatty()
+        child.setattr(sys, 'stdout', output)
+        child.setattr(sys, 'stderr', output)
+        child.setattr(sys, 'stdin', None)
+        outcome = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=tmp_path / 'update.lock'))
+        assert outcome.status == 'restoration-failed'
+        assert run.call_args.kwargs['creationflags'] == subprocess.CREATE_NO_WINDOW
+        assert run.call_args.kwargs['stdin'] == subprocess.DEVNULL
+        assert run.call_args.kwargs['stdout'] is output
+        assert run.call_args.kwargs['stderr'] is output
+
 
 def test_worker_output_arrives_before_completion(tmp_path):
     # A real grandchild waits for the test to acknowledge its output. Capturing
@@ -57,6 +93,7 @@ print('parent-receipt-verified', flush=True)
         [sys.executable, '-u', '-c', parent, str(tmp_path), child],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding='utf-8',
+        **no_window_kwargs(),
     ) as process:
         try:
             assert process.stdout is not None
@@ -107,11 +144,15 @@ def test_child_stages_stay_visible_when_the_animation_cannot_start(monkeypatch):
         assert 'Backing up memories and settings' in output.getvalue()
 
 
-@pytest.mark.parametrize('interactive', [False, True])
-def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeypatch, interactive):
+@pytest.mark.parametrize('has_console', [False, True])
+def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeypatch, has_console):
     import contextlib
+    import ctypes
+    from tempfile import TemporaryFile
     from types import SimpleNamespace
+    from unittest.mock import Mock
 
+    from daecore import term
     from daecore.daemon import switching
     from daecore.daemon import update_transaction as tx
     from daecore.operations import runtime
@@ -121,8 +162,9 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
     monkeypatch.setattr(switching, 'update_lock_path', lambda: tmp_path/'update.lock')
     monkeypatch.setattr(switching, '_candidate_exe', lambda *args: sys.executable)
     monkeypatch.setattr(runtime, 'yield_operation_admission', contextlib.nullcontext)
-    monkeypatch.setattr(sys.stdout, 'isatty', lambda: interactive)
-    monkeypatch.setattr(sys.stderr, 'isatty', lambda: False)
+    monkeypatch.setattr(term, 'suspend_live_output', lambda **kwargs: contextlib.nullcontext())
+    if os.name == 'nt':
+        monkeypatch.setattr(ctypes.windll.kernel32, 'GetConsoleWindow', Mock(return_value=int(has_console)))
     calls = []
 
     def execute(*args, **kwargs):
@@ -130,10 +172,14 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(tx.subprocess, 'run', execute)
-    outcome = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=tmp_path/'update.lock'))
-    assert outcome.status == 'restoration-failed'
-    assert calls[0]['stdout'] is sys.stdout and calls[0]['stderr'] is sys.stderr
-    if interactive:
-        assert 'creationflags' not in calls[0], 'CREATE_NO_WINDOW hides Windows console output'
-    elif sys.platform == 'win32':
-        assert calls[0]['creationflags'] == subprocess.CREATE_NO_WINDOW
+    with TemporaryFile() as output, monkeypatch.context() as child:
+        child.setattr(sys, 'stdout', output)
+        child.setattr(sys, 'stderr', output)
+        outcome = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=tmp_path/'update.lock'))
+        assert outcome.status == 'restoration-failed'
+        if os.name == 'nt' and not has_console:
+            assert calls[0]['creationflags'] == subprocess.CREATE_NO_WINDOW
+            assert calls[0]['stdout'] is output and calls[0]['stderr'] is output
+        else:
+            assert 'creationflags' not in calls[0], 'CREATE_NO_WINDOW hides Windows console output'
+            assert not {'stdin', 'stdout', 'stderr'} & calls[0].keys()

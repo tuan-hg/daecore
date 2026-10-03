@@ -1,0 +1,123 @@
+"""Background workers and console handoffs have explicit Windows policies."""
+from __future__ import annotations
+
+import json
+import multiprocessing
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from daecore import subprocesses
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows worker launch contract')
+def test_spawn_preserves_venv_custody_without_global_executable_changes(monkeypatch):
+    import _winapi
+
+    captured = []
+
+    def start(*args):
+        captured.append(args)
+        raise OSError('mocked worker start')
+
+    configured = Mock()
+    monkeypatch.setattr(multiprocessing, 'set_executable', configured)
+    monkeypatch.setattr(_winapi, 'CreateProcess', start)
+    context = subprocesses.windowless_spawn_context()
+    process = context.Process()
+    try:
+        with pytest.raises(OSError, match='mocked worker start'):
+            process.start()
+    finally:
+        process.close()
+    configured.assert_not_called()
+    assert context.get_start_method() == 'spawn'
+    assert captured[0][5] == subprocess.CREATE_NO_WINDOW
+    assert captured[0][0] == sys._base_executable
+    if sys.executable != sys._base_executable:
+        assert captured[0][6]['__PYVENV_LAUNCHER__'] == sys.executable
+
+
+def test_posix_policies_do_not_change_executable_or_console_handles(monkeypatch):
+    monkeypatch.setattr(subprocesses, 'os', SimpleNamespace(name='posix'))
+    configured = Mock()
+    context = Mock()
+    monkeypatch.setattr(multiprocessing, 'set_executable', configured)
+    monkeypatch.setattr(multiprocessing, 'get_context', context)
+    assert subprocesses.windowless_spawn_context() is context.return_value
+    assert subprocesses.console_handoff_kwargs() == {}
+    configured.assert_not_called()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Real Windows multiprocessing handoff')
+def test_consoleless_parent_worker_uses_connection_without_stdio(tmp_path):
+    script = tmp_path / 'worker_round_trip.py'
+    script.write_text('''
+import _winapi, ctypes, json, subprocess, sys, time
+from pathlib import Path
+from daecore.subprocesses import windowless_spawn_context
+from daecore.workspace.filesystem import RootObservation
+from daecore.workspace.probes import RootProbePool
+from daecore.workspace.registry import WorkspaceEntry
+
+def probe(root, identity):
+    # Windowless Python entrypoints may have missing streams. Neither normal
+    # replies nor error replies may depend on those streams being available.
+    sys.stdout = sys.stderr = None
+    if root == 'failure':
+        raise ValueError('reported through connection')
+    return RootObservation('present', root, detail=json.dumps({
+        'console': ctypes.windll.kernel32.GetConsoleWindow(),
+        'executable': Path(sys.executable).name,
+    }))
+
+if __name__ == '__main__':
+    assert ctypes.windll.kernel32.GetConsoleWindow() == 0
+    # Safety preflight: never start a worker if the policy is absent/broken.
+    create_process = _winapi.CreateProcess
+    def preflight(*args):
+        assert args[5] & subprocess.CREATE_NO_WINDOW
+        raise OSError('preflight')
+    _winapi.CreateProcess = preflight
+    process = windowless_spawn_context().Process()
+    try:
+        try:
+            process.start()
+        except OSError as exc:
+            assert str(exc) == 'preflight'
+    finally:
+        process.close()
+        _winapi.CreateProcess = create_process
+    pool = RootProbePool(probe=probe, workers=1)
+    entries = (WorkspaceEntry('ws-success', 'success', 'success'),
+               WorkspaceEntry('ws-failure', 'failure', 'failure'))
+    results = {}
+    try:
+        deadline = time.monotonic() + 15
+        while len(results) != 2 and time.monotonic() < deadline:
+            pending = tuple(entry for entry in entries if entry.workspace_id not in results)
+            for entry, result in pool.poll(pending):
+                results[entry.workspace_id] = {'state': result.state, 'detail': result.detail}
+            time.sleep(.01)
+        assert len(results) == 2, results
+    finally:
+        pool.close()
+    print(json.dumps(results), flush=True)
+''', encoding='utf-8')
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2] / 'src'),
+               PYTHONDONTWRITEBYTECODE='1')
+    result = subprocess.run(
+        [sys.executable, str(script)], cwd=tmp_path, env=env,
+        capture_output=True, text=True, encoding='utf-8', timeout=30,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert result.returncode == 0, result.stderr
+    response = json.loads(result.stdout)
+    assert response['ws-success']['state'] == 'present', response
+    assert json.loads(response['ws-success']['detail']) == {'console': 0, 'executable': Path(sys.executable).name}
+    assert response['ws-failure'] == {'state': 'inaccessible', 'detail': 'ValueError: reported through connection'}

@@ -7,11 +7,11 @@ index handles or key material are passed to a child.
 """
 from __future__ import annotations
 
-import multiprocessing
 import threading
 import time
 from dataclasses import dataclass
 
+from daecore.subprocesses import windowless_spawn_context
 from daecore.workspace.filesystem import RootObservation, inspect_root
 
 _STARTUP_TIMEOUT = 10.0
@@ -51,7 +51,7 @@ class RootProbePool:
         self._timeout = timeout
         self._workers = workers
         self._probe = probe
-        self._context = multiprocessing.get_context('spawn')
+        self._context = windowless_spawn_context()
         self._slots: list[_Slot] = []
         self._sampled: dict[str, tuple[float, object]] = {}
         self._closed = False

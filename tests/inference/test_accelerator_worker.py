@@ -12,6 +12,43 @@ import pytest
 from daecore.inference.sessions import accelerator_worker as worker
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows worker creation flags')
+def test_worker_start_uses_windowless_spawn_policy(monkeypatch):
+    import _winapi
+    import subprocess
+
+    events = []
+    def start(*args):
+        events.append(args[5])
+        raise OSError('mocked worker start')
+
+    monkeypatch.setattr(_winapi, 'CreateProcess', start)
+    client = worker._WorkerClient()
+    with pytest.raises(worker.AcceleratorWorkerError, match='mocked worker start'):
+        client._start_locked(deadline=time.perf_counter() + 1)
+    assert events == [subprocess.CREATE_NO_WINDOW]
+
+
+def test_worker_failure_uses_connection_with_missing_standard_streams(monkeypatch):
+    from unittest.mock import Mock
+
+    connection = Mock()
+    connection.recv.side_effect = [
+        {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'unknown-operation'},
+        EOFError(),
+    ]
+    with monkeypatch.context() as child:
+        child.setattr(sys, 'stdout', None)
+        child.setattr(sys, 'stderr', None)
+        worker._worker_main(connection)
+    ready, failure = [call.args[0] for call in connection.send.call_args_list]
+    assert ready == {'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'}
+    assert failure['ok'] is False
+    assert failure['error_type'] == 'ValueError'
+    assert 'unknown-operation' in failure['detail']
+    connection.close.assert_called_once()
+
+
 @pytest.fixture
 def identity_model(tmp_path):
     import onnx

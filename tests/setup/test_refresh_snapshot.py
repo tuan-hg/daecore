@@ -37,6 +37,32 @@ def install_work():
         yield work
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows worker executable')
+def test_refresh_resolver_probe_uses_windowless_policy(tmp_path, monkeypatch):
+    import _winapi
+
+    events = []
+    def start(*args):
+        events.append(args[5])
+        raise OSError('mocked worker start')
+
+    def resolve(command, **kwargs):
+        assert kwargs['creationflags'] == subprocess.CREATE_NO_WINDOW
+        # Exercise the resolver entrypoint in-process; both process boundaries
+        # are intercepted, so a baseline regression cannot open a window.
+        refresh_snapshot.main(command[3:])
+
+    monkeypatch.setattr(_winapi, 'CreateProcess', start)
+    monkeypatch.setattr(subprocess, 'run', resolve)
+    registry = Registry(workspaces=(WorkspaceEntry('ws-windowless', 'test', str(tmp_path / 'missing')),))
+    with pytest.raises(OSError, match='mocked worker start'):
+        refresh_snapshot.resolve_frozen_refresh_inputs(
+            registry, ('ws-windowless',), embedder_model=model_policy.DEFAULT_EMBED_MODEL,
+            authority_payload=b'schema_version = 2\n[workspace."ws-windowless".discovery]\ncascade = false\n',
+        )
+    assert events == [subprocess.CREATE_NO_WINDOW]
+
+
 def test_source_less_resolution_uses_the_approved_authority_document(
     tmp_path, monkeypatch,
 ):
