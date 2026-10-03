@@ -246,15 +246,6 @@ def _route_and_run() -> None:
                 port,
             )
             sys.exit(2)
-        if not control.recover_untrusted_daemon(host, port):
-            _print_launcher_failure(
-                f"daecore launcher: daemon at {host}:{port} is alive but does not "
-                f"match the current launcher environment or health contract and "
-                f"could not be replaced automatically.",
-                host,
-                port,
-            )
-            sys.exit(2)
 
     if mode == "force":
         _print_launcher_failure(
@@ -273,37 +264,13 @@ def _route_and_run() -> None:
         )
         sys.exit(2)
 
-    with control.spawn_lock(timeout_sec=5.0) as held:
-        if not held:
-            if not control.wait_for_daemon(
-                host,
-                port,
-                timeout_sec=control.peer_spawn_wait_timeout(),
-                explicit_url=explicit_url,
-            ):
-                _print_launcher_failure(
-                    "daecore launcher: spawn lock unavailable and no peer daemon became "
-                    "ready; refusing in-process fallback.",
-                    host,
-                    port,
-                )
-                sys.exit(2)
-        elif relay.tcp_alive(host, port):
-            if not control.daemon_trusted(host, port, explicit_url=explicit_url):
-                _print_launcher_failure(
-                    f"daecore launcher: daemon at {host}:{port} is still alive "
-                    f"but untrusted after recovery.",
-                    host,
-                    port,
-                )
-                sys.exit(2)
-        elif not control.spawn_and_wait(host, port, explicit_url):
-            _print_launcher_failure(
-                f"daecore launcher: daemon failed to become ready at {host}:{port}.",
-                host,
-                port,
-            )
-            sys.exit(2)
+    if not control.spawn_and_wait(host, port, explicit_url, recover_untrusted=True):
+        _print_launcher_failure(
+            f"daecore launcher: daemon failed to become ready at {host}:{port}.",
+            host,
+            port,
+        )
+        sys.exit(2)
 
     _run_proxy_hard(url, host, port, explicit_url=explicit_url)
 

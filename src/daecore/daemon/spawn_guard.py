@@ -244,6 +244,22 @@ def _wait_for_successor_bind(proc, host: str, port: int) -> bool:
         time.sleep(0.2)
 
 
+def is_peer_startup(decision: object) -> bool:
+    """Only a verified live STARTUP owner authorizes waiting for a peer.
+
+    The lifecycle reader strips mode and owner identity from unverified
+    records. Retryable alone also describes maintenance and unreadable state.
+    """
+    return (
+        isinstance(decision, MaintenanceDecision)
+        and decision.active
+        and decision.mode is LifecycleMode.STARTUP
+        and decision.retryable
+        and decision.owner_pid is not None
+        and decision.owner_start_identity is not None
+    )
+
+
 def daemon_spawn_refusal(
     *,
     install_transaction_id: str | None = None,
@@ -433,6 +449,7 @@ __all__ = [
     'OutdatedRuntimeDivergence',
     'daemon_spawn_refusal',
     'hand_off_serve_to_current',
+    'is_peer_startup',
     'maintenance_artifact_spawn_refusal',
     'outdated_runtime_spawn_divergence',
     'render_daemon_spawn_refusal',

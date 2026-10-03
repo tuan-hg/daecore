@@ -418,6 +418,34 @@ class SpawnAndWaitBackoffTests:
         assert result is True
         assert len(spawn_calls) == 1
 
+    @pytest.mark.parametrize('caller_deadline', [False, True])
+    def test_graceful_recovery_preserves_the_default_startup_allowance(self, monkeypatch, caller_deadline):
+        monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '30')
+        clock = [100.0]
+        listening = [True]
+        monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+        monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: listening[0])
+        monkeypatch.setattr(control, 'daemon_trusted', lambda *_a, **_k: False)
+
+        def recover(*_a):
+            clock[0] += 35.0
+            listening[0] = False
+            return True
+
+        monkeypatch.setattr(control, 'recover_untrusted_daemon', recover)
+        spawn = mock.Mock(return_value=None)
+        wait = mock.Mock(return_value=True)
+        monkeypatch.setattr(control, 'spawn_detached', spawn)
+        monkeypatch.setattr(control, 'wait_for_daemon', wait)
+
+        assert control.spawn_and_wait(
+            HOST, PORT, False, recover_untrusted=True,
+            budget_sec=10 if caller_deadline else None,
+        ) is (not caller_deadline)
+        assert spawn.call_count == wait.call_count == (0 if caller_deadline else 1)
+        if not caller_deadline:
+            assert wait.call_args.kwargs['timeout_sec'] == 30.0
+
     @pytest.mark.parametrize('install_transaction_id', [None, 'approved-install'])
     def test_refused_runtime_is_rendered_once_without_wait_or_retry(
         self, home, monkeypatch, capsys, install_transaction_id,
@@ -581,9 +609,10 @@ class SpawnAndWaitBackoffTests:
             MaintenanceDecision(
                 active=True, mode=LifecycleMode.STARTUP, operation="serve",
                 retryable=True, reason="peer daemon startup is in progress",
+                owner_pid=1234, owner_start_identity='verified-start',
             ),
         ])
-        wait_results = iter([False, True])
+        wait_results = iter([True])
         monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
         monkeypatch.setattr(
             control, "spawn_detached", lambda *_a, **_k: calls.append("spawn") or next(spawn_results),
@@ -593,7 +622,7 @@ class SpawnAndWaitBackoffTests:
         )
 
         assert control.spawn_and_wait(HOST, PORT, False)
-        assert calls == ["spawn", "wait", "wait"]
+        assert calls == ["spawn", "wait"]
 
 
 @contextlib.contextmanager
@@ -610,34 +639,32 @@ class DemandStartTests:
     def _endpoint(self, home, monkeypatch):
         monkeypatch.setattr(control, "resolve_endpoint", lambda: ENDPOINT)
 
-    def test_holds_the_spawn_lock_and_rechecks_under_it(self, monkeypatch):
-        # Initial probe, post-recovery probe, then the lock-held convergence probe.
-        trusted = iter((False, False, False))
-        released: list = []
+    def test_delegates_election_and_recovery_with_the_remaining_budget(self, monkeypatch):
+        trusted = iter((False, False))
         spawned: list[float] = []
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: next(trusted))
-        monkeypatch.setattr(control, "spawn_lock", lambda timeout_sec: _fake_lock(True, released))
+        monkeypatch.setattr(control, "spawn_lock", lambda **_k: pytest.fail('caller took the coordinator lock'))
         monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+        def coordinator(*_a, **kwargs):
+            assert kwargs['recover_untrusted'] is True
+            spawned.append(kwargs['budget_sec'])
+            return True
+
         monkeypatch.setattr(
-            control, "spawn_and_wait",
-            lambda *_a, **kwargs: spawned.append(kwargs["budget_sec"]) or True,
+            control, "spawn_and_wait", coordinator,
         )
 
         endpoint = retrieval_client.ensure_daemon_for_demand(budget_sec=10)
 
         assert endpoint == ENDPOINT
         assert len(spawned) == 1 and 0 < spawned[0] <= 10
-        assert released == [True]
 
     def test_waits_for_the_peer_when_the_spawn_lock_is_owned(self, monkeypatch):
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: False)
         monkeypatch.setattr(control, "spawn_lock", lambda timeout_sec: _fake_lock(False))
         monkeypatch.setattr(control, "peer_spawn_wait_timeout", lambda: 30.0)
         monkeypatch.setattr(control, "wait_for_daemon", lambda *_a, **_k: True)
-        monkeypatch.setattr(
-            control, "spawn_and_wait",
-            lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("the peer owns spawning")),
-        )
+        monkeypatch.setattr(control, "spawn_detached", lambda *_a, **_k: pytest.fail('the peer owns spawning'))
 
         assert retrieval_client.ensure_daemon_for_demand(budget_sec=10)[-1] is False
 

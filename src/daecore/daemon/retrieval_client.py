@@ -179,7 +179,7 @@ def ensure_daemon_for_demand(
     belongs to its operator: an unreachable remote URL never becomes authority
     to start a local process.
     """
-    from daecore import envconf, relay
+    from daecore import envconf
     from daecore.daemon import process_control as control
 
     total_budget = (
@@ -208,41 +208,14 @@ def ensure_daemon_for_demand(
     if control.daemon_trusted(host, port, explicit_url=False):
         return url, host, port, explicit_url
 
-    lock_timeout = min(5.0, remaining())
-    if lock_timeout <= 0:
+    spawn_budget = remaining()
+    if spawn_budget <= 0:
         raise RuntimeError('daemon demand-start deadline expired before spawn')
-    with control.spawn_lock(timeout_sec=lock_timeout) as held:
-        if not held:
-            wait_budget = min(control.peer_spawn_wait_timeout(), remaining())
-            if wait_budget > 0 and control.wait_for_daemon(
-                host,
-                port,
-                timeout_sec=wait_budget,
-                explicit_url=False,
-            ):
-                return url, host, port, explicit_url
-            raise RuntimeError(
-                'daemon spawn lock was unavailable and no peer daemon became ready'
-            )
-        # The first probe preceded lock acquisition. Recheck under the lock so
-        # concurrent CLI and MCP demand-starts converge on one process.
-        if control.daemon_trusted(host, port, explicit_url=False):
-            return url, host, port, explicit_url
-        if relay.tcp_alive(host, port) and not control.recover_untrusted_daemon(host, port):
-            raise RuntimeError(
-                f'daemon at {host}:{port} is live but could not be replaced safely'
-            )
-        spawn_budget = remaining()
-        if spawn_budget <= 0:
-            raise RuntimeError('daemon demand-start deadline expired before spawn')
-        if not control.spawn_and_wait(
-            host,
-            port,
-            False,
-            budget_sec=spawn_budget,
-        ):
-            raise RuntimeError(f'daemon did not become ready at {host}:{port}')
-        return url, host, port, explicit_url
+    if not control.spawn_and_wait(
+        host, port, False, budget_sec=spawn_budget, recover_untrusted=True,
+    ):
+        raise RuntimeError(f'daemon did not become ready at {host}:{port}')
+    return url, host, port, explicit_url
 
 
 def execute_daemon_retrieval(

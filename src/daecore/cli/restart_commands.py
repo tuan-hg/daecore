@@ -55,12 +55,14 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     from daecore.daemon import process_control as control
     from daecore.daemon.spawn_guard import (
         daemon_spawn_refusal,
+        is_peer_startup,
         render_daemon_spawn_refusal,
     )
 
     url, host, port, explicit_url = control.resolve_endpoint()
     refusal = daemon_spawn_refusal()
-    if refusal is not None:
+    peer_starting = is_peer_startup(refusal)
+    if refusal is not None and not peer_starting:
         flow.stage(
             'failed',
             'Restart refused',
@@ -68,7 +70,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         )
         render_daemon_spawn_refusal(refusal)
         return exit_codes.FAILED
-    old_health = control.daemon_health(host, port)
+    old_health = None if peer_starting else control.daemon_health(host, port)
     flow.stage(
         'resolved',
         'Resolved daemon replacement',
@@ -82,7 +84,17 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     # intermediate lines on success, so the caveat has to ride the verdict.
     lingering_pid: int | None = None
 
-    if relay.tcp_alive(host, port):
+    def peer_replaced_daemon() -> bool:
+        # Once the old PID is confirmed gone, a peer can bind and publish
+        # before our port poll or expected-PID cleanup. Never erase its record.
+        decision = daemon_spawn_refusal()
+        if decision is not None:
+            return is_peer_startup(decision)
+        return control.daemon_trusted(host, port, explicit_url=explicit_url)
+
+    if peer_starting:
+        term.step('info', 'Peer daemon startup in progress', stream=sys.stdout)
+    elif relay.tcp_alive(host, port):
         # Destructive control requires two observations of the same process:
         # the endpoint must answer as Daecore and the trusted local pidfile
         # must name that health response's PID. The replacement request must
@@ -150,11 +162,12 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             # process finishes tearing down. Ask the port with a wider budget
             # and let it settle the verdict.
             terminated = control.terminate(pid)
+            old_exit_confirmed = terminated
             if not terminated:
                 lingering_pid = pid
                 stop_detail = (
                     f'pid {pid} exited after its own termination poll timed '
-                    'out; the exit was confirmed before any replacement spawned'
+                    'out; the exit was confirmed before restart completed'
                 )
             port_down = (
                 control.wait_for_endpoint_down(host, port)
@@ -162,16 +175,23 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 else control.wait_for_endpoint_down(host, port, _DEGRADED_TCP_DOWN_TIMEOUT_SEC)
             )
             if not port_down:
-                step.stop('fail', detail='port still bound')
-                term.step(
-                    'fail',
-                    f'{host}:{port} is still bound after termination'
-                    + ('' if terminated else f' and daemon pid {pid} did not terminate'),
-                    detail='another process may own the port; no replacement was spawned',
-                    stream=sys.stderr,
-                )
-                return exit_codes.FAILED
-            if not terminated and not control.wait_for_process_exit(
+                if not old_exit_confirmed:
+                    old_exit_confirmed = control.wait_for_process_exit(
+                        pid, _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
+                    )
+                if old_exit_confirmed and peer_replaced_daemon():
+                    peer_starting = True
+                else:
+                    step.stop('fail', detail='port still bound')
+                    term.step(
+                        'fail',
+                        f'{host}:{port} is still bound after termination'
+                        + ('' if old_exit_confirmed else f' and daemon pid {pid} did not terminate'),
+                        detail='another process may own the port; no replacement was spawned',
+                        stream=sys.stderr,
+                    )
+                    return exit_codes.FAILED
+            if not old_exit_confirmed and not control.wait_for_process_exit(
                 pid, _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
             ):
                 # The port settled but the process did not: this is the one
@@ -193,14 +213,17 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 from daecore.daemon.pidfile import remove_pidfile
 
                 if not remove_pidfile(control.pidfile_path(), expected_pid=pid):
-                    step.stop('fail', detail='pidfile ownership changed')
-                    term.step(
-                        'fail',
-                        'daemon stopped, but its pidfile changed ownership',
-                        detail='no replacement was spawned; retry after inspection',
-                        stream=sys.stderr,
-                    )
-                    return exit_codes.FAILED
+                    if peer_replaced_daemon():
+                        peer_starting = True
+                    else:
+                        step.stop('fail', detail='pidfile ownership changed')
+                        term.step(
+                            'fail',
+                            'daemon stopped, but its pidfile changed ownership',
+                            detail='no replacement was spawned; retry after inspection',
+                            stream=sys.stderr,
+                        )
+                        return exit_codes.FAILED
             except OSError as exc:
                 step.stop('fail', detail='pidfile cleanup failed')
                 term.step(
@@ -217,9 +240,17 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         term.step('skip', 'Daemon stop', detail='not running',
                    stream=sys.stdout)
 
-    flow.stage('apply', 'Spawning replacement daemon', detail=f'{host}:{port}')
-    with term.task('Spawning daemon', stream=sys.stdout) as step:
-        if not control.spawn_and_wait(host, port, explicit_url):
+    start_label = 'Waiting for peer daemon' if peer_starting else 'Spawning daemon'
+    flow.stage('apply', start_label, detail=f'{host}:{port}')
+    with term.task(start_label, stream=sys.stdout) as step:
+        ready = (
+            control.wait_for_peer_daemon(host, port, explicit_url=explicit_url)
+            if peer_starting else control.spawn_and_wait(host, port, explicit_url)
+        )
+        if not ready:
+            if peer_starting:
+                step.stop('fail', detail='peer startup did not reach verified health')
+                return exit_codes.FAILED
             try:
                 from daecore.config import inspect_config_application
 
@@ -262,7 +293,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     if lingering_pid is not None:
         term.step(
             'info', f'old pid {lingering_pid} was slow to exit',
-            detail='its exit was confirmed before the replacement spawned',
+            detail='its exit was confirmed before restart completed',
             stream=sys.stdout,
         )
     if finish:
@@ -273,7 +304,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         if lingering_pid is not None:
             detail += (
                 f'; old pid {lingering_pid} was slow to exit (exit confirmed '
-                'before the replacement spawned)'
+                'before restart completed)'
             )
         flow.finish('ready', detail=detail)
     return exit_codes.OK

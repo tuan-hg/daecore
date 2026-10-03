@@ -1028,7 +1028,8 @@ def spawn_detached(
     When lifecycle maintenance or a peer startup owns the external lease, returns
     its structured decision and does not create a process. ``daecore serve``
     independently acquires the STARTUP lease, closing the advisory
-    check-to-spawn race.
+    check-to-spawn race. Package callers use ``spawn_and_wait`` so this
+    low-level creation step runs inside the spawn election.
     """
     from daecore.daemon.spawn_guard import (
         daemon_spawn_refusal,
@@ -1191,6 +1192,61 @@ def peer_spawn_wait_timeout() -> float:
         return 60.0
 
 
+def wait_for_peer_daemon(
+    host: str,
+    port: int,
+    *,
+    explicit_url: bool = False,
+    timeout_sec: float | None = None,
+    install_transaction_id: str | None = None,
+) -> bool:
+    """Adopt a peer only after the same identity/publication proof as a spawn.
+
+    A loser's election grants no right to create or replace a process. The
+    winner's private outcome channel is not shared: failed or uncertain peer
+    starts remain bounded by this readiness deadline, without a second child.
+    """
+    from daecore import term
+    from daecore.daemon.spawn_guard import (
+        daemon_spawn_refusal,
+        is_peer_startup,
+        render_daemon_spawn_refusal,
+    )
+
+    refusal = daemon_spawn_refusal(install_transaction_id=install_transaction_id)
+    if refusal is not None and not is_peer_startup(refusal):
+        render_daemon_spawn_refusal(refusal)
+        return False
+    timeout = peer_spawn_wait_timeout()
+    if timeout_sec is not None:
+        timeout = min(timeout, max(0.0, timeout_sec))
+    deadline = time.monotonic() + timeout
+    remaining = timeout
+    while remaining > 0:
+        if not wait_for_daemon(
+            host, port, timeout_sec=remaining, explicit_url=explicit_url,
+        ):
+            break
+        # Ordinary readiness permits maintenance around a running daemon.
+        # A new adoption must still be admitted after the wait, since disable
+        # or destructive maintenance may have begun during peer startup.
+        refusal = daemon_spawn_refusal(install_transaction_id=install_transaction_id)
+        if refusal is None:
+            return True
+        if not is_peer_startup(refusal):
+            render_daemon_spawn_refusal(refusal)
+            return False
+        time.sleep(min(.25, max(0.0, deadline - time.monotonic())))
+        remaining = max(0.0, deadline - time.monotonic())
+    term.step(
+        'fail', 'peer daemon startup failed or timed out',
+        detail=(f'no verified daemon became ready at {host}:{port} within {timeout:g}s; '
+                f'check {relay.boot_log_path(home())}'),
+        stream=sys.stderr,
+    )
+    return False
+
+
 def spawn_and_wait(
     host: str,
     port: int,
@@ -1198,20 +1254,29 @@ def spawn_and_wait(
     *,
     install_transaction_id: str | None = None,
     budget_sec: float | None = None,
+    recover_untrusted: bool = False,
 ) -> bool:
-    """Spawn the daemon and wait for bind; retry with exponential backoff.
+    """Own the spawn election, then start or adopt one verified daemon.
 
-    Why backoff: cold ONNX/SQLCipher loads can spike past the configured
-    DAECORE_SPAWN_TIMEOUT on a busy or slow disk. A single attempt is
-    fail-fast in a way that surprises operators when the daemon WOULD have
-    come up given more time. Three attempts with exponential backoff caps
-    total wait at ~7x the per-attempt timeout (1+2+4) while staying
-    bounded so a genuinely broken install fails before frustrating the
-    operator further. A hard per-attempt ceiling of 300s prevents an
-    operator-configured DAECORE_SPAWN_TIMEOUT=600 from inflating the
-    total wait to 70 minutes. ``budget_sec`` (default
-    DAECORE_LAUNCHER_SPAWN_BUDGET_SEC) bounds the whole episode.
+    Every package caller enters here without already holding spawn.lock.
+    Losers only wait; the winner rechecks admission and the endpoint, then
+    holds the same user-wide lock as the relay through its complete attempt.
+    Demand callers may request ownership-proven stale-daemon recovery inside
+    that election, so a loser cannot terminate the elected peer.
+
+    One accepted child can receive three readiness intervals (1, 2, and 4
+    times DAECORE_SPAWN_TIMEOUT, each capped at 300 seconds). They never
+    create another child. ``budget_sec`` (default
+    DAECORE_LAUNCHER_SPAWN_BUDGET_SEC) bounds startup. An explicit caller budget
+    also includes election and stale-daemon recovery. Without that deadline,
+    a completed graceful recovery retains a fresh configured startup allowance
+    and losing the election uses the independent peer-wait allowance.
     """
+    from daecore.daemon.spawn_guard import (
+        daemon_spawn_refusal,
+        is_peer_startup,
+        render_daemon_spawn_refusal,
+    )
 
     _ATTEMPT_CEILING = 300.0
     base_timeout = float(_env_get('DAECORE_SPAWN_TIMEOUT'))
@@ -1223,6 +1288,36 @@ def spawn_and_wait(
     spawned_process = None
     awaiting_peer = False
     with contextlib.ExitStack() as cleanup:
+        if budget.exceeded:
+            print(budget_exceeded_message(host, port), file=sys.stderr)
+            return False
+        elected = cleanup.enter_context(spawn_lock(timeout_sec=budget.cap_timeout(5.0)))
+        if not elected:
+            return wait_for_peer_daemon(
+                host, port, explicit_url=explicit_url,
+                timeout_sec=budget.remaining() if budget_sec is not None else None,
+                install_transaction_id=install_transaction_id,
+            )
+        refusal = daemon_spawn_refusal(install_transaction_id=install_transaction_id)
+        if refusal is not None:
+            if is_peer_startup(refusal):
+                return wait_for_peer_daemon(
+                    host, port, explicit_url=explicit_url,
+                    timeout_sec=budget.remaining() if budget_sec is not None else None,
+                    install_transaction_id=install_transaction_id,
+                )
+            render_daemon_spawn_refusal(refusal)
+            return False
+        if recover_untrusted and relay.tcp_alive(host, port):
+            if not daemon_trusted(host, port, explicit_url=explicit_url):
+                if not recover_untrusted_daemon(host, port):
+                    print(f'daecore: daemon at {host}:{port} could not be replaced safely.', file=sys.stderr)
+                    return False
+                if budget_sec is None:
+                    # Graceful drain can consume the whole default startup
+                    # allowance. Once it stops the old daemon, retain the same
+                    # startup opportunity that the former outer callers gave it.
+                    budget = SpawnBudget(budget.total_seconds)
         for attempt in range(1, 4):  # 3 attempts total
             if budget.exceeded:
                 print(budget_exceeded_message(host, port), file=sys.stderr)
@@ -1257,15 +1352,13 @@ def spawn_and_wait(
                     spawned_process = spawn_refusal
                     cleanup.callback(relay.close_spawn_attempt, spawned_process)
                 elif spawn_refusal is not None:
-                    refusal_mode = getattr(spawn_refusal, 'mode', None)
-                    refusal_mode = getattr(refusal_mode, 'value', refusal_mode)
-                    awaiting_peer = refusal_mode == 'startup'
-                    if not awaiting_peer:
-                        # Destructive maintenance and durable uninstall barriers
-                        # are terminal. A peer STARTUP owner is different: that
-                        # process is already doing the work this spawner needs,
-                        # so keep the existing bounded wait/backoff path.
-                        return False
+                    if is_peer_startup(spawn_refusal):
+                        return wait_for_peer_daemon(
+                            host, port, explicit_url=explicit_url,
+                            timeout_sec=budget.remaining() if budget_sec is not None else None,
+                            install_transaction_id=install_transaction_id,
+                        )
+                    return False
                 else:
                     # Acceptance without a monitor is uncertainty, not proof
                     # that no child exists. Further intervals only wait.
@@ -1325,5 +1418,6 @@ __all__ = [
     'terminate',
     'wait_for_daemon',
     'wait_for_endpoint_down',
+    'wait_for_peer_daemon',
     'wait_for_process_exit',
 ]

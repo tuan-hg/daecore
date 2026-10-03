@@ -325,11 +325,14 @@ def _quiesce_and_stop_daemon(
 def _restart_daemon() -> bool:
     from daecore import relay
     from daecore.daemon import process_control as control
-    from daecore.daemon.spawn_guard import daemon_spawn_refusal
+    from daecore.daemon.spawn_guard import daemon_spawn_refusal, is_peer_startup
 
-    if daemon_spawn_refusal() is not None:
+    refusal = daemon_spawn_refusal()
+    if refusal is not None and not is_peer_startup(refusal):
         return False
     _url, host, port, explicit_url = control.resolve_endpoint()
+    if is_peer_startup(refusal):
+        return control.wait_for_peer_daemon(host, port, explicit_url=explicit_url)
     if control.daemon_trusted(
         host,
         port,

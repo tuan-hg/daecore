@@ -358,7 +358,9 @@ class RestartFlowTests:
     def test_unconfirmed_terminate_and_bound_port_is_the_genuine_failure(self):
         # The only remaining failure: neither fact went the right way. The
         # message must name BOTH so an operator is not sent chasing one.
-        code, _out, err = self._run_streams(terminate_ok=False, tcp_down_ok=False)
+        code, _out, err = self._run_streams(
+            terminate_ok=False, tcp_down_ok=False, process_exit_ok=False,
+        )
         assert code == 1
         assert 'is still bound after termination' in err
         assert ('did not terminate') in err

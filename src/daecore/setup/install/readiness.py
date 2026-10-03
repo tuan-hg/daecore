@@ -87,7 +87,6 @@ def _ensure_install_daemon(
             'readiness; unset it or choose auto/force, then re-run install',
         )
     try:
-        from daecore import relay
         from daecore.daemon import process_control as control
 
         url, host, port, explicit_url = control.resolve_endpoint()
@@ -97,28 +96,16 @@ def _ensure_install_daemon(
             explicit_url=explicit_url,
         ):
             return url, None
-        if relay.tcp_alive(host, port):
-            # A same-version wheel/pipx reinstall changes the package
-            # fingerprint while the already-running daemon still serves the
-            # previous files. The launcher's normal auto route replaces that
-            # trusted Daecore-but-stale process; install must use the same
-            # ownership-proven recovery instead of waiting against an occupied
-            # port until the spawn budget expires.
-            if not control.recover_untrusted_daemon(host, port):
-                return (
-                    None,
-                    f'daemon at {host}:{port} is live but does not match the '
-                    'installed runtime and could not be replaced safely',
-                )
         spawn_ready = (
             control.spawn_and_wait(
                 host,
                 port,
                 explicit_url,
                 install_transaction_id=install_transaction_id,
+                recover_untrusted=True,
             )
             if install_transaction_id is not None
-            else control.spawn_and_wait(host, port, explicit_url)
+            else control.spawn_and_wait(host, port, explicit_url, recover_untrusted=True)
         )
         if spawn_ready:
             return url, None
