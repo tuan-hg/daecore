@@ -410,7 +410,7 @@ def test_seed_launcher_is_preserved_and_started_without_a_window(relay, monkeypa
 
 
 def test_broker_timeout_does_not_authorize_a_second_creation(relay, monkeypatch):
-    monkeypatch.setattr('shutil.which', lambda _name: 'powershell.exe')
+    monkeypatch.setattr('shutil.which', lambda name, **_k: 'powershell.exe' if name == 'powershell.exe' else None)
 
     def timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], 10)

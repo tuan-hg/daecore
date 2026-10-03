@@ -63,7 +63,7 @@ def _handoff_target(monkeypatch, tmp_path):
     monkeypatch.setattr(spawn_guard, 'outdated_runtime_spawn_divergence', lambda: SimpleNamespace(
         running_fingerprint='old', current_fingerprint='new', current_target=target,
     ))
-    return target / ('Scripts/pythonw.exe' if os.name == 'nt' else 'bin/python')
+    return target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 
 
 @pytest.mark.parametrize('handed_off', [False, True])

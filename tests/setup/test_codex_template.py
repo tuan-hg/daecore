@@ -77,7 +77,7 @@ def test_codex_template_no_longer_declares_a_session_hook():
     assert 'context-bind' not in rendered
 
 
-def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_path):
+def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_path, relay_renderer):
     """The rendered block is real TOML Codex must accept: one transport, the
     env the relay needs to cold-start the daemon, and nothing else."""
     import tomllib
@@ -85,13 +85,10 @@ def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_pa
     from daecore.setup import render as render_mod
     from daecore.setup.render import build_render_params, render
 
-    mcp_script = (tmp_path / 'daecore-mcp.exe').as_posix()
     daecore_cli = (tmp_path / 'daecore.exe').as_posix()
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
     monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
     monkeypatch.setattr(render_mod, '_console_script', lambda name: {
-        'daecore-mcp': mcp_script, 'daecore': daecore_cli,
+        'daecore': daecore_cli,
     }.get(name))
 
     rendered = render(
@@ -99,8 +96,8 @@ def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_pa
     )
     parsed = tomllib.loads(rendered)['mcp_servers']['daecore']
 
-    assert parsed['command'] == mcp_script
-    assert parsed['args'] == []
+    assert parsed['command'] == relay_renderer.as_posix()
+    assert parsed['args'] == [str(render_mod.relay_script_path())]
     assert parsed['env']['DAECORE_CLI'] == daecore_cli
     assert parsed['env']['DAECORE_DAEMON_PORT'] == '7424'
     assert parsed['env']['DAECORE_MCP_RATE_LIMIT_PER_MIN'] == '180'

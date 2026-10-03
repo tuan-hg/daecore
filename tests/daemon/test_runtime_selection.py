@@ -33,10 +33,8 @@ def _break(target: Path, fault: str) -> None:
     dist = package.parent / 'daecore-1.0.0.dist-info'
     if fault == 'wrapper':
         (target / ('Scripts/daecore-mcp.exe' if os.name == 'nt' else 'bin/daecore-mcp')).unlink()
-    elif fault == 'pythonw':
-        if os.name != 'nt':
-            pytest.skip('Windows requires both interpreters')
-        (target / 'Scripts/pythonw.exe').unlink()
+    elif fault == 'pyvenv':
+        (target / 'pyvenv.cfg').unlink()
     elif fault == 'python':
         (target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')).unlink()
     elif fault == 'two-distributions':
@@ -54,7 +52,7 @@ def _break(target: Path, fault: str) -> None:
 @pytest.mark.parametrize('case', [
     'current', 'receipt', 'scan', 'tie', 'relative-symlink', 'outside',
     'traversal', 'relative-marker', 'relative-receipt', 'retired', 'nested',
-    'wrapper', 'pythonw', 'python', 'two-distributions', 'record', 'version',
+    'wrapper', 'pyvenv', 'python', 'two-distributions', 'record', 'version',
     'package', 'malformed-receipt', 'unreadable-receipt', 'unreadable-directory',
     'empty-pointer', 'no-evidence', 'first-update-debris', 'none-intact',
 ])
@@ -111,7 +109,7 @@ def test_selection_parity(tmp_path, monkeypatch, case):
     elif case == 'nested':
         target = make_runtime_target(home / 'runtime/nested')
         _pointer(home, target)
-    elif case in {'wrapper', 'pythonw', 'python', 'two-distributions', 'record', 'version', 'package'}:
+    elif case in {'wrapper', 'pyvenv', 'python', 'two-distributions', 'record', 'version', 'package'}:
         target = make_runtime_target(home)
         _pointer(home, target)
         _break(target, case)
@@ -166,7 +164,7 @@ def test_selection_parity(tmp_path, monkeypatch, case):
         assert relay.select_runtime(home).require_target() == expected
 
 
-@pytest.mark.parametrize('fault', ['wrapper', 'pythonw', 'python', 'two-distributions', 'record', 'version', 'package'])
+@pytest.mark.parametrize('fault', ['wrapper', 'pyvenv', 'python', 'two-distributions', 'record', 'version', 'package'])
 def test_partial_current_uses_intact_receipt(tmp_path, monkeypatch, fault):
     broken = make_runtime_target(tmp_path, 'daecore-broken')
     _break(broken, fault)
@@ -354,7 +352,7 @@ def test_escaping_recorded_entry_remains_managed_evidence(
     else:
         from unittest.mock import patch
 
-        python = selected / ('Scripts/pythonw.exe' if os.name == 'nt' else 'bin/python')
+        python = selected / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
         assert relay._daecore_serve_commands() == [[str(python), '-I', '-m', 'daecore.cli']]
         # Capture dispatch, never execute a retained wrapper in this fixture.
         if os.name == 'nt':

@@ -70,7 +70,8 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
         assert accepted and started == [selected]
     finally:
         attempt.close()
-    assert Path(process_control.daemon_interpreter().python).parent.parent == selected
+    interpreter = process_control.daemon_interpreter()
+    assert Path(interpreter.pyvenv_launcher or interpreter.python).parent.parent == selected
     assert process_control.daemon_interpreter().managed
     assert process_control.serving_version() == '1.0.0'
 

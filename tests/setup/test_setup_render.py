@@ -95,6 +95,7 @@ def test_claude_mcp_config_uses_the_installed_console_script(monkeypatch, tmp_pa
     Forces the console-script fallback (non-venv install) by stubbing the
     relay resolvers absent; the relay branch has its own test below.
     """
+    monkeypatch.setattr(render_mod.sys, 'platform', 'linux')
     mcp_script = (tmp_path / 'daecore-mcp.exe').as_posix()
     monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
     monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
@@ -135,7 +136,10 @@ def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path
     relay command against the STABLE relay path plus the DAECORE_CLI env so
     the relay can cold-start the daemon."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-    base_python = (tmp_path / 'base-python.exe').as_posix()
+    base = tmp_path / 'base'
+    base.mkdir()
+    (base / 'pythonw.exe').touch()
+    base_python = str(base / 'pythonw.exe')
     versioned_relay = (tmp_path / 'mcp_relay.py').as_posix()
     daecore_cli = (tmp_path / 'daecore.exe').as_posix()
     monkeypatch.setattr(render_mod, '_base_python_executable', lambda: base_python)
@@ -151,7 +155,7 @@ def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path
     )
 
     value = json.loads(rendered)['patches'][0]['value']
-    assert value['command'] == base_python
+    assert value['command'] == Path(base_python).as_posix()
     assert value['args'] == [str(render_mod.relay_script_path())]
     assert value['args'] != [versioned_relay], (
         'must not bake the versioned-runtime relay path'
@@ -172,6 +176,7 @@ def test_mcp_invocation_falls_back_to_console_script_without_base_python(
 ):
     """On a non-venv install (no base interpreter to escape to), the legacy
     console-script path is correct -- there is no sweep to dodge."""
+    monkeypatch.setattr(render_mod.sys, 'platform', 'linux')
     mcp_script = (tmp_path / 'daecore-mcp.exe').as_posix()
     monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
     monkeypatch.setattr(
@@ -190,6 +195,7 @@ def test_mcp_invocation_falls_back_to_console_script_without_base_python(
 
 
 def test_mcp_invocation_falls_back_to_the_module_launcher(monkeypatch, tmp_path):
+    monkeypatch.setattr(render_mod.sys, 'platform', 'linux')
     monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
     monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
     monkeypatch.setattr(render_mod, '_console_script', lambda _name: None)
@@ -215,35 +221,48 @@ def test_resolve_relay_path_finds_the_selected_relay():
     assert Path(path).is_file()
 
 
-def test_build_render_params_prefers_pythonw_for_windows_mcp(monkeypatch, tmp_path):
-    scripts = tmp_path / 'Scripts'
-    scripts.mkdir()
+def test_build_render_params_uses_base_pythonw_for_windows_mcp(monkeypatch, tmp_path):
+    scripts = tmp_path / 'venv' / 'Scripts'
+    scripts.mkdir(parents=True)
     (scripts / 'python.exe').write_text('', encoding='utf-8')
     (scripts / 'pythonw.exe').write_text('', encoding='utf-8')
+    base = tmp_path / 'base'
+    base.mkdir()
+    (base / 'python.exe').touch()
+    (base / 'python').touch()  # Also model the base when this Windows policy test runs on POSIX.
+    (base / 'pythonw.exe').touch()
+    (scripts.parent / 'pyvenv.cfg').write_text(f'home = {base}\n')
     monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
     monkeypatch.setattr(render_mod.sys, 'executable', str(scripts / 'python.exe'))
     monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
+    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: 'relay.py')
     monkeypatch.setattr(render_mod, '_console_script', lambda _name: None)
 
     params = build_render_params(daecore_version='0.0.0-test')
 
-    assert params.mcp_command == str(scripts / 'pythonw.exe')
+    assert params.mcp_command == str(base / 'pythonw.exe')
 
 
-def test_build_render_params_keeps_python_when_pythonw_missing(monkeypatch, tmp_path):
-    scripts = tmp_path / 'Scripts'
-    scripts.mkdir()
+@pytest.mark.parametrize('fault', ['missing-config', 'missing-base', 'missing-base-windowless'])
+def test_windows_host_configuration_refuses_interactive_fallbacks(monkeypatch, tmp_path, fault):
+    scripts = tmp_path / 'venv' / 'Scripts'
+    scripts.mkdir(parents=True)
     (scripts / 'python.exe').write_text('', encoding='utf-8')
+    (scripts / 'pythonw.exe').touch()
+    base = tmp_path / 'base'
+    base.mkdir()
+    if fault != 'missing-config':
+        (scripts.parent / 'pyvenv.cfg').write_text(f'home = {base}\n')
+    if fault == 'missing-base-windowless':
+        (base / 'python.exe').touch()
     monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
     monkeypatch.setattr(render_mod.sys, 'executable', str(scripts / 'python.exe'))
     monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
     monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
     monkeypatch.setattr(render_mod, '_console_script', lambda _name: None)
 
-    params = build_render_params(daecore_version='0.0.0-test')
-
-    assert params.mcp_command == str(scripts / 'python.exe')
+    with pytest.raises(RuntimeError, match='repair'):
+        build_render_params(daecore_version='0.0.0-test')
 
 
 # === Runtime-origin detection (the editable-runtime guard's input) ===

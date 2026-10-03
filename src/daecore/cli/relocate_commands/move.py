@@ -434,12 +434,9 @@ def restart_daemon(target: Path) -> bool:
         "env": env,
     }
     if os.name == "nt":
-        # A detached console interpreter gets a visible console window of its
-        # own. The sibling windowless interpreter has none; if it is missing,
-        # a hidden console keeps the console interpreter out of sight.
-        windowless = Path(sys.executable).with_name("pythonw.exe")
-        if windowless.is_file():
-            cmd[0] = str(windowless)
+        # Console redirector failures go to stderr, never a GUI error dialog.
+        if Path(sys.executable).name.lower() == 'pythonw.exe':
+            cmd[0] = str(Path(sys.executable).with_name('python.exe'))
         kwargs["creationflags"] = (
             subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
             | subprocess.CREATE_NEW_PROCESS_GROUP

@@ -285,11 +285,15 @@ def resolve_setup_plan(
         return 2
     from daecore import __version__
 
-    render_params = build_render_params(
-        daecore_version=__version__,
-        daemon_port=setup_config.daemon_port,
-        codex_approval_mode=setup_config.codex_approval_mode,
-    )
+    try:
+        render_params = build_render_params(
+            daecore_version=__version__,
+            daemon_port=setup_config.daemon_port,
+            codex_approval_mode=setup_config.codex_approval_mode,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        term.step('fail', 'host launcher is unavailable', detail=str(exc), stream=sys.stderr)
+        return 1
 
     # Template render: per enabled host this renders the asset, normalises +
     # hashes the content, and diffs it against the on-disk target through the

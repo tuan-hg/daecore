@@ -66,11 +66,20 @@ class DaemonInterpreterTests:
         target, interp = _managed_target(home)
         _point_at(home, target)
 
-        expected = interp.with_name("pythonw.exe") if os.name == "nt" else interp
+        expected = Path(sys._base_executable).resolve() if os.name == 'nt' else interp
         assert Path(control.daemon_python_executable()) == expected
 
     def test_falls_back_to_this_interpreter_without_a_pointer(self, home):
         assert Path(control.daemon_python_executable()).is_file()
+
+    @pytest.mark.skipif(os.name != 'nt', reason='Windows GUI redirector failures')
+    def test_unavailable_venv_base_uses_only_the_console_redirector(self, home, tmp_path, monkeypatch):
+        scripts = tmp_path / 'seed' / 'Scripts'
+        scripts.mkdir(parents=True)
+        (scripts / 'python.exe').touch()
+        (scripts / 'pythonw.exe').touch()
+        monkeypatch.setattr(sys, 'executable', str(scripts / 'pythonw.exe'))
+        assert control.daemon_interpreter().python == str(scripts / 'python.exe')
 
     @pytest.mark.parametrize("fault", ["missing", "partial", "no-package"])
     def test_refuses_when_no_managed_target_is_intact(self, home, fault):
@@ -155,8 +164,7 @@ class SpawnDetachedTests:
         target, python = _managed_target(home)
         successor, _ = _managed_target(home, "daecore-successor")
         if os.name == "nt":
-            python = python.with_name("pythonw.exe")
-            python.write_text("#!fake-windowless-python\n")
+            python = Path(sys._base_executable).resolve()
         _point_at(home, target if source == "current" else home / "runtime/daecore-missing")
         if source == "receipt":
             (home / "update-state.json").write_text(json.dumps({"runtime_target": str(target)}))

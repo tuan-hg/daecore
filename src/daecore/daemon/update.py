@@ -739,9 +739,28 @@ operations. The marker alone is never an override.
 
 
 def _default_create_venv(target_dir: Path) -> None:
-    """Stdlib ``venv.create`` — same behavior as ``python -m venv``."""
+    """Create a venv without letting stdlib bootstrap allocate Windows consoles."""
     import venv as _venv
-    _venv.create(target_dir, with_pip=True, clear=False, upgrade_deps=False)
+    if os.name != 'nt':
+        _venv.create(target_dir, with_pip=True, clear=False, upgrade_deps=False)
+        return
+    _venv.create(target_dir, with_pip=False, clear=False, upgrade_deps=False)
+    # ensurepip itself starts pip in another interpreter. Apply the policy in
+    # this dedicated bootstrap child, never to the concurrent updater process.
+    bootstrap = (
+        'import functools, subprocess, ensurepip; '
+        'subprocess.Popen = functools.partial(subprocess.Popen, '
+        'creationflags=subprocess.CREATE_NO_WINDOW); '
+        'ensurepip.bootstrap(upgrade=True, default_pip=True)'
+    )
+    env = dict(os.environ, VIRTUAL_ENV=str(target_dir))
+    for name in ('PYTHONHOME', 'PYTHONPATH', '__PYVENV_LAUNCHER__'):
+        env.pop(name, None)
+    subprocess.run(
+        [str(target_dir / 'Scripts' / 'python.exe'), '-I', '-c', bootstrap],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        creationflags=subprocess.CREATE_NO_WINDOW, env=env,
+    )
 
 
 def _default_pip_install(venv_dir: Path, target_version: str) -> None:

@@ -3801,6 +3801,29 @@ def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str]
     return package_root, version, record
 
 
+def venv_base_python(runtime_root: Path) -> Path | None:
+    """Read the venv's base interpreter without executing a redirector."""
+    try:
+        entries = dict(
+            (key.strip().lower(), value.strip())
+            for line in (runtime_root / 'pyvenv.cfg').read_text(encoding='utf-8').splitlines()
+            for key, sep, value in (line.partition('='),) if sep
+        )
+        home = Path(entries.get('home', ''))
+        if not home.is_absolute():
+            return None
+        names = ('python.exe',) if os.name == 'nt' else ('python', f'python{sys.version_info.major}.{sys.version_info.minor}', 'python3')
+        for name in names:
+            candidate = home / name
+            if candidate.is_file():
+                base = candidate.resolve()
+                if not (base.parent / 'pyvenv.cfg').exists() and not (base.parent.parent / 'pyvenv.cfg').exists():
+                    return base
+    except (OSError, ValueError, RuntimeError, UnicodeError):
+        pass
+    return None
+
+
 def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
     """The structural launch predicate; None means an intact, anchored runtime.
 
@@ -3823,12 +3846,14 @@ def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
         if not resolved.is_dir():
             return "target directory is missing"
         binaries = (
-            ("Scripts/python.exe", "Scripts/pythonw.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
+            ("Scripts/python.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
             if os.name == "nt" else ("bin/python", "bin/daecore", "bin/daecore-mcp")
         )
         missing = [name for name in binaries if not (resolved / name).is_file()]
         if missing:
             return "missing " + ", ".join(missing)
+        if venv_base_python(resolved) is None:
+            return "pyvenv.cfg does not name an available base interpreter"
         evidence = installed_distribution_evidence(resolved)
         if evidence is None:
             return "installed package or unique versioned distribution metadata is unavailable"
@@ -4022,7 +4047,7 @@ def _current_runtime_python(selection: RuntimeSelection) -> Path | None:
     package. Runtime selection and its repair policy have this single owner.
     """
     target = selection.require_target()
-    return target / ('Scripts/pythonw.exe' if os.name == 'nt' else 'bin/python') if target else None
+    return target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python') if target else None
 
 
 
@@ -4042,6 +4067,7 @@ def _daecore_serve_commands(selection: RuntimeSelection | None = None) -> list[l
     seen: set[tuple[str, ...]] = set()
 
     def add(prefix: list[str]) -> None:
+        prefix = [os.path.abspath(os.path.expanduser(prefix[0])), *prefix[1:]]
         key = _command_key(prefix)
         if key not in seen:
             seen.add(key)
@@ -4307,6 +4333,25 @@ def _spawn_record_status(record) -> str:
     return 'live' if expected and observed == expected else 'unknown'
 
 
+def _spawn_children_protection(home: Path, children: list[dict]) -> bool | None:
+    """Protect the pidfile's daemon; None means its ownership is unreadable.
+
+    Compare recorded child incarnations with the OS before treating a PID as
+    this attempt's child. Unobservable identity cannot authorize stopping a
+    process claimed by the pidfile. Stale-daemon recovery owns that decision.
+    """
+    try:
+        raw = pidfile_path(home).read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeError):
+        return None
+    record = parse_pidfile_document(raw)
+    if record is None or record['kind'] != 'current' or record['pid'] is None:
+        return None
+    return any(child['pid'] == record['pid'] and _spawn_record_status(child) != 'gone' for child in children)
+
+
 def _spawn_recovery_snapshot(home: Path):
     """Read independently durable ownership and time even if child state is lost."""
     path = _pending_spawn_path(home)
@@ -4422,7 +4467,7 @@ def settle_pending_spawn(home: Path) -> bool:
         if state and (state.get('settled') or snapshot['owner'] == 'gone' or cancelled):
             interrupted = state.get('launching') or state.get('settling')
             if not interrupted or 'live' in snapshot['child_statuses']:
-                if attempt.finish(ready=payload.get('ready') is True):
+                if attempt.finish():
                     return True
         snapshot = _spawn_recovery_snapshot(home)
         if snapshot is None:
@@ -4432,16 +4477,25 @@ def settle_pending_spawn(home: Path) -> bool:
         # The dispatch lock proves a broker is still alive even after its
         # requester dies. Never retire its authority while it can create a child.
         with contextlib.ExitStack() as held:
-            if attempt is not None:
+            directory = home / 'relay'
+            if directory.exists():
+                held.enter_context(DaemonSpawnAttempt._locked(directory))
+            if attempt is not None and attempt.path.parent != directory:
                 held.enter_context(attempt._locked(attempt.path.parent))
             snapshot = _spawn_recovery_snapshot(home)
             if snapshot is None:
                 return True
             if snapshot['owner'] == 'live' or snapshot['remaining'] > 0:
                 return False
-            for child, status in zip(snapshot['children'], snapshot['child_statuses']):
-                if status == 'live' and not _stop_spawn_process(child):
-                    return False
+            protection = _spawn_children_protection(home, snapshot['children'])
+            if protection is None and 'live' in snapshot['child_statuses']:
+                return False
+            if protection is False:
+                for child, status in zip(snapshot['children'], snapshot['child_statuses']):
+                    if status == 'live' and not _stop_spawn_process(child):
+                        return False
+            # Unknown publication authorizes no stop. After the bound, lost
+            # evidence may retire only when no recorded child is proven live.
             # The one election serializes retirement and its audit line. No
             # later contender can repeatedly announce the same stale record.
             path.unlink()
@@ -4544,10 +4598,8 @@ class DaemonSpawnAttempt:
             if state.get('attempt') == self.identity:
                 self.pending_path.unlink(missing_ok=True)
 
-    def finish(self, *, ready: bool) -> bool:
+    def finish(self) -> bool:
         """Cancel dispatch, settle children, then retire the attempt's authority."""
-        import subprocess
-
         try:
             if not self.state_path.exists():
                 return self.pending_path is None or not self.pending_path.exists() or (
@@ -4559,7 +4611,7 @@ class DaemonSpawnAttempt:
                 pending = _read_spawn_pending(self.pending_path)
                 if pending.get('attempt') != self.identity:
                     return False
-                _write_spawn_pending(self.pending_path, {**pending, 'cancelled': True, 'ready': ready})
+                _write_spawn_pending(self.pending_path, {**pending, 'cancelled': True})
             with self._locked(self.path.parent):
                 state = self._read()
                 if state.get('settled'):
@@ -4574,19 +4626,10 @@ class DaemonSpawnAttempt:
                         if descendant not in children:
                             children.append(descendant)
                 self._write(state)
-                # Readiness belongs to the pidfile identity, not necessarily the
-                # child: a refusing child may have yielded to an existing peer.
-                serving = read_pidfile_record(pidfile_path(self.path.parent.parent)) if ready else None
-                serving_pid = serving.get('pid') if serving else None
-                # A direct Popen owns the live process even on platforms without
-                # start tokens. Verified readiness also protects a recorded
-                # daemon when no native identity or owned handle is available.
-                keep = ready and (
-                    (isinstance(self.process, subprocess.Popen)
-                     and self.process.pid == serving_pid and self.process.poll() is None)
-                    or any(child['pid'] == serving_pid for child in children)
-                )
-                if not keep:
+                protection = _spawn_children_protection(self.path.parent.parent, children)
+                if protection is None:
+                    return False
+                if not protection:
                     interrupted = bool(state.get('settling'))
                     state['settling'] = True
                     self._write(state)
@@ -4729,7 +4772,7 @@ class DaemonSpawnAttempt:
 
     def close(self) -> None:
         if self.pending_path is not None:
-            finish_spawn_attempt(self, ready=False)
+            finish_spawn_attempt(self)
             return
         try:
             with self._locked(self.path.parent):
@@ -4880,8 +4923,8 @@ def spawn_wait_disposition(process) -> str:
     return 'unknown' if exited else 'wait'
 
 
-def finish_spawn_attempt(process, *, ready: bool) -> None:
-    if isinstance(process, DaemonSpawnAttempt) and not process.finish(ready=ready):
+def finish_spawn_attempt(process) -> None:
+    if isinstance(process, DaemonSpawnAttempt) and not process.finish():
         print(pending_spawn_message(process.path.parent.parent) or
               f'daecore: daemon start could not be settled: {process.path}', file=sys.stderr)
 
@@ -4943,15 +4986,18 @@ def _write_spawn_request(
     cwd: str | None,
     boot_log_path: str | None,
 ) -> Path:
+    from shutil import which
+
     path = _spawn_request_path()
+    executable = os.path.abspath(which(cmd[0], path=env.get('PATH')) or os.path.expanduser(cmd[0]))
     payload = json.dumps({
         "schema": _SPAWN_REQUEST_SCHEMA,
-        "cmd": list(cmd),
+        "cmd": [executable, *cmd[1:]],
         "env": dict(env),
         # WMI supplies its own working directory to the broker. Preserve the
         # caller's directory so every relative path override keeps its meaning.
         "cwd": os.path.abspath(cwd) if cwd is not None else os.getcwd(),
-        "boot_log": boot_log_path,
+        "boot_log": os.path.abspath(boot_log_path) if boot_log_path is not None else None,
         "reservation": str(_pending_spawn_path(daecore_home())),
     }, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
     if len(payload) > _SPAWN_REQUEST_MAX_BYTES:
@@ -5048,11 +5094,9 @@ def _broker_python() -> Path:
         Path(base) if isinstance(base, str) and Path(base).is_file()
         else Path(sys.executable)
     )
-    if executable.name.lower() == "python.exe":
-        windowless = executable.with_name("pythonw.exe")
-        if windowless.is_file():
-            return windowless
-    return executable
+    if executable.name.lower() == "pythonw.exe":
+        executable = executable.with_name("python.exe")
+    return executable.absolute()
 
 
 def _spawn_via_windows_broker(
@@ -5085,8 +5129,8 @@ def _spawn_via_windows_broker(
     if powershell is None:
         request.unlink(missing_ok=True)
         return False, None
-    # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP also protects a console
-    # broker when the base installation has no pythonw.exe.
+    # The broker uses a console interpreter with explicit no-window flags;
+    # it never relies on a GUI venv redirector's error behavior.
     source = (
         "$ErrorActionPreference='Stop';"
         "$s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly "
@@ -5454,14 +5498,12 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
         )
         if not accepted:
             continue
-        ready = False
         try:
-            ready = _wait_local_daemon_identity(
+            return _wait_local_daemon_identity(
                 host, port, max(0.0, deadline - time.monotonic()), process=process,
             )
-            return ready
         finally:
-            finish_spawn_attempt(process, ready=ready)
+            finish_spawn_attempt(process)
     return _local_daemon_identity(host, port)
 
 

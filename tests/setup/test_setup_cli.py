@@ -32,7 +32,7 @@ def _ambient_operation_authority():
 
 
 @pytest.fixture
-def wired(tmp_path, monkeypatch):
+def wired(tmp_path, monkeypatch, relay_renderer):
     """An isolated user environment with every host root redirected.
 
     All four hosts write under the user home or one of the two host-home
@@ -49,10 +49,7 @@ def wired(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'daecore-home'))
     monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
     monkeypatch.chdir(tmp_path)
-    # Force the console-script branch so plan/merge assertions target a stable
-    # command; the relay branch has its own dedicated render tests.
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
+    # The relay fixture pins the base interpreter; public CLI hooks stay stable.
     monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
     monkeypatch.setattr(render_mod, '_console_script', lambda name: f'C:/bin/{name}.exe')
     return SimpleNamespace(
@@ -474,6 +471,20 @@ def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeyp
 # === Stable relay ===
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows host launcher policy')
+def test_unusable_host_interpreter_refuses_before_writing_configuration(wired, tmp_path, monkeypatch, capsys):
+    scripts = tmp_path / 'broken-venv' / 'Scripts'
+    scripts.mkdir(parents=True)
+    (scripts / 'python.exe').touch()
+    (scripts / 'pythonw.exe').touch()
+    monkeypatch.setattr(sys, 'executable', str(scripts / 'python.exe'))
+
+    assert cli.main(['--host', 'codex', '--yes']) == 1
+    assert 'repair the venv base interpreter' in capsys.readouterr().err
+    assert not wired.codex_config.exists()
+    assert not render_mod.relay_script_path().exists()
+
+
 def test_mcp_and_authoring_hook_depend_on_the_stable_relay(wired, monkeypatch):
     """A failed relay copy blocks MCP registration and the authoring hook; the
     constitution surface launches nothing and has no relay dependency."""
@@ -481,10 +492,6 @@ def test_mcp_and_authoring_hook_depend_on_the_stable_relay(wired, monkeypatch):
     relay_source.parent.mkdir(parents=True)
     relay_source.write_text('# fake relay\n', encoding='utf-8')
     monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: str(relay_source))
-    monkeypatch.setattr(
-        render_mod, '_base_python_executable',
-        lambda: (wired.home / 'base-python.exe').as_posix(),
-    )
 
     resolved = cli.resolve_setup_plan(_options(hosts=('claude',)), connected=True)
 

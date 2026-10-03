@@ -10,6 +10,8 @@ def make_runtime_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
     target = home_dir / "runtime" / name
     py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
     py_dir.mkdir(parents=True)
+    base = Path(getattr(sys, '_base_executable', sys.executable)).resolve().parent
+    (target / 'pyvenv.cfg').write_text(f'home = {base}\ninclude-system-site-packages = false\n')
     programs = ("python.exe", "pythonw.exe", "daecore.exe", "daecore-mcp.exe") if sys.platform == "win32" else (
         "python", "daecore", "daecore-mcp",
     )

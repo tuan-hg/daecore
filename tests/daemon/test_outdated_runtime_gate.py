@@ -129,7 +129,7 @@ def _handoff_scaffold(monkeypatch, tmp_path):
 
     target = _make_target(tmp_path, 'daecore-current')
     scripts = target / ('Scripts' if os.name == 'nt' else 'bin')
-    exe = scripts / ('pythonw.exe' if os.name == 'nt' else 'python')
+    exe = scripts / ('python.exe' if os.name == 'nt' else 'python')
     exe.write_text('', encoding='utf-8')
 
     calls: list[tuple[list[str], dict]] = []
@@ -207,7 +207,7 @@ def test_hand_off_without_interpreter_reports_failure(tmp_path):
     from daecore.daemon import spawn_guard
 
     target = _make_target(tmp_path, 'daecore-empty')
-    (target / ('Scripts/pythonw.exe' if os.name == 'nt' else 'bin/python')).unlink()
+    (target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')).unlink()
     divergence = spawn_guard.OutdatedRuntimeDivergence(
         current_target=target,
         running_fingerprint='ancient-fp',

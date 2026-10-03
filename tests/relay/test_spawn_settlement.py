@@ -132,9 +132,11 @@ def test_posix_cleanup_without_start_tokens_preserves_readiness(
     if not owned:
         attempt.process = None
     monkeypatch.setattr(relay, '_spawn_process_identity', lambda _pid: None)
-    monkeypatch.setattr(relay, 'read_pidfile_record', lambda _path: {
-        'pid': child.pid if readiness == 'child' else child.pid + 1,
-    })
+    if readiness != 'none':
+        (isolated_home / 'daemon.pid').write_text(json.dumps({
+            'schema': relay.PIDFILE_SCHEMA,
+            'pid': child.pid if readiness == 'child' else child.pid + 1,
+        }))
     stop = relay._stop_spawn_process
 
     def posix_stop(*args, **kwargs):
@@ -148,7 +150,7 @@ def test_posix_cleanup_without_start_tokens_preserves_readiness(
     try:
         assert relay._spawn_record_status(state['children'][0]) == 'unknown'
         keep = readiness == 'child'
-        assert attempt.finish(ready=readiness != 'none') is (keep or owned)
+        assert attempt.finish() is (keep or owned)
         assert (child.poll() is None) is (keep or not owned)
         assert attempt.pending_path.exists() is (not keep and not owned)
     finally:
@@ -161,7 +163,7 @@ def test_unsettled_child_blocks_both_elections_until_identity_is_settled(isolate
     stop = relay._stop_spawn_process
     try:
         monkeypatch.setattr(relay, '_stop_spawn_process', lambda *_a: False)
-        assert not attempt.finish(ready=False)
+        assert not attempt.finish()
         old = time.time() - 2 * 86400
         for path in (attempt.path, attempt.state_path, attempt.pending_path):
             os.utime(path, (old, old))
@@ -242,11 +244,11 @@ def test_unverifiable_descendant_keeps_the_attempt_reserved(isolated_home, monke
         assert descendants
         child_pid = descendants[0]['pid']
         monkeypatch.setattr(relay, '_spawn_process_identity', lambda pid: None if pid == child_pid else identity(pid))
-        assert not attempt.finish(ready=False)
+        assert not attempt.finish()
         assert attempt.pending_path.exists() and attempt.process.poll() is None
     finally:
         monkeypatch.setattr(relay, '_spawn_process_identity', identity)
-        assert attempt.finish(ready=False)
+        assert attempt.finish()
         _cleanup(attempt)
 
 
@@ -264,7 +266,7 @@ def test_broker_dispatched_after_timeout_cannot_create_a_child(isolated_home, mo
     accepted, attempt = relay.spawn_daemon_process(['unused'], env=dict(os.environ), cwd=None, boot_log=None)
     assert accepted
     try:
-        assert attempt.finish(ready=False)
+        assert attempt.finish()
         monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: pytest.fail('cancelled broker created a child'))
         assert relay._run_daemon_spawn_broker(requests[0]) == 1
         assert relay.settle_pending_spawn(isolated_home)
@@ -295,7 +297,7 @@ def test_broker_paused_in_dispatch_keeps_election_blocked(isolated_home, monkeyp
     broker.start()
     try:
         assert entered.wait(3)
-        assert not attempt.finish(ready=False)
+        assert not attempt.finish()
         with relay.daemon_spawn_election(isolated_home) as elected:
             assert not elected, 'uncertain dispatch lost its reservation'
         resume.set()
@@ -350,7 +352,7 @@ def test_child_created_after_the_first_tree_snapshot_is_still_stopped(isolated_h
 
     monkeypatch.setattr(relay, '_spawn_descendants', let_redirector_launch)
     try:
-        assert attempt.finish(ready=False)
+        assert attempt.finish()
         assert observed and all(not child.is_running() for child in observed)
     finally:
         for child in [*observed, *inherited]:

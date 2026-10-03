@@ -160,7 +160,7 @@ def hand_off_serve_to_current(
 
     if os.name == 'nt':
         candidates = (
-            selected.target / 'Scripts' / 'pythonw.exe',
+            selected.target / 'Scripts' / 'python.exe',
         )
     else:
         candidates = (selected.target / 'bin' / 'python',)

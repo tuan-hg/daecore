@@ -111,6 +111,25 @@ def test_dead_owner_with_complete_exit_evidence_releases_immediately(recovery):
     assert not attempt.pending_path.exists()
 
 
+@pytest.mark.parametrize('observed', [None, '', 'child-start'])
+def test_unreadable_pidfile_expires_only_without_a_proven_live_child(recovery, monkeypatch, observed):
+    relay, home, clock, _owner = recovery
+    attempt = _reserve(recovery)
+    state = json.loads(attempt.state_path.read_text())
+    state['children'] = [{'pid': 20202, 'start': 'child-start'}]
+    attempt.state_path.write_text(json.dumps(state))
+    (home / 'daemon.pid').write_text('{incomplete')
+    identity = relay._spawn_process_identity
+    monkeypatch.setattr(relay, '_spawn_process_identity', lambda pid: observed if pid == 20202 else identity(pid))
+    monkeypatch.setattr(relay, '_stop_spawn_process', lambda *_a, **_k: pytest.fail('unknown pidfile authorized a stop'))
+    with relay.daemon_spawn_election(home) as elected:
+        assert not elected
+    clock[0] += WAIT
+    with relay.daemon_spawn_election(home) as elected:
+        assert elected is (observed != 'child-start')
+    assert attempt.pending_path.exists() is (observed == 'child-start')
+
+
 def test_expiry_cannot_retire_a_paused_brokers_reservation(recovery, monkeypatch):
     relay, home, clock, owner = recovery
     attempt = _reserve(recovery)
@@ -171,7 +190,7 @@ def test_reservation_records_owner_time_and_preserves_them_on_cancel(recovery):
     assert initial['startup_allowance_sec'] == 1200
     _break_state(attempt, 'dispatch')
     clock[0] += 100
-    assert not attempt.finish(ready=False)
+    assert not attempt.finish()
     later = json.loads(attempt.pending_path.read_text())
     assert later['written_at'] == initial['written_at']
     assert later['owner'] == initial['owner']
@@ -276,7 +295,7 @@ def test_live_child_that_cannot_be_stopped_is_not_abandoned(recovery, monkeypatc
         assert attempt.pending_path.exists() and attempt.process.poll() is None
     finally:
         monkeypatch.setattr(relay, '_stop_spawn_process', stop)
-        assert attempt.finish(ready=False)
+        assert attempt.finish()
         attempt.process.wait(timeout=5)
 
 

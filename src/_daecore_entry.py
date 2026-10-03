@@ -165,6 +165,29 @@ def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str]
     return package_root, version, record
 
 
+def venv_base_python(runtime_root: Path) -> Path | None:
+    """Read the venv's base interpreter without executing a redirector."""
+    try:
+        entries = dict(
+            (key.strip().lower(), value.strip())
+            for line in (runtime_root / 'pyvenv.cfg').read_text(encoding='utf-8').splitlines()
+            for key, sep, value in (line.partition('='),) if sep
+        )
+        home = Path(entries.get('home', ''))
+        if not home.is_absolute():
+            return None
+        names = ('python.exe',) if os.name == 'nt' else ('python', f'python{sys.version_info.major}.{sys.version_info.minor}', 'python3')
+        for name in names:
+            candidate = home / name
+            if candidate.is_file():
+                base = candidate.resolve()
+                if not (base.parent / 'pyvenv.cfg').exists() and not (base.parent.parent / 'pyvenv.cfg').exists():
+                    return base
+    except (OSError, ValueError, RuntimeError, UnicodeError):
+        pass
+    return None
+
+
 def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
     """The structural launch predicate; None means an intact, anchored runtime.
 
@@ -187,12 +210,14 @@ def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
         if not resolved.is_dir():
             return "target directory is missing"
         binaries = (
-            ("Scripts/python.exe", "Scripts/pythonw.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
+            ("Scripts/python.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
             if os.name == "nt" else ("bin/python", "bin/daecore", "bin/daecore-mcp")
         )
         missing = [name for name in binaries if not (resolved / name).is_file()]
         if missing:
             return "missing " + ", ".join(missing)
+        if venv_base_python(resolved) is None:
+            return "pyvenv.cfg does not name an available base interpreter"
         evidence = installed_distribution_evidence(resolved)
         if evidence is None:
             return "installed package or unique versioned distribution metadata is unavailable"

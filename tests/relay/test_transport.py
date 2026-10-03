@@ -108,7 +108,7 @@ def test_daecore_serve_commands_select_only_the_sandboxed_current_runtime(
     relay = _load_relay()
     home = tmp_path / "home"
     target = make_runtime_target(home, "daecore-current")
-    python = target / ("Scripts/pythonw.exe" if os.name == "nt" else "bin/python")
+    python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     (home / "runtime" / "current").write_text(str(target), encoding="utf-8")
     cli = tmp_path / "daecore.exe"
     cli.write_text("", encoding="utf-8")

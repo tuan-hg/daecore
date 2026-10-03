@@ -101,6 +101,25 @@ def test_expired_caller_budget_cannot_begin_recovery(monkeypatch, expires_during
     assert recovered == [], 'an expired caller began destructive recovery'
 
 
+def test_expired_budget_after_last_probe_never_dispatches(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(control.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(control, 'spawn_lock', lambda **_k: contextlib.nullcontext(True))
+    monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
+    monkeypatch.setattr(control, 'daemon_trusted', lambda *_a, **_k: False)
+
+    def slow_probe(*_args, **_kwargs):
+        clock[0] = 2.0
+        return False
+
+    starts = []
+    monkeypatch.setattr(relay, 'tcp_alive', slow_probe)
+    monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: starts.append(True))
+    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: False)
+    assert not control.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1, recover_untrusted=False)
+    assert not starts
+
+
 def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeypatch):
     children = []
     actual_spawn = relay.spawn_daemon_process
@@ -148,7 +167,7 @@ def test_older_outcome_publisher_cannot_erase_child_custody(isolated_home):
         attempt.path.write_text(json.dumps({
             'schema': 1, 'attempt': attempt.identity, 'outcome': 'failed', 'pid': attempt.pid,
         }))
-        assert attempt.finish(ready=False)
+        assert attempt.finish()
         assert attempt.process.poll() is not None
         assert not attempt.state_path.exists() and not attempt.pending_path.exists()
     finally:
@@ -158,8 +177,8 @@ def test_older_outcome_publisher_cannot_erase_child_custody(isolated_home):
 def test_verified_ready_child_is_preserved(isolated_home, monkeypatch):
     attempt = _sleeping_attempt()
     try:
-        monkeypatch.setattr(relay, 'read_pidfile_record', lambda _path: {'pid': attempt.pid})
-        assert attempt.finish(ready=True)
+        (isolated_home / 'daemon.pid').write_text(json.dumps({'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid}))
+        assert attempt.finish()
         assert attempt.process.poll() is None
         assert not attempt.path.exists() and not attempt.pending_path.exists()
     finally:
@@ -176,9 +195,9 @@ def test_retrying_ready_cleanup_preserves_the_adopted_daemon(isolated_home, monk
         return unlink(path, *args, **kwargs)
 
     try:
-        monkeypatch.setattr(relay, 'read_pidfile_record', lambda _path: {'pid': attempt.pid})
+        (isolated_home / 'daemon.pid').write_text(json.dumps({'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid}))
         monkeypatch.setattr(Path, 'unlink', fail_pending_removal)
-        assert not attempt.finish(ready=True)
+        assert not attempt.finish()
         monkeypatch.setattr(Path, 'unlink', unlink)
         with control.spawn_lock(.2) as elected:
             assert elected
@@ -205,14 +224,14 @@ def test_missing_child_identity_record_blocks_while_owner_is_live(isolated_home)
 
 def test_retired_attempt_cleanup_cannot_remove_a_successors_reservation(isolated_home):
     old = _sleeping_attempt()
-    assert old.finish(ready=False)
+    assert old.finish()
     new = _sleeping_attempt()
     try:
-        assert old.finish(ready=False)
+        assert old.finish()
         old.close()
         assert new.pending_path.exists() and new.state_path.exists()
         assert json.loads(new.pending_path.read_text())['attempt'] == new.identity
-        assert new.finish(ready=False)
+        assert new.finish()
     finally:
         _cleanup(old)
         _cleanup(new)
@@ -238,7 +257,7 @@ def test_handoff_successor_is_settled_after_its_predecessor_exits(isolated_home,
         attempt.process.kill()
         attempt.process.wait(timeout=5)
         assert successor[0].poll() is None
-        assert attempt.finish(ready=False)
+        assert attempt.finish()
         assert successor[0].poll() is not None
     finally:
         for process in successor:
@@ -264,7 +283,7 @@ def test_settlement_stops_the_venv_redirectors_actual_child(isolated_home):
             descendants = psutil.Process(attempt.pid).children()
             time.sleep(.01)
         assert descendants, 'fixture did not exercise a venv redirector'
-        assert attempt.finish(ready=False)
+        assert attempt.finish()
         assert attempt.process.poll() is not None
         assert all(not child.is_running() for child in descendants)
     finally:

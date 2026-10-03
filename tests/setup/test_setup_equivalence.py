@@ -59,9 +59,7 @@ def _normalise(path: str, content: bytes, root: Path) -> bytes:
     return normalised
 
 
-def test_yes_and_interactive_yes_produce_equivalent_mutations(tmp_path, monkeypatch):
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
+def test_yes_and_interactive_yes_produce_equivalent_mutations(tmp_path, monkeypatch, relay_renderer):
     monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
     monkeypatch.setattr(render_mod, '_console_script', lambda name: f'C:/bin/{name}.exe')
 

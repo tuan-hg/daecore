@@ -4,6 +4,8 @@ Every process start in the shipped package and the launcher stub names its
 Windows no-window policy (``no_window_kwargs()``, ``console_handoff_kwargs()``
 or ``CREATE_NO_WINDOW``). Multiprocessing constructors must use a context from
 ``windowless_spawn_context()``; constructor and context aliases are followed.
+Venv creation must disable its implicit pip bootstrap; that bootstrap needs
+an explicit no-window start, including its own pip child.
 Interactive starts may share a console only after checking one exists; the
 conditional policy is exercised by the console handoff tests, with no blanket
 exemptions here. ``DETACHED_PROCESS`` is refused outright: a console program
@@ -34,6 +36,7 @@ _STARTERS = {
     },
     'asyncio': {'create_subprocess_exec', 'create_subprocess_shell'},
     '_winapi': {'CreateProcess'},
+    'venv': {'create', 'EnvBuilder'},
 }
 _NO_WINDOW = ('no_window_kwargs', 'console_handoff_kwargs', 'CREATE_NO_WINDOW')
 _WORKER_CONTEXT = 'daecore.subprocesses.windowless_spawn_context()'
@@ -216,6 +219,11 @@ def _windowless(call: ast.Call, owner_source: str, qualified: str = '') -> bool:
         return False
     if qualified == '_winapi.CreateProcess':
         return len(call.args) > 5 and 'CREATE_NO_WINDOW' in ast.unparse(call.args[5])
+    if qualified in {'venv.create', 'venv.EnvBuilder'}:
+        return any(
+            keyword.arg == 'with_pip' and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value is False for keyword in call.keywords
+        )
     if qualified.startswith('concurrent.futures.ProcessPoolExecutor['):
         return qualified == f'concurrent.futures.ProcessPoolExecutor[{_WORKER_CONTEXT}]'
     if qualified.endswith(('.Process', '.Pool', 'ProcessPoolExecutor', 'Manager')) or 'multiprocessing.' in qualified:
@@ -245,6 +253,21 @@ def test_every_process_start_opens_no_window() -> None:
 def test_a_bare_console_start_has_no_implicit_exemption() -> None:
     source = 'subprocess.run(argv, env=env)'
     assert not _windowless(ast.parse(source).body[0].value, source)
+
+
+@pytest.mark.parametrize(('source', 'safe'), [
+    ('import venv\nvenv.create(target)', False),
+    ('import venv as v\nv.create(target, with_pip=True)', False),
+    ('from venv import create as build\nbuild(target, with_pip=False)', True),
+    ('from venv import EnvBuilder\nEnvBuilder(with_pip=True)', False),
+    ('import venv\nvenv.EnvBuilder(with_pip=False)', True),
+])
+def test_venv_bootstrap_cannot_start_implicit_children(tmp_path, source, safe):
+    path = tmp_path / 'bootstrap.py'
+    path.write_text(source, encoding='utf-8')
+    starts = [start for values in _starts((path,), root=tmp_path).values() for start in values]
+    assert len(starts) == 1
+    assert _windowless(*starts[0]) is safe
 
 
 @pytest.mark.parametrize(('source', 'expected'), [

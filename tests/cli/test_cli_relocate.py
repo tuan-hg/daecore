@@ -1231,5 +1231,4 @@ def test_relocation_restart_starts_its_launcher_without_a_window(monkeypatch, tm
     [(cmd, flags)] = launched
     assert flags & subprocess.CREATE_NO_WINDOW
     assert not flags & subprocess.DETACHED_PROCESS
-    windowless = Path(sys.executable).with_name("pythonw.exe")
-    assert cmd[0] == str(windowless if windowless.is_file() else Path(sys.executable))
+    assert cmd[0] == str(Path(sys.executable).with_name('python.exe'))

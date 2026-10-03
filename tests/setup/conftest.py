@@ -4,11 +4,25 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.fixture
+def relay_renderer(tmp_path, monkeypatch):
+    """A stable base interpreter for host rendering; no process is launched."""
+    from daecore.setup import render
+
+    base = tmp_path / 'base-python'
+    base.mkdir()
+    executable = base / ('pythonw.exe' if os.name == 'nt' else 'python')
+    executable.touch()
+    monkeypatch.setattr(render, '_base_python_executable', lambda: str(executable))
+    return executable
 
 
 @pytest.fixture

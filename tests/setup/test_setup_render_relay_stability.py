@@ -32,16 +32,14 @@ from daecore.setup import render as render_mod  # noqa: E402
 class RendererEmitsStablePathTests:
     """The renderer must never bake a versioned-runtime path into host configs."""
 
-    def test_mcp_invocation_arg_is_the_stable_relay_path(self, monkeypatch, tmp_path):
+    def test_mcp_invocation_arg_is_the_stable_relay_path(self, monkeypatch, tmp_path, relay_renderer):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-        base_python = (tmp_path / 'base-python.exe').as_posix()
         # Mirrors the exact shape reported live: a versioned, keep-2-GC-able
         # runtime dir with a `+src<hash>` local-tree disambiguator.
         versioned_relay = str(
             tmp_path / 'runtime' / 'daecore-0.1.0+src82df21a3' / 'Lib'
             / 'site-packages' / 'daecore' / 'relay.py'
         )
-        monkeypatch.setattr(render_mod, '_base_python_executable', lambda: base_python)
         monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: versioned_relay)
 
         _command, args = render_mod._mcp_invocation('ignored')
@@ -164,10 +162,12 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         fake_relay_source = tmp_path / 'fake-relay' / 'mcp_relay.py'
         fake_relay_source.parent.mkdir(parents=True)
         fake_relay_source.write_text('# fake relay\n', encoding='utf-8')
+        base_python = tmp_path / 'pythonw.exe'
+        base_python.touch()
         monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: str(fake_relay_source))
         monkeypatch.setattr(
             render_mod, '_base_python_executable',
-            lambda: (tmp_path / 'base-python.exe').as_posix(),
+            lambda: str(base_python),
         )
 
     def test_provision_failure_with_codex_enabled_fails_the_run(self, monkeypatch, tmp_path, capsys):

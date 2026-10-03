@@ -25,7 +25,7 @@ def test_broker_uses_the_base_interpreter_not_a_venv_redirector(
     monkeypatch.setattr(relay.sys, "_base_executable", str(base))
     monkeypatch.setattr(relay.sys, "executable", str(tmp_path / "venv" / "python.exe"))
 
-    assert relay._broker_python() == windowless
+    assert relay._broker_python() == base
 
 
 def test_spawn_request_creation_prunes_only_stale_owned_residue(
@@ -123,7 +123,7 @@ def test_wmi_command_exposes_only_the_private_request_path(
 ):
     relay = load_relay("daecore_mcp_relay_wmi_request")
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    monkeypatch.setattr("shutil.which", lambda _name: "powershell.exe")
+    monkeypatch.setattr("shutil.which", lambda name, **_k: "powershell.exe" if name == 'powershell.exe' else None)
     observed: dict = {}
 
     def fake_run(args, **kwargs):
@@ -187,7 +187,7 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
         relay._spawn_result_path(request).read_text(encoding="utf-8")
     )
     assert result == {"schema": 2, "accepted": True, "pid": 17}
-    assert captured["cmd"] == ["daemon", "serve", "--port", "7424"]
+    assert captured["cmd"] == [os.path.abspath('daemon'), "serve", "--port", "7424"]
     assert captured["kwargs"]["env"] == {
         "DAECORE_HOME": str(tmp_path), "TOKEN": "private",
     }
@@ -204,7 +204,7 @@ def test_wmi_broker_returns_a_monitor_for_the_spawned_child(
 ):
     relay = load_relay("daecore_mcp_relay_broker_monitor")
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    monkeypatch.setattr("shutil.which", lambda _name: "powershell.exe")
+    monkeypatch.setattr("shutil.which", lambda name, **_k: "powershell.exe" if name == 'powershell.exe' else None)
     monkeypatch.setattr(
         relay,
         "_WindowsPidProcess",
@@ -376,11 +376,12 @@ def test_broker_process_uses_request_paths_and_child_environment(monkeypatch, tm
         assert not (tmp_path / 'broker-home').exists()
         assert not request.exists()
     finally:
-        assert attempt.finish(ready=False)
+        assert attempt.finish()
 
 
 @pytest.mark.parametrize('cwd', [None, 'work'])
-def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd):
+@pytest.mark.parametrize('launcher', ['absolute', 'relative', 'path'])
+def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd, launcher):
     relay = load_relay('daecore_mcp_relay_relative_home')
     caller = tmp_path / 'caller'
     broker_directory = tmp_path / 'service'
@@ -395,14 +396,23 @@ def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd):
     attempt.reserve()
     output = tmp_path / 'paths.json'
     python = getattr(sys, '_base_executable', sys.executable)
+    executable = python
+    if launcher == 'relative':
+        executable = os.path.relpath(python, caller)
+    elif launcher == 'path':
+        executable = Path(python).name
+        env['PATH'] = os.path.relpath(Path(python).parent, caller)
     command = [
-        python, '-I', '-c',
+        executable, '-I', '-c',
         'import json, os, sys; from pathlib import Path; '
         'Path(sys.argv[1]).write_text(json.dumps({key: str(Path(os.environ[key]).resolve()) '
         'for key in ("DAECORE_HOME", "DAECORE_MEMORY_HOME")}))', str(output),
     ]
-    request = relay._write_spawn_request(command, env=env, cwd=cwd, boot_log_path=None)
+    request = relay._write_spawn_request(command, env=env, cwd=cwd, boot_log_path='startup.log')
     try:
+        payload = json.loads(request.read_text())
+        assert payload['cmd'][0] == os.path.abspath(python)
+        assert payload['boot_log'] == str(caller / 'startup.log')
         result = subprocess.run(
             [python, '-I', str(Path(relay.__file__).resolve()), relay._SPAWN_REQUEST_ARG, str(request)],
             env=env, cwd=broker_directory, capture_output=True, text=True, timeout=10,
@@ -419,4 +429,4 @@ def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd):
             'DAECORE_MEMORY_HOME': str(expected / 'memories'),
         }
     finally:
-        assert attempt.finish(ready=False)
+        assert attempt.finish()

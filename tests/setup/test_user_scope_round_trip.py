@@ -31,7 +31,7 @@ from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan
 
 
 @pytest.fixture
-def user_env(tmp_path, monkeypatch) -> dict[str, Path]:
+def user_env(tmp_path, monkeypatch, relay_renderer) -> dict[str, Path]:
     """An isolated user environment with every host root redirected."""
     home = tmp_path / 'home'
     claude_home = tmp_path / 'claude'
@@ -44,11 +44,7 @@ def user_env(tmp_path, monkeypatch) -> dict[str, Path]:
     monkeypatch.setenv('CODEX_HOME', str(codex_home))
     monkeypatch.setenv('COPILOT_HOME', str(copilot_home))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'daecore-home'))
-    # Pin the MCP invocation to the console-script branch so no assertion here
-    # depends on whether this test process happens to be a venv with a
-    # resolvable base interpreter; the relay branch has its own tests.
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
+    # The relay fixture pins the base interpreter independently of this venv.
     monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
     monkeypatch.setattr(render_mod, '_console_script', lambda name: f'C:/bin/{name}.exe')
     return {

@@ -135,21 +135,26 @@ def _mcp_python_executable(executable: str) -> str:
 
     On Windows, ``python.exe`` is a console executable. MCP stdio bridges are
     intentionally long-lived for the host session, so rendering ``python.exe``
-    can leave a visible terminal window open under GUI-launched hosts. The
-    sibling ``pythonw.exe`` keeps the same environment semantics without
-    opening a console window. Non-Windows runtimes keep ``sys.executable``.
+    can leave a visible terminal window open under GUI-launched hosts.
+    Use only a base ``pythonw.exe``: the venv GUI redirector can show an error
+    dialog before Python runs. A host cannot supply our no-window flags.
+    Non-Windows runtimes keep ``sys.executable``.
     """
     if sys.platform != 'win32':
         return executable
 
     path = Path(executable)
-    if path.name.lower() != 'python.exe':
-        return executable
+    from daecore.relay import venv_base_python
 
+    if path.parent.name.lower() == 'scripts' or (path.parent.parent / 'pyvenv.cfg').exists():
+        base = venv_base_python(path.parent.parent)
+        if base is None:
+            raise RuntimeError('Cannot configure the MCP relay: repair the venv base interpreter in pyvenv.cfg.')
+        path = base
     pythonw = path.with_name('pythonw.exe')
     if pythonw.is_file():
-        return str(pythonw)
-    return executable
+        return str(pythonw.resolve())
+    raise RuntimeError('Cannot configure the MCP relay: the base pythonw.exe is unavailable; repair the Python installation.')
 
 
 def _base_python_executable() -> str | None:
@@ -164,8 +169,8 @@ def _base_python_executable() -> str | None:
     interpreter successfully.
 
     Returns None when the runtime is not a venv (base == prefix) or the base
-    interpreter cannot be located; the caller then falls back to the venv
-    launcher (correct on non-venv installs, where there is no sweep to dodge).
+    interpreter cannot be located. Windows rendering still requires a base
+    windowless interpreter; only POSIX may fall back to a package launcher.
     """
     base_prefix = getattr(sys, 'base_prefix', sys.prefix)
     if Path(base_prefix).resolve() == Path(sys.prefix).resolve():
@@ -207,12 +212,17 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     journaled update transaction before every runtime flip, restoring the
     predecessor copy when it rolls back.
 
-    Fallback (non-venv install, or base interpreter unresolvable): the installed
-    ``daecore-mcp`` console script, then the Python-module launcher. Those re-lock
-    the native backend but there is no sweep to dodge in a non-venv install.
+    On POSIX, a non-venv install or unresolvable base interpreter falls back to
+    the installed ``daecore-mcp`` console script, then the Python-module launcher.
+    Windows requires the stable relay and base ``pythonw.exe``; a host cannot
+    supply no-window flags for a console fallback.
     """
     relay = _resolve_relay_path()
     base_python = _base_python_executable()
+    if sys.platform == 'win32':
+        if relay is None:
+            raise RuntimeError('Cannot configure a windowless MCP relay: repair the missing relay script.')
+        return _mcp_python_executable(base_python or python_executable), [str(relay_script_path())]
     if relay is not None and base_python is not None:
         return base_python, [str(relay_script_path())]
 

@@ -850,60 +850,13 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
 # === Spawn ====================================================================
 
 
-def _windows_base_python_for_venv(executable: Path) -> tuple[str, str] | None:
-    """Return `(base_python, pyvenv_launcher)` for a Windows venv executable.
-
-    Windows venv ``python.exe`` / ``pythonw.exe`` are redirector stubs. Spawning
-    the stub as a long-lived daemon leaves two ``daecore serve`` processes in
-    ``ps``: the venv stub plus the real base interpreter. Launching the base
-    interpreter directly with ``__PYVENV_LAUNCHER__`` preserves venv import
-    semantics while leaving only the actual daemon process visible.
-    """
-    if os.name != "nt":
-        return None
-    launcher = executable
-    if launcher.name.lower() == "python.exe":
-        pythonw = launcher.with_name("pythonw.exe")
-        if pythonw.is_file():
-            launcher = pythonw
-
-    pyvenv_cfg = launcher.parent.parent / "pyvenv.cfg"
-    if not pyvenv_cfg.is_file():
-        return None
-
-    home_value: str | None = None
-    try:
-        for line in pyvenv_cfg.read_text(encoding="utf-8").splitlines():
-            key, sep, value = line.partition("=")
-            if sep and key.strip().lower() == "home":
-                home_value = value.strip()
-                break
-    except OSError:
-        return None
-    if not home_value:
-        return None
-
-    base = Path(home_value) / launcher.name
-    if base.is_file():
-        return str(base), str(launcher)
-
-    base_executable = getattr(sys, "_base_executable", None)
-    if base_executable:
-        candidate = Path(base_executable).with_name(launcher.name)
-        if candidate.is_file():
-            return str(candidate), str(launcher)
-    return None
-
-
 def _windows_daemon_interpreter(executable: Path) -> DaemonInterpreter:
-    """Choose a Windows daemon interpreter without leaving a venv stub process."""
-    base = _windows_base_python_for_venv(executable)
+    """Bypass a valid venv, otherwise use only its console redirector."""
+    if executable.name.lower() == 'pythonw.exe':
+        executable = executable.with_name('python.exe')
+    base = relay.venv_base_python(executable.parent.parent)
     if base is not None:
-        return DaemonInterpreter(python=base[0], pyvenv_launcher=base[1])
-    if executable.name.lower() == "python.exe":
-        pythonw = executable.with_name("pythonw.exe")
-        if pythonw.is_file():
-            return DaemonInterpreter(str(pythonw))
+        return DaemonInterpreter(python=str(base), pyvenv_launcher=str(executable))
     return DaemonInterpreter(str(executable))
 
 
@@ -913,7 +866,8 @@ def daemon_python_executable() -> str:
     The shared selector chooses intact current, the update target, then the
     newest intact managed runtime. Committed evidence without an intact target
     refuses; only an installation without managed evidence uses this process's
-    interpreter. Windows resolves the selected venv's windowless interpreter.
+    interpreter. Windows uses its console interpreter or base bypass, started
+    with explicit no-window flags.
     """
     return daemon_interpreter().python
 
@@ -1293,7 +1247,6 @@ def spawn_and_wait(
     )
     spawned_process = None
     awaiting_peer = False
-    ready = False
     with contextlib.ExitStack() as cleanup:
         if budget.exceeded:
             print(budget_exceeded_message(host, port), file=sys.stderr)
@@ -1346,6 +1299,9 @@ def spawn_and_wait(
                     )
                     return ready
             if spawned_process is None and not awaiting_peer and not relay.tcp_alive(host, port):
+                if budget.exceeded:
+                    print(budget_exceeded_message(host, port), file=sys.stderr)
+                    return False
                 try:
                     spawn_refusal = (
                         spawn_detached(
@@ -1363,7 +1319,7 @@ def spawn_and_wait(
                     return False
                 if _is_spawn_process_monitor(spawn_refusal):
                     spawned_process = spawn_refusal
-                    cleanup.callback(lambda: relay.finish_spawn_attempt(spawned_process, ready=ready))
+                    cleanup.callback(relay.finish_spawn_attempt, spawned_process)
                 elif spawn_refusal is not None:
                     if is_peer_startup(spawn_refusal):
                         return wait_for_peer_daemon(
@@ -1390,7 +1346,6 @@ def spawn_and_wait(
                 # The bounded wait already checks ownership, runtime, health and
                 # startup publication. A second probe can transiently fail after
                 # that success, outside the wait's retry and deadline handling.
-                ready = True
                 return True
             if relay.spawn_wait_disposition(spawned_process) != 'wait':
                 print(
