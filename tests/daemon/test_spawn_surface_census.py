@@ -141,7 +141,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'spawn_daemon_process(',
     )
     relay_spawn = _function_source(
-        'src/daecore/relay.py', '_maybe_spawn_daemon',
+        'src/daecore/relay.py', '_spawn_elected_daemon',
     )
     relay_turn = _function_source(
         'src/daecore/relay.py', '_spawn_turn',
@@ -161,7 +161,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     # and the spawned `serve` process repeats the full startup gate below.
     assert _qualified_named_call_sites('spawn_daemon_process') == {
         'src/daecore/daemon/process_control.py::spawn_detached',
-        'src/daecore/relay.py::_maybe_spawn_daemon',
+        'src/daecore/relay.py::_spawn_elected_daemon',
     }
     _assert_guard_precedes_action(
         'src/daecore/cli/relocate_commands/move.py',

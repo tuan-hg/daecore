@@ -1,0 +1,54 @@
+"""Public daemon callers report an unusable managed installation without spawning."""
+from __future__ import annotations
+
+from argparse import Namespace
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+
+from daecore import relay
+from daecore.cli import exit_codes, restart_commands
+from daecore.cli.daemon_commands.lifecycle import cmd_enable
+from daecore.daemon import process_control, spawn_guard
+from daecore.scripts import mcp_launcher
+
+
+@pytest.mark.parametrize('caller', ['mcp', 'restart', 'enable'])
+def test_broken_managed_installation_is_a_controlled_startup_failure(tmp_path, monkeypatch, capsys, caller):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_DAEMON_MODE', 'auto')
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'runtime').mkdir()
+    (tmp_path / 'runtime/current').write_text('', encoding='utf-8')
+    endpoint = ('http://127.0.0.1:12345/mcp', '127.0.0.1', 12345, False)
+    monkeypatch.setattr(process_control, 'resolve_endpoint', lambda: endpoint)
+    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: False)
+    monkeypatch.setattr(process_control, 'daemon_health', lambda *_a, **_k: None)
+    monkeypatch.setattr(process_control, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('refusal waited'))
+    monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
+    monkeypatch.setattr(relay, 'spawn_daemon_process', lambda *_a, **_k: pytest.fail('refused runtime spawned'))
+    select = mock.Mock(wraps=relay.select_runtime)
+    monkeypatch.setattr(relay, 'select_runtime', select)
+
+    if caller == 'mcp':
+        monkeypatch.setattr('daecore.server.run_stdio', lambda: pytest.fail('refusal fell back in process'))
+        monkeypatch.setattr(mcp_launcher, '_run_proxy_hard', lambda *_a, **_k: pytest.fail('refusal attached'))
+        with pytest.raises(SystemExit) as stopped:
+            mcp_launcher.main()
+        assert stopped.value.code == 2
+    else:
+        monkeypatch.setattr(
+            'daecore.sentinel.lifecycle.enable',
+            lambda **_k: [SimpleNamespace(scope='user', status='noop')],
+        )
+        handler = cmd_enable if caller == 'enable' else restart_commands.cmd_restart
+        assert handler(Namespace()) == exit_codes.FAILED
+
+    select.assert_called_once_with(tmp_path)
+    output = capsys.readouterr()
+    assert 'No intact managed runtime' not in output.out
+    assert output.err.count('No intact managed runtime') == 1
+    assert 'reinstall' in output.err
+    assert 'Traceback' not in output.err
+    assert 'after retries' not in output.err

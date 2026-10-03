@@ -17,6 +17,7 @@ import pytest
 from daecore import relay
 from daecore.daemon import process_control as control
 from daecore.daemon.pidfile import running_record, write_pidfile
+from tests._helpers.runtime_targets import make_runtime_target
 
 HOST, PORT = "127.0.0.1", 7424
 
@@ -62,23 +63,10 @@ def _health(**overrides) -> dict:
 
 
 def _managed_target(home: Path, label: str = "daecore-0.2.0") -> tuple[Path, Path]:
-    """A runtime target with an interpreter and one complete installed distribution."""
-    target = home / "runtime" / label
-    interp = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    interp.parent.mkdir(parents=True, exist_ok=True)
-    interp.write_text("# fake python\n", encoding="utf-8")
-    site = (
-        target / "Lib" / "site-packages" if os.name == "nt"
-        else target / "lib" / "python3.12" / "site-packages"
-    )
-    (site / "daecore").mkdir(parents=True, exist_ok=True)
-    (site / "daecore" / "__init__.py").write_text("# fake\n", encoding="utf-8")
-    dist = site / "daecore-0.2.0.dist-info"
-    dist.mkdir()
-    (dist / "METADATA").write_text("Name: daecore\nVersion: 0.2.0\n", encoding="utf-8")
-    (dist / "RECORD").write_text("daecore/__init__.py,,\n", encoding="utf-8")
+    """An intact runtime target that ``runtime/current`` selects, with its interpreter."""
+    target = make_runtime_target(home, label)
     (home / "runtime" / "current").write_text(str(target), encoding="utf-8")
-    return target, interp
+    return target, target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
 @pytest.fixture

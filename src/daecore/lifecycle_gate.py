@@ -211,15 +211,20 @@ def _read_lease_decision(path: Path, *, label: str) -> MaintenanceDecision:
     if not isinstance(owner_start, str):
         owner_start = None
     observed_start = process_start_identity(owner_pid) if owner_pid is not None else None
-    verified = owner_start is not None and observed_start == owner_start
+    verified = (
+        payload is not None
+        and payload.get('state') == 'active'
+        and owner_start is not None
+        and observed_start == owner_start
+    )
     return MaintenanceDecision(
         active=True,
-        mode=mode,
-        operation=(payload.get('operation') if payload else None),
+        mode=mode if verified else None,
+        operation=payload.get('operation') if verified else None,
         retryable=True,
-        owner_pid=owner_pid,
-        owner_start_identity=owner_start,
-        correlation_id=(payload.get('correlation_id') if payload else None),
+        owner_pid=owner_pid if verified else None,
+        owner_start_identity=owner_start if verified else None,
+        correlation_id=payload.get('correlation_id') if verified else None,
         reason=(
             (
                 'lifecycle maintenance/startup lease is active'

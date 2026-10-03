@@ -182,17 +182,25 @@ def test_explicitly_declined_acceleration_is_not_applicable(
     assert result.reason_code == "acceleration_declined"
 
 
+@pytest.mark.parametrize('selection', ['current', 'receipt', 'scan', 'refuse'])
 def test_runtime_route_verifies_the_recorded_profile_on_the_active_runtime(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, selection,
 ) -> None:
+    import json
+
     from daecore.inference.assurance_provider import verify_active_runtime_route
+    from tests._helpers.runtime_targets import make_runtime_target
 
     _seed_profile(tmp_path, monkeypatch, profile_id="vulkan.r1")
-    runtime_dir = tmp_path / "runtime" / "daecore-1.0+vulkan"
+    runtime_dir = make_runtime_target(tmp_path, "daecore-1.0+vulkan")
     python = runtime_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    python.parent.mkdir(parents=True)
-    python.write_bytes(b"")
-    monkeypatch.setattr("daecore.daemon.runtime.current_target", lambda: runtime_dir)
+    (tmp_path / 'runtime/current').write_text(
+        str(runtime_dir if selection == 'current' else tmp_path / 'runtime/daecore-missing'), encoding='utf-8',
+    )
+    if selection == 'receipt':
+        (tmp_path / 'update-state.json').write_text(json.dumps({'runtime_target': str(runtime_dir)}), encoding='utf-8')
+    if selection == 'refuse':
+        python.unlink()
     captured = {}
 
     def _verify(plan, *, python_executable=None):
@@ -206,8 +214,8 @@ def test_runtime_route_verifies_the_recorded_profile_on_the_active_runtime(
 
     assert verify_active_runtime_route(
         _accel_status(("WebGpuExecutionProvider", "CPUExecutionProvider")),
-    )
-    assert captured == {"mode": "vulkan", "python": str(python)}
+    ) is (selection != 'refuse')
+    assert captured == ({} if selection == 'refuse' else {"mode": "vulkan", "python": str(python)})
 
 
 def test_realized_profile_outweighs_a_missed_hardware_probe(

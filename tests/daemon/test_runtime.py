@@ -393,6 +393,7 @@ class FindRepairTargetTests:
             t1 = _make_target(home_dir, "daecore-1.0.0")
             t2 = _make_target(home_dir, "daecore-1.1.0")
             t3 = _make_target(home_dir, "daecore-1.2.0")
+            (home_dir / "runtime/current").write_text(str(home_dir / "runtime/daecore-missing"))
             for offset, target in enumerate((t1, t2, t3)):
                 os.utime(target, (1_000_000 + offset, 1_000_000 + offset))
             assert find_repair_target() == t3

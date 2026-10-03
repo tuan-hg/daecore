@@ -10,12 +10,15 @@ def make_runtime_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
     target = home_dir / "runtime" / name
     py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
     py_dir.mkdir(parents=True)
-    py = py_dir / ("python.exe" if sys.platform == "win32" else "python")
-    py.write_text("")
+    programs = ("python.exe", "pythonw.exe", "daecore.exe", "daecore-mcp.exe") if sys.platform == "win32" else (
+        "python", "daecore", "daecore-mcp",
+    )
+    for program in programs:
+        (py_dir / program).write_text("")
     site = (
         target / "Lib" / "site-packages"
         if sys.platform == "win32"
-        else target / "lib" / "python3.12" / "site-packages"
+        else target / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
     )
     package = site / "daecore"
     package.mkdir(parents=True)

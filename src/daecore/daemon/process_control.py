@@ -326,23 +326,16 @@ def wait_for_process_exit(pid: int, timeout_sec: float = 3.0) -> bool:
 # === Runtime identity =========================================================
 
 
-def _current_target_python() -> str | None:
-    """Return the active side-by-side runtime interpreter, if any."""
-    from daecore.daemon import runtime as _runtime
+def _selected_runtime_python(selection: relay.RuntimeSelection | None = None) -> str | None:
+    """Return the serving interpreter; committed state without one refuses."""
+    from daecore.relay import select_runtime
 
-    # Filesystem trouble reading the pointer means no managed runtime for this
-    # decision; a defect in the runtime package itself must not be read the
-    # same way, so nothing broader is caught.
-    try:
-        target = _runtime.current_target()
-    except OSError:
-        return None
+    if selection is None:
+        selection = select_runtime(home())
+    target = selection.require_target()
     if target is None:
         return None
-    candidate = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if _runtime.is_managed_runtime(target):
-        return str(candidate)
-    return None
+    return str(target / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
 
 
 def _same_python_environment(executable: str) -> bool:
@@ -353,7 +346,10 @@ def _same_python_environment(executable: str) -> bool:
     own interpreter in that state would keep an old daemon trusted forever.
     """
     daemon_python = Path(executable)
-    expected_runtime_python = _current_target_python()
+    try:
+        expected_runtime_python = _selected_runtime_python()
+    except relay.DaemonRuntimeError:
+        return False
     expected_python = (
         Path(expected_runtime_python)
         if expected_runtime_python is not None
@@ -370,13 +366,15 @@ def _same_python_environment(executable: str) -> bool:
 
 def _expected_runtime_fingerprint() -> str | None:
     """Return the fingerprint of the runtime the next spawn would serve."""
+    # A refused selection is not unknown fingerprint evidence. Keep it out
+    # of the tolerance below so identity callers cannot accept arbitrary code.
+    target_python = _selected_runtime_python()
     try:
         from daecore.daemon.identity import (
             runtime_fingerprint,
             runtime_fingerprint_for_install,
         )
 
-        target_python = _current_target_python()
         if target_python is not None:
             # A separate target install exists: its identity is the only
             # authoritative one. When resolution fails (interrupted install,
@@ -397,7 +395,10 @@ def _expected_runtime_fingerprint() -> str | None:
 
 def _runtime_fingerprint_matches(value) -> bool:
     """True when ``value`` describes the same installed Daecore runtime."""
-    expected = _expected_runtime_fingerprint()
+    try:
+        expected = _expected_runtime_fingerprint()
+    except relay.DaemonRuntimeError:
+        return False
     if expected is None:
         return True
     return isinstance(value, str) and value == expected
@@ -606,20 +607,21 @@ def owned_daemon_pid(
 def serving_version() -> str | None:
     """The Daecore version the next daemon spawn would serve, or ``None``.
 
-    A side-by-side ``runtime/current`` target wins over the package importing
-    this module, exactly as it does in :func:`daemon_python_executable`.
-    Falling back to this distribution is correct only when no usable managed
-    target exists. Unreadable target metadata returns ``None`` so a caller
+    The shared selection wins over the package importing this module. Only
+    an installation without managed evidence uses this distribution. Refused
+    selection or unreadable target metadata returns ``None`` so a caller
     cannot terminate a daemon under a version claim for different code.
     """
-    target_python = _current_target_python()
+    try:
+        target_python = _selected_runtime_python()
+    except relay.DaemonRuntimeError:
+        return None
     if target_python is not None:
         from daecore.daemon.identity import runtime_version_for_install
 
-        try:
-            target_root = Path(target_python).resolve().parent.parent
-        except OSError:
-            return None
+        # The selector resolved the venv already. Resolving its interpreter
+        # would follow ordinary POSIX venv symlinks into the base installation.
+        target_root = Path(target_python).parent.parent
         observed = runtime_version_for_install(target_root)
         if observed is not None:
             return observed
@@ -908,20 +910,10 @@ def _windows_daemon_interpreter(executable: Path) -> DaemonInterpreter:
 def daemon_python_executable() -> str:
     """Resolve the interpreter the spawned daemon should run under.
 
-    Resolution order:
-      1. ``runtime.current_target()`` — when ``update.install_side_by_side`` has
-         pointed ``runtime/current`` at a freshly installed side-by-side
-         venv, that venv's interpreter wins. Both the interpreter file
-         and an importable ``daecore`` are validated before returning;
-         a stale, partial, or operator-edited target silently falls
-         through to step 2 rather than blocking daemon spawn.
-      2. This process's own ``sys.executable``, with the Windows
-         ``pythonw.exe`` swap for detached daemons.
-
-    Without step 1, an update can flip ``runtime/current`` to a new venv
-    while every subsequent daemon spawn keeps using the spawner's
-    interpreter — update reports success but the live daemon never
-    actually changes version.
+    The shared selector chooses intact current, the update target, then the
+    newest intact managed runtime. Committed evidence without an intact target
+    refuses; only an installation without managed evidence uses this process's
+    interpreter. Windows resolves the selected venv's windowless interpreter.
     """
     return daemon_interpreter().python
 
@@ -933,23 +925,29 @@ class DaemonInterpreter(NamedTuple):
     python: str
     pyvenv_launcher: str | None = None
     managed: bool = False
+    is_fallback: bool = False
 
 
 def daemon_interpreter() -> DaemonInterpreter:
     """Resolve the daemon interpreter together with its venv launcher.
 
     One choice, made once: the selected runtime's interpreter when the
-    runtime is complete, else this process's own (see
+    runtime is complete, or this process's own only without managed evidence (see
     :func:`daemon_python_executable` for the rule). On Windows the base
     interpreter is chosen in place of the venv stub and the stub is carried
     along with whether this is a managed selection. The child environment
     follows that choice even if the runtime pointer changes before spawn.
     """
-    target_python = _current_target_python()
+    selection = relay.select_runtime(home())
+    target_python = _selected_runtime_python(selection)
     candidate = Path(target_python) if target_python is not None else Path(sys.executable)
     if os.name == "nt":
-        return _windows_daemon_interpreter(candidate)._replace(managed=target_python is not None)
-    return DaemonInterpreter(str(candidate), managed=target_python is not None)
+        return _windows_daemon_interpreter(candidate)._replace(
+            managed=target_python is not None, is_fallback=selection.is_fallback,
+        )
+    return DaemonInterpreter(
+        str(candidate), managed=target_python is not None, is_fallback=selection.is_fallback,
+    )
 
 
 def _remove_shadowing_pythonpath_entries(env: dict[str, str]) -> None:
@@ -989,6 +987,8 @@ def daemon_spawn_env(interpreter: DaemonInterpreter) -> dict[str, str]:
         env["__PYVENV_LAUNCHER__"] = interpreter.pyvenv_launcher
     if interpreter.managed:
         _remove_shadowing_pythonpath_entries(env)
+    if interpreter.is_fallback:
+        env['DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH'] = '1'
     return env
 
 
@@ -1023,9 +1023,9 @@ def spawn_detached(
     POSIX uses `start_new_session` for the same effect. The full env is
     forwarded so DAECORE_HOME / PYTHONPATH propagate — otherwise a
     custom-pathed spawner would spawn a daemon reading stale defaults.
-    Returns the detached ``Popen`` handle after creating the child so the
-    bounded readiness wait can stop immediately if startup exits. When
-    lifecycle maintenance or a peer startup owns the external lease, returns
+    Returns an attempt monitor carrying child liveness and the typed startup
+    outcome. The readiness waiter closes its private reservation afterward.
+    When lifecycle maintenance or a peer startup owns the external lease, returns
     its structured decision and does not create a process. ``daecore serve``
     independently acquires the STARTUP lease, closing the advisory
     check-to-spawn race.
@@ -1119,13 +1119,16 @@ def wait_for_daemon(
     ``adopt_compatible`` is forwarded to :func:`daemon_trusted`: True on
     the reconnect/adoption path so a post-update daemon of the same protocol is
     accepted; False (default) keeps the exact-install check for fresh spawns.
-    A ``spawned_process`` that exits before binding ends the wait at once:
-    waiting the full cold-model budget after the child has already exited
-    only hides the real failure.
+    A typed peer-startup or handoff outcome keeps the wait alive. A refusal,
+    failure, or unclassified child exit ends it. Exit codes alone cannot
+    distinguish a peer from a disabled installation or a brokered failure.
     """
     deadline = time.monotonic() + timeout_sec
     tcp_seen = False
     while time.monotonic() < deadline:
+        disposition = relay.spawn_wait_disposition(spawned_process)
+        if disposition == 'stop':
+            return False
         if not tcp_seen and relay.tcp_alive(host, port, timeout=1.0):
             tcp_seen = True
         trusted = tcp_seen and daemon_trusted(
@@ -1133,15 +1136,8 @@ def wait_for_daemon(
         )
         if trusted and (explicit_url or _startup_lease_released()):
             return True
-        if (
-            spawned_process is not None
-            and spawned_process.poll() is not None  # type: ignore[attr-defined]
-        ):
-            if not relay.tcp_alive(host, port, timeout=1.0):
-                return False
-            # A competing child may exit because another daemon bound first.
-            # That daemon still has to finish STARTUP publication; keep the
-            # same readiness gate instead of returning on identity alone.
+        if disposition == 'unknown':
+            return False
         time.sleep(0.25)
     return False
 
@@ -1224,78 +1220,87 @@ def spawn_and_wait(
         if budget_sec is None
         else max(0.0, float(budget_sec))
     )
-    for attempt in range(1, 4):  # 3 attempts total
-        if budget.exceeded:
-            print(budget_exceeded_message(host, port), file=sys.stderr)
-            return False
-        if attempt > 1:
-            # Don't re-spawn if a previous attempt's daemon eventually bound
-            # while the spawner was waiting between attempts.
-            if relay.tcp_alive(host, port):
-                return wait_for_daemon(
-                    host, port,
-                    timeout_sec=budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING)),
-                    explicit_url=explicit_url,
-                )
-        spawned_process = None
-        if not relay.tcp_alive(host, port):
-            spawn_refusal = (
-                spawn_detached(
-                    host,
-                    port,
-                    install_transaction_id=install_transaction_id,
-                )
-                if install_transaction_id is not None
-                else spawn_detached(host, port)
-            )
-            if _is_spawn_process_monitor(spawn_refusal):
-                spawned_process = spawn_refusal
-            elif spawn_refusal is not None:
-                refusal_mode = getattr(spawn_refusal, 'mode', None)
-                refusal_mode = getattr(refusal_mode, 'value', refusal_mode)
-                if refusal_mode != 'startup':
-                    # Destructive maintenance and durable uninstall barriers
-                    # are terminal. A peer STARTUP owner is different: that
-                    # process is already doing the work this spawner needs,
-                    # so keep the existing bounded wait/backoff path.
+    spawned_process = None
+    awaiting_peer = False
+    with contextlib.ExitStack() as cleanup:
+        for attempt in range(1, 4):  # 3 attempts total
+            if budget.exceeded:
+                print(budget_exceeded_message(host, port), file=sys.stderr)
+                return False
+            if attempt > 1:
+                # Don't re-spawn if a previous attempt's daemon eventually bound
+                # while the spawner was waiting between attempts.
+                if relay.tcp_alive(host, port):
+                    return wait_for_daemon(
+                        host, port,
+                        timeout_sec=budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING)),
+                        explicit_url=explicit_url,
+                        spawned_process=spawned_process,
+                    )
+            if spawned_process is None and not awaiting_peer and not relay.tcp_alive(host, port):
+                try:
+                    spawn_refusal = (
+                        spawn_detached(
+                            host,
+                            port,
+                            install_transaction_id=install_transaction_id,
+                        )
+                        if install_transaction_id is not None
+                        else spawn_detached(host, port)
+                    )
+                except relay.DaemonRuntimeError as exc:
+                    from daecore import term
+
+                    term.step('fail', 'Daemon start refused', detail=str(exc), stream=sys.stderr)
                     return False
-        timeout = budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING))
-        if timeout <= 0:
-            print(budget_exceeded_message(host, port), file=sys.stderr)
-            return False
-        wait_kwargs = {
-            'timeout_sec': timeout,
-            'explicit_url': explicit_url,
-        }
-        if spawned_process is not None:
-            wait_kwargs['spawned_process'] = spawned_process
-        if wait_for_daemon(host, port, **wait_kwargs):
-            # The bounded wait already checks ownership, runtime, health and
-            # startup publication. A second probe can transiently fail after
-            # that success, outside the wait's retry and deadline handling.
-            return True
-        exit_code = (
-            spawned_process.poll()  # type: ignore[attr-defined]
-            if spawned_process is not None
-            else None
-        )
-        if exit_code is not None:
+                if _is_spawn_process_monitor(spawn_refusal):
+                    spawned_process = spawn_refusal
+                    cleanup.callback(relay.close_spawn_attempt, spawned_process)
+                elif spawn_refusal is not None:
+                    refusal_mode = getattr(spawn_refusal, 'mode', None)
+                    refusal_mode = getattr(refusal_mode, 'value', refusal_mode)
+                    awaiting_peer = refusal_mode == 'startup'
+                    if not awaiting_peer:
+                        # Destructive maintenance and durable uninstall barriers
+                        # are terminal. A peer STARTUP owner is different: that
+                        # process is already doing the work this spawner needs,
+                        # so keep the existing bounded wait/backoff path.
+                        return False
+                else:
+                    # Acceptance without a monitor is uncertainty, not proof
+                    # that no child exists. Further intervals only wait.
+                    awaiting_peer = True
+            timeout = budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING))
+            if timeout <= 0:
+                print(budget_exceeded_message(host, port), file=sys.stderr)
+                return False
+            wait_kwargs = {
+                'timeout_sec': timeout,
+                'explicit_url': explicit_url,
+            }
+            if spawned_process is not None:
+                wait_kwargs['spawned_process'] = spawned_process
+            if wait_for_daemon(host, port, **wait_kwargs):
+                # The bounded wait already checks ownership, runtime, health and
+                # startup publication. A second probe can transiently fail after
+                # that success, outside the wait's retry and deadline handling.
+                return True
+            if relay.spawn_wait_disposition(spawned_process) != 'wait':
+                print(
+                    'daecore: daemon refused or exited during startup; check '
+                    f'{relay.boot_log_path(home())} for the startup result.',
+                    file=sys.stderr,
+                )
+                return False
             print(
-                'daecore:daemon exited during startup '
-                f'(exit {exit_code}); check '
-                f'{relay.boot_log_path(home())} for the startup refusal.',
+                f"daecore:attempt {attempt} timed out after {timeout:.0f}s; "
+                f"{'retrying' if attempt < 3 else 'giving up'}.",
                 file=sys.stderr,
             )
-            return False
-        print(
-            f"daecore:attempt {attempt} timed out after {timeout:.0f}s; "
-            f"{'retrying' if attempt < 3 else 'giving up'}.",
-            file=sys.stderr,
-        )
-        if budget.exceeded:
-            print(budget_exceeded_message(host, port), file=sys.stderr)
-            return False
-    return False
+            if budget.exceeded:
+                print(budget_exceeded_message(host, port), file=sys.stderr)
+                return False
+        return False
 
 
 __all__ = [

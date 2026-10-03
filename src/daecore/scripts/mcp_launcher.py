@@ -299,8 +299,7 @@ def _route_and_run() -> None:
                 sys.exit(2)
         elif not control.spawn_and_wait(host, port, explicit_url):
             _print_launcher_failure(
-                f"daecore launcher: daemon failed to bind {host}:{port} after "
-                f"retries.",
+                f"daecore launcher: daemon failed to become ready at {host}:{port}.",
                 host,
                 port,
             )

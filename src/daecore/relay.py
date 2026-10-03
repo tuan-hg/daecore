@@ -83,6 +83,7 @@ reader can act on an out-of-band cancel while a call is outstanding.
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import hashlib
 import json
@@ -1125,12 +1126,18 @@ def _wait_local_daemon_identity(
     """Wait for health + pidfile publication, never for model readiness."""
     deadline = time.monotonic() + max(0.0, timeout)
     while time.monotonic() < deadline:
+        disposition = spawn_wait_disposition(process)
+        if disposition == 'stop':
+            return False
         if _local_daemon_identity(host, port):
             return True
-        if process is not None and process.poll() is not None:
+        if disposition == 'unknown':
             return False
         time.sleep(0.1)
-    return _local_daemon_identity(host, port)
+    return (
+        spawn_wait_disposition(process) != 'stop'
+        and _local_daemon_identity(host, port)
+    )
 
 
 def _same_daemon_endpoint(
@@ -3354,12 +3361,15 @@ def maintenance_refusal(
     owner_pid=None,
     owner_start_identity=None,
     correlation_id=None,
+    owner_verified: bool = True,
 ) -> dict:
     """The structured lifecycle refusal every spawner prints as one JSON line.
 
     A refusal caused by ``daecore disable`` is ``daecore.lifecycle.disabled``;
     every other lease or artifact barrier is ``daecore.lifecycle.maintenance``.
     """
+    if not owner_verified:
+        mode = operation = owner_pid = owner_start_identity = correlation_id = None
     return {
         'kind': (
             LIFECYCLE_DISABLED_KIND
@@ -3687,19 +3697,9 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
         except OSError as exc:
             if exc.errno not in {errno.EACCES, errno.EAGAIN}:
                 raise
-            try:
-                payload = json.loads(path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                payload = {}
-            if not isinstance(payload, dict):
-                payload = {}
             return maintenance_refusal(
-                reason='lifecycle maintenance/startup lease is active',
-                mode=payload.get('mode'),
-                operation=payload.get('operation'),
-                owner_pid=payload.get('owner_pid'),
-                owner_start_identity=payload.get('owner_start_identity'),
-                correlation_id=payload.get('correlation_id'),
+                reason='OS lifecycle lease is active; owner identity is unverified',
+                owner_verified=False,
             )
         unlock_lock()
         acquired = False
@@ -3723,17 +3723,35 @@ def read_runtime_pointer(link: Path) -> Path | None:
 
     A broken symlink still yields its dead target so a caller can classify the
     install as broken rather than absent. An empty marker, a directory, or an
-    unreadable file is ``None``.
+    unreadable file is ``None``. Relative symlinks are relative to the pointer's
+    parent; text markers must contain an absolute path.
     """
     try:
         if link.is_symlink():
-            return Path(os.readlink(link))
+            target = Path(os.readlink(link))
+            return target if target.is_absolute() else link.parent / target
         if link.is_file():
             text = link.read_text(encoding="utf-8").strip()
-            return Path(text) if text else None
-    except (OSError, UnicodeError):
+            target = Path(text) if text else None
+            return target if target is not None and target.is_absolute() else None
+    except (OSError, ValueError):
         return None
     return None
+
+
+def _installed_sites(root: Path) -> list[Path]:
+    """Venv layouts, without hiding an unreadable directory as an empty one."""
+    sites = [root / "Lib" / "site-packages"]
+    for base in ("lib", "lib64"):
+        try:
+            children = list((root / base).iterdir())
+        except FileNotFoundError:
+            continue
+        sites.extend(
+            path / "site-packages" for path in sorted(children)
+            if path.name.startswith("python") and path.is_dir()
+        )
+    return sites
 
 
 def installed_package_root(runtime_root: Path) -> Path | None:
@@ -3741,17 +3759,15 @@ def installed_package_root(runtime_root: Path) -> Path | None:
     trusting distribution metadata."""
     try:
         root = Path(runtime_root).expanduser().resolve()
-    except OSError:
-        return None
-    candidates = [root / "Lib" / "site-packages"]
-    for base in ("lib", "lib64"):
-        candidates.extend(sorted((root / base).glob("python*/site-packages")))
-    sites = [site for site in candidates if (site / "daecore" / "__init__.py").is_file()]
-    if len(sites) != 1:
-        return None
-    try:
-        return (sites[0] / "daecore").resolve()
-    except OSError:
+        sites = list(dict.fromkeys(
+            site.resolve() for site in _installed_sites(root)
+            if (site / "daecore" / "__init__.py").is_file()
+        ))
+        if len(sites) != 1:
+            return None
+        package = (sites[0] / "daecore").resolve()
+        return package if package.is_relative_to(root) else None
+    except (OSError, ValueError, RuntimeError):
         return None
 
 
@@ -3761,15 +3777,16 @@ def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str]
     package_root = installed_package_root(runtime_root)
     if package_root is None:
         return None
-    dist_dirs = sorted(
-        path for path in package_root.parent.glob("daecore-*.dist-info") if path.is_dir()
-    )
-    if len(dist_dirs) != 1:
-        return None
     try:
+        dist_dirs = [
+            path for path in package_root.parent.iterdir()
+            if path.name.startswith("daecore-") and path.name.endswith(".dist-info") and path.is_dir()
+        ]
+        if len(dist_dirs) != 1 or not dist_dirs[0].resolve().is_relative_to(runtime_root.resolve()):
+            return None
         metadata_text = (dist_dirs[0] / "METADATA").read_text(encoding="utf-8")
         record = (dist_dirs[0] / "RECORD").read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
+    except (OSError, ValueError, RuntimeError):
         return None
     version = next(
         (
@@ -3784,38 +3801,224 @@ def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str]
     return package_root, version, record
 
 
-def _runtime_target_has_daecore(target: Path) -> bool:
-    """One complete distribution with a non-empty RECORD, checked without importing it."""
-    evidence = installed_distribution_evidence(target)
-    return evidence is not None and bool(evidence[2].strip())
+def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
+    """The structural launch predicate; None means an intact, anchored runtime.
 
-
-def _current_runtime_python() -> Path | None:
-    """Resolve ``runtime/current`` to a trusted interpreter, or ``None``.
-
-    The target must resolve inside this installation's runtime directory
-    before its interpreter is trusted, matching the runtime owner's sandbox
-    rule; the pointer reader itself is shared with that owner.
+    The entry stub duplicates this stdlib rule. Shared fixture tests bind the
+    two implementations; neither imports or executes a candidate's package.
     """
-    runtime_root = daecore_home() / "runtime"
-    current = runtime_root / "current"
-    raw = read_runtime_pointer(current)
-    if raw is None:
-        return None
     try:
-        root = runtime_root.resolve()
-        target = raw.resolve() if raw.is_absolute() else (current.parent / raw).resolve()
-        target.relative_to(root)
-    except (OSError, ValueError):
+        if not target.is_absolute():
+            return "target path is not absolute"
+        if target.name.endswith(".gc-tmp"):
+            return "target is a retired runtime"
+        # Resolve the home, but do not allow a runtime-directory junction to
+        # move the authority boundary outside it.
+        root = runtime_root.parent.resolve() / runtime_root.name
+        resolved = target.resolve()
+        if resolved.parent != root or not resolved.name.startswith("daecore-"):
+            return "target is not an immediate managed runtime child"
+        if resolved.name.endswith(".gc-tmp"):
+            return "target is a retired runtime"
+        if not resolved.is_dir():
+            return "target directory is missing"
+        binaries = (
+            ("Scripts/python.exe", "Scripts/pythonw.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
+            if os.name == "nt" else ("bin/python", "bin/daecore", "bin/daecore-mcp")
+        )
+        missing = [name for name in binaries if not (resolved / name).is_file()]
+        if missing:
+            return "missing " + ", ".join(missing)
+        evidence = installed_distribution_evidence(resolved)
+        if evidence is None:
+            return "installed package or unique versioned distribution metadata is unavailable"
+        if not evidence[2].strip():
+            return "distribution RECORD is empty"
+    except (OSError, ValueError, RuntimeError) as exc:
+        return f"target cannot be inspected ({type(exc).__name__})"
+    return None
+
+
+def _names_runtime_entry(target: Path, runtime_root: Path) -> bool:
+    """Whether a recorded update target is an entry of this home's runtime directory.
+
+    A relative or uninspectable path counts as one, so damaged evidence is
+    never read as a fresh install.
+    """
+    try:
+        if not target.is_absolute():
+            return True
+        return target.resolve().parent == runtime_root.parent.resolve() / runtime_root.name
+    except (OSError, ValueError, RuntimeError):
+        return True
+
+
+def _managed_evidence_mtime(home: Path) -> int | None:
+    """Newest surviving managed evidence, or None when ordering is unprovable."""
+    root = home / "runtime"
+    timestamps: list[int] = []
+    root_present = False
+    try:
+        for path in (root, root / "current", home / "update-state.json"):
+            try:
+                stamp = path.lstat().st_mtime_ns
+            except FileNotFoundError:
+                continue
+            timestamps.append(stamp)
+            if path == root:
+                root_present = True
+        try:
+            entries = list(root.iterdir())
+        except FileNotFoundError:
+            if root_present:
+                return None  # a broken directory link or a concurrent removal
+            entries = []
+        timestamps.extend(
+            path.lstat().st_mtime_ns for path in entries
+            if path.name.startswith("daecore-")
+        )
+    except OSError:
         return None
-    if not _runtime_target_has_daecore(target):
-        return None
-    candidates = (
-        (target / "Scripts" / "pythonw.exe", target / "Scripts" / "python.exe")
-        if os.name == "nt"
-        else (target / "bin" / "python",)
-    )
-    return next((candidate for candidate in candidates if candidate.is_file()), None)
+    return max(timestamps, default=None)
+
+
+class DaemonRuntimeError(RuntimeError):
+    """A managed installation cannot safely select its serving runtime."""
+
+
+class RuntimeSelection:
+    """One observation: a managed target, a fresh install, or a refusal."""
+
+    def __init__(
+        self, target: Path | None, managed: bool, problems: tuple[str, ...] = (),
+        evidence_mtime: int | None = None, *, is_fallback: bool = False,
+    ):
+        self.target = target
+        self.managed = managed
+        self.problems = problems
+        self.evidence_mtime = evidence_mtime
+        # Launchers must keep retained serve guards from returning to rejected current.
+        self.is_fallback = is_fallback
+
+    def require_target(self) -> Path | None:
+        """Return the serving target, or None only for an unmanaged install."""
+        if self.target is None and self.managed:
+            raise DaemonRuntimeError(
+                self.refusal() + ". To repair, restore access to unreadable managed state, "
+                "reinstall the Daecore launcher from a valid package source, then run `daecore update`."
+            )
+        return self.target
+
+    def refusal(self) -> str:
+        return "No intact managed runtime is available: " + "; ".join(self.problems)
+
+
+def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelection:
+    """Select current, the committed update target, then newest intact runtime.
+
+    An existing current entry, a named update target, or unreadable managed
+    state commits this installation to managed code. With no such evidence,
+    stray candidate directories belong to an uncommitted first update and
+    cannot displace the seed. Mtime orders the final scan; names break ties
+    in ascending order. Custody skips current when looking for its repair.
+    """
+    root = home / "runtime"
+    current = root / "current"
+    problems: list[str] = []
+    managed = False
+    try:
+        current.lstat()
+    except FileNotFoundError:
+        problems.append("runtime/current: missing")
+    except OSError as exc:
+        managed = True
+        problems.append(f"runtime/current: unreadable ({type(exc).__name__})")
+    else:
+        managed = True
+        if not skip_current:
+            target = read_runtime_pointer(current)
+            problem = runtime_target_problem(target, root) if target is not None else "unreadable or invalid pointer"
+            if problem is None:
+                return RuntimeSelection(target.resolve(), True)
+            problems.append(f"runtime/current: {problem}")
+
+    update_target = None
+    try:
+        payload = json.loads((home / "update-state.json").read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("not a JSON object")
+        raw = payload.get("runtime_target")
+        if raw is not None and not isinstance(raw, str):
+            raise ValueError("runtime_target is not a path")
+        # Every installation's release check records the interpreter it runs
+        # from here, managed or not. Only an entry of this home's runtime
+        # directory commits the installation to managed code.
+        if raw and raw.strip() and _names_runtime_entry(Path(raw), root):
+            update_target = Path(raw)
+            managed = True
+    except FileNotFoundError:
+        # A dangling receipt link is damaged evidence, not a fresh install.
+        try:
+            (home / "update-state.json").lstat()
+        except FileNotFoundError:
+            problems.append("update-state.json: missing")
+        except OSError as exc:
+            managed = True
+            problems.append(f"update-state.json: unreadable ({type(exc).__name__})")
+        else:
+            managed = True
+            problems.append("update-state.json: broken link")
+    except (OSError, ValueError) as exc:
+        managed = True
+        problems.append(f"update-state.json: unreadable or malformed ({type(exc).__name__})")
+    if update_target is not None:
+        problem = runtime_target_problem(update_target, root)
+        if problem is None:
+            return RuntimeSelection(update_target.resolve(), True, is_fallback=True)
+        problems.append(f"update-state.json runtime_target: {problem}")
+
+    try:
+        entries = [path for path in root.iterdir() if path.name.startswith("daecore-")]
+    except FileNotFoundError:
+        entries = []
+        try:
+            root.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            managed = True
+        else:
+            managed = True
+    except OSError as exc:
+        managed = True
+        problems.append(f"runtime/daecore-*: directory unreadable ({type(exc).__name__})")
+        return RuntimeSelection(None, managed, tuple(problems), _managed_evidence_mtime(home))
+    if not managed:
+        return RuntimeSelection(None, False)
+    candidates = []
+    for path in entries:
+        try:
+            candidates.append((-path.lstat().st_mtime_ns, path.name, path))
+        except OSError as exc:
+            problems.append(f"runtime/{path.name}: unreadable ({type(exc).__name__})")
+    for _mtime, _name, target in sorted(candidates):
+        problem = runtime_target_problem(target, root)
+        if problem is None:
+            return RuntimeSelection(target.resolve(), True, is_fallback=True)
+        problems.append(f"runtime/{target.name}: {problem}")
+    problems.append("runtime/daecore-*: no intact candidate")
+    return RuntimeSelection(None, True, tuple(problems), _managed_evidence_mtime(home))
+
+
+def _current_runtime_python(selection: RuntimeSelection) -> Path | None:
+    """Select the managed interpreter; only a seed-only install returns None.
+
+    Broken or unreadable managed state is never permission to run the seed's
+    package. Runtime selection and its repair policy have this single owner.
+    """
+    target = selection.require_target()
+    return target / ('Scripts/pythonw.exe' if os.name == 'nt' else 'bin/python') if target else None
+
 
 
 def _command_key(prefix: list[str]) -> tuple[str, ...]:
@@ -3824,22 +4027,11 @@ def _command_key(prefix: list[str]) -> tuple[str, ...]:
     return (first, *prefix[1:])
 
 
-def _daecore_serve_commands() -> list[list[str]]:
-    """Resolve ordered daemon argv prefixes without importing ``daecore``.
+def _daecore_serve_commands(selection: RuntimeSelection | None = None) -> list[list[str]]:
+    """Select only the managed runtime, or public launchers for a seed install.
 
-    Resolution order:
-
-      1. The sandboxed ``runtime/current`` interpreter. This avoids console and
-         venv redirectors that can re-enter a host-owned Windows Job Object.
-      2. The pidfile's recorded ``python_executable`` (the venv interpreter the
-         last daemon ran under) -> ``[<python>, "-m", "daecore.cli"]``.
-      3. ``DAECORE_CLI`` env override (the venv ``daecore`` console script,
-         rendered into the MCP host env by setup) -> ``[<cli>]``.
-      4. A PATH lookup for ``daecore`` -> ``[<cli>]``.
-
-    Every structurally plausible fallback is retained. The spawn coordinator
-    advances only after it can prove the prior child exited, and therefore can
-    recover from a package that exists on disk but fails during import.
+    Public launchers retain their entry stub. Fallback is permitted only when
+    the previous launcher could not create a child at all.
     """
     commands: list[list[str]] = []
     seen: set[tuple[str, ...]] = set()
@@ -3850,15 +4042,11 @@ def _daecore_serve_commands() -> list[list[str]]:
             seen.add(key)
             commands.append(prefix)
 
-    current_python = _current_runtime_python()
+    if selection is None:
+        selection = select_runtime(daecore_home())
+    current_python = _current_runtime_python(selection)
     if current_python is not None:
-        add([str(current_python), "-m", "daecore.cli"])
-
-    pidfile = _read_pidfile()
-    if pidfile:
-        recorded = pidfile.get("python_executable")
-        if isinstance(recorded, str) and Path(recorded).expanduser().is_file():
-            add([str(Path(recorded).expanduser()), "-m", "daecore.cli"])
+        return [[str(current_python), "-m", "daecore.cli"]]
 
     explicit = os.environ.get("DAECORE_CLI", "").strip()
     if explicit and Path(explicit).expanduser().is_file():
@@ -3872,29 +4060,14 @@ def _daecore_serve_commands() -> list[list[str]]:
     return commands
 
 
-def _windowless_prefix(prefix: list[str] | None) -> list[str] | None:
-    """Rewrite a daemon-spawn prefix to a GUI-subsystem interpreter on Windows.
-
-    A bare ``daecore.exe`` (a console-subsystem pip entry-point) launched with
-    ``DETACHED_PROCESS`` STILL gets a visible console on Windows -- and that
-    console OWNS the daemon, so closing it kills the daemon. ``pythonw.exe`` is
-    GUI-subsystem: it has no console to show or to close, while ``DETACHED_PROCESS``
-    still makes the daemon outlive this relay. So prefer ``pythonw.exe -m
-    daecore.cli`` (mirrors ``mcp_launcher`` daemon spawn). No-op off Windows or
-    when no sibling ``pythonw.exe`` exists (then the console-exe path stands)."""
-    if os.name != "nt" or not prefix:
-        return prefix
-    first = Path(prefix[0])
-    # daecore.exe (or any non-python console entry-point) -> sibling pythonw.exe.
-    if first.suffix.lower() == ".exe" and first.stem.lower() not in ("python", "pythonw"):
-        pyw = first.with_name("pythonw.exe")
-        return [str(pyw), "-m", "daecore.cli"] if pyw.is_file() else prefix
-    # python.exe -m daecore.cli -> pythonw.exe -m daecore.cli.
-    if first.name.lower() == "python.exe":
-        pyw = first.with_name("pythonw.exe")
-        if pyw.is_file():
-            return [str(pyw), *prefix[1:]]
-    return prefix
+def _relay_spawn_env(prefix: list[str], selection: RuntimeSelection) -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop('__PYVENV_LAUNCHER__', None)
+    if prefix[1:] == ['-m', 'daecore.cli']:
+        env.pop('PYTHONPATH', None)
+    if selection.is_fallback:
+        env['DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH'] = '1'
+    return env
 
 
 _SPAWN_REQUEST_ARG = "--daecore-daemon-spawn-request"
@@ -3902,6 +4075,219 @@ _SPAWN_REQUEST_SCHEMA = 1
 _SPAWN_REQUEST_MAX_BYTES = 1_048_576
 _SPAWN_REQUEST_STALE_SEC = 300.0
 _SPAWN_RESULT_WAIT_SEC = 5.0
+
+SPAWN_OUTCOME_ENV = 'DAECORE_SPAWN_OUTCOME'
+SPAWN_OUTCOME_SCHEMA_VERSION = 1
+_SPAWN_OUTCOMES = frozenset({
+    'peer-startup', 'lifecycle-busy', 'handed-off', 'disabled', 'uninstalled', 'maintenance', 'failed',
+})
+
+
+class DaemonSpawnAttempt:
+    """One private result channel plus a direct or brokered child monitor."""
+
+    def __init__(self, env: dict[str, str]) -> None:
+        directory = daecore_home() / 'relay'
+        directory.mkdir(parents=True, exist_ok=True)
+        self.identity = uuid.uuid4().hex
+        self.path = directory / f'.daemon-outcome-{self.identity}.json'
+        self.process = None
+        with self._locked(directory):
+            self._sweep_stale(directory)
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                json.dump({'schema': SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': self.identity, 'outcome': 'pending'}, stream)
+        env[SPAWN_OUTCOME_ENV] = str(self.path)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _locked(directory: Path):
+        # Publication replaces the result inode. Serialize on a separate,
+        # persistent file so close and stale cleanup cannot race that replace.
+        # This lock is independent of spawn.lock, held by the waiting spawner.
+        fd = os.open(
+            directory / '.daemon-outcomes.lock',
+            os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600,
+        )
+        try:
+            deadline = time.monotonic() + 1.0
+            while True:
+                try:
+                    if os.name == 'nt':
+                        import msvcrt
+
+                        os.lseek(fd, 0xFFFFFFFE, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if (
+                        exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
+                        or time.monotonic() >= deadline
+                    ):
+                        raise
+                    time.sleep(0.01)
+            yield
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _sweep_stale(directory: Path) -> None:
+        import re
+
+        # Startup receipts have no authority after their waiters leave. Age
+        # out crash leftovers after a day, removing at most 128 per attempt.
+        # Include the longer temporary names used by earlier publishers.
+        cutoff = time.time() - 86400
+        removed = 0
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not re.fullmatch(
+                    r'\.daemon-outcome-[0-9a-f]{32}\.(?:json(?:\.[0-9a-f]{32}\.tmp)?|tmp)',
+                    entry.name,
+                ):
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False) and entry.stat().st_mtime < cutoff:
+                        os.unlink(entry.path)
+                        removed += 1
+                        if removed >= 128:
+                            break
+                except OSError:
+                    pass
+
+    @property
+    def pid(self):
+        return getattr(self.process, 'pid', None)
+
+    def poll(self):
+        return self.process.poll() if self.process is not None else None
+
+    def outcome(self) -> str | None:
+        try:
+            # Windows readers do not share deletion: an unlocked read can
+            # reject the publisher's rename and lose the only child result.
+            with self._locked(self.path.parent):
+                if self.path.stat().st_size > 4096:
+                    return None
+                payload = json.loads(self.path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != {'schema', 'attempt', 'outcome', 'pid'}
+            or type(payload.get('schema')) is not int
+            or payload['schema'] != SPAWN_OUTCOME_SCHEMA_VERSION
+            or payload.get('attempt') != self.identity
+            or not isinstance(payload.get('outcome'), str)
+            or payload.get('outcome') not in _SPAWN_OUTCOMES
+            or type(payload.get('pid')) is not int
+            or payload['pid'] <= 0
+        ):
+            return None
+        return payload['outcome']
+
+    def close(self) -> None:
+        try:
+            with self._locked(self.path.parent):
+                self.path.unlink(missing_ok=True)
+        except OSError:
+            # Leave cleanup to the bounded sweep if serialization is
+            # unavailable; never unlink underneath an active publisher.
+            pass
+
+
+def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> None:
+    """Atomically answer the spawner without changing the CLI exit contract.
+
+    An absent or unwritable channel never changes serving admission. Its
+    consumer treats missing evidence as an unclassified exit, never a peer
+    startup or permission to try another launcher.
+    """
+    if outcome not in _SPAWN_OUTCOMES:
+        raise ValueError('unknown daemon spawn outcome')
+    value = os.environ.get(SPAWN_OUTCOME_ENV)
+    if not value:
+        return
+    path = Path(value)
+    # Do not append a second UUID to the reservation's full name: on Windows
+    # that can exceed the path limit even when the reservation itself fits.
+    temporary = path.with_name(f'.daemon-outcome-{uuid.uuid4().hex}.tmp')
+    try:
+        with DaemonSpawnAttempt._locked(path.parent):
+            if path.stat().st_size > 4096:
+                return
+            reservation = json.loads(path.read_text(encoding='utf-8'))
+            if (
+                not isinstance(reservation, dict)
+                or reservation.get('schema') != SPAWN_OUTCOME_SCHEMA_VERSION
+                or not is_lower_hex(reservation.get('attempt'), 32)
+                or path.name != f".daemon-outcome-{reservation['attempt']}.json"
+                # Handoff is pending until the successor decides admission.
+                or (only_if_pending and reservation.get('outcome') not in {'pending', 'handed-off'})
+            ):
+                return
+            payload = {
+                'schema': SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': reservation['attempt'],
+                'outcome': outcome, 'pid': os.getpid(),
+            }
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                json.dump(payload, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def report_spawn_failure(function):
+    """Record unclassified early returns and exceptions from the serve entry."""
+    from functools import wraps
+
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        finally:
+            publish_spawn_outcome('failed', only_if_pending=True)
+    return wrapped
+
+
+def spawn_wait_disposition(process) -> str:
+    """Classify typed evidence; poll is only liveness, never an exit-code policy."""
+    if process is None:
+        return 'wait'
+    reader = getattr(process, 'outcome', None)
+    outcome = reader() if callable(reader) else None
+    exited = False
+    if outcome is None:
+        try:
+            exited = process.poll() is not None
+        except OSError:
+            return 'wait'
+        if exited and callable(reader):
+            # Exit observation follows all of the child's publication work.
+            # The first read may have raced its final atomic result write.
+            outcome = reader()
+    if outcome in {'peer-startup', 'lifecycle-busy', 'handed-off'}:
+        return 'wait'
+    if outcome in _SPAWN_OUTCOMES:
+        return 'stop'
+    return 'unknown' if exited else 'wait'
+
+
+def close_spawn_attempt(process) -> None:
+    if isinstance(process, DaemonSpawnAttempt):
+        process.close()
 
 
 def _windows_process_in_job() -> bool:
@@ -4100,12 +4486,15 @@ def _spawn_via_windows_broker(
     if powershell is None:
         request.unlink(missing_ok=True)
         return False, None
+    # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP also protects a console
+    # broker when the base installation has no pythonw.exe.
     source = (
         "$ErrorActionPreference='Stop';"
+        "$s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly "
+        "-Property @{CreateFlags=[uint32]134218240;ShowWindow=[uint16]0};"
         "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
-        "-Arguments @{CommandLine=$env:DAECORE_WMI_SPAWN_COMMAND};"
-        "if([int]$r.ReturnValue -ne 0){throw "
-        "('Win32_Process.Create failed: '+[string]$r.ReturnValue)}"
+        "-Arguments @{CommandLine=$env:DAECORE_WMI_SPAWN_COMMAND;ProcessStartupInformation=$s};"
+        "if([int]$r.ReturnValue -ne 0){exit 3}"
     )
     encoded = base64.b64encode(source.encode("utf-16-le")).decode("ascii")
     broker_env = dict(os.environ)
@@ -4122,9 +4511,11 @@ def _spawn_via_windows_broker(
             env=broker_env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        accepted = completed.returncode == 0
-        if not accepted:
+        if completed.returncode == 3:
             return False, None
+        accepted = True
+        if completed.returncode != 0:
+            return True, None
         result_path = _spawn_result_path(request)
         deadline = time.monotonic() + _SPAWN_RESULT_WAIT_SEC
         while time.monotonic() < deadline:
@@ -4163,7 +4554,12 @@ def _spawn_via_windows_broker(
         # WMI accepted the broker but its child result is unknown. Treat that
         # as a live unobservable process so the caller never double-spawns.
         return True, None
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        # The WMI request may have created a broker before its client timed
+        # out. Preserve the request and wait; a second launcher is unsafe.
+        accepted = True
+        return True, None
+    except OSError:
         return False, None
     finally:
         if not accepted:
@@ -4230,7 +4626,7 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
     }
     if os.name == "nt":
         kwargs["creationflags"] = (
-            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
             | subprocess.CREATE_NEW_PROCESS_GROUP
         )
     else:
@@ -4271,18 +4667,24 @@ def spawn_daemon_process(
     import subprocess
 
     child_env = dict(os.environ) if env is None else dict(env)
+    attempt = DaemonSpawnAttempt(child_env)
     boot_log_path = None if boot_log is None else str(Path(boot_log.name))
     if os.name == "nt" and _windows_process_in_job():
         if boot_log is not None:
             boot_log.close()
         try:
-            return _spawn_via_windows_broker(
+            accepted, attempt.process = _spawn_via_windows_broker(
                 cmd,
                 env=child_env,
                 cwd=cwd,
                 boot_log_path=boot_log_path,
             )
+            if not accepted:
+                attempt.close()
+                return False, None
+            return True, attempt
         except OSError:
+            attempt.close()
             return False, None
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
@@ -4294,7 +4696,7 @@ def spawn_daemon_process(
     }
     if os.name == "nt":
         kwargs["creationflags"] = (
-            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
             | subprocess.CREATE_NEW_PROCESS_GROUP
             | subprocess.CREATE_BREAKAWAY_FROM_JOB
         )
@@ -4303,6 +4705,7 @@ def spawn_daemon_process(
     try:
         process = subprocess.Popen(cmd, **kwargs)
     except OSError:
+        attempt.close()
         return False, None
     finally:
         if boot_log is not None:
@@ -4310,11 +4713,45 @@ def spawn_daemon_process(
                 boot_log.close()
             except OSError:
                 pass
-    return True, process
+    attempt.process = process
+    return True, attempt
 
 
 _DAEMON_SPAWN_ELECTION = threading.Lock()
 _DAEMON_SPAWN_POLL_SEC = 0.1
+
+
+@contextlib.contextmanager
+def daemon_spawn_election(home: Path):
+    """Try the same user-wide OS lock as process_control.spawn_lock.
+
+    The Windows byte matches _exclusive_lock's past-EOF byte. Interoperability
+    tests cover both directions; the relay cannot import the package helper.
+    Closing the handle, including on process death, releases ownership. The
+    persistent file must never be unlinked or replaced by a contender.
+    """
+    path = lifecycle_control_dir(home) / 'spawn.lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
+    try:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+
+                os.lseek(fd, 0xFFFFFFFE, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}:
+                raise
+            yield False
+            return
+        yield True
+    finally:
+        os.close(fd)
 
 
 def _spawn_turn(
@@ -4375,68 +4812,71 @@ def _spawn_turn(
         time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
 
 
+def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
+    """Recheck admission and keep one accepted child inside the held election."""
+    turn = _spawn_turn(host, port, deadline=deadline)
+    if turn == 'ready':
+        return True
+    if turn != 'lead':
+        return False
+    selection = select_runtime(daecore_home())
+    for index, prefix in enumerate(_daecore_serve_commands(selection)):
+        if deadline - time.monotonic() <= 0:
+            return False
+        if index:
+            turn = _spawn_turn(host, port, deadline=deadline)
+            if turn != 'lead':
+                return turn == 'ready'
+        cmd = [*prefix, 'serve', '--host', host, '--port', str(port)]
+        accepted, process = spawn_daemon_process(
+            cmd, env=_relay_spawn_env(prefix, selection), cwd=None,
+            boot_log=_open_daemon_boot_log(cmd),
+        )
+        if not accepted:
+            continue
+        try:
+            return _wait_local_daemon_identity(
+                host, port, max(0.0, deadline - time.monotonic()), process=process,
+            )
+        finally:
+            close_spawn_attempt(process)
+    return _local_daemon_identity(host, port)
+
+
 def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
-    """Converge one missing local daemon within ``timeout``.
+    """Elect across threads and processes, then start or attach within a budget.
 
-    The attachment worker and the request pump can discover the same missing
-    daemon concurrently. One in-process election prevents duplicate children;
-    the lifecycle-lease loop in :func:`_spawn_turn` converges with leaders in
-    other relay processes. Returns only after this installation's health and
-    pidfile identify the daemon, never from a bare TCP bind.
-
-    On Windows the child must leave the host's Job Object as well as detach
-    from its console. Otherwise closing the stdio relay can kill the daemon
-    before its final-attachment grace and pidfile cleanup run.
+    Losers observe identity without taking the lifecycle lease. The elected
+    relay owns spawn.lock through child refusal, failure, publication, or its
+    deadline. Serve's startup and lifetime leases remain authoritative if a
+    relay dies between creating a child and that child's startup acquisition.
     """
     deadline = time.monotonic() + max(0.0, timeout)
-    remaining = max(0.0, deadline - time.monotonic())
-    if not _DAEMON_SPAWN_ELECTION.acquire(timeout=remaining):
+    if not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
         return _local_daemon_identity(host, port)
     try:
-        turn = _spawn_turn(host, port, deadline=deadline)
-        if turn == "ready":
-            return True
-        if turn != "lead":
-            return False
-
-        attempted: set[tuple[str, ...]] = set()
-        for candidate in _daecore_serve_commands():
-            prefix = _windowless_prefix(candidate)
-            if not prefix:
-                continue
-            key = _command_key(prefix)
-            if key in attempted:
-                continue
-            attempted.add(key)
-            if deadline - time.monotonic() <= 0:
+        while True:
+            refusal = _native_uninstall_spawn_refusal()
+            if refusal is not None:
+                print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
                 return False
-            cmd = [*prefix, "serve", "--host", host, "--port", str(port)]
-            boot_log = _open_daemon_boot_log(cmd)
-            accepted, process = spawn_daemon_process(
-                cmd,
-                env=dict(os.environ),
-                cwd=None,
-                boot_log=boot_log,
-            )
-            if not accepted:
-                continue
-            remaining = max(0.0, deadline - time.monotonic())
-            if _wait_local_daemon_identity(
-                host,
-                port,
-                remaining,
-                process=process,
+            with daemon_spawn_election(daecore_home()) as elected:
+                if elected:
+                    return _spawn_elected_daemon(host, port, deadline=deadline)
+            if (
+                _native_lifecycle_state() == 'enabled'
+                and not _update_in_progress()
+                and _native_maintenance_artifact_refusal() is None
+                and _local_daemon_identity(host, port)
             ):
                 return True
-            if process is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 return False
-            try:
-                exit_code = process.poll()
-            except Exception:  # noqa: BLE001 untriaged
-                return False
-            if exit_code is None:
-                return False
-        return _local_daemon_identity(host, port)
+            time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
+    except (OSError, UnsafeControlPathError, DaemonRuntimeError) as exc:
+        print(f'daecore relay: cannot start daemon: {exc}', file=sys.stderr)
+        return False
     finally:
         _DAEMON_SPAWN_ELECTION.release()
 

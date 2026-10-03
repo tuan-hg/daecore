@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._support import RELAY_FILE, SRC, stub_reachable_daemon
 from tests.relay._support import FakeTransport as _FakeTransport
 from tests.relay._support import load_relay as _load_relay
@@ -101,32 +102,13 @@ def test_daecore_serve_commands_use_env_cli_without_a_runtime(monkeypatch, tmp_p
     assert relay._daecore_serve_commands() == [[str(cli)]]
 
 
-def test_daecore_serve_commands_order_the_sandboxed_current_runtime_first(
+def test_daecore_serve_commands_select_only_the_sandboxed_current_runtime(
     monkeypatch, tmp_path,
 ):
     relay = _load_relay()
     home = tmp_path / "home"
-    target = home / "runtime" / "daecore-current"
-    scripts = target / ("Scripts" if os.name == "nt" else "bin")
-    scripts.mkdir(parents=True)
-    python = scripts / ("pythonw.exe" if os.name == "nt" else "python")
-    python.write_text("", encoding="utf-8")
-    site = (
-        target / "Lib" / "site-packages"
-        if os.name == "nt"
-        else target / "lib" / "python3.12" / "site-packages"
-    )
-    package = site / "daecore"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    dist = site / "daecore-1.0.0.dist-info"
-    dist.mkdir()
-    (dist / "METADATA").write_text(
-        "Name: daecore\nVersion: 1.0.0\n", encoding="utf-8",
-    )
-    (dist / "RECORD").write_text(
-        "daecore/__init__.py,,\n", encoding="utf-8",
-    )
+    target = make_runtime_target(home, "daecore-current")
+    python = target / ("Scripts/pythonw.exe" if os.name == "nt" else "bin/python")
     (home / "runtime" / "current").write_text(str(target), encoding="utf-8")
     cli = tmp_path / "daecore.exe"
     cli.write_text("", encoding="utf-8")
@@ -136,7 +118,6 @@ def test_daecore_serve_commands_order_the_sandboxed_current_runtime_first(
 
     assert relay._daecore_serve_commands() == [
         [str(python), "-m", "daecore.cli"],
-        [str(cli)],
     ]
 
 
@@ -160,7 +141,8 @@ def test_daecore_serve_commands_refuse_a_current_pointer_escape(
     monkeypatch.setenv("DAECORE_CLI", str(cli))
     monkeypatch.setattr("shutil.which", lambda _name: None)
 
-    assert relay._daecore_serve_commands() == [[str(cli)]]
+    with pytest.raises(relay.DaemonRuntimeError, match="repair"):
+        relay._daecore_serve_commands()
 
 
 def test_daecore_serve_commands_skip_current_runtime_without_distribution_evidence(
@@ -189,7 +171,8 @@ def test_daecore_serve_commands_skip_current_runtime_without_distribution_eviden
     monkeypatch.setenv("DAECORE_CLI", str(cli))
     monkeypatch.setattr("shutil.which", lambda _name: None)
 
-    assert relay._daecore_serve_commands() == [[str(cli)]]
+    with pytest.raises(relay.DaemonRuntimeError, match="repair"):
+        relay._daecore_serve_commands()
 
 
 def test_daecore_serve_commands_skip_ambiguous_current_distribution(
@@ -227,33 +210,21 @@ def test_daecore_serve_commands_skip_ambiguous_current_distribution(
     monkeypatch.setenv("DAECORE_CLI", str(cli))
     monkeypatch.setattr("shutil.which", lambda _name: None)
 
-    assert relay._daecore_serve_commands() == [[str(cli)]]
+    with pytest.raises(relay.DaemonRuntimeError, match="repair"):
+        relay._daecore_serve_commands()
 
 
 def test_runtime_target_rejects_empty_distribution_record(tmp_path):
     relay = _load_relay()
-    target = tmp_path / "daecore-empty-record"
-    site = (
-        target / "Lib" / "site-packages"
-        if os.name == "nt"
-        else target / "lib" / "python3.12" / "site-packages"
-    )
-    package = site / "daecore"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    dist = site / "daecore-1.0.0.dist-info"
-    dist.mkdir()
-    (dist / "METADATA").write_text(
-        "Name: daecore\nVersion: 1.0.0\n", encoding="utf-8",
-    )
-    (dist / "RECORD").write_text("", encoding="utf-8")
-
-    assert relay._runtime_target_has_daecore(target) is False
+    target = make_runtime_target(tmp_path)
+    package = relay.installed_package_root(target)
+    assert package is not None
+    (package.parent / "daecore-1.0.0.dist-info/RECORD").write_text("", encoding="utf-8")
+    assert relay.runtime_target_problem(target, tmp_path / "runtime") == "distribution RECORD is empty"
 
 
-def test_daecore_serve_commands_include_pidfile_python(monkeypatch, tmp_path):
-    """Without DAECORE_CLI, spawn via the pidfile's recorded venv interpreter +
-    `-m daecore.cli` (the python_executable field the daemon actually writes)."""
+def test_daecore_serve_commands_ignore_pidfile_python(monkeypatch, tmp_path):
+    """A prior interpreter is diagnostic state, never a launcher authority."""
     relay = _load_relay()
     home = tmp_path / "home"
     home.mkdir()
@@ -266,7 +237,7 @@ def test_daecore_serve_commands_include_pidfile_python(monkeypatch, tmp_path):
     monkeypatch.delenv("DAECORE_CLI", raising=False)
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setattr("shutil.which", lambda _name: None)
-    assert relay._daecore_serve_commands() == [[str(py), "-m", "daecore.cli"]]
+    assert relay._daecore_serve_commands() == []
 
 
 def test_resolve_tool_timeout_prefers_pidfile(monkeypatch, tmp_path):

@@ -32,19 +32,14 @@ from pathlib import Path
 # is a stable handoff point, not a second Daecore runtime; this integer lets the
 # managed runtime verify that the handoff logic understands its current
 # protocol without importing the full package from the seed.
-LAUNCHER_PROTOCOL_VERSION = 3
+LAUNCHER_PROTOCOL_VERSION = 4
 
-# Set on the child process by this module's own re-exec, so that process
-# knows it already IS the redirected target and must not redirect again.
-_REEXEC_ENV_VAR = "DAECORE_REEXEC"
-
-# Also set on the child: the venv this stub is running from (the pipx seed).
+# Set on the child: the venv this stub is running from (the pipx seed).
 # The redirected runtime compares the seed's installed version against its
 # own to detect an external `pipx upgrade`/reinstall that the pointer
 # redirect would otherwise hide forever (see
 # ``daecore.daemon.runtime.detect_seed_drift``). Exporting one env var
-# keeps the stub decision-free — the comparison and any reporting happen in
-# the real CLI, never here.
+# leaves version comparison and reporting in the real CLI.
 _SEED_ENV_VAR = "DAECORE_SEED_VENV"
 
 
@@ -87,63 +82,346 @@ def _daecore_home() -> Path:
     return Path.home() / ".daecore"
 
 
-def _resolve_pointer(pointer: Path) -> Path | None:
-    """Read a runtime pointer file with the same semantics as
-    ``daecore.daemon.runtime._read_pointer``, in pure stdlib.
+def _resolve_pointer(link: Path) -> Path | None:
+    """Read ``runtime/current``: a symlink (POSIX) or a UTF-8 text marker (Windows).
 
-    A symlink is read via ``os.readlink``; anything else falls back to the
-    Windows text-marker form and is read as a plain file whose stripped
-    body is the target path. ``is_symlink`` is checked before ``exists`` so
-    that a broken symlink -- one whose target has been removed -- still
-    yields the dead target path instead of looking like no pointer at all;
-    deciding what a missing target means is left to the caller. Any
-    ``OSError`` along the way (concurrent deletion, a permission problem)
-    is treated the same as no pointer.
+    A broken symlink still yields its dead target so a caller can classify the
+    install as broken rather than absent. An empty marker, a directory, or an
+    unreadable file is ``None``. Relative symlinks are relative to the pointer's
+    parent; text markers must contain an absolute path.
     """
     try:
-        is_link = pointer.is_symlink()
-    except OSError:
+        if link.is_symlink():
+            target = Path(os.readlink(link))
+            return target if target.is_absolute() else link.parent / target
+        if link.is_file():
+            text = link.read_text(encoding="utf-8").strip()
+            target = Path(text) if text else None
+            return target if target is not None and target.is_absolute() else None
+    except (OSError, ValueError):
         return None
-    if is_link:
+    return None
+
+
+def _installed_sites(root: Path) -> list[Path]:
+    """Venv layouts, without hiding an unreadable directory as an empty one."""
+    sites = [root / "Lib" / "site-packages"]
+    for base in ("lib", "lib64"):
         try:
-            return Path(os.readlink(pointer))
-        except OSError:
+            children = list((root / base).iterdir())
+        except FileNotFoundError:
+            continue
+        sites.extend(
+            path / "site-packages" for path in sorted(children)
+            if path.name.startswith("python") and path.is_dir()
+        )
+    return sites
+
+
+def installed_package_root(runtime_root: Path) -> Path | None:
+    """The one installed ``daecore`` package tree under a runtime, found without
+    trusting distribution metadata."""
+    try:
+        root = Path(runtime_root).expanduser().resolve()
+        sites = list(dict.fromkeys(
+            site.resolve() for site in _installed_sites(root)
+            if (site / "daecore" / "__init__.py").is_file()
+        ))
+        if len(sites) != 1:
             return None
-    if not pointer.exists():
+        package = (sites[0] / "daecore").resolve()
+        return package if package.is_relative_to(root) else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str] | None:
+    """``(package_root, version, RECORD)`` for the single complete Daecore
+    distribution under a runtime, or ``None``."""
+    package_root = installed_package_root(runtime_root)
+    if package_root is None:
         return None
     try:
-        return Path(pointer.read_text().strip())
+        dist_dirs = [
+            path for path in package_root.parent.iterdir()
+            if path.name.startswith("daecore-") and path.name.endswith(".dist-info") and path.is_dir()
+        ]
+        if len(dist_dirs) != 1 or not dist_dirs[0].resolve().is_relative_to(runtime_root.resolve()):
+            return None
+        metadata_text = (dist_dirs[0] / "METADATA").read_text(encoding="utf-8")
+        record = (dist_dirs[0] / "RECORD").read_text(encoding="utf-8")
+    except (OSError, ValueError, RuntimeError):
+        return None
+    version = next(
+        (
+            line.partition(":")[2].strip()
+            for line in metadata_text.splitlines()
+            if line.lower().startswith("version:")
+        ),
+        "",
+    )
+    if not version:
+        return None
+    return package_root, version, record
+
+
+def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
+    """The structural launch predicate; None means an intact, anchored runtime.
+
+    This stdlib rule mirrors daecore.relay without importing it. Shared fixture tests bind the
+    two implementations; neither imports or executes a candidate's package.
+    """
+    try:
+        if not target.is_absolute():
+            return "target path is not absolute"
+        if target.name.endswith(".gc-tmp"):
+            return "target is a retired runtime"
+        # Resolve the home, but do not allow a runtime-directory junction to
+        # move the authority boundary outside it.
+        root = runtime_root.parent.resolve() / runtime_root.name
+        resolved = target.resolve()
+        if resolved.parent != root or not resolved.name.startswith("daecore-"):
+            return "target is not an immediate managed runtime child"
+        if resolved.name.endswith(".gc-tmp"):
+            return "target is a retired runtime"
+        if not resolved.is_dir():
+            return "target directory is missing"
+        binaries = (
+            ("Scripts/python.exe", "Scripts/pythonw.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
+            if os.name == "nt" else ("bin/python", "bin/daecore", "bin/daecore-mcp")
+        )
+        missing = [name for name in binaries if not (resolved / name).is_file()]
+        if missing:
+            return "missing " + ", ".join(missing)
+        evidence = installed_distribution_evidence(resolved)
+        if evidence is None:
+            return "installed package or unique versioned distribution metadata is unavailable"
+        if not evidence[2].strip():
+            return "distribution RECORD is empty"
+    except (OSError, ValueError, RuntimeError) as exc:
+        return f"target cannot be inspected ({type(exc).__name__})"
+    return None
+
+
+def _names_runtime_entry(target: Path, runtime_root: Path) -> bool:
+    """Whether a recorded update target is an entry of this home's runtime directory.
+
+    A relative or uninspectable path counts as one, so damaged evidence is
+    never read as a fresh install.
+    """
+    try:
+        if not target.is_absolute():
+            return True
+        return target.resolve().parent == runtime_root.parent.resolve() / runtime_root.name
+    except (OSError, ValueError, RuntimeError):
+        return True
+
+
+def _managed_evidence_mtime(home: Path) -> int | None:
+    """Newest surviving managed evidence, or None when ordering is unprovable."""
+    root = home / "runtime"
+    timestamps: list[int] = []
+    root_present = False
+    try:
+        for path in (root, root / "current", home / "update-state.json"):
+            try:
+                stamp = path.lstat().st_mtime_ns
+            except FileNotFoundError:
+                continue
+            timestamps.append(stamp)
+            if path == root:
+                root_present = True
+        try:
+            entries = list(root.iterdir())
+        except FileNotFoundError:
+            if root_present:
+                return None  # a broken directory link or a concurrent removal
+            entries = []
+        timestamps.extend(
+            path.lstat().st_mtime_ns for path in entries
+            if path.name.startswith("daecore-")
+        )
     except OSError:
         return None
+    return max(timestamps, default=None)
 
 
-def _runtime_exe(target: Path, command: str = "daecore") -> Path:
-    """Return the path a runtime directory's own ``daecore`` executable
-    would live at, given the directory's OS-specific venv layout."""
-    return target / (f"Scripts/{command}.exe" if os.name == "nt" else f"bin/{command}")
+class DaemonRuntimeError(RuntimeError):
+    """A managed installation cannot safely select its serving runtime."""
 
 
-def _reexec_target(home: Path, command: str = "daecore") -> Path | None:
-    """Decide which runtime, if any, this invocation should redirect to.
+class RuntimeSelection:
+    """One observation: a managed target, a fresh install, or a refusal."""
 
-    Returns the runtime directory to redirect into, or ``None`` when this
-    process should simply run the CLI itself -- covering three cases: no
-    usable pointer exists, the pointer's target has no executable of its
-    own, or the pointer already resolves to the very venv this stub is
-    running from. That last case matters because a runtime's own console
-    script also goes through this same stub; without the self-check, a
-    runtime invoked directly would spawn a copy of itself instead of
-    running the command.
+    def __init__(
+        self, target: Path | None, managed: bool, problems: tuple[str, ...] = (),
+        evidence_mtime: int | None = None, *, is_fallback: bool = False,
+    ):
+        self.target = target
+        self.managed = managed
+        self.problems = problems
+        self.evidence_mtime = evidence_mtime
+        # Launchers must keep retained serve guards from returning to rejected current.
+        self.is_fallback = is_fallback
+
+    def require_target(self) -> Path | None:
+        """Return the serving target, or None only for an unmanaged install."""
+        if self.target is None and self.managed:
+            raise DaemonRuntimeError(
+                self.refusal() + ". To repair, restore access to unreadable managed state, "
+                "reinstall the Daecore launcher from a valid package source, then run `daecore update`."
+            )
+        return self.target
+
+    def refusal(self) -> str:
+        return "No intact managed runtime is available: " + "; ".join(self.problems)
+
+
+def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelection:
+    """Select current, the committed update target, then newest intact runtime.
+
+    An existing current entry, a named update target, or unreadable managed
+    state commits this installation to managed code. With no such evidence,
+    stray candidate directories belong to an uncommitted first update and
+    cannot displace the seed. Mtime orders the final scan; names break ties
+    in ascending order. Custody skips current when looking for its repair.
     """
-    target = _resolve_pointer(home / "runtime" / "current")
-    if target is None:
+    root = home / "runtime"
+    current = root / "current"
+    problems: list[str] = []
+    managed = False
+    try:
+        current.lstat()
+    except FileNotFoundError:
+        problems.append("runtime/current: missing")
+    except OSError as exc:
+        managed = True
+        problems.append(f"runtime/current: unreadable ({type(exc).__name__})")
+    else:
+        managed = True
+        if not skip_current:
+            target = _resolve_pointer(current)
+            problem = runtime_target_problem(target, root) if target is not None else "unreadable or invalid pointer"
+            if problem is None:
+                return RuntimeSelection(target.resolve(), True)
+            problems.append(f"runtime/current: {problem}")
+
+    update_target = None
+    try:
+        payload = json.loads((home / "update-state.json").read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("not a JSON object")
+        raw = payload.get("runtime_target")
+        if raw is not None and not isinstance(raw, str):
+            raise ValueError("runtime_target is not a path")
+        # Every installation's release check records the interpreter it runs
+        # from here, managed or not. Only an entry of this home's runtime
+        # directory commits the installation to managed code.
+        if raw and raw.strip() and _names_runtime_entry(Path(raw), root):
+            update_target = Path(raw)
+            managed = True
+    except FileNotFoundError:
+        # A dangling receipt link is damaged evidence, not a fresh install.
+        try:
+            (home / "update-state.json").lstat()
+        except FileNotFoundError:
+            problems.append("update-state.json: missing")
+        except OSError as exc:
+            managed = True
+            problems.append(f"update-state.json: unreadable ({type(exc).__name__})")
+        else:
+            managed = True
+            problems.append("update-state.json: broken link")
+    except (OSError, ValueError) as exc:
+        managed = True
+        problems.append(f"update-state.json: unreadable or malformed ({type(exc).__name__})")
+    if update_target is not None:
+        problem = runtime_target_problem(update_target, root)
+        if problem is None:
+            return RuntimeSelection(update_target.resolve(), True, is_fallback=True)
+        problems.append(f"update-state.json runtime_target: {problem}")
+
+    try:
+        entries = [path for path in root.iterdir() if path.name.startswith("daecore-")]
+    except FileNotFoundError:
+        entries = []
+        try:
+            root.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            managed = True
+        else:
+            managed = True
+    except OSError as exc:
+        managed = True
+        problems.append(f"runtime/daecore-*: directory unreadable ({type(exc).__name__})")
+        return RuntimeSelection(None, managed, tuple(problems), _managed_evidence_mtime(home))
+    if not managed:
+        return RuntimeSelection(None, False)
+    candidates = []
+    for path in entries:
+        try:
+            candidates.append((-path.lstat().st_mtime_ns, path.name, path))
+        except OSError as exc:
+            problems.append(f"runtime/{path.name}: unreadable ({type(exc).__name__})")
+    for _mtime, _name, target in sorted(candidates):
+        problem = runtime_target_problem(target, root)
+        if problem is None:
+            return RuntimeSelection(target.resolve(), True, is_fallback=True)
+        problems.append(f"runtime/{target.name}: {problem}")
+    problems.append("runtime/daecore-*: no intact candidate")
+    return RuntimeSelection(None, True, tuple(problems), _managed_evidence_mtime(home))
+
+
+def _seed_reinstalled_after_evidence(seed: Path, evidence_mtime: int | None) -> bool:
+    """Permit recovery only from a demonstrably reinstalled pipx seed.
+
+    The selector includes runtime entries, the directory, current, and the
+    update state. Missing or unreadable proof cannot establish ordering.
+    """
+    if evidence_mtime is None or _managed_seed_venv(seed) is None:
+        return False
+    try:
+        distributions = []
+        # POSIX venvs commonly expose the same site through lib and lib64.
+        for site in dict.fromkeys(path.resolve() for path in _installed_sites(seed)):
+            try:
+                children = list(site.iterdir())
+            except FileNotFoundError:
+                continue
+            distributions.extend(
+                path for path in children if path.name.startswith("daecore-")
+                and path.name.endswith(".dist-info") and path.is_dir()
+            )
+        if len(distributions) != 1 or not distributions[0].resolve().is_relative_to(seed.resolve()):
+            return False
+        installed_at = distributions[0].stat().st_mtime_ns
+        return installed_at > evidence_mtime
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _reexec_target(home: Path, *, selection: RuntimeSelection | None = None) -> Path | None:
+    """Select a different managed runtime, allow the seed, or refuse.
+
+    The selected runtime's own venv needs no re-exec flag: its identity is
+    the termination condition. Broken managed evidence never silently runs
+    the seed; a later pipx reinstall is the explicit recovery exception.
+    """
+    if selection is None:
+        selection = select_runtime(home)
+    own_venv = Path(sys.prefix).resolve()
+    if selection.target is not None:
+        return None if own_venv == selection.target else selection.target
+    if not selection.managed or _seed_reinstalled_after_evidence(own_venv, selection.evidence_mtime):
         return None
-    if not _runtime_exe(target, command).exists():
-        return None
-    own_venv = Path(sys.executable).resolve().parent.parent
-    if own_venv == target.resolve():
-        return None
-    return target
+    raise RuntimeError(
+        selection.refusal() + ". To repair, restore access to unreadable managed state, "
+        "reinstall the Daecore launcher "
+        "from a valid package source, then run `daecore update`. The seed's "
+        "Daecore distribution must be newer than all committed managed evidence."
+    )
 
 
 def _run_real_cli() -> int | None:
@@ -170,41 +448,52 @@ def _run_real_mcp() -> None:
 def main() -> None:
     """Entry point for both public console scripts, selected by executable name.
 
-    A process that finds ``DAECORE_REEXEC=1`` already set knows it is the
-    child spawned by a previous run of this very function, so it skips
-    straight to the real CLI -- without that check, a pointer aimed back at
-    itself (or simply a mistake in the pointer file) could bounce forever.
-    Otherwise the runtime pointer is resolved and, when it names a usable
-    and different runtime, this process hands off to it: on Windows via a
-    child process rather than replacing the process image, because
-    replacing it here would break Ctrl-C delivery, make the exit code
-    unreliable, and orphan the console pipes the parent terminal holds;
-    on other platforms ``os.execve`` replaces the process directly, which
-    carries none of those problems there.
+    Select before importing package code. A managed target different from
+    this venv receives the original arguments and console; selecting this
+    venv ends the handoff. Windows waits for the child so Ctrl-C, pipes and
+    its exit code keep reaching the invoking terminal. POSIX replaces the
+    process image.
     """
     command = "daecore-mcp" if Path(sys.argv[0]).stem.lower() == "daecore-mcp" else "daecore"
     run = _run_real_mcp if command == "daecore-mcp" else _run_real_cli
-    if os.environ.get(_REEXEC_ENV_VAR) == "1":
-        return run()
-
-    target = _reexec_target(_daecore_home(), command)
+    try:
+        home = _daecore_home()
+        selection = select_runtime(home)
+        target = _reexec_target(home, selection=selection)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"daecore: {exc}", file=sys.stderr)
+        sys.exit(1)
     if target is None:
+        if selection.is_fallback:
+            # This runtime's CLI may itself launch a retained serve guard.
+            os.environ['DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH'] = '1'
         return run()
 
-    target_exe = _runtime_exe(target, command)
-    own_venv = Path(sys.executable).resolve().parent.parent
-    env = {**os.environ, _REEXEC_ENV_VAR: "1"}
+    target_python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    # A retained runtime can have an older stub that trusts raw current and
+    # redirects straight back to the target we rejected. Enter its installed
+    # package directly, with isolated imports, after making our one selection.
+    # These are the same public entry functions used by the console scripts.
+    module = "daecore.scripts.mcp_launcher" if command == "daecore-mcp" else "daecore.cli"
+    bootstrap = (
+        f"import sys; sys.argv[0] = {command!r}; from {module} import main; "
+        + ("main()" if command == "daecore-mcp" else "sys.exit(main())")
+    )
+    own_venv = Path(sys.prefix).resolve()
+    env = dict(os.environ)
+    if selection.is_fallback:
+        env['DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH'] = '1'
     env.pop(_SEED_ENV_VAR, None)
     if (seed := _managed_seed_venv(own_venv)) is not None:
         env[_SEED_ENV_VAR] = str(seed)
-    argv_tail = sys.argv[1:]
+    argv = [str(target_python), "-I", "-c", bootstrap, *sys.argv[1:]]
 
     if os.name == "nt":
         import subprocess
         try:
-            proc = subprocess.run([str(target_exe), *argv_tail], env=env)
+            proc = subprocess.run(argv, env=env)
         except KeyboardInterrupt:
             sys.exit(130)
         sys.exit(proc.returncode)
     else:
-        os.execve(str(target_exe), [str(target_exe), *argv_tail], env)
+        os.execve(str(target_python), argv, env)

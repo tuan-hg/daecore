@@ -224,6 +224,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/relay/test_spawn_outcomes.py', rows={
+            'src/daecore/relay.py:SPAWN_OUTCOME_SCHEMA_VERSION':
+                'daemon.spawn-outcome',
+        },
+    ),
+    **_group(
         kind='machine-output', compatibility='mirrored-exact', disposition='current',
         test_owner='tests/cli/test_reconcile_json_contract.py', rows={
             'src/daecore/cli/drift_commands.py:_DRIFT_JSON_SCHEMA':

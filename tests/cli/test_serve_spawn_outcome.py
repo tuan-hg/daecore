@@ -1,0 +1,156 @@
+"""Serve publishes every admission disposition without changing CLI exit codes."""
+from __future__ import annotations
+
+import os
+import subprocess
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from daecore import lifecycle_gate, relay
+from daecore.cli import daemon_commands, exit_codes
+from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
+
+
+@pytest.fixture
+def attempt(monkeypatch):
+    env = {}
+    result = relay.DaemonSpawnAttempt(env)
+    monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+    monkeypatch.setattr(uninstall_transaction, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
+    monkeypatch.setattr(uninstall_transaction, 'completed_uninstall_allows_install_start', lambda *_a, **_k: False)
+    monkeypatch.setattr(automatic_recovery, 'attempt_automatic_maintenance_recovery', lambda **_k: SimpleNamespace(state=None))
+    monkeypatch.setattr(spawn_guard, 'maintenance_artifact_spawn_refusal', lambda: None)
+    monkeypatch.setattr(spawn_guard, 'user_disabled_spawn_refusal', lambda: None)
+    monkeypatch.setattr(spawn_guard, 'outdated_runtime_spawn_divergence', lambda: None)
+    monkeypatch.setattr(spawn_guard, 'render_daemon_spawn_refusal', lambda _decision: None)
+    monkeypatch.setattr(lifecycle_gate, 'acquire_lifecycle_lease', lambda *_a, **_k: SimpleNamespace(
+        lease=SimpleNamespace(release=Mock()),
+    ))
+    monkeypatch.setattr(daemon_commands, '_cmd_serve_with_lifecycle_lease', lambda *_a, **_k: pytest.fail('admission did not stop'))
+    try:
+        yield result
+    finally:
+        result.close()
+
+
+@pytest.mark.parametrize('uninstalled', [True, False])
+def test_uninstall_outcome_is_distinct_from_peer_startup(attempt, monkeypatch, uninstalled):
+    status = uninstall_transaction.RecoveryStatus.UNINSTALLED if uninstalled else None
+    monkeypatch.setattr(uninstall_transaction, 'recover_uninstall_transaction', lambda: SimpleNamespace(
+        spawn_allowed=False, status=status, as_dict=lambda: {'spawn_allowed': False},
+    ))
+    code = daemon_commands.cmd_serve(SimpleNamespace())
+    assert code == (exit_codes.OK if uninstalled else exit_codes.FAILED)
+    assert attempt.outcome() == ('uninstalled' if uninstalled else 'maintenance')
+
+
+@pytest.mark.parametrize('barrier', ['disabled', 'maintenance'])
+def test_durable_barrier_publishes_its_own_outcome(attempt, monkeypatch, barrier):
+    owner = 'user_disabled_spawn_refusal' if barrier == 'disabled' else 'maintenance_artifact_spawn_refusal'
+    monkeypatch.setattr(spawn_guard, owner, lambda: SimpleNamespace())
+    code = daemon_commands.cmd_serve(SimpleNamespace())
+    assert code == (exit_codes.OK if barrier == 'disabled' else exit_codes.FAILED)
+    assert attempt.outcome() == barrier
+
+
+def _handoff_target(monkeypatch, tmp_path):
+    from tests._helpers.runtime_targets import make_runtime_target
+
+    target = make_runtime_target(relay.daecore_home())
+    (target.parent / 'current').write_text(str(target), encoding='utf-8')
+    monkeypatch.setattr(spawn_guard, 'outdated_runtime_spawn_divergence', lambda: SimpleNamespace(
+        running_fingerprint='old', current_fingerprint='new', current_target=target,
+    ))
+    return target / ('Scripts/pythonw.exe' if os.name == 'nt' else 'bin/python')
+
+
+@pytest.mark.parametrize('handed_off', [False, True])
+@pytest.mark.parametrize('successor_outcome', ['disabled', 'uninstalled', 'maintenance', 'peer-startup', 'failed'])
+def test_successor_outcome_survives_predecessor_exit(
+    attempt, monkeypatch, tmp_path, handed_off, successor_outcome,
+):
+    _handoff_target(monkeypatch, tmp_path)
+
+    def start_successor(_argv, **kwargs):
+        assert attempt.outcome() == 'handed-off'
+        assert kwargs['env'][relay.SPAWN_OUTCOME_ENV] == str(attempt.path)
+        if successor_outcome == 'failed':
+            # A successor can fail before it classifies its own admission.
+            relay.report_spawn_failure(lambda: exit_codes.FAILED)()
+        else:
+            relay.publish_spawn_outcome(successor_outcome)
+        return SimpleNamespace(poll=lambda: 1)
+
+    monkeypatch.setattr(subprocess, 'Popen', start_successor)
+    monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda *_a: handed_off)
+    code = daemon_commands.cmd_serve(SimpleNamespace())
+    assert code == (exit_codes.OK if handed_off else exit_codes.FAILED)
+    assert attempt.outcome() == successor_outcome
+    assert relay.SPAWN_OUTCOME_ENV not in os.environ
+
+
+@pytest.mark.parametrize('failure', ['missing-interpreter', 'creation-error', 'handoff-loop'])
+def test_handoff_without_a_successor_records_failure(attempt, monkeypatch, tmp_path, failure):
+    executable = _handoff_target(monkeypatch, tmp_path)
+    if failure == 'missing-interpreter':
+        executable.unlink()
+    elif failure == 'handoff-loop':
+        monkeypatch.setenv('DAECORE_SERVE_HANDOFF', '1')
+
+    def no_child(*_a, **_k):
+        assert failure == 'creation-error'
+        raise OSError('creation failed')
+
+    monkeypatch.setattr(subprocess, 'Popen', no_child)
+    assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+    assert attempt.outcome() == 'failed'
+
+
+def test_unconfirmed_handoff_keeps_waiting_for_successor(attempt, monkeypatch, tmp_path):
+    _handoff_target(monkeypatch, tmp_path)
+    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda *_a: False)
+    assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+    assert attempt.outcome() == 'handed-off'
+    assert relay.spawn_wait_disposition(attempt) == 'wait'
+
+
+@pytest.mark.parametrize('mode', [lifecycle_gate.LifecycleMode.STARTUP, lifecycle_gate.LifecycleMode.MAINTENANCE, None])
+def test_live_lease_contention_is_a_wait_outcome(attempt, monkeypatch, mode):
+    decision = lifecycle_gate.MaintenanceDecision(active=True, retryable=True, mode=mode)
+    monkeypatch.setattr(lifecycle_gate, 'acquire_lifecycle_lease', lambda *_a, **_k: SimpleNamespace(lease=None, decision=decision))
+    code = daemon_commands.cmd_serve(SimpleNamespace())
+    assert code == (exit_codes.OK if mode is lifecycle_gate.LifecycleMode.STARTUP else exit_codes.FAILED)
+    assert attempt.outcome() == ('peer-startup' if mode is lifecycle_gate.LifecycleMode.STARTUP else 'lifecycle-busy')
+
+
+def test_barrier_appearing_under_startup_lease_records_maintenance(attempt, monkeypatch):
+    barriers = iter([None, SimpleNamespace()])
+    monkeypatch.setattr(spawn_guard, 'maintenance_artifact_spawn_refusal', lambda: next(barriers))
+    assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+    assert attempt.outcome() == 'maintenance'
+
+
+@pytest.mark.parametrize('failure', ['return', 'exception', 'system-exit', 'lease-error'])
+def test_unclassified_early_failure_records_failed(attempt, monkeypatch, failure):
+    def fail(*_a, **_k):
+        if failure == 'exception':
+            raise RuntimeError('startup failed')
+        if failure == 'system-exit':
+            raise SystemExit(exit_codes.USAGE)
+        if failure == 'lease-error':
+            raise OSError('lease unavailable')
+        return exit_codes.FAILED
+
+    if failure == 'lease-error':
+        monkeypatch.setattr(lifecycle_gate, 'acquire_lifecycle_lease', fail)
+    else:
+        monkeypatch.setattr(daemon_commands, '_cmd_serve_with_lifecycle_lease', fail)
+    if failure in {'exception', 'system-exit'}:
+        with pytest.raises(RuntimeError if failure == 'exception' else SystemExit):
+            daemon_commands.cmd_serve(SimpleNamespace())
+    else:
+        assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+    assert attempt.outcome() == 'failed'

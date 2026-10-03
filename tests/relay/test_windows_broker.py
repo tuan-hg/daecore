@@ -80,7 +80,9 @@ def test_job_hosted_spawn_uses_the_wmi_broker(monkeypatch, tmp_path):
     )
 
     assert accepted is True
-    assert process is broker_process
+    assert process.process is broker_process
+    assert captured["env"].pop(relay.SPAWN_OUTCOME_ENV) == str(process.path)
+    process.close()
     assert handle.closed
     assert captured == {
         "cmd": ["daemon", "serve"],
@@ -128,7 +130,7 @@ def test_wmi_command_exposes_only_the_private_request_path(
         )
         observed["args"] = args
         observed["env"] = kwargs["env"]
-        return SimpleNamespace(returncode=1)
+        return SimpleNamespace(returncode=3)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     accepted, process = relay._spawn_via_windows_broker(
@@ -186,7 +188,7 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
     assert captured["kwargs"]["stderr"].closed is True
     if os.name == "nt":
         flags = captured["kwargs"]["creationflags"]
-        assert flags & subprocess.DETACHED_PROCESS
+        assert flags & subprocess.CREATE_NO_WINDOW
         assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
 
 

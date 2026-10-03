@@ -124,12 +124,6 @@ def runtime_version_for_install(runtime_root: Path) -> str | None:
     return evidence[1] if evidence is not None else None
 
 
-def installed_distribution_is_valid(runtime_root: Path) -> bool:
-    """Whether one complete installed Daecore distribution owns this runtime."""
-    evidence = installed_distribution_evidence(runtime_root)
-    return evidence is not None and bool(evidence[2].strip())
-
-
 def _source_tree_snapshot(package_root: Path) -> str:
     """Fallback identity for source-tree or incomplete metadata imports."""
     rows: list[str] = []
@@ -146,7 +140,6 @@ def _source_tree_snapshot(package_root: Path) -> str:
 
 
 __all__ = [
-    "installed_distribution_is_valid",
     "runtime_fingerprint",
     "runtime_fingerprint_for_install",
     "runtime_version_for_install",

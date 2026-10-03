@@ -347,7 +347,7 @@ def test_spawn_waits_for_lifecycle_owner_and_adopts_its_daemon(relay, monkeypatc
     monkeypatch.setattr(
         relay,
         "_daecore_serve_commands",
-        lambda: pytest.fail("a peer-owned healthy daemon must be adopted"),
+        lambda _selection: pytest.fail("a peer-owned healthy daemon must be adopted"),
     )
 
     assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
@@ -368,8 +368,7 @@ def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch):
         lambda: next(refusals, None),
     )
     monkeypatch.setattr(relay.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(relay, "_daecore_serve_commands", lambda: [["daecore"]])
-    monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
+    monkeypatch.setattr(relay, "_daecore_serve_commands", lambda _selection: [["daecore"]])
     monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
     monkeypatch.setattr(
         relay,
@@ -386,7 +385,7 @@ def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch):
     assert spawned == [True]
 
 
-def test_spawn_retries_the_next_distinct_candidate_after_child_exit(
+def test_spawn_does_not_try_another_launcher_after_child_exit(
     relay,
     monkeypatch,
 ):
@@ -396,9 +395,8 @@ def test_spawn_retries_the_next_distinct_candidate_after_child_exit(
     monkeypatch.setattr(
         relay,
         "_daecore_serve_commands",
-        lambda: [["broken"], ["broken"], ["safe"]],
+        lambda _selection: [["broken"], ["broken"], ["safe"]],
     )
-    monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
     monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
     spawned = []
 
@@ -421,8 +419,8 @@ def test_spawn_retries_the_next_distinct_candidate_after_child_exit(
         lambda *_a, **_k: next(waits),
     )
 
-    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
-    assert [cmd[0] for cmd in spawned] == ["broken", "safe"]
+    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is False
+    assert [cmd[0] for cmd in spawned] == ["broken"]
 
 
 def test_spawn_does_not_retry_while_the_first_child_is_still_running(
@@ -435,9 +433,8 @@ def test_spawn_does_not_retry_while_the_first_child_is_still_running(
     monkeypatch.setattr(
         relay,
         "_daecore_serve_commands",
-        lambda: [["running"], ["must-not-spawn"]],
+        lambda _selection: [["running"], ["must-not-spawn"]],
     )
-    monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
     monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
     spawned = []
     process = type("Process", (), {"poll": lambda self: None})()
@@ -475,8 +472,7 @@ def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch):
         "_local_daemon_identity",
         lambda *_a, **_k: daemon_ready.is_set(),
     )
-    monkeypatch.setattr(relay, "_daecore_serve_commands", lambda: [["daecore"]])
-    monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
+    monkeypatch.setattr(relay, "_daecore_serve_commands", lambda _selection: [["daecore"]])
     monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
 
     def _spawn(*_args, **_kwargs):

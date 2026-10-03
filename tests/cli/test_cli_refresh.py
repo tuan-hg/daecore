@@ -1061,12 +1061,17 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
 
 
 def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
-    monkeypatch, tmp_path, capsys, generation_publication_authority,
+    monkeypatch, tmp_path_factory, capsys, generation_publication_authority,
 ):
     from daecore.cli import exit_codes
+    from tests._helpers.model_stubs import model_free_release_stack
 
     # Excluding an unavailable root is reported as partial completion while
     # healthy workspace publication still succeeds.
+    # Discovery snapshots include content hashes in their names; keep this
+    # real publication fixture within Windows' path budget in deep clones.
+    tmp_path = tmp_path_factory.mktemp('r')
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'h'))
     repo = tmp_path / "registered-repo"
     (repo / "docs").mkdir(parents=True)
     (repo / "daecore.toml").write_text(
@@ -1114,10 +1119,11 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
         def embed(self, texts, batch_size=None, parallel=None):
             return [np.ones(768, dtype=np.float32) for _ in texts]
 
-    monkeypatch.setattr(embedders, "make_embedder", lambda **_kw: _FakeEmbedder())
     monkeypatch.delenv("DAECORE_CLASSIFIER_DIR", raising=False)
 
-    assert retrieval.cmd_refresh(SimpleNamespace(incremental=False)) == exit_codes.PARTIAL
+    with model_free_release_stack(monkeypatch=monkeypatch):
+        monkeypatch.setattr(embedders, "make_embedder", lambda **_kw: _FakeEmbedder())
+        assert retrieval.cmd_refresh(SimpleNamespace(incremental=False)) == exit_codes.PARTIAL
     from daecore.workspace.registry import load_registry
 
     ghost = load_registry().get('ws-ghost')

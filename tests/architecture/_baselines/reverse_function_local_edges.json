@@ -52,7 +52,6 @@
   "daemon/assurance_provider.py"
  ],
  "inference->daemon": [
-  "inference/assurance_provider.py",
   "inference/model/cache.py"
  ],
  "memory->backup": [

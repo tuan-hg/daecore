@@ -8,6 +8,7 @@ import sys
 import time
 from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -115,6 +116,14 @@ def _assert_refusal(stderr: str, *, operation: str = 'purge') -> dict:
     assert payload['operation'] == operation
     assert payload['retryable'] is True
     return payload
+
+
+def _assert_unattributed_refusal(stderr: str) -> None:
+    payload = json.loads(stderr.strip().splitlines()[-1])
+    assert payload['kind'] == 'daecore.lifecycle.maintenance'
+    assert payload['active'] is True and payload['retryable'] is True
+    assert payload['mode'] is None and payload['operation'] is None
+    assert payload['owner_pid'] is None and payload['owner_start_identity'] is None
 
 
 def _write_invalid_uninstall_journal() -> None:
@@ -287,6 +296,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from daecore import relay
     from daecore.daemon import process_control as control
     from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
 
@@ -294,6 +304,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
     rebuilt_home.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(rebuilt_home))
     monkeypatch.delenv(INSTALL_TRANSACTION_ENV_VAR, raising=False)
+    monkeypatch.delenv(relay.SPAWN_OUTCOME_ENV, raising=False)
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
     else:
@@ -307,10 +318,11 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         'daecore.relay._windows_process_in_job', lambda: False,
     )
     spawned: list[dict] = []
+    child = SimpleNamespace(pid=12345, poll=lambda: None)
     monkeypatch.setattr(
         subprocess,
         'Popen',
-        lambda _cmd, **kwargs: spawned.append(kwargs),
+        lambda _cmd, **kwargs: spawned.append(kwargs) or child,
     )
 
     decision = control.spawn_detached(
@@ -319,10 +331,23 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         install_transaction_id='completed-purge',
     )
 
-    assert decision is None
-    assert len(spawned) == 1
-    assert spawned[0]['env'][INSTALL_TRANSACTION_ENV_VAR] == 'completed-purge'
-    assert INSTALL_TRANSACTION_ENV_VAR not in os.environ
+    assert isinstance(decision, relay.DaemonSpawnAttempt)
+    try:
+        assert decision.process is child
+        assert len(spawned) == 1
+        child_env = spawned[0]['env']
+        assert child_env[INSTALL_TRANSACTION_ENV_VAR] == 'completed-purge'
+        assert child_env[relay.SPAWN_OUTCOME_ENV] == str(decision.path)
+        assert decision.path.parent == rebuilt_home / 'relay'
+        reservation = json.loads(decision.path.read_text(encoding='utf-8'))
+        assert reservation['attempt'] == decision.identity
+        assert reservation['outcome'] == 'pending'
+        assert relay.spawn_wait_disposition(decision) == 'wait'
+        assert INSTALL_TRANSACTION_ENV_VAR not in os.environ
+        assert relay.SPAWN_OUTCOME_ENV not in os.environ
+    finally:
+        relay.close_spawn_attempt(decision)
+    assert not decision.path.exists()
 
 
 def test_native_free_relay_refuses_spawn_with_structured_maintenance(
@@ -335,13 +360,12 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
     monkeypatch.setattr(
         mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
     )
-    monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
     spawned = mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01)
 
     assert spawned is False
-    _assert_refusal(capsys.readouterr().err)
+    _assert_unattributed_refusal(capsys.readouterr().err)
 
 
 def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
@@ -504,7 +528,6 @@ def test_native_free_relay_fails_closed_on_tampered_uninstall_journal(
     monkeypatch.setattr(
         mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
     )
-    monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
     assert mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
@@ -524,7 +547,6 @@ def test_native_free_relay_fails_closed_on_hash_valid_semantic_tamper(
     monkeypatch.setattr(
         mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
     )
-    monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
     assert mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
@@ -723,7 +745,7 @@ def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
         )
         assert relay.returncode == 0, relay.stderr
         assert relay.stdout.strip() == 'deferred'
-        _assert_refusal(relay.stderr, operation=operation)
+        _assert_unattributed_refusal(relay.stderr)
 
     finally:
         owner.lease.release()

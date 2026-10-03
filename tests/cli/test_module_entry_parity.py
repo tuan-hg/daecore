@@ -7,11 +7,9 @@ posture, and repair fallback. These drills run genuine child processes for
 both spellings against the same isolated ``DAECORE_HOME`` and compare the
 observable results — no in-process mocking of the decision under test.
 
-The redirect drill fabricates a "runtime" whose ``daecore.exe`` is a copy of
-this venv's own Python launcher (with its ``pyvenv.cfg`` beside it, so the
-copy boots): the argv tail both spellings forward becomes a ``-c`` program
-that proves which process ran, which environment it inherited, and that the
-exit code travels back unchanged.
+The redirect drill fabricates a runtime with a real interpreter and a small
+installed CLI that reports which process ran, which environment it inherited,
+the forwarded arguments, and its exit code.
 """
 from __future__ import annotations
 
@@ -22,6 +20,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from tests._helpers.runtime_targets import make_runtime_target
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
@@ -63,17 +63,21 @@ def _write_pointer(home: Path, target: Path) -> None:
 
 
 def _fake_runtime(home: Path) -> Path:
-    """A runtime dir whose `daecore` executable is a bootable Python copy."""
-    target = home / "runtime" / "daecore-9.9.9"
+    """A bootable runtime with an installed probe CLI."""
+    target = make_runtime_target(home, "daecore-9.9.9")
     exe_dir = target / ("Scripts" if os.name == "nt" else "bin")
-    exe_dir.mkdir(parents=True)
-    own_venv = Path(sys.executable).resolve().parent.parent
+    own_venv = Path(sys.prefix)
     cfg = own_venv / "pyvenv.cfg"
     if not cfg.is_file():
         pytest.skip("test interpreter is not a venv; cannot fabricate a bootable runtime")
     shutil.copy2(cfg, target / "pyvenv.cfg")
-    exe_name = "daecore.exe" if os.name == "nt" else "daecore"
+    exe_name = "python.exe" if os.name == "nt" else "python"
     shutil.copy2(sys.executable, exe_dir / exe_name)
+    site = target / (
+        'Lib/site-packages' if os.name == 'nt'
+        else f'lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
+    )
+    (site / 'daecore/cli.py').write_text('def main():\n    ' + _PROBE + '\n', encoding='utf-8')
     return target
 
 
@@ -99,7 +103,7 @@ def test_both_spellings_redirect_to_the_same_runtime_with_the_same_exit_code(tmp
     target = _fake_runtime(home)
     _write_pointer(home, target)
 
-    console, module = _run_both(["-c", _PROBE, "extra-arg"], home)
+    console, module = _run_both(["status", "extra-arg"], home)
 
     for result in (console, module):
         assert result.returncode == 7, result.stderr
@@ -107,14 +111,12 @@ def test_both_spellings_redirect_to_the_same_runtime_with_the_same_exit_code(tmp
     module_seen = json.loads(module.stdout)
     for seen in (console_seen, module_seen):
         assert seen["marker"] == "REDIRECTED"
-        assert seen["reexec"] == "1"
+        assert seen["reexec"] is None
         # A direct module/venv invocation is not the stable pipx seed. Both
         # spellings must omit that identity rather than inventing a launcher.
         assert seen["seed_set"] is False
         assert seen["home"] == str(home)
-        # The redirected copy consumed `-c <program>`; the surviving tail
-        # proves the whole argv reached the target executable in order.
-        assert seen["tail"] == ["extra-arg"]
+        assert seen["tail"] == ["status", "extra-arg"]
     assert Path(console_seen["exe"]).parent == Path(module_seen["exe"]).parent
     assert Path(console_seen["exe"]).parent.parent == target
 
@@ -131,30 +133,30 @@ def test_both_spellings_fall_through_identically_without_a_pointer(tmp_path):
     assert console.stdout.startswith("daecore ")
 
 
-def test_broken_pointer_falls_back_to_the_seed_repair_path_in_both_spellings(tmp_path):
-    # A pointer whose target has no executable is the too-damaged-to-import
-    # shape: both spellings must fall back to the seed's own CLI (the outer
-    # bootstrap that can run `daecore update` to repair) rather than crash.
+def test_broken_pointer_refuses_in_both_spellings(tmp_path):
+    # A broken committed installation cannot execute the old seed's CLI.
     home = tmp_path / "home"
     home.mkdir()
     _write_pointer(home, home / "runtime" / "daecore-gone")
 
     console, module = _run_both(["--version"], home)
 
-    assert console.returncode == 0, console.stderr
-    assert module.returncode == 0, module.stderr
-    assert console.stdout == module.stdout
+    assert console.returncode == module.returncode == 1
+    assert console.stdout == module.stdout == ''
+    assert console.stderr == module.stderr
+    assert 'reinstall' in console.stderr
 
 
-def test_unreadable_pointer_falls_back_identically(tmp_path):
+def test_unreadable_pointer_refuses_identically(tmp_path):
     home = tmp_path / "home"
     (home / "runtime" / "current").mkdir(parents=True)  # a directory, not a pointer
 
     console, module = _run_both(["--version"], home)
 
-    assert console.returncode == 0, console.stderr
-    assert module.returncode == 0, module.stderr
-    assert console.stdout == module.stdout
+    assert console.returncode == module.returncode == 1
+    assert console.stdout == module.stdout == ''
+    assert console.stderr == module.stderr
+    assert 'invalid pointer' in console.stderr
 
 
 def test_disabled_posture_is_identical_across_spellings(tmp_path):

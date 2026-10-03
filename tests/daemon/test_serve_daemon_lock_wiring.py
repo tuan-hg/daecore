@@ -8,13 +8,14 @@ contention primitive, not just diagnostic surface.
 from __future__ import annotations
 
 import contextlib
-import sys
 import threading
 import types
 from argparse import Namespace
 from pathlib import Path
 
 import pytest
+
+from tests._helpers.runtime_targets import make_runtime_target
 
 
 def _make_args(tmp_path: Path) -> Namespace:
@@ -24,27 +25,6 @@ def _make_args(tmp_path: Path) -> Namespace:
         pidfile=str(tmp_path / 'daemon.pid'),
         allow_remote=False,
     )
-
-
-def _make_complete_runtime(home: Path) -> Path:
-    """Create the smallest target accepted by runtime identity validation."""
-    target = home / 'runtime' / 'daecore-test'
-    scripts = target / ('Scripts' if sys.platform == 'win32' else 'bin')
-    scripts.mkdir(parents=True)
-    (scripts / ('python.exe' if sys.platform == 'win32' else 'python')).write_text('')
-    site = (
-        target / 'Lib' / 'site-packages'
-        if sys.platform == 'win32'
-        else target / 'lib' / 'python3.12' / 'site-packages'
-    )
-    package = site / 'daecore'
-    package.mkdir(parents=True)
-    (package / '__init__.py').write_text('')
-    dist = site / 'daecore-1.0.0.dist-info'
-    dist.mkdir()
-    (dist / 'METADATA').write_text('Name: daecore\nVersion: 1.0.0\n')
-    (dist / 'RECORD').write_text('daecore/__init__.py,,\n')
-    return target
 
 
 def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
@@ -253,7 +233,7 @@ class LockContractIntegrationTests:
         """
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        fake_target = _make_complete_runtime(tmp_path)
+        fake_target = make_runtime_target(tmp_path, 'daecore-test')
         (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')
 
         from daecore import server as srv_mod

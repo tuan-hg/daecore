@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import urllib.request
 from pathlib import Path
@@ -168,14 +167,10 @@ class RecoverUntrustedDaemonTests:
 
 class ServingVersionTests:
     def _pointed_target(self, home: Path, monkeypatch) -> Path:
-        target = home / "runtime" / "daecore-2.0.0"
-        python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        python.parent.mkdir(parents=True)
-        python.touch()
+        from tests._helpers.runtime_targets import make_runtime_target
+
+        target = make_runtime_target(home, "daecore-2.0.0")
         (home / "runtime" / "current").write_text(str(target), encoding="utf-8")
-        monkeypatch.setattr(
-            "daecore.daemon.identity.installed_distribution_is_valid", lambda _root: True,
-        )
         return target
 
     def test_names_the_runtime_the_pointer_selects(self, home, monkeypatch):

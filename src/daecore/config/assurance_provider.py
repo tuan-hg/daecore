@@ -125,7 +125,9 @@ class RuntimeConfigurationProvider:
 
         pointer = self._home / "runtime" / "current"
         pointer_present = os.path.lexists(pointer)
-        if pointer_present:
+        from daecore.relay import select_runtime
+
+        if select_runtime(self._home).managed:
             from daecore.daemon.runtime import (
                 artifact_currency,
                 is_managed_runtime,
@@ -133,21 +135,19 @@ class RuntimeConfigurationProvider:
             )
 
             target = pointer_target(pointer.parent)
-            if target is None:
+            if target is None or not is_managed_runtime(target, runtime_root=pointer.parent):
                 return self._result(
                     ObservationVerdict.FAIL,
                     "runtime_pointer_broken",
-                    {"configuration_files": 1, "runtime_pointer": 1},
+                    {"configuration_files": 1, "runtime_pointer": int(pointer_present)},
                 )
             artifacts = self._artifacts(target, artifact_currency)
             if artifacts.unassessable:
-                # The pointer repair proves only interpreter/distribution
-                # structure. It would call an otherwise valid target repaired
-                # while missing host artifacts still fail this observation.
+                # Host artifacts remain separate from structural launch
+                # validity and cannot enter the pointer-only repair.
                 return self._result(
                     ObservationVerdict.FAIL,
-                    "runtime_artifacts_unavailable" if is_managed_runtime(target)
-                    else "runtime_pointer_broken",
+                    "runtime_artifacts_unavailable",
                     {"configuration_files": 1, "runtime_pointer": 1},
                 )
             stale = artifacts.stale

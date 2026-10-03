@@ -75,6 +75,7 @@ def test_repair_selects_newest_valid_target_and_verifies_real_readback(tmp_path,
     binding, invocation = repair
     old = make_runtime_target(tmp_path, 'daecore-old')
     new = make_runtime_target(tmp_path, 'daecore-new')
+    (tmp_path / "runtime/current").write_text(str(tmp_path / "runtime/daecore-missing"))
     os.utime(old, (1_600_000_000,) * 2)
     os.utime(new, (1_600_000_100,) * 2)
     binding.steps['flip-current'].apply(invocation)

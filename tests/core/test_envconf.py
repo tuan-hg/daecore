@@ -18,16 +18,15 @@ from daecore.envconf import EnvVar, OwnerCategory  # noqa: E402
 
 class EntryStubVarsTests(unittest.TestCase):
     def test_entry_stub_process_vars_are_registered(self):
-        # The entry stub sets these on every redirected child; the env-vars
-        # doctor check must never flag daecore's own process plumbing as an
-        # unknown variable.
+        # Active plumbing stays registered; the retired re-exec bypass is
+        # ignored by the stub and reported as an unknown environment variable.
         with mock.patch.dict(os.environ, {
             'DAECORE_REEXEC': '1',
             'DAECORE_SEED_VENV': 'C:/pipx/venvs/daecore',
             'DAECORE_INSTALL_TRANSACTION_ID': 'completed-uninstall-id',
         }, clear=False):
             unknown = envconf.unknown_env_vars()
-        self.assertNotIn('DAECORE_REEXEC', unknown)
+        self.assertIn('DAECORE_REEXEC', unknown)
         self.assertNotIn('DAECORE_SEED_VENV', unknown)
         self.assertNotIn('DAECORE_INSTALL_TRANSACTION_ID', unknown)
 

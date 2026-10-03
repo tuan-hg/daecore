@@ -136,13 +136,6 @@ _REGISTRY: dict[str, EnvVar] = {
     # authority file — and DAECORE_HOME selects isolated installations
     # wholesale. A shell still exporting one surfaces in doctor's
     # unknown-env check as ignored.
-    'DAECORE_REEXEC': EnvVar(
-        'DAECORE_REEXEC', str, None,
-        'Set by the entry stub on the redirected child so it runs the CLI '
-        'directly instead of redirecting again (loop breaker; process '
-        'plumbing, not an operator knob)',
-        OwnerCategory.DAEMON,
-    ),
     'DAECORE_SERVE_HANDOFF': EnvVar(
         'DAECORE_SERVE_HANDOFF', str, None,
         'Set by an outdated installation on the serve successor it spawned '
@@ -151,12 +144,20 @@ _REGISTRY: dict[str, EnvVar] = {
         'operator knob)',
         OwnerCategory.DAEMON,
     ),
+    'DAECORE_SPAWN_OUTCOME': EnvVar(
+        'DAECORE_SPAWN_OUTCOME', Path, None,
+        'Private per-attempt result channel from serve to its spawner',
+        OwnerCategory.DAEMON, documented=False,
+    ),
     'DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH': EnvVar(
         'DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', str, None,
-        'Escape hatch: let `daecore serve` bind even when this installation '
-        'is not the promoted runtime (the gate otherwise hands the port to '
-        'runtime/current). For deliberate testing of an old install only — '
-        'a stale daemon can read/write retired artifact formats',
+        'Developer escape hatch for deliberately serving an old installation; '
+        'a stale daemon can read/write retired artifact formats. Also set to 1 '
+        'by product launchers when selection uses the committed update target '
+        'or newest intact runtime instead of runtime/current: retained serve '
+        'guards must serve that validated fallback without handing back to the '
+        'rejected pointer. Current guards still select and refuse broken '
+        'managed state before consulting this marker',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_SEED_VENV': EnvVar(

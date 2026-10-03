@@ -3,6 +3,7 @@ and the retrieval client's demand start, which converges on those primitives."""
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -40,24 +41,15 @@ def no_sleep(monkeypatch):
 
 
 def _managed_target(home: Path, label: str = "daecore-99.99.99", *, with_daecore: bool = True):
-    """A fake runtime target with a placeholder interpreter and, by default,
-    one complete installed-distribution shape."""
-    target = home / "runtime" / label
-    target.mkdir(parents=True)
+    """A complete runtime fixture, optionally missing its installed package."""
+    from tests._helpers.runtime_targets import make_runtime_target
+
+    target = make_runtime_target(home, label)
+    if not with_daecore:
+        package = relay.installed_package_root(target)
+        assert package is not None
+        (package / "__init__.py").unlink()
     interp = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    interp.parent.mkdir(parents=True, exist_ok=True)
-    interp.write_text("#!fake-python\n")
-    if with_daecore:
-        site = (
-            target / "Lib" / "site-packages" if os.name == "nt"
-            else target / "lib" / "python3.12" / "site-packages"
-        )
-        (site / "daecore").mkdir(parents=True)
-        (site / "daecore" / "__init__.py").write_text("# fake daecore package\n")
-        dist = site / "daecore-99.99.99.dist-info"
-        dist.mkdir()
-        (dist / "METADATA").write_text("Name: daecore\nVersion: 99.99.99\n")
-        (dist / "RECORD").write_text("daecore/__init__.py,,\n")
     return target, interp
 
 
@@ -68,45 +60,30 @@ def _point_at(home: Path, target: Path) -> None:
 
 
 class DaemonInterpreterTests:
-    """The next spawn serves ``runtime/current``; anything else falls back."""
+    """Spawn uses the shared selected runtime and refuses broken managed state."""
 
     def test_returns_the_current_target_interpreter_when_the_pointer_is_valid(self, home):
         target, interp = _managed_target(home)
         _point_at(home, target)
 
-        assert Path(control.daemon_python_executable()) == interp
+        expected = interp.with_name("pythonw.exe") if os.name == "nt" else interp
+        assert Path(control.daemon_python_executable()) == expected
 
     def test_falls_back_to_this_interpreter_without_a_pointer(self, home):
         assert Path(control.daemon_python_executable()).is_file()
 
-    def test_falls_back_when_the_pointer_target_is_missing(self, home):
-        _point_at(home, home / "does-not-exist")
-
-        result = control.daemon_python_executable()
-
-        assert "does-not-exist" not in result
-        assert Path(result).is_file()
-
-    def test_falls_back_when_the_target_has_no_interpreter(self, home):
-        target = home / "runtime" / "daecore-99.99.99"
-        target.mkdir(parents=True)
+    @pytest.mark.parametrize("fault", ["missing", "partial", "no-package"])
+    def test_refuses_when_no_managed_target_is_intact(self, home, fault):
+        if fault == "missing":
+            target = home / "runtime/daecore-missing"
+        elif fault == "partial":
+            target = home / "runtime/daecore-partial"
+            target.mkdir(parents=True)
+        else:
+            target, _ = _managed_target(home, with_daecore=False)
         _point_at(home, target)
-
-        result = control.daemon_python_executable()
-
-        assert str(target) not in result
-        assert Path(result).is_file()
-
-    def test_falls_back_when_the_target_lacks_daecore(self, home):
-        """Spawning ``serve`` against a daecore-less target would crash with
-        ModuleNotFoundError; the owner falls back instead."""
-        target, interp = _managed_target(home, with_daecore=False)
-        _point_at(home, target)
-
-        result = control.daemon_python_executable()
-
-        assert Path(result) != interp
-        assert Path(result).is_file()
+        with pytest.raises(relay.DaemonRuntimeError, match="No intact managed runtime"):
+            control.daemon_python_executable()
 
     def test_current_target_spawn_env_removes_the_importing_checkout(self, home, monkeypatch):
         """A managed daemon must not inherit the spawner's source package path."""
@@ -142,7 +119,9 @@ class SpawnDetachedTests:
 
         monkeypatch.setattr(subprocess, "Popen", fake_popen)
 
-        assert control.spawn_detached(HOST, PORT) is captured
+        attempt = control.spawn_detached(HOST, PORT)
+        assert attempt.process is captured
+        attempt.close()
 
         stderr = captured["stderr"]
         assert stderr is not subprocess.DEVNULL
@@ -169,18 +148,21 @@ class SpawnDetachedTests:
         assert captured["boot_log"].closed
 
     @pytest.mark.parametrize("pointer_changes", [False, True])
-    @pytest.mark.parametrize("windowless", [False, True])
+    @pytest.mark.parametrize("source", ["current", "receipt", "scan"])
     def test_selected_spawn_keeps_its_environment_isolated(
-        self, home, monkeypatch, pointer_changes, windowless,
+        self, home, monkeypatch, pointer_changes, source,
     ):
-        if windowless and os.name != "nt":
-            pytest.skip("Windows interpreter selection")
         target, python = _managed_target(home)
         successor, _ = _managed_target(home, "daecore-successor")
-        if windowless:
+        if os.name == "nt":
             python = python.with_name("pythonw.exe")
             python.write_text("#!fake-windowless-python\n")
-        _point_at(home, target)
+        _point_at(home, target if source == "current" else home / "runtime/daecore-missing")
+        if source == "receipt":
+            (home / "update-state.json").write_text(json.dumps({"runtime_target": str(target)}))
+        elif source == "scan":
+            os.utime(successor, (10, 10))
+        monkeypatch.delenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', raising=False)
         checkout = Path(control.__file__).resolve().parents[2]
         unrelated = home / "unrelated-pythonpath"
         monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(checkout), str(unrelated))))
@@ -199,10 +181,14 @@ class SpawnDetachedTests:
             lambda cmd, **kwargs: captured.update(cmd=cmd, **kwargs) or captured,
         )
 
-        control.spawn_detached(HOST, PORT)
+        attempt = control.spawn_detached(HOST, PORT)
+        attempt.close()
 
         assert Path(captured["cmd"][0]) == python
         assert captured["env"].get("PYTHONPATH") == str(unrelated)
+        assert captured["env"].get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (
+            None if source == 'current' else '1'
+        )
 
     def test_spawn_does_not_inherit_an_unselected_venv_launcher(self, home, monkeypatch):
         monkeypatch.setenv("__PYVENV_LAUNCHER__", str(home / "unrelated" / "python.exe"))
@@ -295,6 +281,7 @@ class WaitForDaemonTests:
 
         process = mock.Mock(spec=subprocess.Popen)
         process.poll.return_value = 0
+        process.outcome = lambda: "peer-startup"
         monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setattr(
@@ -366,6 +353,26 @@ class WaitForDaemonTests:
 
         assert control.wait_for_daemon(HOST, PORT, timeout_sec=1.0, explicit_url=True)
 
+    def test_a_child_with_peer_outcome_waits_for_the_peer_daemon(
+        self, home, monkeypatch, no_sleep,
+    ):
+        from daecore import lifecycle_gate
+
+        process = mock.Mock(spec=subprocess.Popen)
+        process.poll.return_value = 0
+        process.outcome = lambda: 'peer-startup'
+        bound = iter([False, False, False])
+        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: next(bound, True))
+        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
+        monkeypatch.setattr(
+            lifecycle_gate, "read_lifecycle_decision",
+            lambda: lifecycle_gate.MaintenanceDecision(active=False, mode=None),
+        )
+
+        assert control.wait_for_daemon(
+            HOST, PORT, timeout_sec=10.0, spawned_process=process,
+        ) is True
+
     def test_a_spawned_child_that_exits_stops_the_wait(self, home, monkeypatch):
         process = mock.Mock(spec=subprocess.Popen)
         process.poll.return_value = 9
@@ -376,6 +383,16 @@ class WaitForDaemonTests:
 
         assert control.wait_for_daemon(HOST, PORT, timeout_sec=10.0, spawned_process=process) is False
         sleep.assert_not_called()
+
+    @pytest.mark.parametrize('outcome', ['failed', 'maintenance', 'disabled', 'uninstalled'])
+    def test_typed_refusal_fails_fast_even_with_zero_exit(self, home, monkeypatch, outcome):
+        process = mock.Mock(spec=subprocess.Popen)
+        process.poll.return_value = 0
+        process.outcome = lambda: outcome
+        monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: False)
+        monkeypatch.setattr(time, 'sleep', lambda _s: pytest.fail('terminal outcome waited'))
+
+        assert not control.wait_for_daemon(HOST, PORT, timeout_sec=10, spawned_process=process)
 
 
 class SpawnAndWaitBackoffTests:
@@ -400,6 +417,29 @@ class SpawnAndWaitBackoffTests:
 
         assert result is True
         assert len(spawn_calls) == 1
+
+    @pytest.mark.parametrize('install_transaction_id', [None, 'approved-install'])
+    def test_refused_runtime_is_rendered_once_without_wait_or_retry(
+        self, home, monkeypatch, capsys, install_transaction_id,
+    ):
+        _point_at(home, home / 'runtime/daecore-missing')
+        monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: False)
+        monkeypatch.setattr('daecore.daemon.spawn_guard.daemon_spawn_refusal', lambda **_k: None)
+        monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: pytest.fail('refused runtime spawned'))
+        monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('refusal waited'))
+        select = mock.Mock(wraps=relay.select_runtime)
+        monkeypatch.setattr(relay, 'select_runtime', select)
+
+        assert control.spawn_and_wait(
+            HOST, PORT, False, install_transaction_id=install_transaction_id,
+        ) is False
+
+        select.assert_called_once_with(home)
+        output = capsys.readouterr()
+        assert output.out == ''
+        assert output.err.count('No intact managed runtime') == 1
+        assert 'reinstall' in output.err
+        assert 'timed out' not in output.err
 
     @pytest.mark.parametrize('already_listening', [False, True])
     def test_readiness_poll_owns_transient_probe_recovery(self, monkeypatch, already_listening):
@@ -430,15 +470,15 @@ class SpawnAndWaitBackoffTests:
         assert control.spawn_and_wait(HOST, PORT, False) is False
         assert recorded == pytest.approx([2.0, 4.0, 8.0])
 
-    def test_three_attempts_then_give_up(self, monkeypatch):
-        # Attempt 1 probes once; later attempts probe before and after spawning.
+    def test_three_wait_intervals_then_give_up_without_respawning(self, monkeypatch):
+        # A slow or unobservable child remains the sole accepted start.
         result, spawn_calls = self._run(
             monkeypatch, tcp_alive_values=[False] * 5, wait_results=[False] * 3,
             base_timeout="1",
         )
 
         assert result is False
-        assert len(spawn_calls) == 3
+        assert len(spawn_calls) == 1
 
     def test_an_exited_spawn_is_not_retried_as_a_slow_start(self, monkeypatch):
         process = mock.Mock(spec=subprocess.Popen)
@@ -453,6 +493,22 @@ class SpawnAndWaitBackoffTests:
         assert control.spawn_and_wait(HOST, PORT, False) is False
         spawn.assert_called_once_with(HOST, PORT)
         wait.assert_called_once()
+
+    def test_a_peer_outcome_keeps_waiting_without_another_spawn(self, monkeypatch, capsys):
+        process = mock.Mock(spec=subprocess.Popen)
+        process.poll.return_value = 0
+        process.outcome = lambda: "peer-startup"
+        monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "10")
+        bound = iter([False, True])
+        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: next(bound))
+        spawn = mock.Mock(return_value=process)
+        wait = mock.Mock(side_effect=[False, True])
+        monkeypatch.setattr(control, "spawn_detached", spawn)
+        monkeypatch.setattr(control, "wait_for_daemon", wait)
+
+        assert control.spawn_and_wait(HOST, PORT, False) is True
+        spawn.assert_called_once_with(HOST, PORT)
+        assert "exited during startup" not in capsys.readouterr().err
 
     def test_a_pid_monitor_from_the_windows_broker_waits_for_readiness(self, monkeypatch):
         class PidMonitor:
@@ -522,7 +578,6 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "10")
         calls = []
         spawn_results = iter([
-            None,
             MaintenanceDecision(
                 active=True, mode=LifecycleMode.STARTUP, operation="serve",
                 retryable=True, reason="peer daemon startup is in progress",
@@ -538,7 +593,7 @@ class SpawnAndWaitBackoffTests:
         )
 
         assert control.spawn_and_wait(HOST, PORT, False)
-        assert calls == ["spawn", "wait", "spawn", "wait"]
+        assert calls == ["spawn", "wait", "wait"]
 
 
 @contextlib.contextmanager

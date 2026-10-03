@@ -9,7 +9,7 @@ from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.cli.daemon_commands.key_cache import _PROJECT_KEY_CACHE
 from daecore.daemon.identity import runtime_fingerprint
-from daecore.relay import maintenance_refusal
+from daecore.relay import maintenance_refusal, publish_spawn_outcome, report_spawn_failure
 from daecore.security.key_material import validate_master
 
 
@@ -93,6 +93,7 @@ def _launch_noncritical_daemon_services(**kwargs):
     return thread
 
 
+@report_spawn_failure
 def cmd_serve(args):
     """Acquire the external startup lease, then enter the daemon lifecycle."""
     import json
@@ -133,6 +134,9 @@ def cmd_serve(args):
     )
     if not recovery.spawn_allowed and not install_start_allowed:
         data.emit(json.dumps(recovery.as_dict(), sort_keys=True), stream=sys.stderr)
+        publish_spawn_outcome(
+            'uninstalled' if recovery.status is RecoveryStatus.UNINSTALLED else 'maintenance',
+        )
         return (
             exit_codes.OK
             if recovery.status is RecoveryStatus.UNINSTALLED
@@ -163,11 +167,13 @@ def cmd_serve(args):
                 ),
             )
         render_daemon_spawn_refusal(durable_maintenance)
+        publish_spawn_outcome('maintenance')
         return exit_codes.FAILED
 
     disabled = user_disabled_spawn_refusal()
     if disabled is not None:
         render_daemon_spawn_refusal(disabled)
+        publish_spawn_outcome('disabled')
         return exit_codes.OK
 
     # A managed installation that is not the promoted runtime must never
@@ -176,7 +182,14 @@ def cmd_serve(args):
     # already waiting on the port, so the successor satisfies them. A process
     # that IS a handoff successor and still diverges refuses instead of
     # hopping again.
-    divergence = outdated_runtime_spawn_divergence()
+    from daecore.relay import DaemonRuntimeError
+
+    try:
+        divergence = outdated_runtime_spawn_divergence()
+    except DaemonRuntimeError as exc:
+        data.emit(str(exc), stream=sys.stderr)
+        publish_spawn_outcome('failed')
+        return exit_codes.FAILED
     if divergence is not None:
         from daecore import envconf
 
@@ -184,7 +197,9 @@ def cmd_serve(args):
             str(envconf.get('DAECORE_SERVE_HANDOFF') or '').strip() == '1'
         )
         handed_off = False
-        if not already_handed_off:
+        if already_handed_off:
+            publish_spawn_outcome('failed')
+        else:
             handed_off = hand_off_serve_to_current(
                 divergence,
                 host=getattr(args, 'host', '127.0.0.1'),
@@ -215,6 +230,9 @@ def cmd_serve(args):
     if attempt.lease is None:
         payload = maintenance_refusal(**attempt.decision.as_dict())
         data.emit(json.dumps(payload, sort_keys=True), stream=sys.stderr)
+        publish_spawn_outcome(
+            'peer-startup' if attempt.decision.mode is LifecycleMode.STARTUP else 'lifecycle-busy',
+        )
         # A peer startup is equivalent to the existing daemon.lock race: the
         # launcher waits for that peer's pidfile. Destructive maintenance is a
         # real refusal and must stay non-zero.
@@ -231,6 +249,7 @@ def cmd_serve(args):
         durable_maintenance = maintenance_artifact_spawn_refusal()
         if durable_maintenance is not None:
             render_daemon_spawn_refusal(durable_maintenance)
+            publish_spawn_outcome('maintenance')
             return exit_codes.FAILED
         return _pkg._cmd_serve_with_lifecycle_lease(args, startup_lease=attempt.lease)
     finally:
@@ -312,6 +331,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     # daemon owning the port produces a clean exit rather than an OSError.
     rc = _pkg._check_singleton(host, port, pidfile)
     if rc is not None:
+        publish_spawn_outcome('peer-startup' if rc == exit_codes.OK else 'failed')
         return rc
 
     # Acquire the daemon.lock contention primitive. This is what `runtime.health()`
@@ -623,6 +643,10 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                             )
                         else:
                             published = True
+                            # Startup is confirmed. This private channel must
+                            # not follow background children or be written by
+                            # the entrypoint's failure fallback at shutdown.
+                            _os.environ.pop('DAECORE_SPAWN_OUTCOME', None)
                             # A drain requested before publication (an early
                             # /admin/replace or maintenance quiesce) must not
                             # be erased by this later 'running' write.
@@ -747,6 +771,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             'info', 'another daemon instance owns startup',
             detail=f'{_lock_path} is held; exiting', stream=sys.stderr,
         )
+        publish_spawn_outcome('peer-startup')
         return exit_codes.OK
     finally:
         if _daemon_config_pinned:

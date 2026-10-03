@@ -445,25 +445,14 @@ def inspect_model_execution(config: Any, inventory: ModelInventory) -> ModelExec
 
 
 def _active_runtime_python() -> str | None:
-    """Interpreter of the active managed runtime, or ``None`` for this process.
-
-    The console-script stub re-execs production commands into
-    ``runtime/current`` already, but Doctor may also run from a source tree or
-    survive a pointer flip mid-process — probing the pointer's own interpreter
-    keeps the route check bound to the runtime that actually serves.
-    """
+    """Probe the same serving runtime as relay and CLI spawn, or refuse."""
     import os
 
-    try:
-        from daecore.daemon.runtime import current_target
+    from daecore.paths import home
+    from daecore.relay import select_runtime
 
-        target = current_target()
-    except Exception:  # noqa: BLE001 - fall back to this interpreter
-        return None
-    if target is None:
-        return None
-    python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    return str(python) if python.exists() else None
+    target = select_runtime(home()).require_target()
+    return str(target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")) if target else None
 
 
 def verify_active_runtime_route(status: Any) -> bool:
@@ -479,14 +468,19 @@ def verify_active_runtime_route(status: Any) -> bool:
         verify_runtime_provider,
     )
     from daecore.inference.profile import active_profile
+    from daecore.relay import DaemonRuntimeError
 
     active = active_profile()
     if active.provenance != "record":
         return False
     mode = active.profile.mode
+    try:
+        python = _active_runtime_python()
+    except DaemonRuntimeError:
+        return False
     verified, _detail = verify_runtime_provider(
         runtime_install_plan(mode),
-        python_executable=_active_runtime_python(),
+        python_executable=python,
     )
     return verified
 

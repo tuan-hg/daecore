@@ -28,9 +28,7 @@
   "daecore.daemon.maintenance.adjudication",
   "daecore.daemon.maintenance.identity",
   "daecore.daemon.maintenance.manifest",
-  "daecore.daemon.maintenance.verification",
-  "daecore.daemon.runtime",
-  "daecore.daemon.runtime._artifacts"
+  "daecore.daemon.maintenance.verification"
  ],
  "inference": [
   "daecore.inference.profile",

@@ -488,7 +488,6 @@
   "_spawn_turn",
   "_update_in_progress",
   "_wait_daemon_ready",
-  "_windowless_prefix",
   "_windows_process_in_job"
  ],
  "daecore.reports.snapshots": [

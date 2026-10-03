@@ -155,7 +155,6 @@
   "yield_operation_admission: except BaseException as resume_exc": 1
  },
  "src/daecore/relay.py": {
-  "_maybe_spawn_daemon: except Exception": 1,
   "_post_jsonrpc_once: except Exception": 1
  },
  "src/daecore/retrieval/assurance_provider.py": {

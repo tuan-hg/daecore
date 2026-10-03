@@ -166,7 +166,7 @@ def test_relay_disabled_never_spawns(monkeypatch, tmp_path):
     monkeypatch.setattr(
         relay,
         "_daecore_serve_commands",
-        lambda: pytest.fail("disabled relay must not resolve a spawn command"),
+        lambda _selection: pytest.fail("disabled relay must not resolve a spawn command"),
     )
 
     assert relay._maybe_spawn_daemon("127.0.0.1", 7424, 0.1) is False

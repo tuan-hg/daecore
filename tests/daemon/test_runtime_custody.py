@@ -16,6 +16,7 @@ import pytest
 
 from daecore.daemon import runtime
 from daecore.paths import relay_script_path
+from tests._helpers.runtime_targets import make_runtime_target
 
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
 
@@ -59,6 +60,17 @@ def _point_at(home: Path, target: Path) -> None:
     pointer.write_text(str(target) + '\n', encoding='utf-8')
 
 
+def _intact_relay(home: Path, name: str, body: bytes) -> tuple[Path, Path]:
+    from daecore import relay
+
+    target = make_runtime_target(home, name)
+    package = relay.installed_package_root(target)
+    assert package is not None
+    source = package / 'relay.py'
+    source.write_bytes(body)
+    return target, source
+
+
 def _stub_protocol() -> int:
     import _daecore_entry
 
@@ -81,8 +93,8 @@ class RelaySourceResolutionTests:
         """Hosts reach the daemon the pointer selects, so the relay they
         launch is that runtime's, whichever runtime resolves the plan."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        selected = _runtime_with_relay(tmp_path / 'runtime' / 'daecore-2', b'# selected relay\n')
-        _point_at(tmp_path, selected.parents[3])
+        target, selected = _intact_relay(tmp_path, 'daecore-2', b'# selected relay\n')
+        _point_at(tmp_path, target)
 
         assert runtime.selected_relay_source() == selected
 
@@ -99,8 +111,26 @@ class RelaySourceResolutionTests:
         incomplete.mkdir(parents=True)
         _point_at(tmp_path, incomplete)
 
-        with pytest.raises(runtime.RuntimeCustodyError, match='does not contain daecore/relay.py'):
+        with pytest.raises(runtime.RuntimeCustodyError, match='No intact managed runtime'):
             runtime.selected_relay_source()
+
+    @pytest.mark.parametrize('current', ['missing', 'escaping', 'partial'])
+    def test_host_relay_publication_follows_the_selected_fallback(self, monkeypatch, tmp_path, current):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        target, source = _intact_relay(tmp_path, 'daecore-selected', b'# selected relay\n')
+        if current != 'missing':
+            other_home = tmp_path / 'foreign' if current == 'escaping' else tmp_path
+            rejected, _ = _intact_relay(other_home, 'daecore-rejected', b'# rejected relay\n')
+            if current == 'partial':
+                (rejected / ('Scripts/daecore-mcp.exe' if os.name == 'nt' else 'bin/daecore-mcp')).unlink()
+            _point_at(tmp_path, rejected)
+        (tmp_path / 'update-state.json').write_text(json.dumps({'runtime_target': str(target)}), encoding='utf-8')
+        assert runtime.selected_relay_source() == source
+        published = runtime.publish_selected_relay(
+            approved_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+            expected_destination_sha256=None,
+        )
+        assert published.read_bytes() == b'# selected relay\n'
 
     def test_root_without_a_relay_is_refused(self, tmp_path):
         (tmp_path / 'empty').mkdir()
@@ -188,8 +218,8 @@ class SelectedRelayPublicationTests:
     @pytest.fixture
     def selected(self, monkeypatch, tmp_path) -> Path:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        relay = _runtime_with_relay(tmp_path / 'runtime' / 'daecore-2', b'# approved relay\n')
-        _point_at(tmp_path, relay.parents[3])
+        target, relay = _intact_relay(tmp_path, 'daecore-2', b'# approved relay\n')
+        _point_at(tmp_path, target)
         return relay
 
     def test_publishes_the_selected_relay_that_still_hashes_as_approved(self, selected):

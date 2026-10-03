@@ -1,23 +1,31 @@
 """Serve-time runtime identity gate — outdated installs hand off, never bind."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from tests._helpers.runtime_targets import make_runtime_target
+
 
 def _make_target(tmp_path: Path, name: str) -> Path:
-    target = tmp_path / 'runtime' / name
-    target.mkdir(parents=True)
+    target = make_runtime_target(tmp_path, name)
+    (tmp_path / 'runtime/current').write_text(str(target), encoding='utf-8')
     return target
 
 
-def test_source_checkout_is_exempt(monkeypatch, tmp_path):
-    from daecore.daemon import runtime, spawn_guard
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-    monkeypatch.setattr(
-        runtime, 'current_target', lambda: _make_target(tmp_path, 'daecore-x'),
-    )
+
+def test_source_checkout_is_exempt(monkeypatch, tmp_path):
+    from daecore.daemon import spawn_guard
+
+    _make_target(tmp_path, 'daecore-x')
     source_file = tmp_path / 'src' / 'daecore' / '__init__.py'
     source_file.parent.mkdir(parents=True)
     source_file.write_text('', encoding='utf-8')
@@ -25,43 +33,40 @@ def test_source_checkout_is_exempt(monkeypatch, tmp_path):
 
 
 def test_no_managed_runtime_is_exempt(monkeypatch, tmp_path):
-    from daecore.daemon import runtime, spawn_guard
+    from daecore.daemon import spawn_guard
 
-    monkeypatch.setattr(runtime, 'current_target', lambda: None)
     pkg = tmp_path / 'venv' / 'Lib' / 'site-packages' / 'daecore' / '__init__.py'
-    pkg.parent.mkdir(parents=True)
+    pkg.parent.mkdir(parents=True, exist_ok=True)
     pkg.write_text('', encoding='utf-8')
     assert spawn_guard.outdated_runtime_spawn_divergence(str(pkg)) is None
 
 
 def test_running_inside_current_target_is_current(monkeypatch, tmp_path):
-    from daecore.daemon import identity, runtime, spawn_guard
+    from daecore.daemon import identity, spawn_guard
 
     target = _make_target(tmp_path, 'daecore-current')
-    monkeypatch.setattr(runtime, 'current_target', lambda: target)
     # Fingerprinting must not even be consulted for the fast path.
     monkeypatch.setattr(
         identity, 'runtime_fingerprint_for_install',
         lambda _root: (_ for _ in ()).throw(AssertionError('not reached')),
     )
     pkg = target / 'Lib' / 'site-packages' / 'daecore' / '__init__.py'
-    pkg.parent.mkdir(parents=True)
+    pkg.parent.mkdir(parents=True, exist_ok=True)
     pkg.write_text('', encoding='utf-8')
     assert spawn_guard.outdated_runtime_spawn_divergence(str(pkg)) is None
 
 
 def _foreign_install(tmp_path: Path) -> Path:
     pkg = tmp_path / 'old-venv' / 'Lib' / 'site-packages' / 'daecore' / '__init__.py'
-    pkg.parent.mkdir(parents=True)
+    pkg.parent.mkdir(parents=True, exist_ok=True)
     pkg.write_text('', encoding='utf-8')
     return pkg
 
 
 def test_foreign_install_with_matching_wheel_is_exempt(monkeypatch, tmp_path):
-    from daecore.daemon import identity, runtime, spawn_guard
+    from daecore.daemon import identity, spawn_guard
 
-    target = _make_target(tmp_path, 'daecore-current')
-    monkeypatch.setattr(runtime, 'current_target', lambda: target)
+    _make_target(tmp_path, 'daecore-current')
     monkeypatch.setattr(
         identity, 'runtime_fingerprint_for_install', lambda _root: 'same-fp',
     )
@@ -71,10 +76,9 @@ def test_foreign_install_with_matching_wheel_is_exempt(monkeypatch, tmp_path):
 
 
 def test_foreign_install_with_diverged_wheel_is_flagged(monkeypatch, tmp_path):
-    from daecore.daemon import identity, runtime, spawn_guard
+    from daecore.daemon import identity, spawn_guard
 
     target = _make_target(tmp_path, 'daecore-current')
-    monkeypatch.setattr(runtime, 'current_target', lambda: target)
     monkeypatch.setattr(
         identity, 'runtime_fingerprint_for_install', lambda _root: 'promoted-fp',
     )
@@ -88,10 +92,9 @@ def test_foreign_install_with_diverged_wheel_is_flagged(monkeypatch, tmp_path):
 
 
 def test_unreadable_target_metadata_fails_open(monkeypatch, tmp_path):
-    from daecore.daemon import identity, runtime, spawn_guard
+    from daecore.daemon import identity, spawn_guard
 
-    target = _make_target(tmp_path, 'daecore-current')
-    monkeypatch.setattr(runtime, 'current_target', lambda: target)
+    _make_target(tmp_path, 'daecore-current')
     monkeypatch.setattr(
         identity, 'runtime_fingerprint_for_install', lambda _root: None,
     )
@@ -100,11 +103,10 @@ def test_unreadable_target_metadata_fails_open(monkeypatch, tmp_path):
 
 
 def test_escape_hatch_disables_the_gate(monkeypatch, tmp_path):
-    from daecore.daemon import identity, runtime, spawn_guard
+    from daecore.daemon import identity, spawn_guard
 
     monkeypatch.setenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', '1')
-    target = _make_target(tmp_path, 'daecore-current')
-    monkeypatch.setattr(runtime, 'current_target', lambda: target)
+    _make_target(tmp_path, 'daecore-current')
     monkeypatch.setattr(
         identity, 'runtime_fingerprint_for_install', lambda _root: 'promoted-fp',
     )
@@ -127,7 +129,6 @@ def _handoff_scaffold(monkeypatch, tmp_path):
 
     target = _make_target(tmp_path, 'daecore-current')
     scripts = target / ('Scripts' if os.name == 'nt' else 'bin')
-    scripts.mkdir()
     exe = scripts / ('pythonw.exe' if os.name == 'nt' else 'python')
     exe.write_text('', encoding='utf-8')
 
@@ -151,10 +152,16 @@ def _handoff_scaffold(monkeypatch, tmp_path):
     return divergence, calls, confirmed, exe
 
 
-def test_hand_off_spawns_current_runtime_with_loop_marker(monkeypatch, tmp_path):
+@pytest.mark.parametrize('source', ['current', 'receipt', 'scan'])
+def test_hand_off_spawns_selected_runtime_with_loop_marker(monkeypatch, tmp_path, source):
     from daecore.daemon import spawn_guard
 
     divergence, calls, confirmed, exe = _handoff_scaffold(monkeypatch, tmp_path)
+    monkeypatch.delenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', raising=False)
+    if source != 'current':
+        (tmp_path / 'runtime/current').write_text('', encoding='utf-8')
+    if source == 'receipt':
+        (tmp_path / 'update-state.json').write_text(json.dumps({'runtime_target': str(divergence.current_target)}))
     assert spawn_guard.hand_off_serve_to_current(
         divergence, host='127.0.0.1', port=7424,
     ) is True
@@ -163,6 +170,7 @@ def test_hand_off_spawns_current_runtime_with_loop_marker(monkeypatch, tmp_path)
     assert cmd[1:4] == ['-m', 'daecore.cli', 'serve']
     assert '--port' in cmd and '7424' in cmd
     assert kwargs['env']['DAECORE_SERVE_HANDOFF'] == '1'
+    assert kwargs['env'].get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')
     if os.name == 'nt':
         assert kwargs['creationflags'] & subprocess.CREATE_BREAKAWAY_FROM_JOB
     # Success is claimed only through the bind confirmation.
@@ -198,14 +206,31 @@ def test_hand_off_forwards_the_operator_serve_contract(monkeypatch, tmp_path):
 def test_hand_off_without_interpreter_reports_failure(tmp_path):
     from daecore.daemon import spawn_guard
 
+    target = _make_target(tmp_path, 'daecore-empty')
+    (target / ('Scripts/pythonw.exe' if os.name == 'nt' else 'bin/python')).unlink()
     divergence = spawn_guard.OutdatedRuntimeDivergence(
-        current_target=_make_target(tmp_path, 'daecore-empty'),
+        current_target=target,
         running_fingerprint='ancient-fp',
         current_fingerprint='promoted-fp',
     )
     assert spawn_guard.hand_off_serve_to_current(
         divergence, host='127.0.0.1', port=7424,
     ) is False
+
+
+@pytest.mark.parametrize('change', ['selection-moved', 'partial', 'evidence-removed'])
+def test_handoff_revalidates_selection_before_dispatch(monkeypatch, tmp_path, change):
+    from daecore.daemon import spawn_guard
+
+    divergence, calls, confirmed, exe = _handoff_scaffold(monkeypatch, tmp_path)
+    if change == 'selection-moved':
+        _make_target(tmp_path, 'daecore-successor')
+    elif change == 'partial':
+        exe.unlink()
+    else:
+        (tmp_path / 'runtime/current').unlink()
+    assert spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', port=12345) is False
+    assert not calls and not confirmed
 
 
 def test_successor_bind_confirmed_by_the_port_answering():

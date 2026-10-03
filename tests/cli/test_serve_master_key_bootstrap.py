@@ -8,6 +8,7 @@ the diagnostic plane serve keeps when no key opens the store.
 """
 from __future__ import annotations
 
+import os
 import types
 from contextlib import nullcontext
 from unittest import mock
@@ -77,9 +78,13 @@ class ServeKeyMaterialTests:
 
         validate_master(correct_master, config)
 
+    @pytest.mark.parametrize('published', [False, True])
     def test_serve_keeps_diagnostic_plane_for_store_with_missing_key(
         self,
+        monkeypatch,
+        published,
     ) -> None:
+        from daecore import relay
         from daecore.cli import daemon_commands
         from daecore.security import lock_state
         from daecore.security.key_material import KeyMaterialUnavailableError
@@ -101,6 +106,23 @@ class ServeKeyMaterialTests:
         )
         lease = mock.MagicMock()
         missing = KeyMaterialUnavailableError('test key unavailable')
+        env = {}
+        attempt = relay.DaemonSpawnAttempt(env)
+        monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+
+        def run_service(**_kwargs):
+            if published:
+                writer = next(
+                    call.kwargs['target'] for call in thread.call_args_list
+                    if call.kwargs.get('name') == 'daecore-pidfile-writer'
+                )
+                writer()
+                # A child started after publication inherits no startup
+                # channel, and returning from serving must not publish failed.
+                assert relay.SPAWN_OUTCOME_ENV not in os.environ.copy()
+            else:
+                assert os.environ[relay.SPAWN_OUTCOME_ENV] == str(attempt.path)
+
         lock_state.clear_locked()
         try:
             with mock.patch.object(
@@ -129,22 +151,30 @@ class ServeKeyMaterialTests:
             ) as convergence, mock.patch(
                 'threading.Thread',
             ) as thread, mock.patch(
-                'daecore.server.run_http', return_value=None,
+                'daecore.cli.daemon_commands.serve._daemon_listener_owned',
+                return_value=True,
+            ), mock.patch(
+                'daecore.server.run_http', side_effect=run_service,
             ) as run_http:
-                rc = daemon_commands._cmd_serve_with_lifecycle_lease(
+                rc = relay.report_spawn_failure(daemon_commands._cmd_serve_with_lifecycle_lease)(
                     args,
                     startup_lease=lease,
                 )
 
             assert rc is None
+            assert attempt.outcome() == (None if published else 'failed')
             assert lock_state.snapshot().locked
             run_http.assert_called_once_with(host='127.0.0.1', port=0)
             scheduler.assert_not_called()
             assurance_monitor.assert_not_called()
             convergence.assert_not_called()
-            # Only lifecycle infrastructure is constructed: pidfile publisher
-            # plus the sentinel watcher. Model warmup is not.
-            assert thread.call_count == 2
-            assert ({call.kwargs.get('name') for call in thread.call_args_list}) == {'daecore-pidfile-writer', 'daecore-lifecycle-watcher'}
+            # Publication also arms attachment lifetime accounting. No model
+            # warmup or other noncritical service starts in diagnostic mode.
+            names = {'daecore-pidfile-writer', 'daecore-lifecycle-watcher'}
+            if published:
+                names.add('daecore-attachments')
+            assert thread.call_count == len(names)
+            assert {call.kwargs.get('name') for call in thread.call_args_list} == names
         finally:
+            attempt.close()
             lock_state.clear_locked()

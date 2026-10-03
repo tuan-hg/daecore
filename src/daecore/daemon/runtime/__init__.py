@@ -114,54 +114,23 @@ def pointer_target(runtime_root: Path) -> Path | None:
     return _read_pointer(runtime_root / "current")
 
 
-def is_managed_runtime(target: Path) -> bool:
-    """Whether a target has an interpreter and one installed distribution.
-
-    Host artifacts have their own currency check; this is the structural
-    predicate used by runtime health and the automatic pointer repair.
-    """
-    interpreter = target / (
-        "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
-    )
-    if not interpreter.is_file():
-        return False
-    from daecore.daemon.identity import installed_distribution_is_valid
-
-    return installed_distribution_is_valid(target)
+def is_managed_runtime(target: Path, *, runtime_root: Path | None = None) -> bool:
+    """The relay's intact predicate, anchored to this installation's runtime root."""
+    root = home() / "runtime" if runtime_root is None else runtime_root
+    return relay.runtime_target_problem(target, root) is None
 
 
 def find_repair_target() -> Path | None:
-    """Return the newest structurally valid managed ``runtime/daecore-*/``.
+    """Select the committed update target, then newest intact ``daecore-*/``.
 
     Mtime (not version-string) ordering is intentional — mtime reflects
     install-completion time; a partial install with a high version lex
     but stale mtime would otherwise be picked over a successful older
     install.
+
+    With no committed managed evidence, uncommitted candidates are ignored.
     """
-    runtime_dir = home() / "runtime"
-    if not runtime_dir.exists():
-        return None
-    try:
-        runtime_root = runtime_dir.resolve()
-    except OSError:
-        return None
-    candidates = sorted(
-        (
-            p for p in runtime_dir.glob("daecore-*")
-            if p.is_dir() and not p.name.endswith(".gc-tmp")
-        ),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    for cand in candidates:
-        try:
-            resolved = cand.resolve()
-            resolved.relative_to(runtime_root)
-        except (OSError, ValueError):
-            continue
-        if is_managed_runtime(resolved):
-            return resolved
-    return None
+    return relay.select_runtime(home(), skip_current=True).target
 
 
 def health() -> RuntimeHealth:
@@ -170,9 +139,10 @@ def health() -> RuntimeHealth:
     Best-effort snapshot only — five separate IO reads, no cross-read
     locking. Callers needing coherence call twice and compare.
 
-    State resolution order — earlier branches win. A missing pointer
-    resolves to DOWN when no pid file is present or ORPHAN otherwise.
-    A pointer that resolves to a missing or incomplete managed runtime is BROKEN. DRAINING
+    State resolution order — earlier branches win. A missing pointer in a
+    fresh installation resolves to DOWN without a pid file or ORPHAN with one.
+    Committed managed evidence with a missing, escaping or incomplete current
+    target is BROKEN, even when selection can find a usable fallback. DRAINING
     is checked next, gated by a successor-check: the drain sentinel
     only counts when no fresh lock holder has taken over. A stale pid
     file paired with a fresh lock owner reports ORPHAN. STARTING covers
@@ -189,11 +159,12 @@ def health() -> RuntimeHealth:
     target = current_target()
     rollback_tgt, rollback_error = _read_rollback()
     repair_tgt = find_repair_target()
+    selection = relay.select_runtime(home())
 
-    if target is None:
-        state = RuntimeState.DOWN if pid_state is None else RuntimeState.ORPHAN
-    elif not target.exists() or not is_managed_runtime(target):
+    if selection.managed and (target is None or not is_managed_runtime(target)):
         state = RuntimeState.BROKEN
+    elif target is None:
+        state = RuntimeState.DOWN if pid_state is None else RuntimeState.ORPHAN
     elif (
         pid_state is not None
         and pid_state[0] == "draining"

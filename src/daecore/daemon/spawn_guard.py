@@ -52,26 +52,24 @@ def outdated_runtime_spawn_divergence(
     serving window; this gate closes it at the only reliable moment — before
     the outdated process binds.
 
-    Fail-open contract: every unprovable arm returns ``None``. The gate must
-    never block serving on a machine without the managed-runtime model, in a
-    deliberate source-checkout run (development and tests import outside any
-    ``site-packages``), or when the promoted target's metadata cannot be
-    read. Identical wheel content (a flavor twin of the same build) is not
-    divergence.
+    Selection is the same authority as the relay: broken current may select
+    an intact fallback, and committed state with no intact runtime refuses.
+    A source checkout or an installation without managed evidence is exempt
+    from fingerprint divergence. Unprovable fingerprints also remain exempt;
+    they cannot override a structural refusal. Identical wheel content (a
+    flavor twin of the same build) is not divergence.
     """
     from daecore import envconf
+    from daecore.paths import home
+    from daecore.relay import select_runtime
+
+    current = select_runtime(home()).require_target()
+    if current is None:
+        return None
 
     if str(
         envconf.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') or ''
     ).strip().lower() in {'1', 'true', 'yes', 'on'}:
-        return None
-    try:
-        from daecore.daemon.runtime import current_target
-
-        current = current_target()
-    except Exception:  # noqa: BLE001 - unprovable pointer state fails open
-        return None
-    if current is None:
         return None
     if package_file is None:
         import daecore
@@ -150,18 +148,32 @@ def hand_off_serve_to_current(
     import os
     import subprocess
 
+    from daecore.paths import home
+    from daecore.relay import SPAWN_OUTCOME_ENV, publish_spawn_outcome, select_runtime
+
+    # A pointer change after the divergence observation cannot authorize the
+    # old destination. A retry must make a fresh selection before dispatch.
+    selected = select_runtime(home())
+    if selected.target is None or selected.target != divergence.current_target:
+        publish_spawn_outcome('failed')
+        return False
+
     if os.name == 'nt':
         candidates = (
-            divergence.current_target / 'Scripts' / 'pythonw.exe',
-            divergence.current_target / 'Scripts' / 'python.exe',
+            selected.target / 'Scripts' / 'pythonw.exe',
         )
     else:
-        candidates = (divergence.current_target / 'bin' / 'python',)
+        candidates = (selected.target / 'bin' / 'python',)
     exe = next((path for path in candidates if path.is_file()), None)
     if exe is None:
+        publish_spawn_outcome('failed')
         return False
     env = dict(os.environ)
+    env.pop('__PYVENV_LAUNCHER__', None)
+    env.pop('PYTHONPATH', None)
     env['DAECORE_SERVE_HANDOFF'] = '1'
+    if selected.is_fallback:
+        env['DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH'] = '1'
     kwargs: dict = {
         'stdin': subprocess.DEVNULL,
         'stdout': subprocess.DEVNULL,
@@ -169,8 +181,10 @@ def hand_off_serve_to_current(
         'env': env,
     }
     if os.name == 'nt':
+        # Keep the successor windowless and independent of the caller's
+        # console group and host Job Object.
         kwargs['creationflags'] = (
-            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
             | subprocess.CREATE_NEW_PROCESS_GROUP
             | subprocess.CREATE_BREAKAWAY_FROM_JOB
         )
@@ -184,10 +198,17 @@ def hand_off_serve_to_current(
         argv += ['--pidfile', str(pidfile)]
     if allow_remote:
         argv.append('--allow-remote')
+    # Transfer the result channel before dispatch. Once a successor can
+    # exist, only it may classify admission; even a failed bind wait here
+    # must not overwrite its refusal or turn an uncertain start into failure.
+    publish_spawn_outcome('handed-off')
     try:
         proc = subprocess.Popen(argv, **kwargs)
     except OSError:
+        publish_spawn_outcome('failed')
         return False
+    finally:
+        os.environ.pop(SPAWN_OUTCOME_ENV, None)
     return _wait_for_successor_bind(proc, host, port)
 
 

@@ -126,17 +126,18 @@ def running_relay_source() -> Path:
 def selected_relay_source() -> Path:
     """The relay hosts must launch: the selected runtime's, else this process's.
 
-    Daemon spawn serves the runtime ``runtime/current`` selects, so the stable
-    relay copy has to carry that runtime's wire contract whenever a selection
-    exists, whichever runtime happens to run setup. Without a pointer (a pipx
-    seed before its first managed update, a direct install) the running
-    package is the runtime hosts will reach. A selection that names a missing
-    or incomplete runtime raises rather than silently publishing another
-    relay; ``daecore update`` repairs the selection.
+    The shared selection may recover from a broken current pointer. The stable
+    relay must carry that selected runtime's wire contract, whichever package
+    happens to run setup. Only an installation without managed evidence uses
+    the running package. A refused selection never publishes another relay.
     """
-    from daecore.daemon.runtime import current_target
+    from daecore.paths import home
+    from daecore.relay import DaemonRuntimeError, select_runtime
 
-    target = current_target()
+    try:
+        target = select_runtime(home()).require_target()
+    except DaemonRuntimeError as exc:
+        raise RuntimeCustodyError(str(exc)) from exc
     if target is not None:
         return relay_source(target)
     return running_relay_source()
