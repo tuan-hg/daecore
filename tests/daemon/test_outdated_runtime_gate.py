@@ -167,7 +167,7 @@ def test_hand_off_spawns_selected_runtime_with_loop_marker(monkeypatch, tmp_path
     ) is True
     (cmd, kwargs), = calls
     assert cmd[0] == str(exe)
-    assert cmd[1:4] == ['-m', 'daecore.cli', 'serve']
+    assert cmd[1:5] == ['-I', '-m', 'daecore.cli', 'serve']
     assert '--port' in cmd and '7424' in cmd
     assert kwargs['env']['DAECORE_SERVE_HANDOFF'] == '1'
     assert kwargs['env'].get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')

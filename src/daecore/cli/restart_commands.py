@@ -248,6 +248,13 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             if peer_starting else control.spawn_and_wait(host, port, explicit_url)
         )
         if not ready:
+            from daecore.paths import home
+
+            if relay.pending_spawn_message(home()):
+                # The coordinator already rendered the reservation and its
+                # remaining wait. Preserve that cause instead of replacing it.
+                step.stop('fail', detail='startup reservation blocked')
+                return exit_codes.FAILED
             if peer_starting:
                 step.stop('fail', detail='peer startup did not reach verified health')
                 return exit_codes.FAILED

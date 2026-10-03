@@ -312,7 +312,7 @@ def test_managed_child_does_not_inherit_import_overrides(relay, monkeypatch):
     monkeypatch.setenv('PYTHONPATH', 'an-importing-checkout')
     monkeypatch.setenv('__PYVENV_LAUNCHER__', 'another-runtime')
     monkeypatch.setattr(relay, '_spawn_turn', lambda *_a, **_k: 'lead')
-    monkeypatch.setattr(relay, '_daecore_serve_commands', lambda _selection: [['selected-python', '-m', 'daecore.cli']])
+    monkeypatch.setattr(relay, '_daecore_serve_commands', lambda _selection: [['selected-python', '-I', '-m', 'daecore.cli']])
     monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
     monkeypatch.setattr(relay, '_wait_local_daemon_identity', lambda *_a, **_k: True)
     observed = []

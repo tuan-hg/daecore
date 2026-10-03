@@ -50,22 +50,26 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
     monkeypatch.setattr(daemon_commands, '_cmd_serve_with_lifecycle_lease', lambda *_a, **_kw: started.append(selected) or 0)
     monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
 
+    dispatch = relay.tracked_daemon_popen
+
     def enter_selected_serve(command, **kwargs):
         assert Path(command[0]).parent.parent == selected
-        assert command[1:] == ['-m', 'daecore.cli', 'serve']
+        assert command[1:] == ['-I', '-m', 'daecore.cli', 'serve']
+        process = dispatch(command, **kwargs)
         with monkeypatch.context() as child:
             child.setenv(relay.SPAWN_OUTCOME_ENV, kwargs['env'][relay.SPAWN_OUTCOME_ENV])
             assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.OK
-        return SimpleNamespace(poll=lambda: None)
+        return process
 
-    monkeypatch.setattr(subprocess, 'Popen', enter_selected_serve)
+    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr(relay, 'tracked_daemon_popen', enter_selected_serve)
     commands = relay._daecore_serve_commands()
     assert len(commands) == 1
     accepted, attempt = relay.spawn_daemon_process([*commands[0], 'serve'], env=None, cwd=None, boot_log=None)
     try:
         assert accepted and started == [selected]
     finally:
-        relay.close_spawn_attempt(attempt)
+        attempt.close()
     assert Path(process_control.daemon_interpreter().python).parent.parent == selected
     assert process_control.daemon_interpreter().managed
     assert process_control.serving_version() == '1.0.0'

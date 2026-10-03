@@ -117,7 +117,7 @@ def test_daecore_serve_commands_select_only_the_sandboxed_current_runtime(
     monkeypatch.setattr("shutil.which", lambda _name: None)
 
     assert relay._daecore_serve_commands() == [
-        [str(python), "-m", "daecore.cli"],
+        [str(python), "-I", "-m", "daecore.cli"],
     ]
 
 

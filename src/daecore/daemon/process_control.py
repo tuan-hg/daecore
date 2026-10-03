@@ -980,6 +980,8 @@ def daemon_spawn_env(interpreter: DaemonInterpreter) -> dict[str, str]:
     selected runtime's code. The selection carries both this isolation rule
     and the Windows venv launcher hint; no mutable pointer is re-read here.
     An inherited launcher hint cannot override the selected interpreter.
+    Managed starts also use -I: neither the working directory nor Python's
+    environment and user-site imports may override that selected package.
     """
     env = os.environ.copy()
     env.pop("__PYVENV_LAUNCHER__", None)
@@ -1046,7 +1048,7 @@ def spawn_detached(
     interpreter = daemon_interpreter()
     daemon_python = interpreter.python
     cmd = [
-        daemon_python, "-m", "daecore.cli", "serve",
+        daemon_python, *(['-I'] if interpreter.managed else []), "-m", "daecore.cli", "serve",
         "--host", host,
         "--port", str(port),
     ]
@@ -1173,7 +1175,7 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
                 )
                 break
             else:
-                yield True
+                yield relay.settle_pending_spawn(home())
                 return
         if last_permission_error is not None:
             print(
@@ -1238,6 +1240,10 @@ def wait_for_peer_daemon(
             return False
         time.sleep(min(.25, max(0.0, deadline - time.monotonic())))
         remaining = max(0.0, deadline - time.monotonic())
+    pending = relay.pending_spawn_message(home())
+    if pending:
+        print(pending, file=sys.stderr)
+        return False
     term.step(
         'fail', 'peer daemon startup failed or timed out',
         detail=(f'no verified daemon became ready at {host}:{port} within {timeout:g}s; '
@@ -1287,6 +1293,7 @@ def spawn_and_wait(
     )
     spawned_process = None
     awaiting_peer = False
+    ready = False
     with contextlib.ExitStack() as cleanup:
         if budget.exceeded:
             print(budget_exceeded_message(host, port), file=sys.stderr)
@@ -1310,6 +1317,11 @@ def spawn_and_wait(
             return False
         if recover_untrusted and relay.tcp_alive(host, port):
             if not daemon_trusted(host, port, explicit_url=explicit_url):
+                # Election and identity probes can exhaust an explicit caller
+                # deadline. Never begin a destructive drain after it expires.
+                if budget_sec is not None and budget.exceeded:
+                    print(budget_exceeded_message(host, port), file=sys.stderr)
+                    return False
                 if not recover_untrusted_daemon(host, port):
                     print(f'daecore: daemon at {host}:{port} could not be replaced safely.', file=sys.stderr)
                     return False
@@ -1326,12 +1338,13 @@ def spawn_and_wait(
                 # Don't re-spawn if a previous attempt's daemon eventually bound
                 # while the spawner was waiting between attempts.
                 if relay.tcp_alive(host, port):
-                    return wait_for_daemon(
+                    ready = wait_for_daemon(
                         host, port,
                         timeout_sec=budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING)),
                         explicit_url=explicit_url,
                         spawned_process=spawned_process,
                     )
+                    return ready
             if spawned_process is None and not awaiting_peer and not relay.tcp_alive(host, port):
                 try:
                     spawn_refusal = (
@@ -1350,7 +1363,7 @@ def spawn_and_wait(
                     return False
                 if _is_spawn_process_monitor(spawn_refusal):
                     spawned_process = spawn_refusal
-                    cleanup.callback(relay.close_spawn_attempt, spawned_process)
+                    cleanup.callback(lambda: relay.finish_spawn_attempt(spawned_process, ready=ready))
                 elif spawn_refusal is not None:
                     if is_peer_startup(spawn_refusal):
                         return wait_for_peer_daemon(
@@ -1377,6 +1390,7 @@ def spawn_and_wait(
                 # The bounded wait already checks ownership, runtime, health and
                 # startup publication. A second probe can transiently fail after
                 # that success, outside the wait's retry and deadline handling.
+                ready = True
                 return True
             if relay.spawn_wait_disposition(spawned_process) != 'wait':
                 print(

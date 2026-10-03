@@ -73,17 +73,21 @@ def test_successor_outcome_survives_predecessor_exit(
 ):
     _handoff_target(monkeypatch, tmp_path)
 
-    def start_successor(_argv, **kwargs):
+    dispatch = relay.tracked_daemon_popen
+
+    def start_successor(argv, **kwargs):
         assert attempt.outcome() == 'handed-off'
         assert kwargs['env'][relay.SPAWN_OUTCOME_ENV] == str(attempt.path)
+        process = dispatch(argv, **kwargs)
         if successor_outcome == 'failed':
             # A successor can fail before it classifies its own admission.
             relay.report_spawn_failure(lambda: exit_codes.FAILED)()
         else:
             relay.publish_spawn_outcome(successor_outcome)
-        return SimpleNamespace(poll=lambda: 1)
+        return process
 
-    monkeypatch.setattr(subprocess, 'Popen', start_successor)
+    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: 1))
+    monkeypatch.setattr(relay, 'tracked_daemon_popen', start_successor)
     monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda *_a: handed_off)
     code = daemon_commands.cmd_serve(SimpleNamespace())
     assert code == (exit_codes.OK if handed_off else exit_codes.FAILED)

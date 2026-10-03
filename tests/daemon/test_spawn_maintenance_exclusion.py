@@ -346,7 +346,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         assert INSTALL_TRANSACTION_ENV_VAR not in os.environ
         assert relay.SPAWN_OUTCOME_ENV not in os.environ
     finally:
-        relay.close_spawn_attempt(decision)
+        decision.close()
     assert not decision.path.exists()
 
 

@@ -1,0 +1,275 @@
+"""Managed imports and failed starts are contained at the spawning boundary."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from daecore import relay
+from daecore.daemon import process_control as control, spawn_guard
+from tests._helpers.runtime_targets import make_runtime_target
+
+
+@pytest.fixture
+def isolated_home(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
+    monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
+    return home
+
+
+@pytest.mark.parametrize('caller', ['control', 'handoff'])
+@pytest.mark.parametrize('fallback', [False, True])
+def test_managed_start_cannot_import_the_callers_package(isolated_home, tmp_path, monkeypatch, caller, fallback):
+    target = make_runtime_target(isolated_home)
+    configuration = Path(sys.prefix) / 'pyvenv.cfg'
+    assert configuration.is_file()
+    shutil.copy2(configuration, target / 'pyvenv.cfg')
+    binaries = target / ('Scripts' if os.name == 'nt' else 'bin')
+    for name in (('python.exe', 'pythonw.exe') if os.name == 'nt' else ('python',)):
+        shutil.copy2(sys.executable, binaries / name)
+    (target.parent / 'current').write_text(str(target if not fallback else target.parent / 'missing'))
+    output = tmp_path / 'import.json'
+    probe = "import json, os, sys\nfrom pathlib import Path\nPath(os.environ['IMPORT_RESULT']).write_text(json.dumps({'source': __file__, 'isolated': sys.flags.isolated, 'prefix': sys.prefix}))\n"
+    installed = relay.installed_package_root(target)
+    assert installed is not None
+    (installed / 'cli.py').write_text(probe)
+    caller_dir = tmp_path / 'caller'
+    package = caller_dir / 'daecore'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text('')
+    (package / 'cli.py').write_text(probe)
+    monkeypatch.chdir(caller_dir)
+    monkeypatch.setenv('IMPORT_RESULT', str(output))
+    monkeypatch.setenv('PYTHONPATH', str(caller_dir))
+    attempts = []
+    try:
+        if caller == 'control':
+            attempts.append(control.spawn_detached('127.0.0.1', 12345))
+            attempts[-1].process.wait(timeout=10)
+        else:
+            def wait(process, *_args):
+                process.wait(timeout=10)
+                return output.exists()
+            monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', wait)
+            divergence = spawn_guard.OutdatedRuntimeDivergence(
+                current_target=target, running_fingerprint='old', current_fingerprint='new',
+            )
+            assert spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', port=12345)
+        observed = json.loads(output.read_text())
+        assert Path(observed['source']).parent == installed
+        assert observed['isolated'] == 1
+        assert Path(observed['prefix']) == target
+    finally:
+        for attempt in attempts:
+            if attempt.process.poll() is None:
+                attempt.process.kill()
+            attempt.process.wait(timeout=5)
+            attempt.close()
+
+
+@pytest.mark.parametrize('expires_during', ['election', 'probe'])
+def test_expired_caller_budget_cannot_begin_recovery(monkeypatch, expires_during):
+    clock = [0.0]
+    monkeypatch.setattr(control.time, 'monotonic', lambda: clock[0])
+
+    @contextlib.contextmanager
+    def election(**_kwargs):
+        if expires_during == 'election':
+            clock[0] = 1.1
+        yield True
+
+    def trusted(*_args, **_kwargs):
+        clock[0] = 1.1
+        return False
+
+    monkeypatch.setattr(control, 'spawn_lock', election)
+    monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
+    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a: True)
+    monkeypatch.setattr(control, 'daemon_trusted', trusted)
+    recovered = []
+    monkeypatch.setattr(control, 'recover_untrusted_daemon', lambda *_a: recovered.append(True) or True)
+    assert not control.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1, recover_untrusted=True)
+    assert recovered == [], 'an expired caller began destructive recovery'
+
+
+def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeypatch):
+    children = []
+    actual_spawn = relay.spawn_daemon_process
+    command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
+
+    def spawn(*_args, **_kwargs):
+        assert all(child.poll() is not None for child in children), 'a second live child was started'
+        accepted, attempt = actual_spawn(command, env=dict(os.environ), cwd=None, boot_log=None)
+        assert accepted
+        children.append(attempt.process)
+        return attempt
+
+    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a: False)
+    monkeypatch.setattr(control, 'spawn_detached', spawn)
+    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: False)
+    try:
+        for _ in range(2):
+            assert not control.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1)
+        assert all(child.poll() is not None for child in children)
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+
+
+def _sleeping_attempt():
+    command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
+    accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
+    assert accepted
+    return attempt
+
+
+def _cleanup(attempt):
+    if attempt.process is not None and attempt.process.poll() is None:
+        attempt.process.kill()
+    if attempt.process is not None:
+        attempt.process.wait(timeout=5)
+    attempt.close()
+
+
+def test_older_outcome_publisher_cannot_erase_child_custody(isolated_home):
+    attempt = _sleeping_attempt()
+    try:
+        attempt.path.write_text(json.dumps({
+            'schema': 1, 'attempt': attempt.identity, 'outcome': 'failed', 'pid': attempt.pid,
+        }))
+        assert attempt.finish(ready=False)
+        assert attempt.process.poll() is not None
+        assert not attempt.state_path.exists() and not attempt.pending_path.exists()
+    finally:
+        _cleanup(attempt)
+
+
+def test_verified_ready_child_is_preserved(isolated_home, monkeypatch):
+    attempt = _sleeping_attempt()
+    try:
+        monkeypatch.setattr(relay, 'read_pidfile_record', lambda _path: {'pid': attempt.pid})
+        assert attempt.finish(ready=True)
+        assert attempt.process.poll() is None
+        assert not attempt.path.exists() and not attempt.pending_path.exists()
+    finally:
+        _cleanup(attempt)
+
+
+def test_retrying_ready_cleanup_preserves_the_adopted_daemon(isolated_home, monkeypatch):
+    attempt = _sleeping_attempt()
+    unlink = Path.unlink
+
+    def fail_pending_removal(path, *args, **kwargs):
+        if path == attempt.pending_path:
+            raise PermissionError('temporarily busy')
+        return unlink(path, *args, **kwargs)
+
+    try:
+        monkeypatch.setattr(relay, 'read_pidfile_record', lambda _path: {'pid': attempt.pid})
+        monkeypatch.setattr(Path, 'unlink', fail_pending_removal)
+        assert not attempt.finish(ready=True)
+        monkeypatch.setattr(Path, 'unlink', unlink)
+        with control.spawn_lock(.2) as elected:
+            assert elected
+        assert attempt.process.poll() is None
+        assert not attempt.pending_path.exists()
+    finally:
+        monkeypatch.setattr(Path, 'unlink', unlink)
+        _cleanup(attempt)
+
+
+def test_missing_child_identity_record_blocks_while_owner_is_live(isolated_home):
+    attempt = _sleeping_attempt()
+    state = attempt.state_path.read_bytes()
+    try:
+        attempt.state_path.unlink()
+        with control.spawn_lock(.2) as elected:
+            assert not elected
+        assert attempt.process.poll() is None
+        assert attempt.pending_path.exists()
+    finally:
+        attempt.state_path.write_bytes(state)
+        _cleanup(attempt)
+
+
+def test_retired_attempt_cleanup_cannot_remove_a_successors_reservation(isolated_home):
+    old = _sleeping_attempt()
+    assert old.finish(ready=False)
+    new = _sleeping_attempt()
+    try:
+        assert old.finish(ready=False)
+        old.close()
+        assert new.pending_path.exists() and new.state_path.exists()
+        assert json.loads(new.pending_path.read_text())['attempt'] == new.identity
+        assert new.finish(ready=False)
+    finally:
+        _cleanup(old)
+        _cleanup(new)
+
+
+def test_handoff_successor_is_settled_after_its_predecessor_exits(isolated_home, tmp_path, monkeypatch):
+    target = make_runtime_target(isolated_home)
+    shutil.copy2(Path(sys.prefix) / 'pyvenv.cfg', target / 'pyvenv.cfg')
+    binaries = target / ('Scripts' if os.name == 'nt' else 'bin')
+    for name in (('python.exe', 'pythonw.exe') if os.name == 'nt' else ('python',)):
+        shutil.copy2(sys.executable, binaries / name)
+    (target.parent / 'current').write_text(str(target))
+    installed = relay.installed_package_root(target)
+    assert installed is not None
+    (installed / 'cli.py').write_text('import time; time.sleep(60)')
+    attempt = _sleeping_attempt()
+    successor = []
+    try:
+        monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, str(attempt.path))
+        monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda process, *_a: successor.append(process) or False)
+        divergence = spawn_guard.OutdatedRuntimeDivergence(target, 'old', 'new')
+        assert not spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', port=12345)
+        attempt.process.kill()
+        attempt.process.wait(timeout=5)
+        assert successor[0].poll() is None
+        assert attempt.finish(ready=False)
+        assert successor[0].poll() is not None
+    finally:
+        for process in successor:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+        _cleanup(attempt)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows venv redirector child')
+def test_settlement_stops_the_venv_redirectors_actual_child(isolated_home):
+    import psutil
+
+    accepted, attempt = relay.spawn_daemon_process(
+        [sys.executable, '-I', '-c', 'import time; time.sleep(60)'],
+        env=dict(os.environ), cwd=None, boot_log=None,
+    )
+    assert accepted
+    descendants = []
+    try:
+        deadline = time.monotonic() + 5
+        while not descendants and time.monotonic() < deadline:
+            descendants = psutil.Process(attempt.pid).children()
+            time.sleep(.01)
+        assert descendants, 'fixture did not exercise a venv redirector'
+        assert attempt.finish(ready=False)
+        assert attempt.process.poll() is not None
+        assert all(not child.is_running() for child in descendants)
+    finally:
+        for child in descendants:
+            if child.is_running():
+                child.kill()
+                child.wait(timeout=5)
+        _cleanup(attempt)

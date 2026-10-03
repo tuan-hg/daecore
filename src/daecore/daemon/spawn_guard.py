@@ -149,7 +149,7 @@ def hand_off_serve_to_current(
     import subprocess
 
     from daecore.paths import home
-    from daecore.relay import SPAWN_OUTCOME_ENV, publish_spawn_outcome, select_runtime
+    from daecore.relay import SPAWN_OUTCOME_ENV, publish_spawn_outcome, select_runtime, tracked_daemon_popen
 
     # A pointer change after the divergence observation cannot authorize the
     # old destination. A retry must make a fresh selection before dispatch.
@@ -191,7 +191,7 @@ def hand_off_serve_to_current(
     else:
         kwargs['start_new_session'] = True
     argv = [
-        str(exe), '-m', 'daecore.cli', 'serve',
+        str(exe), '-I', '-m', 'daecore.cli', 'serve',
         '--host', str(host), '--port', str(port),
     ]
     if pidfile:
@@ -203,7 +203,7 @@ def hand_off_serve_to_current(
     # must not overwrite its refusal or turn an uncertain start into failure.
     publish_spawn_outcome('handed-off')
     try:
-        proc = subprocess.Popen(argv, **kwargs)
+        proc = tracked_daemon_popen(argv, **kwargs)
     except OSError:
         publish_spawn_outcome('failed')
         return False

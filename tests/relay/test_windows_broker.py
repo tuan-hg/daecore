@@ -4,7 +4,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from tests.relay._support import load_relay
 
@@ -145,6 +150,8 @@ def test_wmi_command_exposes_only_the_private_request_path(
     assert observed["payload"]["env"] == {
         "DAECORE_PRIVATE_TEST_VALUE": "not-for-the-process-list",
     }
+    assert observed['payload']['schema'] == 2
+    assert observed['payload']['reservation'] == str(relay._pending_spawn_path(tmp_path))
     visible = " ".join(observed["args"]) + observed["env"][
         "DAECORE_WMI_SPAWN_COMMAND"
     ]
@@ -179,7 +186,7 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
     result = json.loads(
         relay._spawn_result_path(request).read_text(encoding="utf-8")
     )
-    assert result == {"schema": 1, "accepted": True, "pid": 17}
+    assert result == {"schema": 2, "accepted": True, "pid": 17}
     assert captured["cmd"] == ["daemon", "serve", "--port", "7424"]
     assert captured["kwargs"]["env"] == {
         "DAECORE_HOME": str(tmp_path), "TOKEN": "private",
@@ -228,3 +235,145 @@ def test_broker_refuses_and_removes_a_malformed_request(tmp_path):
 
     assert relay._run_daemon_spawn_broker(request) == 2
     assert not request.exists()
+
+
+@pytest.mark.parametrize('invalid', [
+    'legacy-schema', 'missing-reservation', 'extra-key', 'relative-reservation',
+    'home-reservation', 'wrong-name', 'wrong-type',
+])
+def test_broker_refuses_invalid_reservation_requests(monkeypatch, tmp_path, invalid):
+    relay = load_relay('daecore_mcp_relay_invalid_reservation')
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    request = relay._write_spawn_request(
+        ['daemon', 'serve'], env={}, cwd=None, boot_log_path=None,
+    )
+    payload = json.loads(request.read_text(encoding='utf-8'))
+    if invalid == 'legacy-schema':
+        payload['schema'] = 1
+    elif invalid == 'missing-reservation':
+        del payload['reservation']
+    elif invalid == 'extra-key':
+        payload['unexpected'] = None
+    elif invalid == 'relative-reservation':
+        payload['reservation'] = 'control/spawn-pending.json'
+    elif invalid == 'home-reservation':
+        payload['reservation'] = str(home / 'control' / 'spawn-pending.json')
+    elif invalid == 'wrong-name':
+        payload['reservation'] = str(tmp_path / 'control' / 'other.json')
+    else:
+        payload['reservation'] = None
+    request.write_text(json.dumps(payload), encoding='utf-8')
+    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: pytest.fail('invalid request dispatched'))
+    assert relay._run_daemon_spawn_broker(request) == 2
+    assert not request.exists()
+
+
+@pytest.mark.parametrize('reservation', ['current', 'removed', 'replaced'])
+def test_broker_uses_requesters_control_namespace(monkeypatch, tmp_path, reservation):
+    relay = load_relay('daecore_mcp_relay_broker_namespace')
+    home = tmp_path / 'home'
+    requester_base = tmp_path / 'requester-control'
+    broker_base = tmp_path / 'broker-control'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setenv('LOCALAPPDATA', str(requester_base))
+    monkeypatch.setenv('XDG_STATE_HOME', str(requester_base))
+    monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
+    env = dict(os.environ)
+    attempt = relay.DaemonSpawnAttempt(env)
+    attempt.reserve()
+    request = relay._write_spawn_request(
+        ['daemon', 'serve'], env=env, cwd=str(home),
+        boot_log_path=str(home / 'daemon-boot.log'),
+    )
+    launches = []
+
+    def fake_popen(cmd, **kwargs):
+        launches.append((cmd, kwargs))
+        return SimpleNamespace(pid=0xFFFFFFF0)
+
+    monkeypatch.setattr(subprocess, 'Popen', fake_popen)
+    if reservation == 'removed':
+        attempt.pending_path.unlink()
+    elif reservation == 'replaced':
+        pending = json.loads(attempt.pending_path.read_text(encoding='utf-8'))
+        pending['attempt'] = 'f' * 32
+        attempt.pending_path.write_text(json.dumps(pending), encoding='utf-8')
+    try:
+        # WMI supplies its service environment to the broker, not the caller's.
+        with monkeypatch.context() as service:
+            service.setenv('DAECORE_HOME', str(tmp_path / 'broker-home'))
+            service.setenv('LOCALAPPDATA', str(broker_base))
+            service.setenv('XDG_STATE_HOME', str(broker_base))
+            service.setenv('XDG_RUNTIME_DIR', str(broker_base))
+            assert relay._run_daemon_spawn_broker(request) == (0 if reservation == 'current' else 1)
+        assert not broker_base.exists(), 'the broker must not write into its own control namespace'
+        assert not (tmp_path / 'broker-home').exists()
+        assert not request.exists()
+        assert len(launches) == (1 if reservation == 'current' else 0)
+        result = json.loads(relay._spawn_result_path(request).read_text(encoding='utf-8'))
+        assert result['accepted'] is (reservation == 'current')
+        if launches:
+            assert launches[0][1]['env'] == env
+            state = json.loads(attempt.state_path.read_text(encoding='utf-8'))
+            assert state['children'][0]['pid'] == 0xFFFFFFF0
+    finally:
+        attempt.close()
+
+
+def test_broker_process_uses_request_paths_and_child_environment(monkeypatch, tmp_path):
+    relay = load_relay('daecore_mcp_relay_broker_process')
+    home = tmp_path / 'home'
+    requester_base = tmp_path / 'requester-control'
+    broker_base = tmp_path / 'broker-control'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setenv('LOCALAPPDATA', str(requester_base))
+    monkeypatch.setenv('XDG_STATE_HOME', str(requester_base))
+    monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
+    env = dict(os.environ)
+    attempt = relay.DaemonSpawnAttempt(env)
+    attempt.reserve()
+    output = tmp_path / 'child.json'
+    python = getattr(sys, '_base_executable', sys.executable)
+    command = [
+        python, '-I', '-c',
+        'import json, os, sys; from pathlib import Path; '
+        'Path(sys.argv[1]).write_text(json.dumps({key: os.environ[key] for key in '
+        '("DAECORE_HOME", "LOCALAPPDATA", "XDG_STATE_HOME")}))',
+        str(output),
+    ]
+    request = relay._write_spawn_request(
+        command, env=env, cwd=str(home), boot_log_path=str(home / 'daemon-boot.log'),
+    )
+    service_env = dict(env)
+    service_env.pop(relay.SPAWN_OUTCOME_ENV)
+    service_env.update({
+        'DAECORE_HOME': str(tmp_path / 'broker-home'),
+        'LOCALAPPDATA': str(broker_base), 'XDG_STATE_HOME': str(broker_base),
+        'XDG_RUNTIME_DIR': str(broker_base),
+    })
+    try:
+        # Exercise the actual standalone broker in a separate process with the
+        # service-shaped environment, without requiring WMI access on the host.
+        done = subprocess.run(
+            [python, '-I', str(Path(relay.__file__).resolve()), relay._SPAWN_REQUEST_ARG, str(request)],
+            env=service_env, capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        assert done.returncode == 0, (done.stdout, done.stderr, (home / 'daemon-boot.log').read_text())
+        result = json.loads(relay._spawn_result_path(request).read_text(encoding='utf-8'))
+        assert result['accepted'] is True
+        state = json.loads(attempt.state_path.read_text(encoding='utf-8'))
+        assert [child['pid'] for child in state['children']] == [result['pid']]
+        deadline = time.monotonic() + 5
+        while relay._spawn_process_identity(result['pid']) != '' and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert json.loads(output.read_text()) == {
+            'DAECORE_HOME': str(home), 'LOCALAPPDATA': str(requester_base),
+            'XDG_STATE_HOME': str(requester_base),
+        }
+        assert not broker_base.exists()
+        assert not (tmp_path / 'broker-home').exists()
+        assert not request.exists()
+    finally:
+        assert attempt.finish(ready=False)

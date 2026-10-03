@@ -1,0 +1,276 @@
+"""Abandoned startup reservations recover without overriding live processes."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from tests.relay._support import load_relay
+
+
+WAIT = 915.0  # Three 300-second readiness intervals and the broker's 15 seconds.
+OWNER = {'pid': 10101, 'start': 'recorded-owner'}
+
+
+@pytest.fixture
+def recovery(tmp_path, monkeypatch):
+    relay = load_relay('daecore_relay_abandoned_spawn')
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
+    clock = [1800000000.0]
+    monkeypatch.setattr(relay.time, 'time', lambda: clock[0])
+    identity = relay._spawn_process_identity
+    owner_state = ['']
+    monkeypatch.setattr(relay, '_spawn_process_identity', lambda pid: owner_state[0] if pid == OWNER['pid'] else identity(pid))
+    return relay, tmp_path, clock, owner_state
+
+
+def _reserve(recovery, *, child=False):
+    relay, _home, clock, _owner = recovery
+    if child:
+        accepted, attempt = relay.spawn_daemon_process(
+            [sys.executable, '-I', '-c', 'import time; time.sleep(60)'],
+            env=dict(os.environ), cwd=None, boot_log=None,
+        )
+        assert accepted
+    else:
+        attempt = relay.DaemonSpawnAttempt({})
+        attempt.reserve()
+    pending = json.loads(attempt.pending_path.read_text())
+    pending.update(owner=OWNER, written_at=clock[0], startup_allowance_sec=WAIT)
+    attempt.pending_path.write_text(json.dumps(pending))
+    state = json.loads(attempt.state_path.read_text())
+    state['owner'] = OWNER
+    attempt.state_path.write_text(json.dumps(state))
+    return attempt
+
+
+def _break_state(attempt, fault):
+    if fault == 'missing':
+        attempt.state_path.unlink()
+    elif fault == 'corrupt':
+        attempt.state_path.write_text('{broken')
+    elif fault == 'oversized':
+        attempt.state_path.write_text(' ' * 16385)
+    elif fault == 'corrupt-reservation':
+        stamp = json.loads(attempt.pending_path.read_text())['written_at']
+        attempt.pending_path.write_text('{broken')
+        os.utime(attempt.pending_path, (stamp, stamp))
+    elif fault in {'dispatch', 'settling'}:
+        state = json.loads(attempt.state_path.read_text())
+        state['launching' if fault == 'dispatch' else 'settling'] = True
+        attempt.state_path.write_text(json.dumps(state))
+
+
+@pytest.mark.parametrize('fault', ['dispatch', 'missing', 'corrupt', 'oversized', 'settling', 'unknown-owner', 'corrupt-reservation'])
+def test_unprovable_abandoned_start_releases_at_its_bound_once(recovery, fault):
+    relay, home, clock, owner = recovery
+    attempt = _reserve(recovery)
+    _break_state(attempt, fault)
+    if fault == 'unknown-owner':
+        owner[0] = None
+    start = clock[0]
+    for age in (0, WAIT - 1):
+        clock[0] = start + age
+        with relay.daemon_spawn_election(home) as elected:
+            assert not elected
+        assert attempt.pending_path.exists()
+    clock[0] = start + WAIT
+    with relay.daemon_spawn_election(home) as elected:
+        assert elected, 'abandoned startup remained permanently blocked'
+    assert not attempt.pending_path.exists()
+    with relay.daemon_spawn_election(home) as elected:
+        assert elected
+    lines = relay.boot_log_path(home).read_text().splitlines()
+    released = [line for line in lines if 'released abandoned startup reservation' in line]
+    assert len(released) == 1
+    assert 'reason=' in released[0] and 'spawn-pending.json' in released[0]
+
+
+@pytest.mark.parametrize('fault', ['dispatch', 'missing', 'corrupt', 'oversized', 'settling'])
+def test_a_proven_live_owner_is_never_expired(recovery, fault):
+    relay, home, clock, owner = recovery
+    attempt = _reserve(recovery)
+    _break_state(attempt, fault)
+    owner[0] = OWNER['start']
+    clock[0] += 10 * WAIT
+    with relay.daemon_spawn_election(home) as elected:
+        assert not elected
+    assert attempt.pending_path.exists()
+
+
+def test_dead_owner_with_complete_exit_evidence_releases_immediately(recovery):
+    relay, home, _clock, _owner = recovery
+    attempt = _reserve(recovery)
+    with relay.daemon_spawn_election(home) as elected:
+        assert elected
+    assert not attempt.pending_path.exists()
+
+
+def test_reservation_records_owner_time_and_preserves_them_on_cancel(recovery):
+    relay, _home, clock, _owner = recovery
+    attempt = relay.DaemonSpawnAttempt({})
+    attempt.reserve(startup_allowance_sec=1200)
+    initial = json.loads(attempt.pending_path.read_text())
+    assert initial['owner'] == json.loads(attempt.state_path.read_text())['owner']
+    assert initial['owner']['pid'] == os.getpid() and initial['owner']['start']
+    assert initial['written_at'] == clock[0]
+    assert initial['startup_allowance_sec'] == 1200
+    _break_state(attempt, 'dispatch')
+    clock[0] += 100
+    assert not attempt.finish(ready=False)
+    later = json.loads(attempt.pending_path.read_text())
+    assert later['written_at'] == initial['written_at']
+    assert later['owner'] == initial['owner']
+    assert later['startup_allowance_sec'] == 1200
+    assert 'remaining wait 1100s' in relay.pending_spawn_message(recovery[1])
+
+
+def test_expired_live_owner_block_releases_only_after_owner_exit(recovery):
+    relay, home, clock, owner = recovery
+    attempt = _reserve(recovery)
+    _break_state(attempt, 'missing')
+    clock[0] += WAIT
+    owner[0] = OWNER['start']
+    with relay.daemon_spawn_election(home) as elected:
+        assert not elected
+    owner[0] = ''
+    with relay.daemon_spawn_election(home) as elected:
+        assert elected
+
+
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), 10 ** 500, -1])
+def test_damaged_clock_fields_are_repaired_once_and_still_expire(recovery, value):
+    relay, home, clock, _owner = recovery
+    attempt = _reserve(recovery)
+    _break_state(attempt, 'missing')
+    pending = json.loads(attempt.pending_path.read_text())
+    pending['written_at'] = value
+    pending['startup_allowance_sec'] = value
+    attempt.pending_path.write_text(json.dumps(pending))
+    os.utime(attempt.pending_path, (clock[0], clock[0]))
+    with relay.daemon_spawn_election(home) as elected:
+        assert not elected
+    repaired = json.loads(attempt.pending_path.read_text())
+    assert repaired['written_at'] == clock[0]
+    assert repaired['startup_allowance_sec'] == WAIT
+    clock[0] += WAIT
+    with relay.daemon_spawn_election(home) as elected:
+        assert elected
+
+
+def test_real_spawner_crash_releases_its_os_lock_and_recovers_after_the_bound(recovery):
+    relay, home, clock, _owner = recovery
+    script = '''
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location('relay_worker', sys.argv[1])
+relay = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(relay)
+with relay.daemon_spawn_election(relay.daecore_home()) as elected:
+    assert elected
+    attempt = relay.DaemonSpawnAttempt({})
+    attempt.reserve()
+    state = attempt._read()
+    state['settling'] = True
+    attempt._write(state)
+    os._exit(0)
+'''
+    result = subprocess.run(
+        [sys.executable, '-I', '-c', script, relay.__file__],
+        env=dict(os.environ), capture_output=True, text=True, timeout=10,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    assert result.returncode == 0, result.stderr
+    path = relay.lifecycle_control_dir(home) / 'spawn-pending.json'
+    pending = json.loads(path.read_text())
+    clock[0] = pending['written_at']
+    with relay.daemon_spawn_election(home) as elected:
+        assert not elected
+    clock[0] += WAIT
+    with relay.daemon_spawn_election(home) as elected:
+        assert elected
+    assert not path.exists()
+
+
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_a_recorded_live_child_is_stopped_before_releasing(recovery, interrupted):
+    relay, home, clock, _owner = recovery
+    attempt = _reserve(recovery, child=True)
+    if interrupted:
+        _break_state(attempt, 'settling')
+    clock[0] += WAIT
+    try:
+        with relay.daemon_spawn_election(home) as elected:
+            assert elected
+            assert attempt.process.poll() is not None
+        assert not attempt.pending_path.exists()
+    finally:
+        if attempt.process.poll() is None:
+            attempt.process.kill()
+        attempt.process.wait(timeout=5)
+        attempt.close()
+
+
+def test_live_child_that_cannot_be_stopped_is_not_abandoned(recovery, monkeypatch):
+    relay, home, clock, _owner = recovery
+    attempt = _reserve(recovery, child=True)
+    stop = relay._stop_spawn_process
+    monkeypatch.setattr(relay, '_stop_spawn_process', lambda *_a, **_k: False)
+    clock[0] += 10 * WAIT
+    try:
+        with relay.daemon_spawn_election(home) as elected:
+            assert not elected
+        assert attempt.pending_path.exists() and attempt.process.poll() is None
+    finally:
+        monkeypatch.setattr(relay, '_stop_spawn_process', stop)
+        assert attempt.finish(ready=False)
+        attempt.process.wait(timeout=5)
+
+
+@pytest.mark.parametrize('settled', [False, True])
+def test_sweep_never_removes_state_named_by_a_live_reservation(recovery, settled):
+    relay, _home, clock, owner = recovery
+    attempt = _reserve(recovery)
+    owner[0] = OWNER['start']
+    state = json.loads(attempt.state_path.read_text())
+    state['reserved'] = False
+    state['settled'] = settled
+    attempt.state_path.write_text(json.dumps(state))
+    for path in (attempt.path, attempt.state_path):
+        os.utime(path, (clock[0] - 2 * 86400, clock[0] - 2 * 86400))
+    other = relay.DaemonSpawnAttempt({})
+    try:
+        assert attempt.path.exists() and attempt.state_path.exists()
+    finally:
+        other.close()
+
+
+def test_sweep_removes_unreferenced_state_even_when_its_receipt_is_missing(recovery):
+    relay, _home, clock, _owner = recovery
+    attempt = relay.DaemonSpawnAttempt({})
+    attempt.path.unlink()
+    attempt.state_path.write_text('{corrupt orphan')
+    old = clock[0] - 2 * 86400
+    os.utime(attempt.state_path, (old, old))
+    other = relay.DaemonSpawnAttempt({})
+    try:
+        assert not attempt.state_path.exists()
+    finally:
+        other.close()
+
+
+def test_relay_reports_the_blocking_reservation_and_remaining_wait(recovery, monkeypatch, capsys):
+    relay, _home, _clock, _owner = recovery
+    _break_state(_reserve(recovery), 'missing')
+    monkeypatch.setattr(relay, '_native_uninstall_spawn_refusal', lambda: None)
+    monkeypatch.setattr(relay, '_native_lifecycle_state', lambda: 'enabled')
+    monkeypatch.setattr(relay, '_native_maintenance_artifact_refusal', lambda: None)
+    monkeypatch.setattr(relay, '_update_in_progress', lambda: False)
+    monkeypatch.setattr(relay, '_local_daemon_identity', lambda *_a: False)
+    assert not relay._maybe_spawn_daemon('127.0.0.1', 12345, .02)
+    error = capsys.readouterr().err
+    assert error.count('spawn-pending.json') == 1
+    assert 'remaining wait 915s' in error

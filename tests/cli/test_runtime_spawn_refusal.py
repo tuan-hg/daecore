@@ -52,3 +52,32 @@ def test_broken_managed_installation_is_a_controlled_startup_failure(tmp_path, m
     assert 'reinstall' in output.err
     assert 'Traceback' not in output.err
     assert 'after retries' not in output.err
+
+
+@pytest.mark.parametrize('caller', ['restart', 'enable'])
+def test_pending_start_is_reported_once_with_its_remaining_wait(tmp_path, monkeypatch, capsys, caller):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(relay.time, 'time', lambda: 1800000000.0)
+    attempt = relay.DaemonSpawnAttempt({})
+    attempt.reserve()
+    state = attempt.state_path.read_bytes()
+    attempt.state_path.unlink()
+    endpoint = ('http://127.0.0.1:12345/mcp', '127.0.0.1', 12345, False)
+    monkeypatch.setattr(process_control, 'resolve_endpoint', lambda: endpoint)
+    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: False)
+    monkeypatch.setattr(process_control, 'daemon_health', lambda *_a, **_k: None)
+    monkeypatch.setattr(process_control, 'wait_for_daemon', lambda *_a, **_k: False)
+    monkeypatch.setattr(process_control, 'spawn_detached', lambda *_a, **_k: pytest.fail('reserved startup spawned'))
+    monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
+    monkeypatch.setattr('daecore.sentinel.lifecycle.enable', lambda **_k: [SimpleNamespace(scope='user', status='noop')])
+    try:
+        handler = cmd_enable if caller == 'enable' else restart_commands.cmd_restart
+        assert handler(Namespace()) == exit_codes.FAILED
+        error = capsys.readouterr().err
+        assert error.count('spawn-pending.json') == 1
+        assert 'remaining wait 915s' in error
+        assert 'replacement daemon did not become healthy' not in error
+        assert 'peer daemon startup failed or timed out' not in error
+    finally:
+        attempt.state_path.write_bytes(state)
+        attempt.close()

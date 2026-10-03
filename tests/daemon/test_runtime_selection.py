@@ -355,7 +355,7 @@ def test_escaping_recorded_entry_remains_managed_evidence(
         from unittest.mock import patch
 
         python = selected / ('Scripts/pythonw.exe' if os.name == 'nt' else 'bin/python')
-        assert relay._daecore_serve_commands() == [[str(python), '-m', 'daecore.cli']]
+        assert relay._daecore_serve_commands() == [[str(python), '-I', '-m', 'daecore.cli']]
         # Capture dispatch, never execute a retained wrapper in this fixture.
         if os.name == 'nt':
             with patch('subprocess.run', return_value=SimpleNamespace(returncode=23)) as dispatch:

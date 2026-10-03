@@ -126,10 +126,8 @@ def test_process_spawn_site_census_is_exact() -> None:
     """A new process-creation site must be classified before it can ship."""
     assert _qualified_popen_sites() == {
         'src/daecore/cli/relocate_commands/move.py::restart_daemon',
-        'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
         'src/daecore/eval/shadow_replay/fixture_store.py::RealDaemonFixtureStore.ensure_initialized',
-        'src/daecore/relay.py::_run_daemon_spawn_broker',
-        'src/daecore/relay.py::spawn_daemon_process',
+        'src/daecore/relay.py::tracked_daemon_popen',
     }
 
 
@@ -162,6 +160,11 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     assert _qualified_named_call_sites('spawn_daemon_process') == {
         'src/daecore/daemon/process_control.py::spawn_detached',
         'src/daecore/relay.py::_spawn_elected_daemon',
+    }
+    assert _qualified_named_call_sites('tracked_daemon_popen') == {
+        'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
+        'src/daecore/relay.py::_run_daemon_spawn_broker',
+        'src/daecore/relay.py::spawn_daemon_process',
     }
     _assert_guard_precedes_action(
         'src/daecore/cli/relocate_commands/move.py',
