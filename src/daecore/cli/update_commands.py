@@ -502,6 +502,23 @@ def _run(
         if isolated_python
         else ({**os.environ, **env} if env else None)
     )
+    kwargs = {}
+    if os.name == 'nt':
+        import ctypes
+
+        console_window = ctypes.windll.kernel32.GetConsoleWindow
+        console_window.restype = ctypes.c_void_p
+        if not console_window():
+            # Share a real console normally. A detached caller instead passes
+            # its usable stdio descriptors without giving the child a window.
+            kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
+            for name in ('stdin', 'stdout', 'stderr'):
+                stream = getattr(sys, name, None)
+                try:
+                    os.fstat(stream.fileno())
+                except (AttributeError, OSError, TypeError, ValueError):
+                    stream = subprocess.DEVNULL
+                kwargs[name] = stream
     if quiet:
         from tempfile import TemporaryFile
 
@@ -510,8 +527,9 @@ def _run(
         # Compiler output can be large. Keep it off the heap and preserve one
         # complete log per failure, while the terminal shows only its final detail.
         with TemporaryFile() as transcript:
-            proc = subprocess.run(cmd, stdout=transcript, stderr=subprocess.STDOUT,
-                                  env=merged_env, cwd=cwd, **no_window_kwargs())
+            kwargs.update(no_window_kwargs())
+            kwargs.update(stdout=transcript, stderr=subprocess.STDOUT)
+            proc = subprocess.run(cmd, env=merged_env, cwd=cwd, **kwargs)
             if proc.returncode != 0:
                 detail = failure_output(transcript)
                 if detail:
@@ -524,7 +542,7 @@ def _run(
         # the child exits. Automatic long-running children use quiet=True and
         # leave the outer update row as the sole loader.
         with term.suspend_live_output(stream=sys.stdout):
-            proc = subprocess.run(cmd, env=merged_env, cwd=cwd)
+            proc = subprocess.run(cmd, env=merged_env, cwd=cwd, **kwargs)
     if check and proc.returncode != 0:
         raise RuntimeError(f'command failed (exit {proc.returncode}): {" ".join(cmd)}')
     return proc.returncode

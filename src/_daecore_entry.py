@@ -212,7 +212,12 @@ def _names_runtime_entry(target: Path, runtime_root: Path) -> bool:
     try:
         if not target.is_absolute():
             return True
-        return target.resolve().parent == runtime_root.parent.resolve() / runtime_root.name
+        # Evidence is what the receipt names, even when that entry is now
+        # an escaping link. Launch validity is a separate resolved-path check.
+        if target.parent == runtime_root:
+            return True
+        root = runtime_root.parent.resolve() / runtime_root.name
+        return target.parent.resolve() == root or target.resolve().parent == root
     except (OSError, ValueError, RuntimeError):
         return True
 
@@ -489,9 +494,25 @@ def main() -> None:
     argv = [str(target_python), "-I", "-c", bootstrap, *sys.argv[1:]]
 
     if os.name == "nt":
+        import ctypes
         import subprocess
+
+        kwargs = {}
+        console_window = ctypes.windll.kernel32.GetConsoleWindow
+        console_window.restype = ctypes.c_void_p
+        if not console_window():
+            # A host without a console still owns MCP pipes. Pass its usable
+            # descriptors explicitly; missing streams must never allocate one.
+            kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
+            for name in ('stdin', 'stdout', 'stderr'):
+                stream = getattr(sys, name, None)
+                try:
+                    os.fstat(stream.fileno())
+                except (AttributeError, OSError, TypeError, ValueError):
+                    stream = subprocess.DEVNULL
+                kwargs[name] = stream
         try:
-            proc = subprocess.run(argv, env=env)
+            proc = subprocess.run(argv, env=env, **kwargs)
         except KeyboardInterrupt:
             sys.exit(130)
         sys.exit(proc.returncode)

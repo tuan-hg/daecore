@@ -1,9 +1,10 @@
 """Nothing Daecore starts may open a visible window.
 
-Every process start in the shipped package and the launcher stub either asks
-Windows for no window (``no_window_kwargs()`` or ``CREATE_NO_WINDOW``) or is
-named in ``CONSOLE_SHARING`` with the reason it deliberately shares the
-caller's console. ``DETACHED_PROCESS`` is refused outright: a console program
+Every process start in the shipped package and the launcher stub names its
+Windows no-window policy (``no_window_kwargs()`` or ``CREATE_NO_WINDOW``).
+Interactive starts may share a console only after checking one exists; the
+conditional policy is exercised by the console handoff tests, with no blanket
+exemptions here. ``DETACHED_PROCESS`` is refused outright: a console program
 started detached gets a new visible console of its own, and a windowless
 interpreter needs no flag to stay hidden.
 
@@ -15,6 +16,8 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = (ROOT / 'src' / '_daecore_entry.py', *sorted((ROOT / 'src' / 'daecore').rglob('*.py')))
@@ -29,26 +32,15 @@ _STARTERS = {
 }
 _NO_WINDOW = ('no_window_kwargs', 'CREATE_NO_WINDOW')
 
-# Starts that share the caller's console on purpose. Each runs only where a
-# console already exists, so no new window can appear.
-CONSOLE_SHARING = {
-    'src/_daecore_entry.py::main': (
-        'hands the command to the selected runtime in the same terminal so '
-        'prompts, Ctrl-C and the exit code reach the operator'
-    ),
-    'src/daecore/cli/update_commands.py::_run': (
-        "streams a step's live output to the operator's terminal from inside the console CLI"
-    ),
-}
-
-
-def _starts() -> dict[str, list[tuple[ast.Call, str]]]:
-    """Every process start, keyed by ``file::qualified function``."""
+def _starts(
+    sources: tuple[Path, ...] = SOURCES, *, root: Path = ROOT,
+) -> dict[str, list[tuple[ast.Call, str]]]:
+    """Every Windows-reachable start, keyed by ``file::qualified function``."""
     found: dict[str, list[tuple[ast.Call, str]]] = {}
-    for path in SOURCES:
+    for path in sources:
         source = path.read_text(encoding='utf-8')
         tree = ast.parse(source, filename=str(path))
-        relative = path.relative_to(ROOT).as_posix()
+        relative = path.relative_to(root).as_posix()
         imported = {
             alias.asname or alias.name
             for node in ast.walk(tree)
@@ -58,7 +50,11 @@ def _starts() -> dict[str, list[tuple[ast.Call, str]]]:
         }
 
         class Visitor(ast.NodeVisitor):
-            def __init__(self) -> None:
+            def __init__(self, source, tree, relative, imported) -> None:
+                self.source = source
+                self.tree = tree
+                self.relative = relative
+                self.imported = imported
                 self.scope: list[str] = []
                 self.functions: list[ast.AST] = []
 
@@ -76,22 +72,41 @@ def _starts() -> dict[str, list[tuple[ast.Call, str]]]:
 
             visit_AsyncFunctionDef = visit_FunctionDef
 
+            def visit_If(self, node: ast.If) -> None:
+                test = node.test
+                if (
+                    isinstance(test, ast.Compare)
+                    and ast.unparse(test.left) == 'os.name'
+                    and len(test.ops) == 1
+                    and isinstance(test.ops[0], ast.Eq | ast.NotEq)
+                    and isinstance(test.comparators[0], ast.Constant)
+                    and test.comparators[0].value == 'nt'
+                ):
+                    # Only a proven platform branch is excluded. Unknown guards
+                    # and every reachable Windows start remain subject to policy.
+                    self.visit(test)
+                    branch = node.body if isinstance(test.ops[0], ast.Eq) else node.orelse
+                    for statement in branch:
+                        self.visit(statement)
+                else:
+                    self.generic_visit(node)
+
             def visit_Call(self, node: ast.Call) -> None:
                 func = node.func
                 starter = (
                     isinstance(func, ast.Attribute)
                     and isinstance(func.value, ast.Name)
                     and func.attr in _STARTERS.get(func.value.id, ())
-                ) or (isinstance(func, ast.Name) and func.id in imported)
+                ) or (isinstance(func, ast.Name) and func.id in self.imported)
                 if starter:
-                    owner = self.functions[-1] if self.functions else tree
-                    key = f"{relative}::{'.'.join(self.scope) or '<module>'}"
+                    owner = self.functions[-1] if self.functions else self.tree
+                    key = f"{self.relative}::{'.'.join(self.scope) or '<module>'}"
                     found.setdefault(key, []).append(
-                        (node, ast.get_source_segment(source, owner) or ''),
+                        (node, ast.get_source_segment(self.source, owner) or ''),
                     )
                 self.generic_visit(node)
 
-        Visitor().visit(tree)
+        Visitor(source, tree, relative, imported).visit(tree)
     return found
 
 
@@ -112,15 +127,38 @@ def test_every_process_start_opens_no_window() -> None:
     offenders = sorted(
         site
         for site, calls in _starts().items()
-        if site not in CONSOLE_SHARING
         for call, owner in calls
         if not _windowless(call, owner)
     )
     assert offenders == []
 
 
-def test_console_sharing_exceptions_name_real_starts() -> None:
-    assert set(CONSOLE_SHARING) <= set(_starts())
+def test_a_bare_console_start_has_no_implicit_exemption() -> None:
+    source = 'subprocess.run(argv, env=env)'
+    assert not _windowless(ast.parse(source).body[0].value, source)
+
+
+@pytest.mark.parametrize(('source', 'expected'), [
+    (
+        "if os.name == 'nt':\n    subprocess.run(argv)\nelse:\n    os.execve(*args)",
+        ['subprocess.run'],
+    ),
+    (
+        "if os.name != 'nt':\n    os.execve(*args)\nelse:\n    subprocess.run(argv)",
+        ['subprocess.run'],
+    ),
+    (
+        'if unknown_guard:\n    subprocess.run(argv)\nelse:\n    os.execve(*args)',
+        ['subprocess.run', 'os.execve'],
+    ),
+    ('subprocess.run(argv)\nos.execve(*args)', ['subprocess.run', 'os.execve']),
+])
+def test_only_proven_non_windows_branches_are_excluded(tmp_path, source, expected):
+    path = tmp_path / 'platform_branches.py'
+    path.write_text(source, encoding='utf-8')
+    calls = [call for values in _starts((path,), root=tmp_path).values() for call, _ in values]
+    assert [ast.unparse(call.func) for call in calls] == expected
+    assert all(not _windowless(call, source) for call in calls)
 
 
 def test_no_process_is_started_detached() -> None:
@@ -128,7 +166,7 @@ def test_no_process_is_started_detached() -> None:
         path.relative_to(ROOT).as_posix()
         for path in SOURCES
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8')))
-        if isinstance(node, (ast.Attribute, ast.Name))
+        if isinstance(node, ast.Attribute | ast.Name)
         and (getattr(node, 'attr', None) or getattr(node, 'id', None)) == 'DETACHED_PROCESS'
     )
     assert detached == []

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -307,15 +306,77 @@ def _directory_link(link: Path, target: Path) -> None:
     if os.name != 'nt':
         link.symlink_to(target, target_is_directory=True)
         return
-    env = dict(os.environ, CX_TEST_LINK=str(link), CX_TEST_TARGET=str(target))
-    powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    result = subprocess.run(
-        [str(powershell), '-NoProfile', '-NonInteractive', '-Command',
-         '$null = New-Item -ItemType Junction -Path $env:CX_TEST_LINK -Value $env:CX_TEST_TARGET -ErrorAction Stop'],
-        env=env, capture_output=True, text=True, timeout=15,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    assert result.returncode == 0, result.stderr
+    import _winapi
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
+@pytest.mark.parametrize('fallback', [False, True])
+@pytest.mark.parametrize('spelling', ['direct', 'parent-traversal', 'home-alias'])
+def test_escaping_recorded_entry_remains_managed_evidence(
+    tmp_path, monkeypatch, fallback, spelling,
+):
+    outside = make_runtime_target(tmp_path / 'outside')
+    home = tmp_path / 'home'
+    root = home / 'runtime'
+    root.mkdir(parents=True)
+    recorded = root / 'daecore-recorded'
+    _directory_link(recorded, outside)
+    if spelling == 'parent-traversal':
+        recorded = root / '..' / 'runtime' / recorded.name
+    elif spelling == 'home-alias':
+        alias = tmp_path / 'home-alias'
+        _directory_link(alias, home)
+        recorded = alias / 'runtime' / recorded.name
+    _receipt(home, recorded)
+    selected = make_runtime_target(home, 'daecore-intact') if fallback else None
+    assert not (root / 'current').exists()
+    for owner in (entry, relay):
+        result = owner.select_runtime(home)
+        assert result.managed
+        assert result.target == selected
+        if selected is None:
+            with pytest.raises(RuntimeError, match='No intact managed runtime'):
+                result.require_target()
+        else:
+            assert result.require_target() == selected
+
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setattr(sys, 'prefix', str(tmp_path / 'old-seed'))
+    monkeypatch.setattr(sys, 'argv', ['daecore-mcp'])
+    monkeypatch.setattr(entry, '_run_real_mcp', lambda: pytest.fail('seed package ran'))
+    if selected is None:
+        with pytest.raises(relay.DaemonRuntimeError, match='No intact managed runtime'):
+            relay._daecore_serve_commands()
+        with pytest.raises(SystemExit) as refused:
+            entry.main()
+        assert refused.value.code == 1
+    else:
+        from unittest.mock import patch
+
+        python = selected / ('Scripts/pythonw.exe' if os.name == 'nt' else 'bin/python')
+        assert relay._daecore_serve_commands() == [[str(python), '-m', 'daecore.cli']]
+        # Capture dispatch, never execute a retained wrapper in this fixture.
+        if os.name == 'nt':
+            with patch('subprocess.run', return_value=SimpleNamespace(returncode=23)) as dispatch:
+                with pytest.raises(SystemExit) as done:
+                    entry.main()
+            assert done.value.code == 23
+            assert Path(dispatch.call_args.args[0][0]).parent.parent == selected
+        else:
+            with patch('os.execve') as dispatch:
+                entry.main()
+            assert Path(dispatch.call_args.args[0]).parent.parent == selected
+
+
+def test_receipt_outside_runtime_can_resolve_to_a_managed_entry(tmp_path):
+    target = make_runtime_target(tmp_path)
+    alias = tmp_path / 'recorded-alias'
+    _directory_link(alias, target)
+    _receipt(tmp_path, alias)
+    for owner in (entry, relay):
+        result = owner.select_runtime(tmp_path)
+        assert result.managed and result.target == target
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows junction contract')

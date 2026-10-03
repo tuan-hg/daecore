@@ -3848,7 +3848,12 @@ def _names_runtime_entry(target: Path, runtime_root: Path) -> bool:
     try:
         if not target.is_absolute():
             return True
-        return target.resolve().parent == runtime_root.parent.resolve() / runtime_root.name
+        # Evidence is what the receipt names, even when that entry is now
+        # an escaping link. Launch validity is a separate resolved-path check.
+        if target.parent == runtime_root:
+            return True
+        root = runtime_root.parent.resolve() / runtime_root.name
+        return target.parent.resolve() == root or target.resolve().parent == root
     except (OSError, ValueError, RuntimeError):
         return True
 
