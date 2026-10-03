@@ -408,17 +408,18 @@ def _seed_reinstalled_after_evidence(seed: Path, evidence_mtime: int | None) -> 
 
 
 def _reexec_target(home: Path, *, selection: RuntimeSelection | None = None) -> Path | None:
-    """Select a different managed runtime, allow the seed, or refuse.
+    """Select an isolated managed handoff, allow the seed, or refuse.
 
-    The selected runtime's own venv needs no re-exec flag: its identity is
-    the termination condition. Broken managed evidence never silently runs
-    the seed; a later pipx reinstall is the explicit recovery exception.
+    Even the selected venv can import a foreign package through PYTHONPATH.
+    Enter its package directly with isolated imports, without revisiting this
+    stub. Broken managed evidence never silently runs the seed; a later pipx
+    reinstall is the explicit recovery exception.
     """
     if selection is None:
         selection = select_runtime(home)
-    own_venv = Path(sys.prefix).resolve()
     if selection.target is not None:
-        return None if own_venv == selection.target else selection.target
+        return selection.target
+    own_venv = Path(sys.prefix).resolve()
     if not selection.managed or _seed_reinstalled_after_evidence(own_venv, selection.evidence_mtime):
         return None
     raise RuntimeError(
@@ -453,11 +454,11 @@ def _run_real_mcp() -> None:
 def main() -> None:
     """Entry point for both public console scripts, selected by executable name.
 
-    Select before importing package code. A managed target different from
-    this venv receives the original arguments and console; selecting this
-    venv ends the handoff. Windows waits for the child so Ctrl-C, pipes and
-    its exit code keep reaching the invoking terminal. POSIX replaces the
-    process image.
+    Select before importing package code. Every managed target receives an
+    isolated handoff with the original arguments and console. The handoff
+    enters the package directly, so it does not invoke this stub again.
+    Windows waits for the child so Ctrl-C, pipes and its exit code keep
+    reaching the invoking terminal. POSIX replaces the process image.
     """
     command = "daecore-mcp" if Path(sys.argv[0]).stem.lower() == "daecore-mcp" else "daecore"
     run = _run_real_mcp if command == "daecore-mcp" else _run_real_cli
@@ -469,9 +470,6 @@ def main() -> None:
         print(f"daecore: {exc}", file=sys.stderr)
         sys.exit(1)
     if target is None:
-        if selection.is_fallback:
-            # This runtime's CLI may itself launch a retained serve guard.
-            os.environ['DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH'] = '1'
         return run()
 
     target_python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")

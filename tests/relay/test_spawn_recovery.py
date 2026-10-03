@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -108,6 +109,55 @@ def test_dead_owner_with_complete_exit_evidence_releases_immediately(recovery):
     with relay.daemon_spawn_election(home) as elected:
         assert elected
     assert not attempt.pending_path.exists()
+
+
+def test_expiry_cannot_retire_a_paused_brokers_reservation(recovery, monkeypatch):
+    relay, home, clock, owner = recovery
+    attempt = _reserve(recovery)
+    owner[0] = OWNER['start']
+    env = dict(os.environ, **{relay.SPAWN_OUTCOME_ENV: str(attempt.path)})
+    entered, resume = threading.Event(), threading.Event()
+    popen = subprocess.Popen
+    children, results = [], []
+
+    def paused_popen(*args, **kwargs):
+        entered.set()
+        assert resume.wait(8)
+        child = popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, 'Popen', paused_popen)
+    request = relay._write_spawn_request(
+        [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)'],
+        env=env, cwd=None, boot_log_path=None,
+    )
+    broker = threading.Thread(target=lambda: results.append(relay._run_daemon_spawn_broker(request)))
+    broker.start()
+    try:
+        assert entered.wait(3)
+        # The requester has exited, but the broker still owns the dispatch lock
+        # after validating the reservation and before creating its child.
+        owner[0] = ''
+        clock[0] += WAIT + 1
+        with relay.daemon_spawn_election(home) as elected:
+            assert not elected, 'expiry authorized a competing child during dispatch'
+        assert attempt.pending_path.exists() and not children
+        resume.set()
+        broker.join(5)
+        assert not broker.is_alive() and results == [0]
+        with relay.daemon_spawn_election(home) as elected:
+            assert elected
+            assert len(children) == 1 and children[0].poll() is not None
+        assert not attempt.pending_path.exists()
+    finally:
+        resume.set()
+        broker.join(5)
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+        attempt.close()
 
 
 def test_reservation_records_owner_time_and_preserves_them_on_cancel(recovery):

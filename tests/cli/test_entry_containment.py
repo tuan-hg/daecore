@@ -136,3 +136,35 @@ def test_poisoned_seed_is_contained(tmp_path, spelling, case, reexec):
         assert observed['argv'] == [
             'daecore-mcp' if spelling == 'daecore-mcp' else 'daecore', 'status', 'extra-arg',
         ]
+
+
+@pytest.mark.parametrize('spelling', ['daecore', 'daecore-mcp'])
+@pytest.mark.parametrize('foreign', ['seed/site-packages', 'checkout/src'])
+@pytest.mark.parametrize('fallback', [False, True])
+def test_selected_prefix_cannot_import_a_foreign_package(tmp_path, spelling, foreign, fallback):
+    home = tmp_path / 'home'
+    target = make_runtime_target(home, 'daecore-selected')
+    _installed_probe(target)
+    (home / 'runtime/current').write_text(str(target if not fallback else home / 'runtime/missing'))
+    source = tmp_path / foreign
+    scripts = source / 'daecore/scripts'
+    scripts.mkdir(parents=True)
+    (source / 'daecore/__init__.py').write_text('')
+    (scripts / '__init__.py').write_text('')
+    poison = "raise AssertionError('FOREIGN_PACKAGE_IMPORTED')\n"
+    (source / 'daecore/cli.py').write_text(poison)
+    (scripts / 'mcp_launcher.py').write_text(poison)
+    shutil.copy2(SRC / '_daecore_entry.py', source / '_daecore_entry.py')
+    python = target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    wrapper = f"import sys, _daecore_entry; sys.argv[0] = {spelling!r}; _daecore_entry.main()"
+    env = dict(os.environ, DAECORE_HOME=str(home), PYTHONPATH=str(source))
+    result = subprocess.run(
+        [str(python), '-c', wrapper, 'status'], env=env, cwd=tmp_path,
+        capture_output=True, text=True, timeout=15,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    assert result.returncode == 7, result.stdout + result.stderr
+    observed = json.loads(result.stdout)
+    assert Path(observed['prefix']) == target
+    assert observed['entry'] == ('daecore.cli' if spelling == 'daecore' else 'daecore.scripts.mcp_launcher')
+    assert observed['argv'] == [spelling, 'status']

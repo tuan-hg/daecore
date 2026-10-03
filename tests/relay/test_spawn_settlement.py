@@ -9,6 +9,7 @@ import sys
 import time
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -116,6 +117,43 @@ def _cleanup(attempt):
     if attempt.process is not None:
         attempt.process.wait(timeout=5)
     attempt.close()
+
+
+@pytest.mark.parametrize('owned', [True, False])
+@pytest.mark.parametrize('readiness', ['child', 'peer', 'none'])
+def test_posix_cleanup_without_start_tokens_preserves_readiness(
+    isolated_home, monkeypatch, owned, readiness,
+):
+    attempt = _sleeping_attempt()
+    child = attempt.process
+    state = json.loads(attempt.state_path.read_text())
+    state['children'][0]['start'] = None
+    attempt.state_path.write_text(json.dumps(state))
+    if not owned:
+        attempt.process = None
+    monkeypatch.setattr(relay, '_spawn_process_identity', lambda _pid: None)
+    monkeypatch.setattr(relay, 'read_pidfile_record', lambda _path: {
+        'pid': child.pid if readiness == 'child' else child.pid + 1,
+    })
+    stop = relay._stop_spawn_process
+
+    def posix_stop(*args, **kwargs):
+        # macOS has no /proc start token or pidfd. Keep the real owned Popen
+        # handle while exercising POSIX stopping, without changing host locks.
+        with monkeypatch.context() as posix:
+            posix.setattr(relay, 'os', SimpleNamespace(name='posix'))
+            return stop(*args, **kwargs)
+
+    monkeypatch.setattr(relay, '_stop_spawn_process', posix_stop)
+    try:
+        assert relay._spawn_record_status(state['children'][0]) == 'unknown'
+        keep = readiness == 'child'
+        assert attempt.finish(ready=readiness != 'none') is (keep or owned)
+        assert (child.poll() is None) is (keep or not owned)
+        assert attempt.pending_path.exists() is (not keep and not owned)
+    finally:
+        attempt.process = child
+        _cleanup(attempt)
 
 
 def test_unsettled_child_blocks_both_elections_until_identity_is_settled(isolated_home, monkeypatch):

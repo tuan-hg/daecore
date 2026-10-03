@@ -4429,15 +4429,11 @@ def settle_pending_spawn(home: Path) -> bool:
             return True
         if snapshot['owner'] == 'live' or snapshot['remaining'] > 0:
             return False
-        # Try the publication lock, but a dead spawner's paused broker must not
-        # wedge recovery forever. Dispatch also checks this reservation's ID;
-        # retiring it revokes a broker that has not yet created its child.
+        # The dispatch lock proves a broker is still alive even after its
+        # requester dies. Never retire its authority while it can create a child.
         with contextlib.ExitStack() as held:
             if attempt is not None:
-                try:
-                    held.enter_context(attempt._locked(attempt.path.parent))
-                except OSError:
-                    pass
+                held.enter_context(attempt._locked(attempt.path.parent))
             snapshot = _spawn_recovery_snapshot(home)
             if snapshot is None:
                 return True
@@ -4550,6 +4546,8 @@ class DaemonSpawnAttempt:
 
     def finish(self, *, ready: bool) -> bool:
         """Cancel dispatch, settle children, then retire the attempt's authority."""
+        import subprocess
+
         try:
             if not self.state_path.exists():
                 return self.pending_path is None or not self.pending_path.exists() or (
@@ -4580,10 +4578,13 @@ class DaemonSpawnAttempt:
                 # child: a refusing child may have yielded to an existing peer.
                 serving = read_pidfile_record(pidfile_path(self.path.parent.parent)) if ready else None
                 serving_pid = serving.get('pid') if serving else None
-                keep = ready and any(
-                    child['pid'] == serving_pid and child['start']
-                    and _spawn_process_identity(child['pid']) == child['start']
-                    for child in children
+                # A direct Popen owns the live process even on platforms without
+                # start tokens. Verified readiness also protects a recorded
+                # daemon when no native identity or owned handle is available.
+                keep = ready and (
+                    (isinstance(self.process, subprocess.Popen)
+                     and self.process.pid == serving_pid and self.process.poll() is None)
+                    or any(child['pid'] == serving_pid for child in children)
                 )
                 if not keep:
                     interrupted = bool(state.get('settling'))
@@ -4947,7 +4948,9 @@ def _write_spawn_request(
         "schema": _SPAWN_REQUEST_SCHEMA,
         "cmd": list(cmd),
         "env": dict(env),
-        "cwd": cwd,
+        # WMI supplies its own working directory to the broker. Preserve the
+        # caller's directory so every relative path override keeps its meaning.
+        "cwd": os.path.abspath(cwd) if cwd is not None else os.getcwd(),
         "boot_log": boot_log_path,
         "reservation": str(_pending_spawn_path(daecore_home())),
     }, ensure_ascii=True, separators=(",", ":")).encode("utf-8")

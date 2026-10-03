@@ -264,12 +264,12 @@ def test_only_a_newer_reinstalled_seed_can_recover(tmp_path, monkeypatch, instal
         relay.select_runtime(home).require_target()
 
 
-def test_own_venv_identity_does_not_follow_its_interpreter_symlink(tmp_path, monkeypatch):
+def test_selected_handoff_does_not_follow_the_running_interpreter_symlink(tmp_path, monkeypatch):
     target = make_runtime_target(tmp_path)
     _pointer(tmp_path, target)
     monkeypatch.setattr(sys, 'prefix', str(target))
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'base-python/python'))
-    assert entry._reexec_target(tmp_path) is None
+    assert entry._reexec_target(tmp_path) == target
 
 
 @pytest.mark.parametrize('payload', [[], {'runtime_target': 1}])

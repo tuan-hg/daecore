@@ -377,3 +377,46 @@ def test_broker_process_uses_request_paths_and_child_environment(monkeypatch, tm
         assert not request.exists()
     finally:
         assert attempt.finish(ready=False)
+
+
+@pytest.mark.parametrize('cwd', [None, 'work'])
+def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd):
+    relay = load_relay('daecore_mcp_relay_relative_home')
+    caller = tmp_path / 'caller'
+    broker_directory = tmp_path / 'service'
+    caller.mkdir()
+    (caller / 'work').mkdir()
+    broker_directory.mkdir()
+    monkeypatch.chdir(caller)
+    monkeypatch.setenv('DAECORE_HOME', 'state')
+    monkeypatch.setenv('DAECORE_MEMORY_HOME', 'memories')
+    env = dict(os.environ)
+    attempt = relay.DaemonSpawnAttempt(env)
+    attempt.reserve()
+    output = tmp_path / 'paths.json'
+    python = getattr(sys, '_base_executable', sys.executable)
+    command = [
+        python, '-I', '-c',
+        'import json, os, sys; from pathlib import Path; '
+        'Path(sys.argv[1]).write_text(json.dumps({key: str(Path(os.environ[key]).resolve()) '
+        'for key in ("DAECORE_HOME", "DAECORE_MEMORY_HOME")}))', str(output),
+    ]
+    request = relay._write_spawn_request(command, env=env, cwd=cwd, boot_log_path=None)
+    try:
+        result = subprocess.run(
+            [python, '-I', str(Path(relay.__file__).resolve()), relay._SPAWN_REQUEST_ARG, str(request)],
+            env=env, cwd=broker_directory, capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        assert result.returncode == 0, result.stderr
+        response = json.loads(relay._spawn_result_path(request).read_text())
+        deadline = time.monotonic() + 5
+        while relay._spawn_process_identity(response['pid']) != '' and time.monotonic() < deadline:
+            time.sleep(.01)
+        expected = caller if cwd is None else caller / cwd
+        assert json.loads(output.read_text()) == {
+            'DAECORE_HOME': str(expected / 'state'),
+            'DAECORE_MEMORY_HOME': str(expected / 'memories'),
+        }
+    finally:
+        assert attempt.finish(ready=False)

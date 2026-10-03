@@ -115,10 +115,8 @@ def _write_text_pointer(home: Path, target: Path) -> None:
     pointer.write_text(str(target) + "\n")
 
 
-def test_reexec_target_is_none_when_pointer_names_own_venv(tmp_path, monkeypatch):
-    """A pointer that resolves to the venv this process is already running
-    from must not trigger a redirect -- otherwise a runtime's own console
-    script, invoked directly, would spawn a copy of itself."""
+def test_reexec_target_still_isolates_the_selected_venv(tmp_path, monkeypatch):
+    """The selected interpreter's prefix does not establish import provenance."""
     own_venv = make_runtime_target(tmp_path)
     exe_dir = own_venv / ("Scripts" if os.name == "nt" else "bin")
     _write_text_pointer(tmp_path, own_venv)
@@ -127,14 +125,14 @@ def test_reexec_target_is_none_when_pointer_names_own_venv(tmp_path, monkeypatch
     monkeypatch.setattr(sys, "executable", str(fake_python))
     monkeypatch.setattr(sys, "prefix", str(own_venv))
 
-    assert _daecore_entry._reexec_target(tmp_path) is None
+    assert _daecore_entry._reexec_target(tmp_path) == own_venv
 
 
 @pytest.mark.parametrize("command", ["daecore", "daecore-mcp"])
 @pytest.mark.parametrize("source", ["current", "receipt", "scan"])
-def test_main_reexecs_into_selected_runtime(tmp_path, monkeypatch, command, source):
-    """A selected runtime other than the one currently running
-    must be redirected to: the target's interpreter is invoked with
+@pytest.mark.parametrize('same_prefix', [False, True])
+def test_main_reexecs_into_selected_runtime(tmp_path, monkeypatch, command, source, same_prefix):
+    """Every selected runtime is entered through its isolated interpreter with
     the original argv forwarded, and the child's
     exit code is propagated. On Windows this goes through subprocess.run
     (never os.execve -- see the module docstring for why); on other
@@ -156,7 +154,7 @@ def test_main_reexecs_into_selected_runtime(tmp_path, monkeypatch, command, sour
         "main_package": {"apps": ["daecore.exe"]},
     }), encoding="utf-8")
     monkeypatch.setattr(sys, "executable", str(seed_python))
-    monkeypatch.setattr(sys, "prefix", str(seed))
+    monkeypatch.setattr(sys, "prefix", str(target if same_prefix else seed))
 
     expected_exe = str(target / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
     expected_module = "daecore.scripts.mcp_launcher" if command == "daecore-mcp" else "daecore.cli"
@@ -172,7 +170,7 @@ def test_main_reexecs_into_selected_runtime(tmp_path, monkeypatch, command, sour
         call_env = run_mock.call_args.kwargs["env"]
     # The seed identity travels with the redirect so the runtime can detect an
     # external pipx upgrade that changed the seed behind the pointer.
-    expected_seed = str(seed)
+    expected_seed = None if same_prefix else str(seed)
 
     if os.name == "nt":
         assert cmd[:3] == [expected_exe, "-I", "-c"]
@@ -181,7 +179,7 @@ def test_main_reexecs_into_selected_runtime(tmp_path, monkeypatch, command, sour
         assert cmd[4:] == ["status"]
         assert "DAECORE_REEXEC" not in call_env
         assert call_env["DAECORE_HOME"] == str(tmp_path)
-        assert call_env["DAECORE_SEED_VENV"] == expected_seed
+        assert call_env.get("DAECORE_SEED_VENV") == expected_seed
         assert call_env.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')
     else:
         with mock.patch("os.execve") as execve_mock:
@@ -195,31 +193,9 @@ def test_main_reexecs_into_selected_runtime(tmp_path, monkeypatch, command, sour
         assert argv_arg[4:] == ["status"]
         assert "DAECORE_REEXEC" not in env_arg
         assert env_arg["DAECORE_HOME"] == str(tmp_path)
-        assert env_arg["DAECORE_SEED_VENV"] == expected_seed
+        assert env_arg.get("DAECORE_SEED_VENV") == expected_seed
         assert env_arg.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')
     select.assert_called_once_with(tmp_path)
-
-
-@pytest.mark.parametrize('source', ['current', 'receipt', 'scan'])
-def test_own_venv_cli_keeps_the_fallback_marker_for_its_daemon_child(tmp_path, monkeypatch, source):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.delenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', raising=False)
-    monkeypatch.setenv('PYTHONPATH', 'deliberate-developer-override')
-    monkeypatch.setattr(sys, 'argv', ['daecore', 'restart'])
-    target = make_runtime_target(tmp_path)
-    _write_text_pointer(tmp_path, target if source == 'current' else tmp_path / 'runtime/daecore-missing')
-    if source == 'receipt':
-        (tmp_path / 'update-state.json').write_text(json.dumps({'runtime_target': str(target)}))
-    monkeypatch.setattr(sys, 'prefix', str(target))
-    inherited = {}
-    monkeypatch.setattr(_daecore_entry, '_run_real_cli', lambda: inherited.update(os.environ))
-    monkeypatch.setattr(subprocess, 'run', lambda *_a, **_k: pytest.fail('own venv reexecuted'))
-    monkeypatch.setattr(os, 'execve', lambda *_a, **_k: pytest.fail('own venv reexecuted'))
-
-    _daecore_entry.main()
-
-    assert inherited.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')
-    assert inherited['PYTHONPATH'] == 'deliberate-developer-override'
 
 
 def test_direct_module_redirect_does_not_claim_its_venv_is_the_pipx_seed(
