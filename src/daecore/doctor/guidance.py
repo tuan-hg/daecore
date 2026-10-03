@@ -87,6 +87,9 @@ _REASON_ACTIONS = {
         "`daecore doctor`."
     ),
     "transport_credential_unproven": "Run `daecore restart`, then `daecore doctor`.",
+    "service_busy": (
+        "Run `daecore doctor` again once current work, such as model warm-up, finishes."
+    ),
     "service_probe_failed": "Run `daecore restart`.",
     "service_runtime_stale": "Run `daecore restart`.",
     "service_unresponsive": "Run `daecore restart`.",

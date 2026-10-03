@@ -377,6 +377,13 @@ def test_real_health_reasons_render_as_plain_operator_guidance() -> None:
     )
 
 
+def test_a_busy_service_is_not_sent_to_restart() -> None:
+    from daecore.doctor.guidance import action_for_reason
+
+    assert "restart" not in action_for_reason("service_busy")
+    assert action_for_reason("service_unresponsive") == "Run `daecore restart`."
+
+
 def test_non_green_checks_show_only_reason_relevant_diagnostic_counts(
     monkeypatch,
 ) -> None:

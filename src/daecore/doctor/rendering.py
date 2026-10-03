@@ -85,6 +85,10 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("chunks", "indexed chunk", "indexed chunks", False),
         ("sources", "source", "sources", False),
     ),
+    "service_busy": (
+        ("listeners", "listener", "listeners", False),
+        ("responsive_services", "responsive service", "responsive services", True),
+    ),
     "service_unresponsive": (
         ("listeners", "listener", "listeners", False),
         ("responsive_services", "responsive service", "responsive services", True),
@@ -252,6 +256,10 @@ _REASON_MESSAGES = {
     "transport_credential_unproven": (
         "The listening daemon did not prove the attach secret its pidfile publishes; "
         "only its public health tier could be read."
+    ),
+    "service_busy": (
+        "The background service is running but busy; it answered without finishing "
+        "its full health report in time."
     ),
     "service_probe_failed": "The background-service health probe could not complete.",
     "service_runtime_stale": "The background service is running an older Daecore runtime.",

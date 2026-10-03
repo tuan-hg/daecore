@@ -11,6 +11,18 @@ def _health(health_id: str):
     return build_builtin_catalog().health_contracts[health_id]
 
 
+def _intact_runtime(home, relay_bytes=None):
+    """A launchable managed runtime selected by ``current``, with an optional relay module."""
+    from tests._helpers.runtime_targets import make_runtime_target
+
+    root = make_runtime_target(home, "daecore-1")
+    relay = next(root.rglob("daecore/__init__.py")).with_name("relay.py")
+    if relay_bytes is not None:
+        relay.write_bytes(relay_bytes)
+    (home / "runtime" / "current").write_text(str(root), encoding="utf-8")
+    return root, relay
+
+
 def test_runtime_provider_is_bounded_and_fails_a_missing_authority(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.config.assurance_provider import RuntimeConfigurationProvider
@@ -55,11 +67,7 @@ def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
-    root = tmp_path / "runtime" / "daecore-1"
-    relay = root / "Lib" / "site-packages" / "daecore" / "relay.py"
-    relay.parent.mkdir(parents=True)
-    relay.write_bytes(b"# relay v2\n")
-    (tmp_path / "runtime" / "current").write_text(str(root), encoding="utf-8")
+    _intact_runtime(tmp_path, b"# relay v2\n")
     stable = relay_script_path(tmp_path)
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# relay v1\n")
@@ -193,6 +201,28 @@ def test_background_provider_fails_a_stale_live_runtime(tmp_path) -> None:
 
     assert result.verdict is ObservationVerdict.FAIL
     assert result.reason_code == "service_runtime_stale"
+
+
+def test_background_provider_tells_a_busy_service_from_an_unresponsive_one(tmp_path) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import (
+        BackgroundServicesProvider,
+        ServiceProbe,
+    )
+
+    health = _health("background.services.health")
+    busy = BackgroundServicesProvider(
+        tmp_path, probe=lambda: ServiceProbe(listening=True, busy=True),
+    ).observe(health)
+    silent = BackgroundServicesProvider(
+        tmp_path, probe=lambda: ServiceProbe(listening=True),
+    ).observe(health)
+
+    assert (busy.verdict, busy.reason_code) == (ObservationVerdict.WARN, "service_busy")
+    assert (silent.verdict, silent.reason_code) == (
+        ObservationVerdict.WARN,
+        "service_unresponsive",
+    )
 
 
 def test_background_provider_warns_when_a_legacy_relay_is_being_refused(tmp_path) -> None:
@@ -340,7 +370,6 @@ def test_runtime_provider_fails_a_pointer_that_selects_an_incomplete_runtime(
 
 def test_missing_runtime_artifacts_cannot_trigger_the_pointer_only_repair(tmp_path, monkeypatch):
     """That recipe verifies interpreter/distribution layout, not host artifacts."""
-    import os
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
@@ -351,24 +380,15 @@ def test_missing_runtime_artifacts_cannot_trigger_the_pointer_only_repair(tmp_pa
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
-    root = tmp_path / "runtime" / "daecore-1"
-    python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    python.parent.mkdir(parents=True)
-    python.write_bytes(b"interpreter placeholder")
-    site = root / ("Lib/site-packages" if os.name == "nt" else "lib/python3.12/site-packages")
-    (site / "daecore").mkdir(parents=True)
-    (site / "daecore/__init__.py").write_text("", encoding="utf-8")
-    dist = site / "daecore-1.0.0.dist-info"
-    dist.mkdir()
-    (dist / "METADATA").write_text("Name: daecore\nVersion: 1.0.0\n", encoding="utf-8")
-    (dist / "RECORD").write_text("daecore/__init__.py,,\n", encoding="utf-8")
-    (tmp_path / "runtime/current").write_text(str(root), encoding="utf-8")
+    _intact_runtime(tmp_path)  # launchable, but its package carries no relay module
 
     result = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: None).observe(
         _health("runtime.configuration.health"),
     )
 
-    assert result.verdict is ObservationVerdict.FAIL
+    assert (result.verdict, result.reason_code) == (
+        ObservationVerdict.FAIL, "runtime_artifacts_unavailable",
+    )
     assert build_builtin_repair_registry().matching(
         issue_key="runtime.configuration:global", health_id="runtime.configuration.health",
         reason_code=result.reason_code, scope_ref="global",
@@ -391,11 +411,7 @@ def test_runtime_provider_reuses_its_artifact_verdict_until_an_input_changes(
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
-    root = tmp_path / "runtime" / "daecore-1"
-    relay = root / "Lib" / "site-packages" / "daecore" / "relay.py"
-    relay.parent.mkdir(parents=True)
-    relay.write_bytes(b"# relay v2\n")
-    (tmp_path / "runtime" / "current").write_text(str(root), encoding="utf-8")
+    _intact_runtime(tmp_path, b"# relay v2\n")
     stable = relay_script_path(tmp_path)
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# relay v1\n")
@@ -430,9 +446,7 @@ def test_runtime_provider_notices_an_install_completed_under_an_existing_lib(
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
-    root = tmp_path / "runtime" / "daecore-1"
-    (root / "lib").mkdir(parents=True)
-    (tmp_path / "runtime" / "current").write_text(str(root), encoding="utf-8")
+    root, _relay = _intact_runtime(tmp_path)  # launchable; no relay module in any layout yet
     stable = relay_script_path(tmp_path)
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# completed relay\n")
@@ -471,11 +485,7 @@ def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
-    root = tmp_path / "runtime" / "daecore-1"
-    relay = root / "Lib" / "site-packages" / "daecore" / "relay.py"
-    relay.parent.mkdir(parents=True)
-    relay.write_bytes(b"# relay v2\n")
-    (tmp_path / "runtime" / "current").write_text(str(root), encoding="utf-8")
+    _intact_runtime(tmp_path, b"# relay v2\n")
     stable = relay_script_path(tmp_path)
     stable.parent.mkdir(parents=True)
     stable.write_bytes(published_first)

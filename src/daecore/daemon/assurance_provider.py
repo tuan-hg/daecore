@@ -22,6 +22,13 @@ from daecore.time_utils import parse_time, utc_now
 
 _EVENT_LOG = "mcp_events.jsonl"
 _EVENT_TAIL_LIMIT = 4_096
+# A daemon that is warming models or finishing other work can take seconds to
+# answer even its health route, so the authenticated read waits this long
+# before the probe judges the service.
+_HEALTH_READ_SECONDS = 5.0
+# The public tier computes no private diagnostics, so a short read of it tells
+# a busy daemon from one that does not answer at all.
+_PUBLIC_HEALTH_SECONDS = 1.0
 _KINDS = frozenset({
     "mcp_continuity.detached",
     "mcp_continuity.outage",
@@ -48,6 +55,10 @@ class ServiceProbe:
     # only the public health tier could be read: the authenticated blocks
     # above are unknown, not clean.
     credential_unproven: bool = False
+    # The authenticated tier did not answer in time, but the public tier
+    # answered with this daemon's identity: the service is alive and busy,
+    # so a restart is not the remedy.
+    busy: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +166,49 @@ def _posture_items_in(posture: object, state: str) -> int:
     )
 
 
+def _read_health(
+    host: str,
+    port: int,
+    headers: Mapping[str, str],
+    *,
+    timeout: float,
+) -> tuple[object, bool]:
+    """Read one health document as ``(payload, timed_out)``.
+
+    The payload is ``None`` when the read fails; ``timed_out`` separates a
+    listener that did not answer in time from one that answered badly.
+    """
+    from http.client import HTTPConnection
+
+    from daecore.relay import HEALTH_ROUTE
+
+    connection = HTTPConnection(host, port, timeout=timeout)
+    try:
+        connection.request("GET", HEALTH_ROUTE, headers=dict(headers))
+        response = connection.getresponse()
+        return json.loads(response.read(65_536).decode("utf-8")), False
+    except TimeoutError:
+        return None, True
+    except (OSError, UnicodeError, ValueError):
+        return None, False
+    finally:
+        connection.close()
+
+
+def _unanswered_probe(host: str, port: int, record) -> ServiceProbe:
+    """Classify a listener whose authenticated tier did not answer in time."""
+    from daecore.relay import health_identifies_daecore
+
+    payload, _timed_out = _read_health(host, port, {}, timeout=_PUBLIC_HEALTH_SECONDS)
+    busy = (
+        isinstance(payload, dict)
+        and health_identifies_daecore(payload)
+        and record is not None
+        and payload.get('pid') == record.pid
+    )
+    return ServiceProbe(listening=True, busy=busy)
+
+
 class BackgroundServicesProvider:
     """Bounded localhost/pidfile service check for ordinary Doctor."""
 
@@ -241,7 +295,8 @@ class BackgroundServicesProvider:
         if not probe.listening:
             return self._result(ObservationVerdict.PASS, "service_on_demand", counts)
         if not probe.health_valid:
-            return self._result(ObservationVerdict.WARN, "service_unresponsive", counts)
+            reason = "service_busy" if probe.busy else "service_unresponsive"
+            return self._result(ObservationVerdict.WARN, reason, counts)
         if not probe.version_current:
             return self._result(ObservationVerdict.FAIL, "service_runtime_stale", counts)
         if not probe.pidfile_valid:
@@ -263,12 +318,10 @@ class BackgroundServicesProvider:
         return self._result(ObservationVerdict.PASS, "service_continuity_verified", counts)
 
     def _probe_local_service(self) -> ServiceProbe:
-        from http.client import HTTPConnection
-
         from daecore import __version__
         from daecore.relay import (
-            HEALTH_ROUTE,
-            credential_header,
+            TICKET_UNREACHABLE,
+            credential_header_detail,
             health_identifies_daecore,
         )
 
@@ -312,21 +365,22 @@ class BackgroundServicesProvider:
         headers: dict[str, str] = {}
         credential_unproven = False
         if isinstance(token, str) and token:
-            minted = credential_header(host, port, token, timeout=0.5)
-            if minted is None:
-                credential_unproven = True
-            else:
+            minted, reason = credential_header_detail(
+                host, port, token, timeout=_HEALTH_READ_SECONDS,
+            )
+            if minted is not None:
                 headers = minted
-        payload: object = None
-        connection = HTTPConnection(host, port, timeout=0.5)
-        try:
-            connection.request("GET", HEALTH_ROUTE, headers=headers)
-            response = connection.getresponse()
-            payload = json.loads(response.read(65_536).decode("utf-8"))
-        except (OSError, TimeoutError, UnicodeError, ValueError):
+            elif reason == TICKET_UNREACHABLE:
+                # No answer to the challenge is the same question as no answer
+                # to the health read: busy or not answering at all.
+                return _unanswered_probe(host, port, record)
+            else:
+                credential_unproven = True
+        payload, timed_out = _read_health(host, port, headers, timeout=_HEALTH_READ_SECONDS)
+        if payload is None:
+            if timed_out:
+                return _unanswered_probe(host, port, record)
             return ServiceProbe(listening=True)
-        finally:
-            connection.close()
         health_valid = health_identifies_daecore(
             payload if isinstance(payload, dict) else None
         )
