@@ -147,3 +147,4 @@ eval/CLEANUP_AUDIT_*.md
 .agent/rules/
 .agent/profiles/
 .claude/commands/
+.claude/settings.local.json
