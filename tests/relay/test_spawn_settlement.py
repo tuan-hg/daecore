@@ -108,6 +108,7 @@ def _sleeping_attempt():
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
     accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
     assert accepted
+    time.sleep(time.get_clock_info('time').resolution * 2 if os.name == 'nt' else 1.02)
     return attempt
 
 
@@ -150,9 +151,9 @@ def test_posix_cleanup_without_start_tokens_preserves_readiness(
     try:
         assert relay._spawn_record_status(state['children'][0]) == 'unknown'
         keep = readiness == 'child'
-        assert attempt.finish() is (keep or owned)
+        assert attempt.finish() is (not keep and owned)
         assert (child.poll() is None) is (keep or not owned)
-        assert attempt.pending_path.exists() is (not keep and not owned)
+        assert attempt.pending_path.exists() is (keep or not owned)
     finally:
         attempt.process = child
         _cleanup(attempt)
@@ -162,7 +163,7 @@ def test_unsettled_child_blocks_both_elections_until_identity_is_settled(isolate
     attempt = _sleeping_attempt()
     stop = relay._stop_spawn_process
     try:
-        monkeypatch.setattr(relay, '_stop_spawn_process', lambda *_a: False)
+        monkeypatch.setattr(relay, '_stop_spawn_process', lambda *_a, **_k: False)
         assert not attempt.finish()
         old = time.time() - 2 * 86400
         for path in (attempt.path, attempt.state_path, attempt.pending_path):
@@ -191,21 +192,21 @@ def test_unsettled_child_blocks_both_elections_until_identity_is_settled(isolate
 
 
 @pytest.mark.parametrize('observed', ['another-start', None])
-def test_pid_reuse_or_unverifiable_identity_never_authorizes_a_signal(monkeypatch, observed):
+def test_pid_reuse_or_unverifiable_identity_never_authorizes_a_signal(monkeypatch, observed, tmp_path):
     monkeypatch.setattr(relay, '_spawn_process_identity', lambda _pid: observed)
     monkeypatch.setattr(relay, '_spawn_process_handle', lambda *_a: pytest.fail('unverified PID was signalled'))
-    assert relay._stop_spawn_process({'pid': 123456, 'start': 'original-start'}) is (observed is not None)
+    assert relay._stop_spawn_process({'pid': 123456, 'start': 'original-start'}, home=tmp_path) is (observed is not None)
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows process access rights')
-def test_access_denied_is_not_evidence_that_a_child_exited(monkeypatch):
+def test_access_denied_is_not_evidence_that_a_child_exited(monkeypatch, tmp_path):
     def denied(_pid):
         raise PermissionError('query denied')
 
     monkeypatch.setattr(relay, '_spawn_process_handle', denied)
     monkeypatch.setattr(relay, 'pid_is_alive', lambda _pid: False)
     assert relay._spawn_process_identity(123456) is None
-    assert not relay._stop_spawn_process({'pid': 123456, 'start': 'recorded-start'})
+    assert not relay._stop_spawn_process({'pid': 123456, 'start': 'recorded-start'}, home=tmp_path)
 
 
 def test_unverifiable_owner_blocks_before_the_recovery_bound(isolated_home, monkeypatch):
@@ -317,15 +318,35 @@ def test_broker_paused_in_dispatch_keeps_election_blocked(isolated_home, monkeyp
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows redirector launch race')
-def test_child_created_after_the_first_tree_snapshot_is_still_stopped(isolated_home, tmp_path, monkeypatch):
+@pytest.mark.parametrize('publishes', [False, True])
+def test_child_created_after_the_first_tree_snapshot_is_still_stopped(isolated_home, tmp_path, monkeypatch, publishes):
     import psutil
 
     launch = tmp_path / 'launch'
     receipt = tmp_path / 'child.json'
+    attempted = tmp_path / 'publication-attempted'
+    pidfile = isolated_home / 'daemon.pid'
+    child_code = 'import time; time.sleep(60)'
+    if publishes:
+        child_code = (
+            'import msvcrt, os, sys, time\nfrom pathlib import Path\n'
+            f'sys.path.insert(0, {str(Path(__file__).resolve().parents[2] / "src")!r})\n'
+            'from daecore.daemon.pidfile import write_pidfile\n'
+            'native_lock = msvcrt.locking\n'
+            'def locking(*args):\n'
+            '    try: return native_lock(*args)\n'
+            '    except OSError:\n'
+            f'        Path({str(attempted)!r}).write_text("blocked")\n'
+            '        raise\n'
+            'msvcrt.locking = locking\n'
+            f'write_pidfile(Path({str(pidfile)!r}), {{"schema": 2, "pid": os.getpid(), "started_at": time.time()}})\n'
+            f'Path({str(attempted)!r}).write_text("published")\n'
+            'time.sleep(60)\n'
+        )
     code = (
         'import subprocess, sys, time\nfrom pathlib import Path\n'
         f'while not Path({str(launch)!r}).exists(): time.sleep(.01)\n'
-        'child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"], '
+        f'child = subprocess.Popen([sys.executable, "-I", "-c", {child_code!r}], '
         'creationflags=subprocess.CREATE_NO_WINDOW)\n'
         f'Path({str(receipt)!r}).write_text(str(child.pid))\n'
         'child.wait()\n'
@@ -348,12 +369,23 @@ def test_child_created_after_the_first_tree_snapshot_is_still_stopped(isolated_h
             while not receipt.exists() and time.monotonic() < deadline:
                 time.sleep(.01)
             observed.append(psutil.Process(int(receipt.read_text())))
+            if publishes:
+                while time.monotonic() < deadline:
+                    if attempted.exists() and attempted.read_text() in {'blocked', 'published'}:
+                        break
+                    time.sleep(.01)
+                assert attempted.exists()
+                # The child has either published or actually met the OS lock;
+                # neither outcome depends on a scheduler delay in this process.
+                assert attempted.read_text() in {'blocked', 'published'}
         return found
 
     monkeypatch.setattr(relay, '_spawn_descendants', let_redirector_launch)
     try:
         assert attempt.finish()
         assert observed and all(not child.is_running() for child in observed)
+        if publishes:
+            assert not pidfile.exists(), 'settlement killed a descendant after it published'
     finally:
         for child in [*observed, *inherited]:
             if child.is_running():

@@ -97,6 +97,26 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 
+def suppress_windows_error_dialogs() -> None:
+    """Set the process policy before child creation; descendants inherit it."""
+    if os.name != 'nt':
+        return
+    import ctypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetErrorMode.restype = ctypes.c_uint
+    kernel.SetErrorMode.argtypes = [ctypes.c_uint]
+    kernel.SetErrorMode.restype = ctypes.c_uint
+    # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX.
+    required = 0x0001 | 0x0002 | 0x8000
+    mode = kernel.GetErrorMode()
+    if mode & required != required:
+        kernel.SetErrorMode(mode | required)
+
+
+suppress_windows_error_dialogs()
+
+
 def urlopen(request, timeout=None):
     """Open one HTTP request through ``urllib.request``, imported on first use.
 
@@ -3812,7 +3832,10 @@ def venv_base_python(runtime_root: Path) -> Path | None:
         home = Path(entries.get('home', ''))
         if not home.is_absolute():
             return None
-        names = ('python.exe',) if os.name == 'nt' else ('python', f'python{sys.version_info.major}.{sys.version_info.minor}', 'python3')
+        version = entries.get('version_info') or entries.get('version', '')
+        parts = version.split('.')
+        versioned = (f'python{parts[0]}.{parts[1]}',) if len(parts) >= 2 and all(part.isdigit() for part in parts[:2]) else ()
+        names = ('python.exe',) if os.name == 'nt' else (*versioned, 'python', 'python3')
         for name in names:
             candidate = home / name
             if candidate.is_file():
@@ -4225,8 +4248,20 @@ def _spawn_descendants(record: dict, *, stopped_root: bool = False) -> list[dict
     return found
 
 
-def _stop_spawn_process(record: dict, owned=None, remember_children=None) -> bool:
-    """Stop only this attempt's process, with identity pinned across the kill."""
+def _spawn_child_tree(records: list[dict]) -> list[dict]:
+    """Include already existing redirector descendants before deciding custody."""
+    children = list(records)
+    for child in records:
+        if _spawn_record_status(child) != 'live':
+            continue
+        for descendant in _spawn_descendants(child):
+            if descendant not in children:
+                children.append(descendant)
+    return children
+
+
+def _stop_spawn_process(record: dict, owned=None, remember_children=None, *, home: Path) -> bool:
+    """Stop an owned incarnation while the caller holds publication authority."""
     import subprocess
 
     pid, expected = record['pid'], record['start']
@@ -4238,6 +4273,10 @@ def _stop_spawn_process(record: dict, owned=None, remember_children=None) -> boo
         observed = _spawn_process_identity(pid)
         if observed == '' or (expected and observed and observed != expected):
             return True
+        # The publication lock is held through the complete tree walk. A late
+        # descendant may already have published before that lock was acquired.
+        if _spawn_children_protection(home, [record]) is not False:
+            return False
         if os.name == 'nt' and expected and observed == expected:
             with _spawn_process_handle(pid) as (kernel, handle, start):
                 if start != expected or kernel.WaitForSingleObject(handle, 0) == 0:
@@ -4255,7 +4294,7 @@ def _stop_spawn_process(record: dict, owned=None, remember_children=None) -> boo
                 if remember_children is not None:
                     remember_children(children)
                 return all([
-                    _stop_spawn_process(child, remember_children=remember_children)
+                    _stop_spawn_process(child, remember_children=remember_children, home=home)
                     for child in children
                 ])
         if os.name != 'nt' and isinstance(owned, subprocess.Popen) and owned.pid == pid:
@@ -4349,7 +4388,95 @@ def _spawn_children_protection(home: Path, children: list[dict]) -> bool | None:
     record = parse_pidfile_document(raw)
     if record is None or record['kind'] != 'current' or record['pid'] is None:
         return None
-    return any(child['pid'] == record['pid'] and _spawn_record_status(child) != 'gone' for child in children)
+    for child in children:
+        if child['pid'] != record['pid']:
+            continue
+        status = _spawn_record_status(child)
+        if status == 'gone':
+            continue
+        if status != 'live':
+            return None
+        created = _spawn_created_at(child)
+        published = record['fields'].get('started_at')
+        import math
+
+        if created is None or type(published) not in (int, float):
+            return None
+        try:
+            if not math.isfinite(published) or published <= 0:
+                return None
+        except OverflowError:
+            return None
+        # Older Python runtimes stamp publication with a coarse wall clock.
+        # A sub-tick difference is uncertainty, not proof of a reused PID.
+        resolution = time.get_clock_info('time').resolution
+        if os.name == 'nt':
+            import ctypes
+
+            adjustment, increment, disabled = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_int()
+            query = ctypes.WinDLL('kernel32', use_last_error=True).GetSystemTimeAdjustment
+            query.argtypes = [ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)]
+            query.restype = ctypes.c_int
+            if not query(ctypes.byref(adjustment), ctypes.byref(increment), ctypes.byref(disabled)):
+                return None
+            resolution = max(resolution, increment.value / 10_000_000)
+        if published > time.time() + resolution:
+            return None
+        # Linux btime is in whole seconds and start ticks are also rounded.
+        # They bound creation; they do not prove an exact wall timestamp.
+        precision = 0.0 if os.name == 'nt' else 1.0 + 1.0 / os.sysconf('SC_CLK_TCK')
+        if published >= created + precision:
+            return True
+        if published >= created:
+            return None
+        return None if created - published <= resolution else False
+    return False
+
+
+def _spawn_created_at(record: dict) -> float | None:
+    """Native creation time, or its lower bound for Linux's rounded fields."""
+    try:
+        if os.name == 'nt':
+            return (int(record['start']) - 116444736000000000) / 10_000_000
+        boot, ticks = record['start'].rsplit(':', 1)
+        if Path('/proc/sys/kernel/random/boot_id').read_text().strip() != boot:
+            return None
+        for line in Path('/proc/stat').read_text().splitlines():
+            if line.startswith('btime '):
+                return int(line.split()[1]) + int(ticks) / os.sysconf('SC_CLK_TCK')
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+        pass
+    return None
+
+
+PIDFILE_WRITE_RETRY_DELAYS = (0.0, 0.02, 0.05, 0.1, 0.2, 0.4)
+
+
+@contextlib.contextmanager
+def pidfile_publication_lock(path: Path):
+    """Serialize publication and settlement through the same held OS lock."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(f'.{path.name}.publish.lock').open('a+') as stream:
+        for delay in PIDFILE_WRITE_RETRY_DELAYS:
+            if delay:
+                time.sleep(delay)
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+
+                    stream.seek(0xFFFFFFFE)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}:
+                    raise
+        else:
+            raise OSError(f'timed out waiting to publish daemon pidfile: {path}')
+        yield
 
 
 def _spawn_recovery_snapshot(home: Path):
@@ -4477,22 +4604,29 @@ def settle_pending_spawn(home: Path) -> bool:
         # The dispatch lock proves a broker is still alive even after its
         # requester dies. Never retire its authority while it can create a child.
         with contextlib.ExitStack() as held:
-            directory = home / 'relay'
-            if directory.exists():
-                held.enter_context(DaemonSpawnAttempt._locked(directory))
-            if attempt is not None and attempt.path.parent != directory:
-                held.enter_context(attempt._locked(attempt.path.parent))
+            directories = [home / 'relay']
+            if attempt is not None:
+                directories.append(attempt.path.parent)
+            locked = []
+            for directory in directories:
+                if directory.exists() and not any(os.path.samefile(directory, other) for other in locked):
+                    held.enter_context(DaemonSpawnAttempt._locked(directory))
+                    locked.append(directory)
+            publication_home = attempt.path.parent.parent if attempt is not None else home
+            held.enter_context(pidfile_publication_lock(pidfile_path(publication_home)))
             snapshot = _spawn_recovery_snapshot(home)
             if snapshot is None:
                 return True
             if snapshot['owner'] == 'live' or snapshot['remaining'] > 0:
                 return False
-            protection = _spawn_children_protection(home, snapshot['children'])
-            if protection is None and 'live' in snapshot['child_statuses']:
+            children = _spawn_child_tree(snapshot['children'])
+            statuses = [_spawn_record_status(child) for child in children]
+            protection = _spawn_children_protection(publication_home, children)
+            if protection is None and 'live' in statuses:
                 return False
             if protection is False:
-                for child, status in zip(snapshot['children'], snapshot['child_statuses']):
-                    if status == 'live' and not _stop_spawn_process(child):
+                for child, status in zip(children, statuses):
+                    if status == 'live' and not _stop_spawn_process(child, home=publication_home):
                         return False
             # Unknown publication authorizes no stop. After the bound, lost
             # evidence may retire only when no recorded child is proven live.
@@ -4612,7 +4746,7 @@ class DaemonSpawnAttempt:
                 if pending.get('attempt') != self.identity:
                     return False
                 _write_spawn_pending(self.pending_path, {**pending, 'cancelled': True})
-            with self._locked(self.path.parent):
+            with self._locked(self.path.parent), pidfile_publication_lock(pidfile_path(self.path.parent.parent)):
                 state = self._read()
                 if state.get('settled'):
                     self._release_pending()
@@ -4620,11 +4754,7 @@ class DaemonSpawnAttempt:
                     self.state_path.unlink(missing_ok=True)
                     return True
                 state['cancelled'] = True
-                children = state.get('children', [])
-                for child in list(children):
-                    for descendant in _spawn_descendants(child):
-                        if descendant not in children:
-                            children.append(descendant)
+                children = state['children'] = _spawn_child_tree(state.get('children', []))
                 self._write(state)
                 protection = _spawn_children_protection(self.path.parent.parent, children)
                 if protection is None:
@@ -4647,7 +4777,7 @@ class DaemonSpawnAttempt:
                     except OSError:
                         pass
                     settled = [
-                        _stop_spawn_process(child, self.process, remember_children)
+                        _stop_spawn_process(child, self.process, remember_children, home=self.path.parent.parent)
                         for child in list(children)
                     ]
                     state['settling'] = interrupted
@@ -5134,7 +5264,8 @@ def _spawn_via_windows_broker(
     source = (
         "$ErrorActionPreference='Stop';"
         "$s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly "
-        "-Property @{CreateFlags=[uint32]134218240;ShowWindow=[uint16]0};"
+        # WMI's ErrorMode uses its own value map: critical=2, GP=8, open=16.
+        "-Property @{CreateFlags=[uint32]134218240;ShowWindow=[uint16]0;ErrorMode=[uint16]26};"
         "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
         "-Arguments @{CommandLine=$env:DAECORE_WMI_SPAWN_COMMAND;ProcessStartupInformation=$s};"
         "if([int]$r.ReturnValue -ne 0){exit 3}"

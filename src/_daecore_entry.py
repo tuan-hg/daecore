@@ -28,6 +28,26 @@ import os
 import sys
 from pathlib import Path
 
+
+def suppress_windows_error_dialogs() -> None:
+    """Set the process policy before child creation; descendants inherit it."""
+    if os.name != 'nt':
+        return
+    import ctypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetErrorMode.restype = ctypes.c_uint
+    kernel.SetErrorMode.argtypes = [ctypes.c_uint]
+    kernel.SetErrorMode.restype = ctypes.c_uint
+    # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX.
+    required = 0x0001 | 0x0002 | 0x8000
+    mode = kernel.GetErrorMode()
+    if mode & required != required:
+        kernel.SetErrorMode(mode | required)
+
+
+suppress_windows_error_dialogs()
+
 # Updated independently inside the pipx seed by ``daecore update``.  The seed
 # is a stable handoff point, not a second Daecore runtime; this integer lets the
 # managed runtime verify that the handoff logic understands its current
@@ -176,7 +196,10 @@ def venv_base_python(runtime_root: Path) -> Path | None:
         home = Path(entries.get('home', ''))
         if not home.is_absolute():
             return None
-        names = ('python.exe',) if os.name == 'nt' else ('python', f'python{sys.version_info.major}.{sys.version_info.minor}', 'python3')
+        version = entries.get('version_info') or entries.get('version', '')
+        parts = version.split('.')
+        versioned = (f'python{parts[0]}.{parts[1]}',) if len(parts) >= 2 and all(part.isdigit() for part in parts[:2]) else ()
+        names = ('python.exe',) if os.name == 'nt' else (*versioned, 'python', 'python3')
         for name in names:
             candidate = home / name
             if candidate.is_file():

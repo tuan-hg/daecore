@@ -46,14 +46,11 @@ import json
 import secrets
 import threading
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
-from daecore._exclusive_lock import LockHeldError, acquire_exclusive
 from daecore.relay import PIDFILE_KNOWN_STATES as _KNOWN_STATES
 from daecore.relay import PIDFILE_SCHEMA
 from daecore.relay import PIDFILE_STATE_DRAINING as STATE_DRAINING
@@ -61,33 +58,7 @@ from daecore.relay import PIDFILE_STATE_RUNNING as STATE_RUNNING
 from daecore.relay import PIDFILE_STATE_SHUTDOWN_INCOMPLETE as STATE_SHUTDOWN_INCOMPLETE
 
 _PIDFILE_WRITE_LOCK = threading.RLock()
-_PIDFILE_WRITE_RETRY_DELAYS = (0.0, 0.02, 0.05, 0.1, 0.2, 0.4)
-
-
-@contextmanager
-def _publication_lock(path: Path) -> Iterator[None]:
-    """Serialize every cooperating pidfile writer across processes."""
-    lock_path = path.with_name(f'.{path.name}.publish.lock')
-    manager = None
-    for delay in _PIDFILE_WRITE_RETRY_DELAYS:
-        if delay:
-            time.sleep(delay)
-        candidate = acquire_exclusive(
-            lock_path,
-            contention_message=f'another process is publishing {path}',
-        )
-        try:
-            candidate.__enter__()
-        except LockHeldError:
-            continue
-        manager = candidate
-        break
-    if manager is None:
-        raise OSError(f'timed out waiting to publish daemon pidfile: {path}')
-    try:
-        yield
-    finally:
-        manager.__exit__(None, None, None)
+_PIDFILE_WRITE_RETRY_DELAYS = relay.PIDFILE_WRITE_RETRY_DELAYS
 
 
 def _publish_payload(path: Path, payload: bytes) -> None:
@@ -190,7 +161,7 @@ def write_pidfile(path: Path, record: dict) -> None:
     with _PIDFILE_WRITE_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(record, indent=2).encode('utf-8')
-        with _publication_lock(path):
+        with relay.pidfile_publication_lock(path):
             _publish_payload(path, payload)
 
 
@@ -204,7 +175,7 @@ def remove_pidfile(path: Path, *, expected_pid: int) -> bool:
     was unreadable or now belongs to another process and was left untouched.
     """
     with _PIDFILE_WRITE_LOCK:
-        with _publication_lock(path):
+        with relay.pidfile_publication_lock(path):
             record = read_pidfile(path)
             if record is None:
                 return not path.exists()
@@ -228,7 +199,7 @@ def transition_state(path: Path, state: str, *, pid: int) -> None:
     if state not in _KNOWN_STATES:
         raise ValueError(f'unknown pidfile state: {state!r}')
     with _PIDFILE_WRITE_LOCK:
-        with _publication_lock(path):
+        with relay.pidfile_publication_lock(path):
             existing = None
             for delay in _PIDFILE_WRITE_RETRY_DELAYS:
                 if delay:

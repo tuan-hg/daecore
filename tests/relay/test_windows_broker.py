@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import base64
 import os
 import subprocess
 import sys
@@ -157,6 +158,8 @@ def test_wmi_command_exposes_only_the_private_request_path(
     ]
     assert "not-for-the-process-list" not in visible
     assert not observed["request"].exists()
+    startup = base64.b64decode(observed['args'][-1]).decode('utf-16-le')
+    assert 'ErrorMode=[uint16]26' in startup
 
 
 def test_broker_consumes_request_and_spawns_the_exact_child(

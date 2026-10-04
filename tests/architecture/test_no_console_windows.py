@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCES = (ROOT / 'src' / '_daecore_entry.py', *sorted((ROOT / 'src' / 'daecore').rglob('*.py')))
+SOURCES = tuple(sorted((ROOT / 'src').rglob('*.py')))
 
 _STARTERS = {
     'subprocess': {'Popen', 'run', 'call', 'check_call', 'check_output'},
@@ -217,6 +217,12 @@ def _tty_controls_flags(owner_source: str) -> bool:
 def _windowless(call: ast.Call, owner_source: str, qualified: str = '') -> bool:
     if _tty_controls_flags(owner_source):
         return False
+    flags = [keyword.value for keyword in call.keywords if keyword.arg == 'creationflags']
+    if qualified == '_winapi.CreateProcess' and len(call.args) > 5:
+        flags.append(call.args[5])
+    if any(isinstance(node, ast.Constant) and type(node.value) is int and node.value & 0x04000000
+           for value in flags for node in ast.walk(value)):
+        return False  # CREATE_DEFAULT_ERROR_MODE, including literal flag masks.
     if qualified == '_winapi.CreateProcess':
         return len(call.args) > 5 and 'CREATE_NO_WINDOW' in ast.unparse(call.args[5])
     if qualified in {'venv.create', 'venv.EnvBuilder'}:
@@ -252,6 +258,11 @@ def test_every_process_start_opens_no_window() -> None:
 
 def test_a_bare_console_start_has_no_implicit_exemption() -> None:
     source = 'subprocess.run(argv, env=env)'
+    assert not _windowless(ast.parse(source).body[0].value, source)
+
+
+def test_no_window_flag_cannot_hide_a_reset_to_default_error_mode():
+    source = 'subprocess.run(argv, creationflags=subprocess.CREATE_NO_WINDOW | 0x04000000)'
     assert not _windowless(ast.parse(source).body[0].value, source)
 
 
@@ -357,3 +368,22 @@ def test_no_process_is_started_detached() -> None:
         and (getattr(node, 'attr', None) or getattr(node, 'id', None)) == 'DETACHED_PROCESS'
     )
     assert detached == []
+
+
+def test_all_starts_have_an_error_mode_bootstrap_and_cannot_reset_it():
+    # Package imports run __init__ before CLI, daemon or worker code. Only the
+    # stdlib standalone stub and relay execute outside that package bootstrap.
+    roots = ('src/_daecore_entry.py', 'src/daecore/relay.py')
+    for relative in roots:
+        tree = ast.parse((ROOT / relative).read_text(encoding='utf-8'))
+        assert any(isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                   and ast.unparse(node.value.func) == 'suppress_windows_error_dialogs' for node in tree.body)
+    package = ast.parse((ROOT / 'src/daecore/__init__.py').read_text(encoding='utf-8'))
+    aliases = _aliases(package)
+    assert any(isinstance(node, ast.Call) and _qualified(node.func, aliases) == 'daecore._error_mode.suppress_windows_error_dialogs'
+               for node in ast.walk(package))
+    assert all(site.split('::')[0].startswith('src/daecore/') or site.split('::')[0] in roots for site in _starts())
+    for path in SOURCES:
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            assert not (isinstance(node, ast.Name | ast.Attribute) and
+                        (getattr(node, 'id', None) or getattr(node, 'attr', None)) == 'CREATE_DEFAULT_ERROR_MODE'), path

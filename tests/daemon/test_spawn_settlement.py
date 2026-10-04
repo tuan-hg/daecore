@@ -150,6 +150,7 @@ def _sleeping_attempt():
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
     accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
     assert accepted
+    time.sleep(time.get_clock_info('time').resolution * 2 if os.name == 'nt' else 1.02)
     return attempt
 
 
@@ -177,7 +178,7 @@ def test_older_outcome_publisher_cannot_erase_child_custody(isolated_home):
 def test_verified_ready_child_is_preserved(isolated_home, monkeypatch):
     attempt = _sleeping_attempt()
     try:
-        (isolated_home / 'daemon.pid').write_text(json.dumps({'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid}))
+        (isolated_home / 'daemon.pid').write_text(json.dumps({'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid, 'started_at': time.time()}))
         assert attempt.finish()
         assert attempt.process.poll() is None
         assert not attempt.path.exists() and not attempt.pending_path.exists()
@@ -195,9 +196,10 @@ def test_retrying_ready_cleanup_preserves_the_adopted_daemon(isolated_home, monk
         return unlink(path, *args, **kwargs)
 
     try:
-        (isolated_home / 'daemon.pid').write_text(json.dumps({'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid}))
+        (isolated_home / 'daemon.pid').write_text(json.dumps({'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid, 'started_at': time.time()}))
         monkeypatch.setattr(Path, 'unlink', fail_pending_removal)
         assert not attempt.finish()
+        assert attempt.process.poll() is None
         monkeypatch.setattr(Path, 'unlink', unlink)
         with control.spawn_lock(.2) as elected:
             assert elected

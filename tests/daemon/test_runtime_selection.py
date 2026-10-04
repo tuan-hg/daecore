@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import ast
 import os
 import sys
 from pathlib import Path
@@ -13,6 +14,44 @@ import _daecore_entry as entry
 from daecore import relay
 from daecore.daemon import runtime
 from tests._helpers.runtime_targets import make_runtime_target
+
+
+@pytest.mark.parametrize(('target_version', 'caller_version'), [('3.12.7', (3, 14)), ('3.14.0', (3, 12))])
+@pytest.mark.parametrize('key', ['version', 'version_info'])
+@pytest.mark.parametrize('owner', [entry, relay], ids=['stub', 'relay'])
+def test_posix_selection_uses_the_targets_python_version(tmp_path, monkeypatch, target_version, caller_version, key, owner):
+    target = tmp_path / 'runtime' / 'daecore-target'
+    scripts = target / 'bin'
+    scripts.mkdir(parents=True)
+    for name in ('python', 'daecore', 'daecore-mcp'):
+        (scripts / name).touch()
+    base = tmp_path / 'base'
+    base.mkdir()
+    version = '.'.join(target_version.split('.')[:2])
+    (base / f'python{version}').touch()
+    (target / 'pyvenv.cfg').write_text(f'home = {base}\n{key} = {target_version}\n')
+    site = target / 'lib' / f'python{version}' / 'site-packages'
+    (site / 'daecore').mkdir(parents=True)
+    (site / 'daecore/__init__.py').touch()
+    dist = site / 'daecore-1.0.dist-info'
+    dist.mkdir()
+    (dist / 'METADATA').write_text('Name: daecore\nVersion: 1.0\n')
+    (dist / 'RECORD').write_text('daecore/__init__.py,,\n')
+    _pointer(tmp_path, target)
+    with monkeypatch.context() as platform:
+        platform.setattr(owner, 'os', SimpleNamespace(**{**vars(os), 'name': 'posix'}))
+        platform.setattr(owner, 'sys', SimpleNamespace(**{**vars(sys), 'version_info': SimpleNamespace(major=caller_version[0], minor=caller_version[1])}))
+        assert owner.select_runtime(tmp_path).target == target
+        assert owner.venv_base_python(target) == base / f'python{version}'
+
+
+@pytest.mark.parametrize('name', ['venv_base_python', 'suppress_windows_error_dialogs'])
+def test_standalone_platform_policy_parity(name):
+    nodes = []
+    for owner in (entry, relay):
+        tree = ast.parse(Path(owner.__file__).read_text(encoding='utf-8'))
+        nodes.append(next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name))
+    assert ast.dump(nodes[0]) == ast.dump(nodes[1])
 
 
 def _pointer(home: Path, target: Path | str) -> None:
