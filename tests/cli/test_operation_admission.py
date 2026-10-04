@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from daecore.cli import main, setup_commands
 from daecore.cli import parser as cli_parser
-from daecore.cli import setup_commands
 from daecore.cli.parser import dispatch as parser_dispatch
 from daecore.operations import registry
 from daecore.operations.contract import Initiator
@@ -52,16 +52,17 @@ def test_boot_recovery_is_left_to_serve_before_any_background_work(
         command: lambda _args: events.append("handler") or 0,
     })
 
-    assert parser_dispatch._dispatch() == 0
+    with pytest.raises(SystemExit) as result:
+        main()
+    assert result.value.code == 0
     # Startup and observation must reach their handler before any background
     # recovery. The serve handler keeps service start in the outer process.
     assert events == ["handler"]
 
 
 def test_ordinary_cli_drift_capture_still_uses_background_admission(tmp_path, monkeypatch):
-    from argparse import Namespace
-
     from daecore.daemon import automatic_recovery, drift_state
+    from daecore.operations.context import current_operation_context
 
     _isolate_operation_control(tmp_path, monkeypatch)
     events = []
@@ -69,11 +70,24 @@ def test_ordinary_cli_drift_capture_still_uses_background_admission(tmp_path, mo
         automatic_recovery, "attempt_automatic_maintenance_recovery",
         lambda: events.append("admission-recovery"),
     )
-    monkeypatch.setattr(drift_state, "capture_cli_preamble", lambda _config: events.append("drift"))
+    def capture(_config):
+        assert current_operation_context().descriptor.operation_type == registry.BACKGROUND_ENTRYPOINT_OPERATION_TYPES[
+            "cli-activation-drift-capture"
+        ]
+        events.append("drift")
 
-    parser_dispatch._maybe_capture_drift(Namespace(cmd="refresh"))
+    monkeypatch.setattr(drift_state, "capture_cli_preamble", capture)
+    monkeypatch.setattr(sys, "argv", ["daecore", "refresh"])
+    monkeypatch.setattr(cli_parser, "_build_command_handlers", lambda: {
+        "refresh": lambda _args: events.append("handler") or 0,
+    })
 
-    assert events == ["admission-recovery", "drift"]
+    with pytest.raises(SystemExit) as result:
+        main()
+
+    assert result.value.code == 0
+    # The public entry admits both the command and its background preamble.
+    assert events == ["admission-recovery", "admission-recovery", "drift", "handler"]
 
 
 @contextmanager
