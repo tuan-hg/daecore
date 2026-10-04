@@ -31,9 +31,6 @@ _DOCTOR_SCHEMA_VERSION = 4
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
-# The predecessor is read with a probe written for its own module layout and
-# never edited; the candidate probe follows the layout the candidate ships.
-_PREDECESSOR_PROBE = Path(__file__).with_name('predecessor_probe.py')
 _PROBE_SCHEMA = 3
 UPDATE_CRASH_BOUNDARIES = (
     'update-checkpoint-sealed', 'update-projection-converged',
@@ -1200,9 +1197,9 @@ def exercise_quick(drive: runner.Runner) -> bool:
 
 
 def _update_pipeline_readback(
-    drive, *, probe=_UPDATE_PROBE, python=None, probe_models=False, verify_vectors=True,
+    drive, *, python=None, probe_models=False, verify_vectors=True,
 ):
-    script = probe.read_text(encoding='utf-8') + (
+    script = _UPDATE_PROBE.read_text(encoding='utf-8') + (
         f'\nprint(json.dumps(snapshot(probe_models={probe_models!r}, '
         f'verify_vectors={verify_vectors!r}), sort_keys=True))\n'
     )
@@ -1469,17 +1466,8 @@ def _runtime_python_with_payload(drive, manifest: Path) -> Path | None:
 
 # The locks an update and its peers take besides the daemon's own: each one
 # acquired in the running interpreter's layout, ``None`` when another holds it.
-# The pre-pass runtime keeps the lock modules under ``daecore.daemon``; this
-# tree has them at the package root.
-_PREDECESSOR_LOCK_IMPORTS = (
-    'from daecore import paths\n'
-    'from daecore.daemon.activation import update_lock_path\n'
-    'from daecore.daemon.filelock import acquire_held_lock\n'
-    'from daecore.daemon.lifecycle_gate import (\n'
-    '    LifecycleMode, acquire_host_config_lease, acquire_lifecycle_lease)\n'
-    'from daecore.observability.rotate import serialized_path\n'
-)
-_CANDIDATE_LOCK_IMPORTS = (
+# The supported predecessor and candidate use the same published lock paths.
+_LOCK_IMPORTS = (
     'from daecore import paths\n'
     'from daecore.daemon.switching import update_lock_path\n'
     'from daecore.held_lock import acquire_held_lock\n'
@@ -1512,7 +1500,7 @@ _SHARED_LOCKS = (
 )
 # Runs in the predecessor's interpreter: holds them until told to stop.
 _LOCK_HOLDER = (
-    'import json, sys\n' + _PREDECESSOR_LOCK_IMPORTS + _SHARED_LOCKS
+    'import json, sys\n' + _LOCK_IMPORTS + _SHARED_LOCKS
     + 'held = take()\n'
     "print(json.dumps({name: lock is not None for name, lock in held.items()}), flush=True)\n"
     'sys.stdin.read()\n'
@@ -1529,7 +1517,7 @@ def _lock_exclusion_readback(drive, *, candidate: Path, predecessor: Path):
         'from daecore import paths\n'
         'from daecore._exclusive_lock import LockHeldError\n'
         'from daecore.daemon import runtime\n'
-        'from daecore.daemon_lock import acquire_exclusive\n' + _CANDIDATE_LOCK_IMPORTS + _SHARED_LOCKS
+        'from daecore.daemon_lock import acquire_exclusive\n' + _LOCK_IMPORTS + _SHARED_LOCKS
         + 'state = runtime.health().state.value\n'
         'try:\n'
         "    with acquire_exclusive(paths.home() / 'daemon.lock'):\n"
@@ -1701,7 +1689,7 @@ def _exercise_forced_rollbacks(
         selected = drive.active_runtime_python()
         payload = _installed_payload_identity(selected) if selected is not None else None
         state_probe, state = _update_pipeline_readback(
-            drive, probe=_PREDECESSOR_PROBE, python=predecessor, verify_vectors=False,
+            drive, python=predecessor, verify_vectors=False,
         )
         problems = _pipeline_problems(before_state, state, candidate=False)
         fingerprint_outcome, fingerprint = _runtime_fingerprint_readback(drive, predecessor)
@@ -1787,7 +1775,7 @@ def _exercise_forced_rollbacks(
                 return None
     memory, memory_ok, memory_evidence = memory_search_readback(drive, token='promotaris')
     state_probe, state = _update_pipeline_readback(
-        drive, probe=_PREDECESSOR_PROBE, python=predecessor, verify_vectors=False,
+        drive, python=predecessor, verify_vectors=False,
     )
     served = bool(memory_ok and state is not None)
     if not served:
@@ -1870,7 +1858,7 @@ def exercise_update(
         return False
 
     before_probe, before_state = _update_pipeline_readback(
-        drive, probe=_PREDECESSOR_PROBE, python=predecessor, verify_vectors=False,
+        drive, python=predecessor, verify_vectors=False,
     )
     baseline_complete = bool(
         before_state

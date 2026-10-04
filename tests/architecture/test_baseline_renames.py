@@ -7,12 +7,9 @@ import pytest
 
 from tests.architecture import (
     _census,
-    _import_graph,
     _renames,
     test_hygiene_ratchets,
     test_import_edges,
-    test_import_loops,
-    test_private_crossings,
     test_private_reach,
 )
 
@@ -68,103 +65,6 @@ def test_each_recorded_entry_accounts_for_one_current_entry(recorded, current, m
     unaccounted = _renames.unaccounted(recorded, current, lambda entry: moves.get(entry, (entry,)))
 
     assert unaccounted == growth
-
-
-def _pairs(tmp_path, monkeypatch, recorded, current):
-    path = tmp_path / 'pairs.json'
-    path.write_text(json.dumps(recorded), encoding='utf-8')
-    monkeypatch.setattr(test_import_loops, 'PAIRS_PATH', path)
-    monkeypatch.setattr(_import_graph, 'deferred_package_loop_pairs', lambda: current)
-    return path
-
-
-def test_a_moved_loop_member_is_recorded_and_a_split_one_stays_in_one_part(tmp_path, monkeypatch):
-    path = _baseline(tmp_path, monkeypatch, test_import_loops, {
-        'daemon': ['daecore.daemon.lock', 'daecore.daemon.pidfile'],
-    })
-    _pairs(tmp_path, monkeypatch, [], [])
-    moved = {'daemon': ['daecore.daemon.pidfile'], 'storage': ['daecore.storage.process_lock']}
-    monkeypatch.setattr(_import_graph, 'loops_by_package', lambda: moved)
-
-    assert test_import_loops.write_baseline(
-        _map(tmp_path, modules={'daecore.daemon.lock': 'daecore.storage.process_lock'}),
-    ) == 0
-    assert _read(path) == moved
-
-    split = {'daemon': ['daecore.daemon.pidfile'],
-             'storage': ['daecore.storage.lock_a', 'daecore.storage.lock_b']}
-    monkeypatch.setattr(_import_graph, 'loops_by_package', lambda: split)
-    renames = _map(tmp_path, modules={
-        'daecore.storage.process_lock': ['daecore.storage.lock_a', 'daecore.storage.lock_b'],
-    })
-
-    assert test_import_loops.write_baseline(renames) == 1
-    assert _read(path) == moved
-
-
-def test_a_renamed_package_pair_keeps_its_place_and_a_split_one_cannot_double(tmp_path, monkeypatch):
-    _baseline(tmp_path, monkeypatch, test_import_loops, {})
-    monkeypatch.setattr(_import_graph, 'loops_by_package', lambda: {})
-    path = _pairs(tmp_path, monkeypatch, ['operations->cli'], ['retrieval->cli'])
-    renames = _map(tmp_path, pairs={'operations->cli': 'retrieval->cli'})
-
-    assert test_import_loops.write_baseline(renames) == 0
-    assert _read(path) == ['retrieval->cli']
-
-    _pairs(tmp_path, monkeypatch, ['retrieval->cli'], ['retrieval->cli', 'retrieval->server'])
-    split = _map(tmp_path, pairs={'retrieval->cli': ['retrieval->cli', 'retrieval->server']})
-    assert test_import_loops.write_baseline(split) == 1
-
-
-def test_merged_crossings_keep_every_consumer_and_one_seam(tmp_path, monkeypatch):
-    path = _baseline(tmp_path, monkeypatch, test_private_crossings, {
-        'daecore.storage.a': {'_open': {'seam': 'storage', 'consumers': ['daecore.cli.x']}},
-        'daecore.storage.b': {'_open': {'seam': 'storage', 'consumers': ['daecore.server.y']}},
-    })
-    renames = _map(tmp_path, modules={
-        'daecore.storage.a': 'daecore.storage.database',
-        'daecore.storage.b': 'daecore.storage.database',
-    })
-    monkeypatch.setattr(_census, 'private_crossings_by_owner', lambda: {
-        'daecore.storage.database': {'_open': ['daecore.cli.x', 'daecore.server.y']},
-    })
-
-    assert test_private_crossings.write_baseline(renames) == 0
-    assert _read(path) == {'daecore.storage.database': {
-        '_open': {'seam': 'storage', 'consumers': ['daecore.cli.x', 'daecore.server.y']},
-    }}
-
-
-def test_merged_crossings_from_different_seams_are_refused(tmp_path, monkeypatch):
-    _baseline(tmp_path, monkeypatch, test_private_crossings, {
-        'daecore.storage.a': {'_open': {'seam': 'storage', 'consumers': ['daecore.cli.x']}},
-        'daecore.storage.b': {'_open': {'seam': 'memory', 'consumers': ['daecore.cli.x']}},
-    })
-    renames = _map(tmp_path, modules={
-        'daecore.storage.a': 'daecore.storage.database',
-        'daecore.storage.b': 'daecore.storage.database',
-    })
-    monkeypatch.setattr(_census, 'private_crossings_by_owner', lambda: {
-        'daecore.storage.database': {'_open': ['daecore.cli.x']},
-    })
-
-    assert test_private_crossings.write_baseline(renames) == 1
-
-
-def test_a_split_consumer_may_keep_a_crossing_in_one_part(tmp_path, monkeypatch):
-    _baseline(tmp_path, monkeypatch, test_private_crossings, {
-        'daecore.retrieval.indexer': {
-            '_stale': {'seam': 'retrieval', 'consumers': ['daecore.server.watcher']},
-        },
-    })
-    renames = _map(tmp_path, modules={
-        'daecore.server.watcher': ['daecore.server.watch', 'daecore.server.events'],
-    })
-    monkeypatch.setattr(_census, 'private_crossings_by_owner', lambda: {
-        'daecore.retrieval.indexer': {'_stale': ['daecore.server.events', 'daecore.server.watch']},
-    })
-
-    assert test_private_crossings.write_baseline(renames) == 1
 
 
 def test_private_reach_names_follow_their_module_or_an_explicit_name_move(tmp_path, monkeypatch):

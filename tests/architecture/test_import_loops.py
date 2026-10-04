@@ -1,86 +1,47 @@
-"""Import-loop guards over src/daecore.
+"""Import loops must stay inside their reviewed package boundaries.
 
-``_import_graph`` builds the module graph from every runtime import: module
-level and deferred, absolute and relative, and the registered string routes;
-``if TYPE_CHECKING:`` imports are excluded.
-
-- Inside each top-level package, the modules that sit in any loop must equal
-  ``_baselines/import_loops.json``. A module joining a loop fails, and a module
-  that left every loop must leave the baseline in the same change, so a split
-  that turns one loop into two still has to shrink the set.
-- A loop of module-level imports never crosses a top-level package; none does
-  today, so this needs no baseline.
-- Across packages, the package pairs joined only by deferred or string
-  imports that close a package-level loop must equal
-  ``_baselines/deferred_package_loop_pairs.json``. A new deferred import that
-  joins two packages on a loop for the first time fails, and a pair that left
-  every loop must leave the baseline. ``test_layering`` holds the module-level
-  package edges; ``test_import_edges`` also lists the files behind the deferred
-  pairs that run against them.
-
-Regenerate both baselines with
-
-    python -m tests.architecture.test_import_loops --write [--rename MAP]
-
-which refuses to grow either; MAP carries module moves and renamed package
-pairs (``tests/architecture/_renames.py``), and an entry split in the map may
-keep its place in one of its parts only.
+Approved groups and deferred package pairs have an owner and a removal
+condition in approved_boundaries.json. There is no baseline writer: a
+boundary change needs review, and obsolete exceptions must be removed.
 """
 from __future__ import annotations
 
 import ast
-import json
-import sys
-from pathlib import Path
 
 import pytest
 
-from tests.architecture import _census, _import_graph, _renames
-
-BASELINE_PATH = Path(__file__).parent / '_baselines' / 'import_loops.json'
-PAIRS_PATH = Path(__file__).parent / '_baselines' / 'deferred_package_loop_pairs.json'
-_USAGE = 'usage: python -m tests.architecture.test_import_loops --write [--rename MAP]'
+from tests.architecture import _census, _import_graph
+from tests.architecture._boundary_contracts import approved_boundaries
 
 
-def _baseline() -> dict[str, list[str]]:
-    return json.loads(BASELINE_PATH.read_text(encoding='utf-8'))
-
-
-def _diff(current: dict[str, list[str]], baseline: dict[str, list[str]]) -> list[str]:
-    problems: list[str] = []
-    for package, modules in current.items():
-        joined = sorted(set(modules) - set(baseline.get(package, ())))
-        if joined:
-            problems.append(f'{package}: modules joined an import loop: {joined}')
-    for package, modules in baseline.items():
-        left = sorted(set(modules) - set(current.get(package, ())))
-        if left:
-            problems.append(f'{package}: modules left every loop; shrink the baseline: {left}')
+def _loop_differences(current, approved):
+    problems = []
+    for package in sorted(current.keys() | approved.keys()):
+        live = {tuple(group) for group in current.get(package, [])}
+        allowed = {tuple(group) for group in approved.get(package, {}).get('groups', [])}
+        problems.extend(f'{package}: unapproved loop {group}' for group in sorted(live - allowed))
+        problems.extend(f'{package}: remove obsolete loop exception {group}' for group in sorted(allowed - live))
     return problems
 
 
-def test_import_loops_match_the_baseline():
-    problems = _diff(_import_graph.loops_by_package(), _baseline())
-    assert not problems, (
-        f'import loops drifted from {BASELINE_PATH.name}:\n' + '\n'.join(problems)
+def test_import_loops_stay_inside_approved_groups():
+    problems = _loop_differences(
+        _import_graph.loop_components_by_package(), approved_boundaries('module_loops'),
     )
+    assert not problems, '\n'.join(problems)
 
 
-def _recorded_pairs() -> list[str]:
-    return json.loads(PAIRS_PATH.read_text(encoding='utf-8'))
-
-
-def test_deferred_package_loop_pairs_match_the_baseline():
+def test_deferred_package_loops_match_their_approved_pairs():
     current = set(_import_graph.deferred_package_loop_pairs())
-    recorded = set(_recorded_pairs())
-    problems = []
-    if current - recorded:
-        problems.append(f'deferred imports newly close a package loop: {sorted(current - recorded)}')
-    if recorded - current:
-        problems.append(
-            f'pairs left every package loop; shrink the baseline: {sorted(recorded - current)}'
-        )
-    assert not problems, f'package loop pairs drifted from {PAIRS_PATH.name}:\n' + '\n'.join(problems)
+    approved = {
+        f'{source}->{target}'
+        for source, entry in approved_boundaries('deferred_pairs').items()
+        for target in entry['targets']
+    }
+    assert current == approved, (
+        f'unapproved deferred loop pairs: {sorted(current - approved)}; '
+        f'remove obsolete exceptions: {sorted(approved - current)}'
+    )
 
 
 def test_no_module_level_loop_crosses_packages():
@@ -159,9 +120,24 @@ def test_relative_deferred_and_submodule_imports_are_edges(tmp_path, monkeypatch
         'daecore.pkg.c': frozenset({'deferred'}),
     }
     assert graph.edges['daecore.pkg.b'] == {'daecore.pkg.c': frozenset({'module'})}
-    assert _import_graph.loops_by_package(graph) == {
-        'pkg': ['daecore.pkg.a', 'daecore.pkg.b', 'daecore.pkg.c'],
+    assert _import_graph.loop_components_by_package(graph) == {
+        'pkg': [['daecore.pkg.a', 'daecore.pkg.b', 'daecore.pkg.c']],
     }
+
+
+def test_joining_approved_loops_does_not_hide_inside_the_same_member_set(tmp_path, monkeypatch):
+    graph = _tree(tmp_path, monkeypatch, {
+        '__init__.py': '', 'pkg/__init__.py': '',
+        'pkg/a.py': 'from . import b, c\n', 'pkg/b.py': 'from . import a\n',
+        'pkg/c.py': 'from . import a, d\n', 'pkg/d.py': 'from . import c\n',
+    })
+    approved = {'pkg': {'groups': [
+        ['daecore.pkg.a', 'daecore.pkg.b'], ['daecore.pkg.c', 'daecore.pkg.d'],
+    ]}}
+    problems = _loop_differences(_import_graph.loop_components_by_package(graph), approved)
+    assert len(problems) == 3
+    assert problems[0].startswith('pkg: unapproved loop ')
+    assert all('remove obsolete loop exception' in problem for problem in problems[1:])
 
 
 def test_type_checking_imports_are_not_edges_but_their_else_branch_is(tmp_path, monkeypatch):
@@ -178,7 +154,7 @@ def test_type_checking_imports_are_not_edges_but_their_else_branch_is(tmp_path, 
     })
 
     assert graph.edges['daecore.pkg.a'] == {'daecore.pkg.c': frozenset({'module'})}
-    assert _import_graph.loops_by_package(graph) == {}
+    assert _import_graph.loop_components_by_package(graph) == {}
 
 
 def test_an_outside_import_runs_the_target_package_init_first(tmp_path, monkeypatch):
@@ -405,36 +381,3 @@ def test_a_module_level_loop_across_packages_is_found(tmp_path, monkeypatch):
     assert _import_graph.module_level_loops_across_packages(graph) == [
         ['daecore.inference.probe_b', 'daecore.memory.probe_a'],
     ]
-
-
-def write_baseline(renames: _renames.RenameMap = _renames.EMPTY) -> int:
-    current = _import_graph.loops_by_package()
-    pairs = _import_graph.deferred_package_loop_pairs()
-    growth = []
-    if BASELINE_PATH.exists():
-        growth += _renames.unaccounted(
-            [module for modules in _baseline().values() for module in modules],
-            [module for modules in current.values() for module in modules],
-            renames.module,
-        )
-    if PAIRS_PATH.exists():
-        growth += _renames.unaccounted(_recorded_pairs(), pairs, renames.pair)
-    if growth:
-        print(
-            'refusing to grow the baselines; new loop members or package pairs:\n'
-            + '\n'.join(sorted(growth)),
-            file=sys.stderr,
-        )
-        return 1
-    BASELINE_PATH.write_text(json.dumps(current, indent=1) + '\n', encoding='utf-8')
-    PAIRS_PATH.write_text(json.dumps(pairs, indent=1) + '\n', encoding='utf-8')
-    members = sum(len(modules) for modules in current.values())
-    print(
-        f'wrote {BASELINE_PATH.name} ({len(current)} packages, {members} modules in loops) '
-        f'and {PAIRS_PATH.name} ({len(pairs)} package pairs)'
-    )
-    return 0
-
-
-if __name__ == '__main__':
-    raise SystemExit(write_baseline(_renames.writer_arguments(sys.argv[1:], _USAGE)))

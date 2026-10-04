@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 
 import pytest
@@ -233,18 +232,6 @@ def test_the_receipt_view_of_a_readback_carries_no_field_maps():
     assert not {'records', 'events', 'stored_records', 'stored_events'} & evidence.keys()
     assert evidence['memory_records'] == 2
     assert evidence['generation_pointer']['generation'] == 1
-
-
-# The predecessor probe imports the installed predecessor's module layout,
-# which later layouts no longer have, so only the installed rehearsal runs it.
-# Its bytes are pinned: a change needs a new probe, not an edit.
-PREDECESSOR_PROBE_SHA256 = '854aa2dd20806b7d94ee61991e43dad4bbb8c9ab1594fa9d5b9aae3f1e2715e8'
-
-
-def test_the_predecessor_probe_is_never_edited():
-    text = scenarios._PREDECESSOR_PROBE.read_text(encoding='utf-8')
-
-    assert hashlib.sha256(text.encode('utf-8')).hexdigest() == PREDECESSOR_PROBE_SHA256
 
 
 def test_pipeline_probe_retries_only_generation_contention(monkeypatch):

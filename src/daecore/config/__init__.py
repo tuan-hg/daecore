@@ -74,10 +74,6 @@ from daecore.config.schema import (
     effective_embedder_max_seq,
 )
 
-# The installed release's update probes import this spelling from this
-# package; it stays until no installation can still run those probes.
-_load_daemon_config = load_daemon_config
-
 __all__ = [
     # models and constants
     "DEFAULT_EMBED_MODEL",

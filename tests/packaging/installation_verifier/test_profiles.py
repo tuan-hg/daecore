@@ -1338,7 +1338,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     readers = []
 
     def readback(_drive, **kwargs):
-        before = kwargs.get('probe') == scenarios._PREDECESSOR_PROBE
+        before = kwargs.get('python') == predecessor
         readers.append(kwargs.get('python'))
         snapshot = complete_pipeline()
         snapshot['profile_mode'] = reported_before if before else reported_after

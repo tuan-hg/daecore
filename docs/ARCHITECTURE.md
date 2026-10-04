@@ -228,11 +228,19 @@ module-level imports creates a hidden cycle, and
 `tests/architecture/test_import_edges.py` ratchets those against a recorded
 baseline that only shrinks. Non-leaf root modules use the same identity in
 both directions, so those cycles are counted too.
-`tests/architecture/test_import_loops.py` covers loops through lazy imports
-as well: it records the modules in an import loop inside each package and the
-package pairs that only lazy imports join on a package-level loop, both of
-which may only shrink, and it refuses any loop of module-level imports that
-crosses packages.
+`tests/architecture/test_import_loops.py` also covers loops through lazy
+imports. Each existing loop group and deferred package pair is explicitly
+listed in `tests/architecture/approved_boundaries.json`, with its owner,
+reason, and removal condition. Joining two approved groups fails even when
+no new module enters a loop. Unlisted groups fail, obsolete exceptions must
+be removed, and module-level loops may never cross packages. These rules
+have no automatic baseline writer.
+
+Private names may cross package boundaries only through the exact approved
+caller list in that same file. Compatibility checks reject module-level
+`__getattr__` forwarding, writes of aliases into `sys.modules`, and undeclared
+forwarding-only modules. Existing public package interfaces have named owners
+and removal conditions; the published interfaces of deep modules remain valid.
 
 ```
 root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · document_formats · filesystem_walk

@@ -183,8 +183,8 @@ def rehearsal(tmp_path, monkeypatch):
     manifests = {tmp_path / 'baseline.json': 'p' * 64, tmp_path / 'candidate.json': 'c' * 64}
     states = []
 
-    def readback(_drive, *, probe, python=None, verify_vectors=True, **_kwargs):
-        assert probe == scenarios._PREDECESSOR_PROBE and verify_vectors is False
+    def readback(_drive, *, python=None, verify_vectors=True, **_kwargs):
+        assert verify_vectors is False
         states.append(python)
         return _outcome('{}'), _predecessor_state()
 

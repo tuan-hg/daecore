@@ -1,0 +1,636 @@
+{
+  "module_loops": {
+    "backup": {
+      "owner": "checkpoint restore",
+      "reason": "The checkpoint engine and restore flow share one transaction.",
+      "remove_when": "Remove when restore no longer calls back into the checkpoint engine.",
+      "groups": [
+        [
+          "daecore.backup.checkpoint.engine",
+          "daecore.backup.checkpoint.restore"
+        ]
+      ]
+    },
+    "cli": {
+      "owner": "command interfaces",
+      "reason": "Command packages still expose their current entry points.",
+      "remove_when": "Remove each group when its command interface is split and callers use the published owners.",
+      "groups": [
+        [
+          "daecore.cli.daemon_commands",
+          "daecore.cli.daemon_commands.lifecycle",
+          "daecore.cli.daemon_commands.serve",
+          "daecore.cli.daemon_commands.services",
+          "daecore.cli.daemon_commands.status"
+        ],
+        [
+          "daecore.cli.parser",
+          "daecore.cli.parser.builder",
+          "daecore.cli.parser.dispatch",
+          "daecore.cli.parser.entry",
+          "daecore.cli.parser.surface"
+        ],
+        [
+          "daecore.cli.relocate_commands",
+          "daecore.cli.relocate_commands.move",
+          "daecore.cli.relocate_commands.recovery"
+        ],
+        [
+          "daecore.cli.retrieval_commands",
+          "daecore.cli.retrieval_commands.refresh"
+        ]
+      ]
+    },
+    "config": {
+      "owner": "configuration authority",
+      "reason": "Authority loading is contained inside the configuration interface.",
+      "remove_when": "Remove when authority loading no longer imports its loader in both directions.",
+      "groups": [
+        [
+          "daecore.config.authority",
+          "daecore.config.loader"
+        ]
+      ]
+    },
+    "daemon": {
+      "owner": "maintenance records",
+      "reason": "Maintenance validation stays inside the record layer.",
+      "remove_when": "Remove when these record validators no longer depend on each other.",
+      "groups": [
+        [
+          "daecore.daemon.maintenance.adjudication",
+          "daecore.daemon.maintenance.identity",
+          "daecore.daemon.maintenance.manifest",
+          "daecore.daemon.maintenance.verification"
+        ]
+      ]
+    },
+    "inference": {
+      "owner": "execution profiles",
+      "reason": "Profile resolution is internal to the published profile interface.",
+      "remove_when": "Remove when profile resolution no longer imports that interface.",
+      "groups": [
+        [
+          "daecore.inference.profile",
+          "daecore.inference.profile.resolve"
+        ]
+      ]
+    },
+    "memory": {
+      "owner": "memory records and operations",
+      "reason": "The approved groups remain inside their individual memory layers.",
+      "remove_when": "Remove each group when its record validation or operation interface no longer requires the reverse import.",
+      "groups": [
+        [
+          "daecore.memory.canonical.backend",
+          "daecore.memory.canonical.record_holds"
+        ],
+        [
+          "daecore.memory.deferred_classification",
+          "daecore.memory.engine"
+        ],
+        [
+          "daecore.memory.forget",
+          "daecore.memory.store"
+        ],
+        [
+          "daecore.memory.native_import",
+          "daecore.memory.native_import.discovery",
+          "daecore.memory.native_import.mapping",
+          "daecore.memory.native_import.reconcile"
+        ],
+        [
+          "daecore.memory.records.citations",
+          "daecore.memory.records.coordinates",
+          "daecore.memory.records.lifecycle",
+          "daecore.memory.records.origin_rights",
+          "daecore.memory.records.schema",
+          "daecore.memory.records.validation"
+        ]
+      ]
+    },
+    "operations": {
+      "owner": "operation recovery",
+      "reason": "The recovery registry and its refresh adapter call each other only during recovery.",
+      "remove_when": "Remove when adapter dispatch no longer imports its registry in both directions.",
+      "groups": [
+        [
+          "daecore.operations.recovery",
+          "daecore.operations.refresh_recovery"
+        ]
+      ]
+    },
+    "parsers": {
+      "owner": "document parsing",
+      "reason": "The current parser entry point selects and registers its built-in parsers.",
+      "remove_when": "Remove when format providers replace the parser registration interface.",
+      "groups": [
+        [
+          "daecore.parsers",
+          "daecore.parsers.auto",
+          "daecore.parsers.builtin"
+        ]
+      ]
+    },
+    "server": {
+      "owner": "server request handling",
+      "reason": "Tool registration, service lifetime and response accounting have separate existing groups.",
+      "remove_when": "Remove each group when its registration or lifetime owner exposes an interface without the reverse import.",
+      "groups": [
+        [
+          "daecore.server.application",
+          "daecore.server.tools",
+          "daecore.server.tools.admin",
+          "daecore.server.tools.browse",
+          "daecore.server.tools.correction",
+          "daecore.server.tools.explore",
+          "daecore.server.tools.inspect",
+          "daecore.server.tools.memory",
+          "daecore.server.tools.recall",
+          "daecore.server.transport"
+        ],
+        [
+          "daecore.server.lifecycle",
+          "daecore.server.watcher",
+          "daecore.server.workspace_lifecycle"
+        ],
+        [
+          "daecore.server.response_write",
+          "daecore.server.return_credit"
+        ]
+      ]
+    },
+    "term": {
+      "owner": "terminal output",
+      "reason": "Current terminal helpers call the terminal entry point.",
+      "remove_when": "Remove when the terminal public interface owns those helpers directly.",
+      "groups": [
+        [
+          "daecore.term",
+          "daecore.term._brand",
+          "daecore.term._console",
+          "daecore.term._errors",
+          "daecore.term._prompt",
+          "daecore.term.lifecycle",
+          "daecore.term.live_region",
+          "daecore.term.progress",
+          "daecore.term.prompts",
+          "daecore.term.rendering"
+        ]
+      ]
+    },
+    "transfer": {
+      "owner": "transfer conversion and recovery",
+      "reason": "Conversion and recovery keep their separate existing groups.",
+      "remove_when": "Remove each group when its shared member or publication helpers move below both callers.",
+      "groups": [
+        [
+          "daecore.transfer.convert",
+          "daecore.transfer.members"
+        ],
+        [
+          "daecore.transfer.publish",
+          "daecore.transfer.recovery"
+        ]
+      ]
+    },
+    "workspace": {
+      "owner": "workspace registration",
+      "reason": "Registration, configuration changes and scope lookup share the current interface.",
+      "remove_when": "Remove when their shared lookups no longer call back into the transaction layer.",
+      "groups": [
+        [
+          "daecore.workspace.config_transaction",
+          "daecore.workspace.registry",
+          "daecore.workspace.scope"
+        ]
+      ]
+    }
+  },
+  "deferred_pairs": {
+    "admission": {
+      "owner": "admission module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "storage"
+      ]
+    },
+    "agent_use": {
+      "owner": "agent_use module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "assurance",
+        "operations"
+      ]
+    },
+    "assurance": {
+      "owner": "assurance module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "backup",
+        "config",
+        "daemon",
+        "inference",
+        "memory",
+        "observability",
+        "retrieval",
+        "security",
+        "setup",
+        "storage",
+        "workspace"
+      ]
+    },
+    "backup": {
+      "owner": "backup module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "retrieval",
+        "workspace"
+      ]
+    },
+    "cli": {
+      "owner": "cli module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "admission",
+        "chunking",
+        "inference",
+        "observability",
+        "reconcile",
+        "sentinel",
+        "server",
+        "workspace"
+      ]
+    },
+    "config": {
+      "owner": "config module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "admission",
+        "daemon",
+        "inference",
+        "storage",
+        "workspace"
+      ]
+    },
+    "daemon": {
+      "owner": "daemon module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "backup",
+        "config",
+        "inference",
+        "memory",
+        "reconcile",
+        "security",
+        "sentinel",
+        "server",
+        "setup",
+        "storage"
+      ]
+    },
+    "doctor": {
+      "owner": "doctor module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "storage"
+      ]
+    },
+    "inference": {
+      "owner": "inference module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "admission",
+        "config",
+        "daemon"
+      ]
+    },
+    "memory": {
+      "owner": "memory module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "backup",
+        "daemon",
+        "inference",
+        "parsers",
+        "reconcile",
+        "retrieval",
+        "security"
+      ]
+    },
+    "observability": {
+      "owner": "observability module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "security"
+      ]
+    },
+    "operations": {
+      "owner": "operations module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "backup",
+        "cli",
+        "daemon",
+        "observability",
+        "retrieval",
+        "storage",
+        "transfer",
+        "workspace"
+      ]
+    },
+    "reconcile": {
+      "owner": "reconcile module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "config",
+        "inference",
+        "memory",
+        "storage"
+      ]
+    },
+    "reports": {
+      "owner": "reports module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "memory",
+        "observability",
+        "storage"
+      ]
+    },
+    "retrieval": {
+      "owner": "retrieval module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "admission",
+        "chunking",
+        "security",
+        "server",
+        "workspace"
+      ]
+    },
+    "security": {
+      "owner": "security module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "operations",
+        "storage"
+      ]
+    },
+    "sentinel": {
+      "owner": "sentinel module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "operations"
+      ]
+    },
+    "server": {
+      "owner": "server module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "admission",
+        "agent_use",
+        "assurance",
+        "operations",
+        "security",
+        "sentinel",
+        "setup",
+        "sync"
+      ]
+    },
+    "setup": {
+      "owner": "setup module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "admission",
+        "cli",
+        "daemon",
+        "doctor",
+        "inference",
+        "reconcile",
+        "retrieval",
+        "security",
+        "server",
+        "sync",
+        "workspace"
+      ]
+    },
+    "status": {
+      "owner": "status module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "daemon",
+        "inference",
+        "retrieval",
+        "sentinel",
+        "storage",
+        "workspace"
+      ]
+    },
+    "storage": {
+      "owner": "storage module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "chunking",
+        "security"
+      ]
+    },
+    "sync": {
+      "owner": "sync module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "config",
+        "operations"
+      ]
+    },
+    "transfer": {
+      "owner": "transfer module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "config",
+        "daemon",
+        "retrieval",
+        "security",
+        "storage",
+        "workspace"
+      ]
+    },
+    "workspace": {
+      "owner": "workspace module interfaces",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "config",
+        "operations"
+      ]
+    }
+  },
+  "private_names": {
+    "daecore.term": {
+      "owner": "terminal public interface",
+      "reason": "Existing formatting and interrupt callers still use these private names.",
+      "remove_when": "Remove each name after its callers use the public terminal interface.",
+      "names": {
+        "_consume_interrupt_receipt": [
+          "daecore.cli.parser.entry"
+        ],
+        "_fmt_secs": [
+          "daecore.cli.daemon_commands.doctor",
+          "daecore.cli.models_commands",
+          "daecore.cli.retrieval_commands.refresh",
+          "daecore.cli.update_commands",
+          "daecore.doctor.deep.render",
+          "daecore.doctor.standard.render"
+        ],
+        "_reset_interrupt_receipt": [
+          "daecore.cli.parser.entry"
+        ],
+        "_truncate": [
+          "daecore.doctor.rendering"
+        ],
+        "_visible_len": [
+          "daecore.doctor.rendering"
+        ],
+        "_wrap_text": [
+          "daecore.doctor.rendering",
+          "daecore.doctor.standard.render"
+        ]
+      }
+    }
+  },
+  "forwarding_modules": {
+    "daecore.agent_use": {
+      "owner": "agent_use module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.assurance": {
+      "owner": "assurance module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.backup": {
+      "owner": "backup module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.backup.checkpoint": {
+      "owner": "backup.checkpoint module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.chunking": {
+      "owner": "chunking module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.cli.daemon_commands": {
+      "owner": "cli.daemon_commands module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.cli.parser": {
+      "owner": "cli.parser module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.cli.relocate_commands": {
+      "owner": "cli.relocate_commands module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.cli.retrieval_commands": {
+      "owner": "cli.retrieval_commands module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.config": {
+      "owner": "config public interface",
+      "reason": "This is the approved public interface of one deep module.",
+      "remove_when": "Remove if this package ceases to be a published deep-module interface."
+    },
+    "daecore.doctor.standard": {
+      "owner": "doctor.standard module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.documents": {
+      "owner": "documents module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.eval.counterfactual": {
+      "owner": "eval.counterfactual module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.eval.shadow_replay": {
+      "owner": "eval.shadow_replay module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.observability": {
+      "owner": "observability module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.reports": {
+      "owner": "reports module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.sentinel": {
+      "owner": "sentinel module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.server.tools": {
+      "owner": "server.tools module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.setup.merge": {
+      "owner": "setup.merge module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.storage.database": {
+      "owner": "storage public interface",
+      "reason": "This is the approved public interface of one deep module.",
+      "remove_when": "Remove if this package ceases to be a published deep-module interface."
+    },
+    "daecore.transfer": {
+      "owner": "transfer module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    },
+    "daecore.workspace": {
+      "owner": "workspace module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
+    }
+  }
+}

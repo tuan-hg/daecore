@@ -342,9 +342,6 @@ FAULT_TEST_INTERNALS = {
 }
 PLUGIN_MODULES = frozenset({'assurance', 'assurance_provider'})
 PLUGIN_IMPORTERS = ('src/daecore/assurance/', 'tests/assurance/')
-# A frozen copy of an older probe that runs inside the previous release, whose
-# layout it imports; a test pins its hash.
-EXEMPT_FILES = frozenset({'scripts/installation_verifier/predecessor_probe.py'})
 # Files whose string literals are data, not code: their imports still count.
 DATA_STRING_FILES = frozenset({
     # Rename-map fixtures: module paths as input for the baseline writer.
@@ -766,8 +763,6 @@ def _string_reaches(rel: str, tree: ast.AST) -> list[str]:
 
 def _modules_in_source(rel: str, text: str) -> list[str]:
     """Every module one file's source reaches, in the order the scan finds them."""
-    if rel in EXEMPT_FILES:
-        return []
     tree = ast.parse(text)
     modules = _reached_modules(rel, tree)
     if rel not in DATA_STRING_FILES:

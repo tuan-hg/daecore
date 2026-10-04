@@ -568,8 +568,8 @@ def package_of(module: str) -> str:
     return parts[1] if (_census.SRC / parts[1]).is_dir() else '(root)'
 
 
-def loops_by_package(graph: ImportGraph | None = None) -> dict[str, list[str]]:
-    """``{package: [modules in an import loop inside that package]}``.
+def loop_components_by_package(graph: ImportGraph | None = None) -> dict[str, list[list[str]]]:
+    """``{package: [[modules in one strongly connected component]]}``.
 
     Each top-level package is its own subgraph: edges between its modules,
     the package's own ``__init__`` included, with deferred and string edges.
@@ -579,17 +579,13 @@ def loops_by_package(graph: ImportGraph | None = None) -> dict[str, list[str]]:
     packages: dict[str, set[str]] = {}
     for module in graph.modules:
         packages.setdefault(package_of(module), set()).add(module)
-    members: dict[str, list[str]] = {}
+    members: dict[str, list[list[str]]] = {}
     for package, modules in sorted(packages.items()):
         subgraph = {
             module: {target for target in graph.edges[module] if target in modules}
             for module in modules
         }
-        looped = sorted(
-            module
-            for component in _census.strongly_connected_components(subgraph)
-            for module in component
-        )
+        looped = sorted(sorted(component) for component in _census.strongly_connected_components(subgraph))
         if looped:
             members[package] = looped
     return members
