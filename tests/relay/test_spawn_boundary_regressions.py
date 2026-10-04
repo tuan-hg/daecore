@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.relay._support import load_relay
 from tests._helpers.runtime_targets import make_runtime_target
+from tests.relay._support import load_relay
 
 
 @pytest.fixture
@@ -25,7 +25,6 @@ def attempt(tmp_path, monkeypatch):
         env=dict(os.environ), cwd=None, boot_log=None,
     )
     assert accepted
-    relay.time.sleep(relay.time.get_clock_info('time').resolution * 2 if os.name == 'nt' else 1.02)
     try:
         yield relay, home, attempt
     finally:
@@ -57,7 +56,10 @@ def test_unreadable_pidfile_never_authorizes_stopping_a_child(attempt, monkeypat
 @pytest.mark.parametrize('expired', [False, True])
 def test_dead_requester_cannot_stop_its_published_daemon(attempt, monkeypatch, expired):
     relay, home, monitor = attempt
-    (home / 'daemon.pid').write_text(json.dumps({'schema': relay.PIDFILE_SCHEMA, 'pid': monitor.pid, 'started_at': relay.time.time()}))
+    (home / 'daemon.pid').write_text(json.dumps({
+        'schema': relay.PIDFILE_SCHEMA, 'pid': monitor.pid,
+        'process_start_token': relay.process_start_token(monitor.pid),
+    }))
     pending = json.loads(monitor.pending_path.read_text())
     pending['owner']['start'] = 'an-exited-requester'
     pending['written_at'] -= relay.SPAWN_RECOVERY_WAIT_SEC + 1 if expired else 100

@@ -34,6 +34,7 @@ def _record(**overrides) -> dict:
         python_executable='C:/py/python.exe',
         config='C:/home/daecore.toml',
         attach_token='tok-abc',
+        process_start_token='133000000000000000',
     )
     base.update(overrides)
     return running_record(**base)
@@ -61,6 +62,7 @@ class WriterTests:
         assert parsed.pid == 4321
         assert parsed.fields['host'] == '127.0.0.1'
         assert parsed.fields['attach_token'] == 'tok-abc'
+        assert parsed.fields['process_start_token'] == '133000000000000000'
         # Atomic publication leaves no temp sibling behind, and the staging
         # name keeps the full suffix so it can never collide with the
         # heartbeat's `daemon.last_seen` staging under the same home.
@@ -151,7 +153,9 @@ class TransitionTests:
         assert parsed.fields['port'] == 7424
         assert parsed.fields['attach_token'] == 'tok-abc'
         transition_state(path, STATE_RUNNING, pid=4321)
-        assert read_pidfile(path).state == STATE_RUNNING
+        restored = read_pidfile(path)
+        assert restored.state == STATE_RUNNING
+        assert restored.fields['process_start_token'] == '133000000000000000'
 
     def test_transition_retries_a_transient_read_before_rewriting(
         self, tmp_path, monkeypatch,

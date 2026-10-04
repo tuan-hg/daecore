@@ -130,6 +130,10 @@ try:
     record = json.loads(pidfile.read_text(encoding="utf-8"))
     out["pidfile_schema"] = record.get("schema")
     out["pidfile_state"] = record.get("state")
+    if os.name == 'nt' or sys.platform.startswith('linux'):
+        from daecore.relay import process_start_token
+        assert record.get('process_start_token') == process_start_token(record['pid'])
+        assert record['process_start_token'], 'daemon published no native process identity'
     token = record.get("attach_token")
     out["token_present"] = bool(token)
     out["t_pidfile"] = round(time.monotonic() - t_spawn, 3)

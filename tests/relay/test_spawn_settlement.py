@@ -6,8 +6,8 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,7 +15,6 @@ import pytest
 
 from daecore.daemon import process_control as control
 from tests._helpers.runtime_targets import make_runtime_target
-
 from tests.relay._support import load_relay
 
 relay = load_relay('daecore_relay_settlement')
@@ -104,11 +103,45 @@ def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeyp
             child.wait(timeout=5)
 
 
+@pytest.mark.parametrize('probe_finishes_at', [.5, 1.0, 1.5])
+def test_fallback_dispatch_rechecks_deadline_after_admission(
+    isolated_home, monkeypatch, probe_finishes_at,
+):
+    now = [0.0]
+    probes = []
+    dispatched = []
+
+    def probe(*_args):
+        probes.append(True)
+        if len(probes) == 2:
+            now[0] = probe_finishes_at
+        return False
+
+    def spawn(command, **_kwargs):
+        dispatched.append(command[0])
+        return False, None
+
+    for name in (
+        '_native_uninstall_spawn_refusal', '_native_maintenance_artifact_refusal',
+        '_native_lifecycle_spawn_refusal',
+    ):
+        monkeypatch.setattr(relay, name, lambda: None)
+    monkeypatch.setattr(relay, '_native_lifecycle_state', lambda: 'enabled')
+    monkeypatch.setattr(relay, '_update_in_progress', lambda: False)
+    monkeypatch.setattr(relay, '_local_daemon_identity', probe)
+    monkeypatch.setattr(relay.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(relay, '_daecore_serve_commands', lambda _selection: [['first'], ['fallback']])
+    monkeypatch.setattr(relay, 'spawn_daemon_process', spawn)
+    monkeypatch.setattr(relay, '_open_daemon_boot_log', lambda _cmd: None)
+
+    assert not relay._spawn_elected_daemon('127.0.0.1', 12345, deadline=1.0)
+    assert dispatched == (['first', 'fallback'] if probe_finishes_at < 1.0 else ['first'])
+
+
 def _sleeping_attempt():
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
     accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
     assert accepted
-    time.sleep(time.get_clock_info('time').resolution * 2 if os.name == 'nt' else 1.02)
     return attempt
 
 
@@ -132,7 +165,7 @@ def test_posix_cleanup_without_start_tokens_preserves_readiness(
     attempt.state_path.write_text(json.dumps(state))
     if not owned:
         attempt.process = None
-    monkeypatch.setattr(relay, '_spawn_process_identity', lambda _pid: None)
+    monkeypatch.setattr(relay, 'process_start_token', lambda _pid: None)
     if readiness != 'none':
         (isolated_home / 'daemon.pid').write_text(json.dumps({
             'schema': relay.PIDFILE_SCHEMA,
@@ -193,7 +226,7 @@ def test_unsettled_child_blocks_both_elections_until_identity_is_settled(isolate
 
 @pytest.mark.parametrize('observed', ['another-start', None])
 def test_pid_reuse_or_unverifiable_identity_never_authorizes_a_signal(monkeypatch, observed, tmp_path):
-    monkeypatch.setattr(relay, '_spawn_process_identity', lambda _pid: observed)
+    monkeypatch.setattr(relay, 'process_start_token', lambda _pid: observed)
     monkeypatch.setattr(relay, '_spawn_process_handle', lambda *_a: pytest.fail('unverified PID was signalled'))
     assert relay._stop_spawn_process({'pid': 123456, 'start': 'original-start'}, home=tmp_path) is (observed is not None)
 
@@ -205,13 +238,13 @@ def test_access_denied_is_not_evidence_that_a_child_exited(monkeypatch, tmp_path
 
     monkeypatch.setattr(relay, '_spawn_process_handle', denied)
     monkeypatch.setattr(relay, 'pid_is_alive', lambda _pid: False)
-    assert relay._spawn_process_identity(123456) is None
+    assert relay.process_start_token(123456) is None
     assert not relay._stop_spawn_process({'pid': 123456, 'start': 'recorded-start'}, home=tmp_path)
 
 
 def test_unverifiable_owner_blocks_before_the_recovery_bound(isolated_home, monkeypatch):
     attempt = _sleeping_attempt()
-    identity = relay._spawn_process_identity
+    identity = relay.process_start_token
     try:
         state = json.loads(attempt.state_path.read_text())
         state['owner']['start'] = None
@@ -219,11 +252,11 @@ def test_unverifiable_owner_blocks_before_the_recovery_bound(isolated_home, monk
         pending = json.loads(attempt.pending_path.read_text())
         pending['owner']['start'] = None
         attempt.pending_path.write_text(json.dumps(pending))
-        monkeypatch.setattr(relay, '_spawn_process_identity', lambda _pid: 'an-observed-process')
+        monkeypatch.setattr(relay, 'process_start_token', lambda _pid: 'an-observed-process')
         assert not relay.settle_pending_spawn(isolated_home)
         assert attempt.pending_path.exists() and attempt.process.poll() is None
     finally:
-        monkeypatch.setattr(relay, '_spawn_process_identity', identity)
+        monkeypatch.setattr(relay, 'process_start_token', identity)
         _cleanup(attempt)
 
 
@@ -234,7 +267,7 @@ def test_unverifiable_descendant_keeps_the_attempt_reserved(isolated_home, monke
         env=dict(os.environ), cwd=None, boot_log=None,
     )
     assert accepted
-    identity = relay._spawn_process_identity
+    identity = relay.process_start_token
     try:
         deadline = time.monotonic() + 5
         descendants = []
@@ -244,11 +277,11 @@ def test_unverifiable_descendant_keeps_the_attempt_reserved(isolated_home, monke
             time.sleep(.01)
         assert descendants
         child_pid = descendants[0]['pid']
-        monkeypatch.setattr(relay, '_spawn_process_identity', lambda pid: None if pid == child_pid else identity(pid))
+        monkeypatch.setattr(relay, 'process_start_token', lambda pid: None if pid == child_pid else identity(pid))
         assert not attempt.finish()
         assert attempt.pending_path.exists() and attempt.process.poll() is None
     finally:
-        monkeypatch.setattr(relay, '_spawn_process_identity', identity)
+        monkeypatch.setattr(relay, 'process_start_token', identity)
         assert attempt.finish()
         _cleanup(attempt)
 

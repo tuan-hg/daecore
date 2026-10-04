@@ -19,6 +19,8 @@ Stable relay            ``host``, ``port``, ``tool_timeout_sec``,
                         ``attach_token``, ``python_executable``, and the
                         generation tuple (``pid``, ``started_at``,
                         ``runtime_fingerprint``)
+Spawn settlement        ``pid``, ``process_start_token`` matched to the OS;
+                        absent or unreadable identity retains custody
 Attachment clients      ``attach_token`` — only alongside ``host``/``port``
                         from the same read, never from a cached value
 Update replacement      ``version``, ``runtime_fingerprint`` (as evidence to
@@ -136,6 +138,7 @@ def running_record(
     config: str | None,
     attach_token: str,
     process_executable: str | None = None,
+    process_start_token: str | None = None,
 ) -> dict:
     record = {
         'schema': PIDFILE_SCHEMA,
@@ -153,6 +156,8 @@ def running_record(
     }
     if process_executable is not None:
         record['process_executable'] = process_executable
+    if process_start_token is not None:
+        record['process_start_token'] = process_start_token
     return record
 
 

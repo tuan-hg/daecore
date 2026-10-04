@@ -597,6 +597,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             except Exception:  # noqa: BLE001 — pidfile must stay best-effort
                 _tool_timeout = None
             from daecore.daemon.pidfile import running_record, write_pidfile
+            from daecore.relay import process_start_token
             pidfile_data = running_record(
                 pid=_os.getpid(),
                 host=host,
@@ -608,6 +609,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 python_executable=_runtime_python,
                 config=_config_path,
                 attach_token=attach_token,
+                process_start_token=process_start_token(_os.getpid()),
                 process_executable=(
                     sys.executable if _runtime_python != sys.executable else None
                 ),

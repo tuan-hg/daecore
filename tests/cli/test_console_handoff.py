@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -140,3 +141,78 @@ def test_consoleless_parent_preserves_a_real_stdio_round_trip(target, tmp_path, 
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {'console': 0, 'line': 'stdio round trip\n'}
+
+
+def test_source_wheel_backend_and_its_child_inherit_no_window(tmp_path):
+    """Exercise quiet source builds without putting a regression on the user's desktop."""
+    from ctypes import wintypes
+
+    source = tmp_path / 'source'
+    source.mkdir()
+    (source / 'pyproject.toml').write_text(
+        '[build-system]\nrequires = []\nbuild-backend = "backend"\nbackend-path = ["."]\n',
+        encoding='utf-8',
+    )
+    observe = (
+        "import ctypes, json; "
+        "k = ctypes.WinDLL('kernel32'); u = ctypes.WinDLL('user32'); "
+        "k.GetConsoleWindow.restype = ctypes.c_void_p; "
+        "u.IsWindowVisible.argtypes = [ctypes.c_void_p]; "
+        "w = k.GetConsoleWindow(); "
+        "print(json.dumps({'console': bool(w), 'visible': bool(w and u.IsWindowVisible(w))}))"
+    )
+    observations = tmp_path / 'consoles.json'
+    backend = '''import contextlib, io, json, subprocess, sys, zipfile
+from pathlib import Path
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    report = io.StringIO()
+    with contextlib.redirect_stdout(report):
+        exec(OBSERVE)
+    child = subprocess.run([sys.executable, '-c', OBSERVE], capture_output=True, text=True, check=True)
+    Path(OBSERVATIONS).write_text(json.dumps([json.loads(report.getvalue()), json.loads(child.stdout)]))
+    name = 'daecore-0.0.0-py3-none-any.whl'
+    with zipfile.ZipFile(Path(wheel_directory) / name, 'w') as wheel:
+        wheel.writestr('daecore/__init__.py', '')
+        wheel.writestr('daecore-0.0.0.dist-info/METADATA', 'Metadata-Version: 2.1\\nName: daecore\\nVersion: 0.0.0\\n')
+        wheel.writestr('daecore-0.0.0.dist-info/WHEEL', 'Wheel-Version: 1.0\\nGenerator: test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')
+        wheel.writestr('daecore-0.0.0.dist-info/RECORD', '')
+    return name
+'''
+    (source / 'backend.py').write_text(
+        f'OBSERVE = {observe!r}\nOBSERVATIONS = {str(observations)!r}\n' + backend,
+        encoding='utf-8',
+    )
+    driver = (
+        observe + '\nfrom daecore.cli.update_commands import _build_source_wheels\n'
+        f'with _build_source_wheels({str(source)!r}) as result:\n'
+        '    assert len(result[0]) == 1 and result[1] == "0.0.0"\n'
+    )
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.CreateDesktopW.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+    ]
+    user.CreateDesktopW.restype = wintypes.HANDLE
+    user.CloseDesktop.argtypes = [wintypes.HANDLE]
+    name = 'DaecorePipTest-' + uuid.uuid4().hex
+    desktop = user.CreateDesktopW(name, None, None, 0, 0xF01FF, None)
+    if not desktop:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        startup = subprocess.STARTUPINFO()
+        startup.lpDesktop = name  # Never switched onto the user's screen.
+        env = dict(os.environ, PYTHONPATH=str(SRC), PIP_NO_INDEX='1', PIP_DISABLE_PIP_VERSION_CHECK='1')
+        result = subprocess.run(
+            [sys.executable, '-u', '-c', driver], cwd=tmp_path, env=env,
+            startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE,
+            capture_output=True, text=True, encoding='utf-8', timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        # The parent has a visible console on the isolated desktop: without
+        # quiet-update suppression, pip would inherit it and this test fails.
+        assert json.loads(result.stdout.splitlines()[0]) == {'console': True, 'visible': True}
+        assert json.loads(observations.read_text()) == [
+            {'console': False, 'visible': False}, {'console': False, 'visible': False},
+        ]
+    finally:
+        assert user.CloseDesktop(desktop), ctypes.get_last_error()

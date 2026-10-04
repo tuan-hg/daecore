@@ -1,8 +1,8 @@
 """Windows Job Object escape for demand-started daemon processes."""
 from __future__ import annotations
 
-import json
 import base64
+import json
 import os
 import subprocess
 import sys
@@ -369,7 +369,7 @@ def test_broker_process_uses_request_paths_and_child_environment(monkeypatch, tm
         state = json.loads(attempt.state_path.read_text(encoding='utf-8'))
         assert [child['pid'] for child in state['children']] == [result['pid']]
         deadline = time.monotonic() + 5
-        while relay._spawn_process_identity(result['pid']) != '' and time.monotonic() < deadline:
+        while relay.process_start_token(result['pid']) != '' and time.monotonic() < deadline:
             time.sleep(.01)
         assert json.loads(output.read_text()) == {
             'DAECORE_HOME': str(home), 'LOCALAPPDATA': str(requester_base),
@@ -424,7 +424,7 @@ def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd, la
         assert result.returncode == 0, result.stderr
         response = json.loads(relay._spawn_result_path(request).read_text())
         deadline = time.monotonic() + 5
-        while relay._spawn_process_identity(response['pid']) != '' and time.monotonic() < deadline:
+        while relay.process_start_token(response['pid']) != '' and time.monotonic() < deadline:
             time.sleep(.01)
         expected = caller if cwd is None else caller / cwd
         assert json.loads(output.read_text()) == {

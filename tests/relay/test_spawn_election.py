@@ -118,6 +118,7 @@ home = relay.daecore_home()
 home.mkdir(exist_ok=True)
 temporary = home / 'publication.tmp'
 temporary.write_text(json.dumps({'schema': 2, 'state': 'running', 'pid': pid,
+    'process_start_token': relay.process_start_token(pid),
     'host': '127.0.0.1', 'port': port, 'attach_token': secret}), encoding='utf-8')
 os.replace(temporary, home / 'daemon.pid')
 (root / ('serving-' + str(pid))).touch()

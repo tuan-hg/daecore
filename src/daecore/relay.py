@@ -4165,7 +4165,7 @@ def _spawn_process_handle(pid: int):
         kernel.CloseHandle(handle)
 
 
-def _spawn_process_identity(pid: int) -> str | None:
+def process_start_token(pid: int) -> str | None:
     """A start token, empty for a confirmed exit, or None if unobservable."""
     try:
         if os.name == 'nt':
@@ -4232,13 +4232,13 @@ def _spawn_descendants(record: dict, *, stopped_root: bool = False) -> list[dict
     seen = {record['pid']}
     while pending:
         parent = pending.pop()
-        if not (stopped_root and parent is record) and _spawn_process_identity(parent['pid']) != parent['start']:
+        if not (stopped_root and parent is record) and process_start_token(parent['pid']) != parent['start']:
             continue
         for pid in parents.get(parent['pid'], []):
             if pid in seen:
                 continue
             seen.add(pid)
-            start = _spawn_process_identity(pid)
+            start = process_start_token(pid)
             if start is None:
                 raise OSError('daemon child identity could not be verified')
             if start and int(start) >= int(parent['start']):
@@ -4270,7 +4270,7 @@ def _stop_spawn_process(record: dict, owned=None, remember_children=None, *, hom
         if owned is not None and getattr(owned, 'pid', None) == pid:
             if owned.poll() is not None:
                 return True
-        observed = _spawn_process_identity(pid)
+        observed = process_start_token(pid)
         if observed == '' or (expected and observed and observed != expected):
             return True
         # The publication lock is held through the complete tree walk. A late
@@ -4306,7 +4306,7 @@ def _stop_spawn_process(record: dict, owned=None, remember_children=None, *, hom
 
             fd = os.pidfd_open(pid)
             try:
-                pinned_start = _spawn_process_identity(pid)
+                pinned_start = process_start_token(pid)
                 if pinned_start is None:
                     return False
                 if pinned_start != expected:
@@ -4366,7 +4366,7 @@ def _spawn_record_status(record) -> str:
     expected = record.get('start')
     if expected is not None and not isinstance(expected, str):
         return 'unknown'
-    observed = _spawn_process_identity(record['pid'])
+    observed = process_start_token(record['pid'])
     if observed == '' or (expected and observed and expected != observed):
         return 'gone'
     return 'live' if expected and observed == expected else 'unknown'
@@ -4396,57 +4396,31 @@ def _spawn_children_protection(home: Path, children: list[dict]) -> bool | None:
             continue
         if status != 'live':
             return None
-        created = _spawn_created_at(child)
-        published = record['fields'].get('started_at')
-        import math
-
-        if created is None or type(published) not in (int, float):
+        published = record['fields'].get('process_start_token')
+        if not _valid_process_start_token(published):
             return None
-        try:
-            if not math.isfinite(published) or published <= 0:
-                return None
-        except OverflowError:
-            return None
-        # Older Python runtimes stamp publication with a coarse wall clock.
-        # A sub-tick difference is uncertainty, not proof of a reused PID.
-        resolution = time.get_clock_info('time').resolution
-        if os.name == 'nt':
-            import ctypes
-
-            adjustment, increment, disabled = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_int()
-            query = ctypes.WinDLL('kernel32', use_last_error=True).GetSystemTimeAdjustment
-            query.argtypes = [ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)]
-            query.restype = ctypes.c_int
-            if not query(ctypes.byref(adjustment), ctypes.byref(increment), ctypes.byref(disabled)):
-                return None
-            resolution = max(resolution, increment.value / 10_000_000)
-        if published > time.time() + resolution:
-            return None
-        # Linux btime is in whole seconds and start ticks are also rounded.
-        # They bound creation; they do not prove an exact wall timestamp.
-        precision = 0.0 if os.name == 'nt' else 1.0 + 1.0 / os.sysconf('SC_CLK_TCK')
-        if published >= created + precision:
-            return True
-        if published >= created:
-            return None
-        return None if created - published <= resolution else False
+        # The OS token is stable across clock steps. Missing or malformed
+        # tokens retain custody, including records from retained runtimes.
+        return published == child['start']
     return False
 
 
-def _spawn_created_at(record: dict) -> float | None:
-    """Native creation time, or its lower bound for Linux's rounded fields."""
-    try:
-        if os.name == 'nt':
-            return (int(record['start']) - 116444736000000000) / 10_000_000
-        boot, ticks = record['start'].rsplit(':', 1)
-        if Path('/proc/sys/kernel/random/boot_id').read_text().strip() != boot:
-            return None
-        for line in Path('/proc/stat').read_text().splitlines():
-            if line.startswith('btime '):
-                return int(line.split()[1]) + int(ticks) / os.sysconf('SC_CLK_TCK')
-    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
-        pass
-    return None
+def _valid_process_start_token(token) -> bool:
+    """Only a native token can prove that a pidfile names another incarnation."""
+    if not isinstance(token, str):
+        return False
+    ticks = token
+    if os.name != 'nt':
+        boot, separator, ticks = token.partition(':')
+        try:
+            if not separator or str(uuid.UUID(boot)) != boot:
+                return False
+        except ValueError:
+            return False
+    return (
+        0 < len(ticks) <= 20 and ticks.isascii() and ticks.isdecimal()
+        and str(int(ticks)) == ticks and 0 < int(ticks) < 2**64
+    )
 
 
 PIDFILE_WRITE_RETRY_DELAYS = (0.0, 0.02, 0.05, 0.1, 0.2, 0.4)
@@ -4625,7 +4599,7 @@ def settle_pending_spawn(home: Path) -> bool:
             if protection is None and 'live' in statuses:
                 return False
             if protection is False:
-                for child, status in zip(children, statuses):
+                for child, status in zip(children, statuses, strict=True):
                     if status == 'live' and not _stop_spawn_process(child, home=publication_home):
                         return False
             # Unknown publication authorizes no stop. After the bound, lost
@@ -4672,7 +4646,7 @@ class DaemonSpawnAttempt:
                 json.dump({'schema': SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': self.identity, 'outcome': 'pending'}, stream)
             self._write({
                 'schema': SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': self.identity,
-                'owner': {'pid': os.getpid(), 'start': _spawn_process_identity(os.getpid())},
+                'owner': {'pid': os.getpid(), 'start': process_start_token(os.getpid())},
                 'children': [],
             })
         env[SPAWN_OUTCOME_ENV] = str(self.path)
@@ -4957,7 +4931,7 @@ def tracked_daemon_popen(cmd, *, reservation_path: Path | None = None, **kwargs)
             raise
         pid = getattr(process, 'pid', None)
         if type(pid) is int:
-            state.setdefault('children', []).append({'pid': pid, 'start': _spawn_process_identity(pid)})
+            state.setdefault('children', []).append({'pid': pid, 'start': process_start_token(pid)})
         state['launching'] = False
         try:
             attempt._write(state)
@@ -5621,6 +5595,8 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
             turn = _spawn_turn(host, port, deadline=deadline)
             if turn != 'lead':
                 return turn == 'ready'
+        if deadline - time.monotonic() <= 0:
+            return False
         cmd = [*prefix, 'serve', '--host', host, '--port', str(port)]
         accepted, process = spawn_daemon_process(
             cmd, env=_relay_spawn_env(prefix, selection), cwd=None,

@@ -27,6 +27,7 @@ def _record(pid: int) -> dict:
         python_executable='py',
         config=None,
         attach_token='tok',
+        process_start_token='133000000000000000',
     )
 
 
@@ -54,6 +55,7 @@ def test_draining_lands_in_the_bound_override_pidfile(
     # Identity fields survive the transition (same-pid rewrite).
     assert doc['attach_token'] == 'tok'
     assert doc['port'] == 7424
+    assert doc['process_start_token'] == '133000000000000000'
     # Nothing was written into the default location: with a bound override,
     # the default path may belong to a different daemon's record.
     assert not (default_home / 'daemon.pid').exists()

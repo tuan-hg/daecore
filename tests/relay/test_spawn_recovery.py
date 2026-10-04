@@ -11,7 +11,6 @@ import pytest
 
 from tests.relay._support import load_relay
 
-
 WAIT = 915.0  # Three 300-second readiness intervals and the broker's 15 seconds.
 OWNER = {'pid': 10101, 'start': 'recorded-owner'}
 
@@ -23,9 +22,9 @@ def recovery(tmp_path, monkeypatch):
     monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
     clock = [1800000000.0]
     monkeypatch.setattr(relay.time, 'time', lambda: clock[0])
-    identity = relay._spawn_process_identity
+    identity = relay.process_start_token
     owner_state = ['']
-    monkeypatch.setattr(relay, '_spawn_process_identity', lambda pid: owner_state[0] if pid == OWNER['pid'] else identity(pid))
+    monkeypatch.setattr(relay, 'process_start_token', lambda pid: owner_state[0] if pid == OWNER['pid'] else identity(pid))
     return relay, tmp_path, clock, owner_state
 
 
@@ -119,8 +118,8 @@ def test_unreadable_pidfile_expires_only_without_a_proven_live_child(recovery, m
     state['children'] = [{'pid': 20202, 'start': 'child-start'}]
     attempt.state_path.write_text(json.dumps(state))
     (home / 'daemon.pid').write_text('{incomplete')
-    identity = relay._spawn_process_identity
-    monkeypatch.setattr(relay, '_spawn_process_identity', lambda pid: observed if pid == 20202 else identity(pid))
+    identity = relay.process_start_token
+    monkeypatch.setattr(relay, 'process_start_token', lambda pid: observed if pid == 20202 else identity(pid))
     monkeypatch.setattr(relay, '_stop_spawn_process', lambda *_a, **_k: pytest.fail('unknown pidfile authorized a stop'))
     with relay.daemon_spawn_election(home) as elected:
         assert not elected

@@ -25,7 +25,6 @@ def attempt(tmp_path, monkeypatch):
         env=dict(os.environ), cwd=None, boot_log=None,
     )
     assert accepted
-    time.sleep(time.get_clock_info('time').resolution * 2 if os.name == 'nt' else 1.02)
     try:
         yield relay, monitor, tmp_path
     finally:
@@ -157,7 +156,10 @@ def test_publication_owner_blocks_settlement_and_keeps_its_child(attempt, monkey
 
 def test_expiry_uses_the_recorded_childs_home_after_the_caller_moves(attempt):
     relay, monitor, home = attempt
-    pidfile.write_pidfile(home / 'daemon.pid', {'schema': 2, 'pid': monitor.pid, 'started_at': time.time()})
+    pidfile.write_pidfile(home / 'daemon.pid', {
+        'schema': 2, 'pid': monitor.pid,
+        'process_start_token': relay.process_start_token(monitor.pid),
+    })
     state = json.loads(monitor.state_path.read_text())
     state['schema'] = -1
     monitor.state_path.write_text(json.dumps(state))
@@ -169,6 +171,29 @@ def test_expiry_uses_the_recorded_childs_home_after_the_caller_moves(attempt):
     other.mkdir()
     assert relay.settle_pending_spawn(other)
     assert monitor.process.poll() is None
+
+
+@pytest.mark.parametrize('expiry', [False, True])
+@pytest.mark.parametrize('clock_step', [-3600, 3600])
+def test_clock_changes_cannot_stop_a_published_child(attempt, expiry, clock_step):
+    relay, monitor, home = attempt
+    pidfile.write_pidfile(home / 'daemon.pid', {
+        'schema': relay.PIDFILE_SCHEMA,
+        'pid': monitor.pid,
+        'started_at': time.time() + clock_step,
+        'process_start_token': relay.process_start_token(monitor.pid),
+    })
+    if expiry:
+        state = json.loads(monitor.state_path.read_text())
+        state['schema'] = -1
+        monitor.state_path.write_text(json.dumps(state))
+        pending = json.loads(monitor.pending_path.read_text())
+        pending['owner']['start'] = 'exited-owner'
+        pending['written_at'] -= relay.SPAWN_RECOVERY_WAIT_SEC + 1
+        monitor.pending_path.write_text(json.dumps(pending))
+    assert (relay.settle_pending_spawn(home) if expiry else monitor.finish())
+    assert monitor.process.poll() is None
+    assert not monitor.pending_path.exists()
 
 
 @pytest.mark.parametrize('record', [{'pid': 'bad', 'start': 'bad'}, {'pid': 1, 'start': {}}])
@@ -186,26 +211,54 @@ def test_expiry_never_sends_malformed_child_identities_to_native_census(attempt,
     assert monitor.process.poll() is None
 
 
-@pytest.mark.parametrize('stamp', ['old', 'current', 'missing', 'invalid', 'unknown-incarnation', 'rounded', 'future'])
+@pytest.mark.parametrize('stamp', [
+    'previous', 'current', 'missing', 'invalid', 'empty', 'non-string',
+    'noncanonical', 'overflow', 'unknown-incarnation',
+])
 def test_only_this_incarnations_publication_releases_custody(attempt, monkeypatch, stamp):
     relay, monitor, home = attempt
-    record = {'schema': 2, 'pid': monitor.pid}
-    if stamp not in {'missing', 'unknown-incarnation'}:
-        record['started_at'] = 1 if stamp == 'old' else (time.time() if stamp == 'current' else 'bad')
+    token = relay.process_start_token(monitor.pid)
+    prefix, separator, ticks = token.rpartition(':')
+    record = {'schema': 2, 'pid': monitor.pid, 'started_at': 1}
+    if stamp != 'missing':
+        record['process_start_token'] = {
+            'invalid': 'not-a-native-token', 'empty': '', 'non-string': {},
+            'noncanonical': prefix + separator + '01',
+            'overflow': prefix + separator + '18446744073709551616',
+        }.get(stamp, token)
+    if stamp == 'previous':
+        record['process_start_token'] = prefix + separator + str(int(ticks) - 1)
     if stamp == 'unknown-incarnation':
-        record['started_at'] = time.time()
-        identity = relay._spawn_process_identity
-        monkeypatch.setattr(relay, '_spawn_process_identity', lambda pid: None if pid == monitor.pid else identity(pid))
-    if stamp == 'rounded':
-        child = json.loads(monitor.state_path.read_text())['children'][0]
-        record['started_at'] = relay._spawn_created_at(child) - time.get_clock_info('time').resolution / 2
-    if stamp == 'future':
-        record['started_at'] = time.time() + 60
+        identity = relay.process_start_token
+        monkeypatch.setattr(relay, 'process_start_token', lambda pid: None if pid == monitor.pid else identity(pid))
     pidfile.write_pidfile(home / 'daemon.pid', record)
     result = monitor.finish()
-    assert result is (stamp in {'old', 'current'})
-    assert (monitor.process.poll() is None) is (stamp != 'old')
-    assert monitor.pending_path.exists() is (stamp not in {'old', 'current'})
+    assert result is (stamp in {'previous', 'current'})
+    assert (monitor.process.poll() is None) is (stamp != 'previous')
+    assert monitor.pending_path.exists() is (stamp not in {'previous', 'current'})
+
+
+@pytest.mark.parametrize('expiry', [False, True])
+def test_tokenless_publication_keeps_custody_until_the_child_exits(attempt, expiry):
+    relay, monitor, home = attempt
+    pidfile.write_pidfile(home / 'daemon.pid', {
+        'schema': 2, 'pid': monitor.pid, 'started_at': 1,
+    })
+    if expiry:
+        state = json.loads(monitor.state_path.read_text())
+        state['schema'] = -1
+        monitor.state_path.write_text(json.dumps(state))
+        pending = json.loads(monitor.pending_path.read_text())
+        pending['owner']['start'] = 'exited-owner'
+        pending['written_at'] -= relay.SPAWN_RECOVERY_WAIT_SEC + 1
+        monitor.pending_path.write_text(json.dumps(pending))
+    settle = (lambda: relay.settle_pending_spawn(home)) if expiry else monitor.finish
+    assert not settle()
+    assert monitor.process.poll() is None and monitor.pending_path.exists()
+    monitor.process.terminate()
+    monitor.process.wait(timeout=5)
+    assert settle()
+    assert not monitor.pending_path.exists()
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows junction and overlapping handle locks')
@@ -262,10 +315,11 @@ def test_expiry_discovers_a_published_descendant_before_stopping_its_parent(atte
         [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)'],
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
-    record = {'pid': child.pid, 'start': relay._spawn_process_identity(child.pid)}
+    record = {'pid': child.pid, 'start': relay.process_start_token(child.pid)}
     try:
-        time.sleep(time.get_clock_info('time').resolution * 2)
-        pidfile.write_pidfile(home / 'daemon.pid', {'schema': 2, 'pid': child.pid, 'started_at': time.time()})
+        pidfile.write_pidfile(home / 'daemon.pid', {
+            'schema': 2, 'pid': child.pid, 'process_start_token': record['start'],
+        })
         monkeypatch.setattr(relay, '_spawn_descendants', lambda root, **_k: [record] if root['pid'] == monitor.pid else [])
         state = json.loads(monitor.state_path.read_text())
         state['schema'] = -1
