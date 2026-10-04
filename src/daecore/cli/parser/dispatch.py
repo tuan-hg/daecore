@@ -500,11 +500,12 @@ def _maybe_capture_drift(args) -> None:
     only — reading the classifier would unseal the encrypted store on every
     command; the daemon boot pass owns the full three-axis snapshot.
     Watermark-gated (skips when a fresh snapshot exists) and never raises into
-    dispatch. Suppressed for verbs that own their own convergence flow —
-    `update` (Doctor itself is read-only and only reports drift).
+    dispatch. Update owns convergence, and serve captures all drift axes after
+    boot. Neither may run background recovery before its own coordinator.
+    Doctor itself is read-only and only reports drift.
     """
     cmd = getattr(args, 'cmd', None)
-    if cmd == 'update':
+    if cmd in {'update', 'serve'}:
         return
     try:
         from daecore.cli.common import _load_config

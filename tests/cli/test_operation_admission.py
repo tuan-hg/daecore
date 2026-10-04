@@ -30,6 +30,52 @@ def _isolate_operation_control(
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
+@pytest.mark.parametrize("command", ["serve", "status"])
+def test_boot_recovery_is_left_to_serve_before_any_background_work(
+    tmp_path, monkeypatch, command,
+):
+    from daecore.daemon import automatic_recovery, drift_state
+
+    _isolate_operation_control(tmp_path, monkeypatch)
+    events = []
+
+    def recover(*, restart_daemon=True, **_kwargs):
+        events.append(("recovery", restart_daemon))
+        return automatic_recovery.AutomaticRecoveryResult(
+            automatic_recovery.AutomaticRecoveryState.NOT_NEEDED,
+        )
+
+    monkeypatch.setattr(automatic_recovery, "attempt_automatic_maintenance_recovery", recover)
+    monkeypatch.setattr(drift_state, "capture_cli_preamble", lambda _config: events.append("drift"))
+    monkeypatch.setattr(sys, "argv", ["daecore", command])
+    monkeypatch.setattr(cli_parser, "_build_command_handlers", lambda: {
+        command: lambda _args: events.append("handler") or 0,
+    })
+
+    assert parser_dispatch._dispatch() == 0
+    # Startup and observation must reach their handler before any background
+    # recovery. The serve handler keeps service start in the outer process.
+    assert events == ["handler"]
+
+
+def test_ordinary_cli_drift_capture_still_uses_background_admission(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from daecore.daemon import automatic_recovery, drift_state
+
+    _isolate_operation_control(tmp_path, monkeypatch)
+    events = []
+    monkeypatch.setattr(
+        automatic_recovery, "attempt_automatic_maintenance_recovery",
+        lambda: events.append("admission-recovery"),
+    )
+    monkeypatch.setattr(drift_state, "capture_cli_preamble", lambda _config: events.append("drift"))
+
+    parser_dispatch._maybe_capture_drift(Namespace(cmd="refresh"))
+
+    assert events == ["admission-recovery", "drift"]
+
+
 @contextmanager
 def _active_work_for(delay_sec: float) -> Iterator[None]:
     ready = threading.Event()
