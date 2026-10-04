@@ -208,7 +208,7 @@ class RecallPacket(ToolPacket):
 # Bounds serialized metadata inside the whole response bound, so metadata
 # cannot crowd out evidence; evidence is never removed to fit metadata.
 RECALL_METADATA_BUDGET_BYTES = 8_000
-# ``duration_ms`` is stamped after sizing, and its digits may grow.
+# Fitting uses zero for ``duration_ms``; reserve room for the final clock stamp.
 _DURATION_RESERVE_BYTES = 16
 
 
@@ -364,6 +364,11 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
                                          for item in (*all_items, *packet.get('pending', ()))):
         point_to_inspection()
 
+    # Timing must not change excerpt boundaries or which metadata survives.
+    # Size both budgets with a fixed clock value and the final-stamp reserve.
+    duration = packet['duration_ms']
+    packet['duration_ms'] = 0.0
+
     def fit_metadata() -> bool:
         changed = False
         used = _recall_metadata_size(packet) + _DURATION_RESERVE_BYTES
@@ -399,6 +404,7 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
         # any room metadata removal freed for the original excerpts. Each
         # repeat adds the one hint or removes optional metadata.
         if not fit_metadata():
+            packet['duration_ms'] = duration
             return packet
 
 

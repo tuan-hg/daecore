@@ -900,7 +900,8 @@ def test_validator_cache_does_not_retain_short_lived_tool_closures():
     assert _packet_validator.cache_info().currsize == 1
 
 
-def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypatch):
+@pytest.mark.parametrize('duration_ms', [0., 99.9, 100., 30_000.])
+def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypatch, duration_ms):
     from daecore.retrieval.context_composer import CompositionBudgetExceeded, compose_context_bundle
     from daecore.server import packets
 
@@ -913,7 +914,10 @@ def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypa
     # remains for the build notice itself.
     limit = packets.serialized_size(ordinary) + packets._DURATION_RESERVE_BYTES
     monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', limit)
-    assert packets.recall_packet(**kwargs) == ordinary
+    kwargs['duration_ms'] = duration_ms
+    timed = packets.recall_packet(**kwargs)
+    assert timed['duration_ms'] == duration_ms
+    assert {**timed, 'duration_ms': ordinary['duration_ms']} == ordinary
     with pytest.raises(CompositionBudgetExceeded, match='required recall metadata'):
         packets.recall_packet(**kwargs, index_building=True)
     monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', limit - 1)

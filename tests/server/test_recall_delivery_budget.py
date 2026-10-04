@@ -66,3 +66,28 @@ def test_whole_evidence_near_inner_limit_is_shortened_for_the_outer_envelope():
     assert row['content'] and text.startswith(row['content']) and row['content'] != text
     assert row['shortened'] and row['original_chars'] == len(text)
     assert bundle['items'][0]['excerpt'] == text
+
+
+def test_elapsed_time_does_not_change_returned_evidence():
+    text = 'x' * 50_000
+    atom = dict(chunk_id=corp_ref('duration'), text=text, selection_confident=True)
+    bundle = compose_context_bundle('q', [atom], selection={'status': 'confident', 'depth': 1}, bounded=False)
+    before = copy.deepcopy(bundle)
+    expected = None
+    for duration in (0., 9.9, 10., 99.9, 100., 999.9, 1000., 29_999.9):
+        packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle,
+                               as_of_status=None, duration_ms=duration)
+        assert packet['duration_ms'] == duration
+        semantic = {key: value for key, value in packet.items() if key != 'duration_ms'}
+        if expected is None:
+            expected = semantic
+        assert semantic == expected
+        item = packet['items'][0]
+        assert item['shortened'] and item['original_chars'] == len(text)
+        assert item['content'] and text.startswith(item['content'])
+        result = PendingToolResult(packet)
+        result.validate(recall_packet)
+        delivered = result.serialize(time.perf_counter() - 30)
+        assert json.loads(delivered.content[0].text)['duration_ms'] >= 30_000
+        assert len(delivered.model_dump_json(by_alias=True, exclude_none=True).encode()) <= RESPONSE_BUDGET_BYTES
+    assert bundle == before
