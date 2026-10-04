@@ -488,12 +488,13 @@ place. Current launchers compare the daemon pidfile and `/health` runtime
 fingerprint against the installed package and replace stale daemons on the
 next MCP attach.
 
-**Fix:** run `daecore restart`, then reconnect or restart the MCP host so it
-starts a fresh launcher. Current launchers also replace a proven stale local
-daemon automatically on the next attach. If Daecore cannot prove ownership of
-the listener, it leaves it untouched and reports the exact blocker. Source-
-checkout edits alone should not affect a normal non-editable daemon; reinstall
-or update the package when you want the user runtime to absorb source changes.
+**Fix:** run `daecore restart`, then try a Daecore tool again. Existing MCP
+connections reattach automatically after a compatible daemon restart or update;
+no manual host reconnection is needed. Daecore also replaces a proven stale local
+daemon automatically on the next attach. If it cannot prove ownership of the
+listener, it leaves it untouched and reports the exact blocker. Source-checkout
+edits alone do not change a normal non-editable daemon; reinstall or update the
+package when you want the user runtime to absorb source changes.
 
 ### A recall tool returns "(no matching ... found above threshold)"
 
