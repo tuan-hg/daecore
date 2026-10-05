@@ -184,6 +184,14 @@ class MutationInvocation:
         finally:
             self._resources.close()
 
+    def on_rollback(self, callback):
+        """Discard caller-owned temporary state unless this invocation commits."""
+        if current_invocation() is not self or self.finished or self.failed or self.replay is not None:
+            raise RuntimeError('rollback cleanup requires an active, unfinished mutation')
+        if not callable(callback):
+            raise TypeError('rollback cleanup must be callable')
+        self._resources.callback(lambda: None if self.finished else callback())
+
     def _reserve(self):
         connection, now = self.connection, _now_ms()
         try:

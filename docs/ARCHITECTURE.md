@@ -161,6 +161,16 @@ releases the native session only after the last borrower closes. Build and
 admission embedders retain independent stage lifetimes. Shared worker proxies
 register batches with the scheduler before acquiring their instance lock.
 
+The serving context also owns a bounded, volatile handoff from the optional
+similar-memory probe to canonical memory projection. It retains an immutable
+vector under exact content bytes and the native execution identity, including
+the session generation. A writer registers the hint before canonical commit
+can expose the outbox work; failure removes that writer's hints. Projection
+consumes a hint once and rechecks the canonical incarnation, current state,
+consent and exact content. Existing outbox and generation-publication authority
+still govern the write. Missing, expired or incompatible hints use ordinary
+inference. Entries expire during work, with no timer or persistent cache.
+
 Profile transitions separate staging from activation: the candidate runtime
 is built side-by-side, provider-verified with a real execution check, and
 its models prepared and probed before any pointer moves; the candidate's

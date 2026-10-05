@@ -126,6 +126,17 @@ def test_preparation_does_not_hold_the_writer_and_staged_rows_are_private(store)
     assert store.get(result.record.id) is not None
 
 
+def test_rollback_cleanup_requires_an_active_invocation_and_callable(store):
+    invocation = MutationInvocation(store, 'remember', {'content': BODY})
+    with pytest.raises(RuntimeError, match='active, unfinished'):
+        invocation.on_rollback(lambda: None)
+    with invocation:
+        with pytest.raises(TypeError, match='callable'):
+            invocation.on_rollback(None)
+    with pytest.raises(RuntimeError, match='active, unfinished'):
+        invocation.on_rollback(lambda: None)
+
+
 @pytest.fixture
 def blocked_slot(monkeypatch):
     """Observe a real denied lease attempt before letting its holder finish."""

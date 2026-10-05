@@ -815,7 +815,7 @@ class SemanticSearcher:
     # Retrieval primitives — return ordered lists of chunk rowids
     # ------------------------------------------------------------------
 
-    def probe_memory_duplicate(self, content: str, embedder) -> tuple[str, float] | None:
+    def probe_memory_duplicate(self, content: str, embedder, *, on_embedding=None) -> tuple[str, float] | None:
         """Find the closest projected owned memory using raw dense similarity.
 
         Corpus rows cannot crowd a memory out of this ranking. The caller owns
@@ -829,6 +829,8 @@ class SemanticSearcher:
             if self._drift is not None and not self._drift.dense_usable:
                 raise RuntimeError('similarity vectors do not match the active model')
             embedding = next(iter(embedder.embed([content], input_role='passage')))
+            if on_embedding is not None:
+                on_embedding(embedding)
             dense = self._dense_retrieve(embedding, top_n=1, selection=selection)
             if not dense:
                 raise RuntimeError('projected memories have no usable similarity vectors')

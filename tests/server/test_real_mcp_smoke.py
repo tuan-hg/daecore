@@ -177,12 +177,12 @@ class RealMcpImportTests:
         )
         assert result.stdout.strip() == 'OK', result.stdout
 
-    def test_registered_remember_stamps_fallback_host_provenance(self):
+    def test_registered_remember_stamps_fallback_host_provenance(self, tmp_path):
         """The registered call keeps declared model separate from trusted host provenance."""
         probe = (
             "import asyncio, json, os, tempfile\n"
             "from pathlib import Path\n"
-            "with tempfile.TemporaryDirectory(dir=r'C:\\\\tmp') as raw:\n"
+            f"with tempfile.TemporaryDirectory(dir={str(tmp_path)!r}) as raw:\n"
             "    os.environ['DAECORE_HOME'] = str(Path(raw) / 'home')\n"
             "    os.environ['DAECORE_MODELS_HOME'] = str(Path(raw) / 'models')\n"
             "    os.environ['DAECORE_MODELS_READ_ONLY'] = '1'\n"

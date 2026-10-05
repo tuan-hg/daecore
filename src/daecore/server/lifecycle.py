@@ -145,6 +145,9 @@ class ServingContext:
         self._config: Config | None = config
         self._model = None
         self._model_key: tuple | None = None
+        from daecore.server._embedding_handoff import EmbeddingHandoff
+
+        self._embedding_handoff = EmbeddingHandoff()
         self._model_primed = False
         self._searcher: SemanticSearcher | None = None
         self._stale_check_done: bool = False
@@ -381,6 +384,7 @@ class ServingContext:
                         self._pending_close.append(resource)
                         seen.add(id(resource))
                 self._closed = True
+                self._embedding_handoff.close()
                 self._searcher = self._memory_store = self._delta_embedder = self._model = None
                 self._model_primed = self._search_warmed = False
                 self._searcher_generation_token = self._delta_embedder_key = self._model_key = None
@@ -462,6 +466,7 @@ class ServingContext:
                         configure_probe(
                             threshold=float(mem_cfg.similar_memory_threshold),
                             probe=self._probe_similar_memory,
+                            write_scope=self._embedding_handoff.producer,
                         )
                 self._memory_store = ms
             if prepare and self._outbox_drainer is None:
@@ -532,7 +537,20 @@ class ServingContext:
         searcher, model = self._searcher, self._model
         if searcher is None or model is None:
             raise RuntimeError('similarity resources are unavailable')
-        return searcher.probe_memory_duplicate(content, model)
+        identity = getattr(model, 'execution_identity', None)
+
+        def save_vector(vector):
+            if identity is None or getattr(model, 'execution_identity', None) != identity:
+                return
+            from daecore.inference.model.registry import get_embed_spec
+            from daecore.memory.records.schema import memory_id
+
+            self._embedding_handoff.put(
+                content, identity, vector, dimension=get_embed_spec(self.config().embedder_model).dim,
+                record_id=memory_id(content),
+            )
+
+        return searcher.probe_memory_duplicate(content, model, on_embedding=save_vector)
 
     def _project_record_into_index(self, record) -> None:
         """Outbox consumer: upsert one flushed memory record's index row.
@@ -566,8 +584,28 @@ class ServingContext:
         # fatally for custom
         # encoders like gte — the worker can't see the runtime add_custom_model
         # registration, so every remember() under gte would raise "not supported".
-        embedding = self._get_model().embed([record.content], batch_size=1, parallel=None)
-        vec = next(iter(embedding))
+        model = self._get_model()
+        from daecore.inference.model.registry import get_embed_spec
+
+        identity = getattr(model, 'execution_identity', None)
+        vec = self._embedding_handoff.take(
+            record.content, identity, dimension=get_embed_spec(cfg.embedder_model).dim,
+        )
+        if vec is not None:
+            # The hint carries no publication authority. Recheck the current
+            # canonical incarnation, consent and exact text after consuming it.
+            from daecore.memory.consent import imported_record_is_eligible
+
+            store = self._memory_store
+            current = store.get(record.id) if store is not None else None
+            if (current is None or not current.is_current or not imported_record_is_eligible(current)
+                    or current.incarnation_id != record.incarnation_id or current.content != record.content):
+                raise ProjectionDeferred('canonical memory changed before vector handoff')
+            if getattr(model, 'execution_identity', None) != identity:
+                vec = None
+        if vec is None:
+            embedding = model.embed([record.content], batch_size=1, parallel=None)
+            vec = next(iter(embedding))
         vec = vec.tolist() if hasattr(vec, 'tolist') else list(vec)
         with gens.generation_lease(cfg.index_path):
             if not gens.index_exists(cfg.index_path):
@@ -614,6 +652,7 @@ class ServingContext:
         from daecore.memory import index_projection
         from daecore.storage.index import generations as gens
 
+        self._embedding_handoff.discard_record(memory_id)
         cfg = self.config()
         db_path = str(cfg.index_path)
         from daecore.memory.projection_outbox import ProjectionDeferred
@@ -771,7 +810,6 @@ class ServingContext:
                 self._delta_embedder_key = key
             self._close_embedding_view(previous)
             return model
-
 
     def _close_embedding_view(self, previous):
         close = getattr(previous, 'close', None)

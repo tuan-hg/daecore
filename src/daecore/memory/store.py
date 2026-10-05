@@ -5,7 +5,7 @@ import os
 import threading
 import time
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -227,6 +227,7 @@ class MemoryStore:
             repo_root=location.repo_root,
         )
         self._engine = Engine(self)
+        self._similar_memory_scope = nullcontext
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
         self._lock_handle = None
@@ -307,11 +308,18 @@ class MemoryStore:
         *,
         threshold: float,
         probe,
+        write_scope=nullcontext,
     ) -> None:
-        """Configure optional similarity hints using the daemon's warm searcher."""
+        """Configure optional similarity hints using the daemon's warm searcher.
+
+        The scope may yield cleanup for its temporary hint. Direct failures
+        leave through that scope; an enclosing mutation retains the cleanup
+        until its durable outcome is known.
+        """
         self._engine._similar_memory_enabled = True
         self._engine._similar_memory_threshold = float(threshold)
         self._engine._similar_memory_probe = probe
+        self._similar_memory_scope = write_scope
 
     # ------------------------------------------------------------------
     # Canonical encrypted-store paths.
@@ -504,26 +512,35 @@ class MemoryStore:
         corpus_resolver: Any | None = None,
         _pending_winner_for: str | None = None,
     ) -> RememberWriteResult:
-        return self._engine.remember(
-            content,
-            producer_id=producer_id, content_types=content_types,
-            evidence=evidence,
-            now=now,
-            linked_memory_ids=linked_memory_ids,
-            metadata=metadata, content_byte_limit=content_byte_limit,
-            content_type=content_type,
-            facet_posteriors=facet_posteriors,
-            classifier_version=classifier_version,
-            tau_version=tau_version,
-            declared_types=declared_types,
-            workspace_id=workspace_id,
-            client=client,
-            model=model,
-            session=session,
-            citations=citations,
-            corpus_resolver=corpus_resolver,
-            _pending_winner_for=_pending_winner_for,
-        )
+        from daecore.memory.canonical.retry_outcomes import current_invocation
+
+        # The scope catches a failed direct write. An MCP write joins its
+        # caller's transaction, which can still roll back after this method
+        # returns; its owner retains the same cleanup until the final commit.
+        with self._similar_memory_scope() as discard_hint:
+            invocation = current_invocation(self._backend)
+            if invocation is not None and discard_hint is not None:
+                invocation.on_rollback(discard_hint)
+            return self._engine.remember(
+                content,
+                producer_id=producer_id, content_types=content_types,
+                evidence=evidence,
+                now=now,
+                linked_memory_ids=linked_memory_ids,
+                metadata=metadata, content_byte_limit=content_byte_limit,
+                content_type=content_type,
+                facet_posteriors=facet_posteriors,
+                classifier_version=classifier_version,
+                tau_version=tau_version,
+                declared_types=declared_types,
+                workspace_id=workspace_id,
+                client=client,
+                model=model,
+                session=session,
+                citations=citations,
+                corpus_resolver=corpus_resolver,
+                _pending_winner_for=_pending_winner_for,
+            )
 
     @_canonical_store_mutation
     def set_tier_mode(
