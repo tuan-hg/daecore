@@ -144,6 +144,7 @@ class ServingContext:
     def __init__(self, config: Config | None = None) -> None:
         self._config: Config | None = config
         self._model = None
+        self._model_key: tuple | None = None
         self._model_primed = False
         self._searcher: SemanticSearcher | None = None
         self._stale_check_done: bool = False
@@ -382,7 +383,7 @@ class ServingContext:
                 self._closed = True
                 self._searcher = self._memory_store = self._delta_embedder = self._model = None
                 self._model_primed = self._search_warmed = False
-                self._searcher_generation_token = self._delta_embedder_key = None
+                self._searcher_generation_token = self._delta_embedder_key = self._model_key = None
         pending = []
         for resource in self._pending_close:
             close = getattr(resource, 'close', None)
@@ -673,6 +674,9 @@ class ServingContext:
         from daecore.inference.execution import request_lock
 
         providers = query_path_providers()
+        from daecore.inference.profile import ModelRole, placement
+
+        key = (cfg.embedder_model, placement(ModelRole.QUERY_EMBEDDING).realization, tuple(providers))
         with request_lock(self._model_build_lock, provider=providers[0], availability_wait=False):
             with self._singleton_lock:
                 if self._model is not None:
@@ -684,10 +688,13 @@ class ServingContext:
             model = make_embedder(
                 providers=providers,
                 model_id=cfg.embedder_model,
+                **({'share_with': self._delta_embedder}
+                   if self._delta_embedder is not None and self._delta_embedder_key == key else {}),
             )
             with self._singleton_lock:
                 if self._model is None:
                     self._model = model
+                    self._model_key = key
                 return self._model
 
 
@@ -713,12 +720,15 @@ class ServingContext:
         from daecore.inference.providers import embedder_providers
 
         corpus = placement(ModelRole.CORPUS_EMBEDDING)
-        key = (corpus.realization, tuple(corpus.provider_chain))
+        cfg = self.config()
+        key = (cfg.embedder_model, corpus.realization, tuple(corpus.provider_chain))
         if not should_attempt(ModelRole.CORPUS_EMBEDDING):
             snapshot = breaker_snapshot(ModelRole.CORPUS_EMBEDDING)
             with self._singleton_lock:
+                previous = self._delta_embedder
                 self._delta_embedder = None
                 self._delta_embedder_key = None
+            self._close_embedding_view(previous)
             raise ResidencyRefused(
                 f'corpus embedding is {snapshot.state} '
                 f'({snapshot.last_failure_reason}); deferring live updates'
@@ -727,7 +737,6 @@ class ServingContext:
             self._ensure_open()
             if self._delta_embedder is not None and self._delta_embedder_key == key:
                 return self._delta_embedder
-        cfg = self.config()
         from daecore.inference.execution import request_lock
 
         with request_lock(self._model_build_lock, provider=corpus.provider_chain[0], availability_wait=False):
@@ -741,6 +750,8 @@ class ServingContext:
                 model = make_embedder(
                     providers=embedder_providers(),
                     model_id=cfg.embedder_model,
+                    **({'share_with': self._model}
+                       if self._model is not None and self._model_key == key else {}),
                 )
             except Exception as exc:
                 note_failure(
@@ -755,9 +766,24 @@ class ServingContext:
                     f'{type(exc).__name__}: {exc}'
                 ) from exc
             with self._singleton_lock:
+                previous = self._delta_embedder
                 self._delta_embedder = model
                 self._delta_embedder_key = key
-                return self._delta_embedder
+            self._close_embedding_view(previous)
+            return model
+
+
+    def _close_embedding_view(self, previous):
+        close = getattr(previous, 'close', None)
+        if callable(close):
+            try:
+                close()
+            except BaseException:
+                # Publication can replace a view before its native release
+                # finishes. Keep failed cleanup owned for shutdown's retry.
+                with self._singleton_lock:
+                    self._pending_close.append(previous)
+                raise
 
 
     def searcher(self, *, allow_build: bool = True) -> SemanticSearcher | None:

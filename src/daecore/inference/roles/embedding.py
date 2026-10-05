@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
+import weakref
 from itertools import islice
 from pathlib import Path
 
@@ -37,13 +39,6 @@ class _RoleEncoder(CustomTextEmbedding):
 
         if not providers:
             raise ValueError("managed embedding requires an explicit provider chain")
-        self.model = LockedSession(create_resident_session(
-            Path(model_dir) / model_file,
-            providers=list(providers),
-            intra_op_threads=threads,
-            retry_on_crash=False,
-            geometry=self._geometry.geometry if self._geometry is not None else None,
-        ))
         tokenizer, special_token_to_id = load_tokenizer(model_dir=model_dir)
         spec = self.input_spec
         # The passage tokenizer retains the constructor/padding controls used
@@ -58,6 +53,16 @@ class _RoleEncoder(CustomTextEmbedding):
         query_tokenizer.enable_truncation(
             max_length=spec.query_max_seq_len or spec.max_seq_len
         )
+        # Prepare all fallible tokenizer state before allocating a replacement.
+        # A failed reload must not leave an unowned native session behind.
+        session = LockedSession(create_resident_session(
+            Path(model_dir) / model_file,
+            providers=list(providers),
+            intra_op_threads=threads,
+            retry_on_crash=False,
+            geometry=self._geometry.geometry if self._geometry is not None else None,
+        ))
+        self.model = session
         self.tokenizer, self._query_tokenizer = tokenizer, query_tokenizer
         self.special_token_to_id = special_token_to_id
 
@@ -72,8 +77,76 @@ class _RoleEncoder(CustomTextEmbedding):
         return tokenizer.encode_batch([prefix + text for text in documents])
 
 
+class _EmbeddingSession:
+    """One physical encoder and retirement generation, shared by explicit views."""
+
+    def __init__(self, encoder, provider):
+        self.encoder, self.provider = encoder, provider
+        self.identity = uuid.uuid4().hex
+        self.generation = 0
+        self.ready = True
+        self.release_pending = False
+        self.closed = False
+        self.lock = threading.RLock()
+        self.views = weakref.WeakSet()
+
+    def snapshot(self):
+        # Construction is a dependency, never a lease across tokenization or
+        # native batches. The executing session still owns scheduler admission.
+        with request_lock(self.lock, provider=self.provider, availability_wait=False):
+            if self.closed:
+                raise ValueError('embedding session is closed')
+            if not self.ready:
+                if self.release_pending:
+                    self.encoder.model.close()
+                    self.release_pending = False
+                self.encoder.load_onnx_model()
+                self.ready = True
+            return self.encoder, self.generation
+
+    def retire(self, generation):
+        with self.lock:
+            if generation != self.generation or not self.ready:
+                return
+            self.ready = False
+            self.generation += 1
+            self.release_pending = True
+            self.encoder.model.close()
+            self.release_pending = False
+
+    def close_view(self, view):
+        with self.lock:
+            if view._closed:
+                return
+            if not any(other is not view and not other._closed for other in self.views):
+                if self.ready or self.release_pending:
+                    self.encoder.model.close()
+                    self.release_pending = False
+                self.closed = True
+                self.ready = False
+                self.generation += 1
+            self.views.discard(view)
+            view._closed = True
+
+
+def _session_contract(spec, providers, threads, path, batch_limit):
+    import onnxruntime
+
+    from daecore.inference.providers import provider_entries
+
+    # Artifact bytes, preprocessing and geometry are release-bound by spec.
+    # Provider entries bind stable execution/device options. The allocation
+    # cap sampled at construction stays on that physical session; live
+    # admission still checks every batch and is not a second sharing key.
+    options = tuple((entry, ()) if isinstance(entry, str) else
+                    (entry[0], tuple(sorted(entry[1].items())))
+                    for entry in provider_entries(list(providers)))
+    return (spec, tuple(providers), options, threads, str(Path(path).resolve()),
+            batch_limit, onnxruntime.__version__)
+
+
 class ManagedTextEmbedding:
-    """One session, explicit query/passage inputs, and bounded caller batches.
+    """An independent batch plan over one explicitly owned native session.
 
     Registration and bundle verification belong to the factory. This object
     owns input roles and delegates inference/pooling to the same FastEmbed
@@ -81,7 +154,8 @@ class ManagedTextEmbedding:
     GPU sessions use the shared native worker.
     """
 
-    def __init__(self, spec: EmbedModelSpec, *, providers, threads, specific_model_path, batch_limit=None):
+    def __init__(self, spec: EmbedModelSpec, *, providers, threads, specific_model_path,
+                 batch_limit=None, share_with=None):
         if not providers:
             raise ValueError('managed embedding requires an explicit provider chain')
         geometry = dict(spec.batch_geometry).get(providers[0])
@@ -92,24 +166,48 @@ class ManagedTextEmbedding:
         self._provider = providers[0]
         self._batch_limit = min(batch_limit or geometry.max_rows, geometry.max_rows)
         self._geometry = SessionGeometry(geometry, None)
-        self.model = _RoleEncoder(
-            spec,
-            geometry=self._geometry,
-            providers=providers,
-            threads=threads,
-            specific_model_path=specific_model_path,
-        )
+        self._contract = _session_contract(spec, providers, threads, specific_model_path, self._batch_limit)
+        self._closed = False
+        self._native = None
+        if isinstance(share_with, ManagedTextEmbedding) and self._contract == share_with._contract:
+            candidate = share_with._native
+            with candidate.lock:
+                if not share_with._closed and not candidate.closed:
+                    self._native = candidate
+                    candidate.views.add(self)
+        if self._native is None:
+            encoder = _RoleEncoder(
+                spec, geometry=self._geometry, providers=providers, threads=threads,
+                specific_model_path=specific_model_path,
+            )
+            self._native = _EmbeddingSession(encoder, self._provider)
+            self._native.views.add(self)
         self.input_spec = spec
         self._batch_lock = threading.Lock()
-        self._closed = False
         self._budget_observed_at = 0.0
+        self._seen_generation = self._native.generation
         self._geometry.session_started()
 
+    @property
+    def model(self):
+        return self._native.encoder
+
+    @property
+    def execution_identity(self):
+        native = self._native
+        generation = native.generation
+        if self._closed or native.closed or not native.ready:
+            return None
+        session = native.encoder.model
+        token = getattr(session, 'execution_identity', id(session))
+        # An identity observation cannot wait on reconstruction or retain an
+        # invalidated generation. Retirement makes ready false before closing.
+        if token is None or generation != native.generation or not native.ready:
+            return None
+        return self._contract, native.identity, generation, token
+
     def close(self):
-        with self._batch_lock:
-            if not self._closed:
-                self.model.model.close()
-                self._closed = True
+        self._native.close_view(self)
 
     def _observe_budget(self):
         if time.monotonic() - self._budget_observed_at >= 2.0:
@@ -134,13 +232,24 @@ class ManagedTextEmbedding:
                 with request_lock(self._batch_lock, provider=self._provider):
                     if self._closed:
                         raise ValueError('embedding view is closed')
-                    self._observe_budget()
+                    encoder, generation = self._native.snapshot()
+                    if generation != self._seen_generation:
+                        plan.session_started()
+                        self._budget_observed_at = 0.0
+                        self._seen_generation = generation
+                    try:
+                        self._observe_budget()
+                    except Exception:
+                        if generation != self._native.generation and not crash_retried:
+                            crash_retried = True
+                            continue
+                        raise
                     tokens = padded_length(lengths[pending[0]])
                     group = pending[:min(batch_size, plan.rows_for(tokens))]
                     tick = time.perf_counter()
                     try:
                         values = list(
-                            self.model.embed(
+                            encoder.embed(
                                 [window[index] for index in group],
                                 batch_size=len(group),
                                 parallel=None,
@@ -148,12 +257,18 @@ class ManagedTextEmbedding:
                             )
                         )
                     except Exception as exc:
+                        if generation != self._native.generation and not crash_retried:
+                            # Another borrower already retired this generation.
+                            crash_retried = True
+                            continue
                         if isinstance(exc, AcceleratorWorkerCrashed) and not crash_retried:
                             crash_retried = True
                         elif (retry_rows := plan.retry_rows(exc, len(group), tokens)) is not None:
                             if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
                                 batch_size = min(batch_size, retry_rows)
                         elif is_capacity_refusal(exc):
+                            if needs_session_rebuild(exc, self._provider):
+                                self._native.retire(generation)
                             if isinstance(exc, AcceleratorError):
                                 raise
                             if self._provider in GPU_PROVIDERS:
@@ -161,13 +276,14 @@ class ManagedTextEmbedding:
                                                        operation=f'{input_role} embedding', detail=str(exc)) from exc
                             raise RuntimeError('Embedding ran out of memory for one passage. Free memory and retry.') from exc
                         else:
+                            # Caller expiry and unrelated input errors do not
+                            # invalidate a healthy shared native session.
                             raise
                         # Vulkan can leave an OOM session unusable. Rebuild it
                         # before retrying the same unpublished rows at a safe size.
                         if needs_session_rebuild(exc, self._provider):
-                            self.model.model.close()
-                            self.model.load_onnx_model()
-                            plan.session_started()
+                            self._native.retire(generation)
+                            self._native.snapshot()
                         self._budget_observed_at = 0.0
                         continue
                     elapsed = getattr(self.model.model, 'last_run_seconds', None)
@@ -182,6 +298,8 @@ class ManagedTextEmbedding:
             yield from results
 
     def embed(self, texts, batch_size=64, parallel=None, *, input_role="passage"):
+        if self._closed:
+            raise ValueError('embedding view is closed')
         if parallel is not None:
             raise ValueError("managed embedding does not use nested model workers")
         if input_role not in ("passage", "query"):
@@ -198,6 +316,7 @@ def create_embedder(
     threads: int,
     specific_model_path: str,
     batch_limit: int | None = None,
+    share_with=None,
 ):
     """Create the release embedder on its resolved, qualified provider chain."""
     from daecore.inference.model.registry import get_embed_spec
@@ -213,4 +332,5 @@ def create_embedder(
         threads=threads,
         specific_model_path=specific_model_path,
         batch_limit=batch_limit,
+        share_with=share_with,
     )

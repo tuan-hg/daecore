@@ -242,6 +242,7 @@ def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_re
     try:
         _, generation = client.request('session_memory', {'session_id': 's'}, timeout_sec=5.0, start=True)
         proxy = object.__new__(worker.AcceleratorSession)
+        proxy._retry_on_crash = False
         proxy._finalizer = SimpleNamespace(alive=True)
         proxy._session_id = 's'
         proxy._generation = generation
@@ -568,6 +569,7 @@ def test_fail_fast_session_surfaces_a_worker_crash_without_recreating(
             start,
             generation=None,
             provider='GPU',
+            ticket=None,
         ):
             calls.append((operation, timeout_sec, start))
             if operation == "create_session":
@@ -830,6 +832,7 @@ def test_slow_best_effort_probe_returns_unknown_without_retiring_shared_worker(m
     client = worker._WorkerClient(worker_main=_delayed_after_ready, start_timeout_sec=5.)
     monkeypatch.setattr(worker, '_CLIENT', client)
     proxy = object.__new__(worker.AcceleratorSession)
+    proxy._retry_on_crash = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
     proxy._state_lock = threading.RLock()
@@ -848,6 +851,52 @@ def test_slow_best_effort_probe_returns_unknown_without_retiring_shared_worker(m
         assert generation == proxy._generation and client._process is process
     finally:
         client.shutdown()
+
+
+def test_shared_proxy_registers_interactive_work_before_its_instance_lock(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.inference.execution import MODEL_SCHEDULER, inference_request
+
+    order = []
+
+    class Client:
+        def request(self, operation, payload, *, ticket, **kwargs):
+            with MODEL_SCHEDULER.execute(ticket.identity):
+                order.append(payload['feeds']['label'])
+                return {'outputs': [], 'native_seconds': 0.0}, 1
+
+    monkeypatch.setattr(worker, '_CLIENT', Client())
+    proxy = object.__new__(worker.AcceleratorSession)
+    proxy._retry_on_crash = False
+    proxy._finalizer = SimpleNamespace(alive=True)
+    proxy._requested_providers = ['CUDAExecutionProvider']
+    proxy._state_lock = threading.RLock()
+    proxy._operation_timeout_sec = 2.
+    proxy._session_id, proxy._generation = 'shared', 1
+    proxy._timing = threading.local()
+
+    def interactive():
+        with inference_request(deadline=time.perf_counter() + 10):
+            proxy.run(None, {'label': 'interactive'})
+
+    def queued(count):
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            if len(MODEL_SCHEDULER.snapshot()['waiting']) == count:
+                return
+            time.sleep(.005)
+        pytest.fail('shared session hid a waiting batch from the scheduler')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with MODEL_SCHEDULER.dispatch():
+            background = pool.submit(proxy.run, None, {'label': 'background'})
+            queued(1)
+            foreground = pool.submit(interactive)
+            queued(2)
+        background.result(timeout=5)
+        foreground.result(timeout=5)
+    assert order == ['interactive', 'background']
 
 
 def test_abandoned_session_creation_releases_only_its_own_allocation():
@@ -925,6 +974,7 @@ def test_spent_measurement_allowance_still_allows_an_immediately_available_singl
 
     client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
     proxy = object.__new__(worker.AcceleratorSession)
+    proxy._retry_on_crash = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
     try:
@@ -943,6 +993,7 @@ def test_spent_measurement_allowance_still_allows_an_immediately_available_singl
 def test_memory_probe_faults_are_unknown_until_the_execution_owner_handles_them(monkeypatch, code):
     client = worker._WorkerClient()
     proxy = object.__new__(worker.AcceleratorSession)
+    proxy._retry_on_crash = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
     proxy._state_lock = threading.RLock()

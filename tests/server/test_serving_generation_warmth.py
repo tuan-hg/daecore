@@ -67,7 +67,7 @@ def test_generation_replacement_warms_off_the_request_thread(monkeypatch, tmp_pa
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: Embedder())
     monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile'))
+    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)

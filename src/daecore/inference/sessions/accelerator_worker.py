@@ -21,6 +21,7 @@ import time
 import uuid
 import weakref
 from collections import deque
+from contextlib import nullcontext
 from contextvars import Context
 from dataclasses import asdict, dataclass
 from multiprocessing.connection import Connection
@@ -443,6 +444,12 @@ class _WorkerClient:
         # it must not wait for an unrelated native call to finish.
         return self._generation
 
+    def generation_is_live(self, generation: int) -> bool:
+        """Observe retirement without an IPC wait or a new native operation."""
+        process = self._process
+        return (generation == self._generation and not self._quarantined
+                and process is not None and process.is_alive())
+
     def _start_locked(self, *, deadline: float) -> None:
         if self._closing:
             raise AcceleratorWorkerError('The accelerator worker is shutting down.')
@@ -542,6 +549,7 @@ class _WorkerClient:
         start: bool,
         generation: int | None = None,
         provider: str = 'GPU',
+        ticket=None,
     ) -> tuple[Any, int]:
         if operation == 'create_session':
             # A closed session's release may outlive the previous request.
@@ -550,7 +558,7 @@ class _WorkerClient:
             with self._release_lock:
                 self._start_releases_locked()
             wait_for_availability(self._released.wait, provider=provider, operation='session release')
-        with MODEL_SCHEDULER.dispatch(
+        with nullcontext(ticket) if ticket is not None else MODEL_SCHEDULER.dispatch(
             provider=provider, operation=operation,
             background_timeout=None if operation == 'release_session' else NATIVE_OPERATION_SECONDS,
         ) as lease:
@@ -1056,6 +1064,19 @@ class AcceleratorSession:
     def get_outputs(self) -> list[_NodeArg]:
         return list(self._outputs)
 
+    @property
+    def execution_identity(self):
+        if not self._finalizer.alive or not _CLIENT.generation_is_live(self._generation):
+            return None
+        return self._session_id, self._generation
+
+    def _admission(self, operation):
+        # Managed roles own replacement outside this proxy. Register their
+        # batches before the shared proxy lock, so a queued watcher cannot hide
+        # an interactive borrower. The child still holds the native OS lease.
+        return (MODEL_SCHEDULER.dispatch(provider=self._requested_providers[0], operation=operation)
+                if not self._retry_on_crash else nullcontext(None))
+
     def device_memory(self):
         """Read the serving worker's budget, never the caller's DXGI usage.
 
@@ -1070,7 +1091,9 @@ class AcceleratorSession:
         if budget is not None and budget.wait_remaining <= 0:
             return None  # no measurement allowance; the owner plans one conservative row
         try:
-            with request_lock(self._state_lock, provider=self._requested_providers[0]):
+            with self._admission('session_memory') as ticket, request_lock(
+                self._state_lock, provider=self._requested_providers[0],
+            ):
                 if not self._finalizer.alive:
                     raise ValueError('accelerator session is closed')
                 result, _generation = _CLIENT.request(
@@ -1080,6 +1103,7 @@ class AcceleratorSession:
                     start=False,
                     generation=self._generation,
                     provider=self._requested_providers[0],
+                    **({'ticket': ticket} if ticket is not None else {}),
                 )
         except AcceleratorError:
             # This observation never owns model recovery. run() checks both
@@ -1091,11 +1115,13 @@ class AcceleratorSession:
             return None
 
     def run(self, output_names, feeds):
-        with request_lock(self._state_lock, provider=self._requested_providers[0]):
+        with self._admission('run_session') as ticket, request_lock(
+            self._state_lock, provider=self._requested_providers[0],
+        ):
             if not self._finalizer.alive:
                 raise ValueError('accelerator session is closed')
             try:
-                result, _generation = self._run_remote(output_names, feeds)
+                result, _generation = self._run_remote(output_names, feeds, ticket=ticket)
             except AcceleratorWorkerCrashed:
                 if not self._retry_on_crash:
                     raise
@@ -1113,7 +1139,7 @@ class AcceleratorSession:
     def last_run_seconds(self) -> float | None:
         return getattr(self._timing, 'seconds', None)
 
-    def _run_remote(self, output_names, feeds) -> tuple[Any, int]:
+    def _run_remote(self, output_names, feeds, *, ticket=None) -> tuple[Any, int]:
         return _CLIENT.request(
             "run_session",
             {
@@ -1125,6 +1151,7 @@ class AcceleratorSession:
             start=False,
             generation=self._generation,
             provider=self._requested_providers[0],
+            **({'ticket': ticket} if ticket is not None else {}),
         )
 
     def close(self) -> None:

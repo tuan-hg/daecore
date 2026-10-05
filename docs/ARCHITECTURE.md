@@ -151,6 +151,16 @@ provider faults. Uncontended admission spends no wait allowance. Exhausting the
 optional measurement allowance selects conservative planning instead of claiming
 that the device is full.
 
+The serving context owns separate query and watched-file embedding plans over
+one native encoder when artifact, realization, provider options, device,
+preprocessing and session geometry match. Memory projection and similarity
+probes use the query view. Learned watcher batch limits cannot change query
+grouping. The shared encoder owns one footprint and one retirement generation;
+every view and the query-vector cache observe its replacement. Closing a view
+releases the native session only after the last borrower closes. Build and
+admission embedders retain independent stage lifetimes. Shared worker proxies
+register batches with the scheduler before acquiring their instance lock.
+
 Profile transitions separate staging from activation: the candidate runtime
 is built side-by-side, provider-verified with a real execution check, and
 its models prepared and probed before any pointer moves; the candidate's

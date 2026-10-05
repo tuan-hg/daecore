@@ -95,7 +95,7 @@ def test_health_distinguishes_open_resources_from_completed_recall_warmup(health
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: Embedder())
     monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile'))
+    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(classifier, 'load_default', lambda **_kwargs: None)
     monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kwargs: Reranker())

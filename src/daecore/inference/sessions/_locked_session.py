@@ -86,6 +86,14 @@ class LockedSession:
     def memory_pressure(self):
         return self._memory.pressure if self._memory is not None else None
 
+    @property
+    def execution_identity(self):
+        if self._remote:
+            return self._session.execution_identity
+        if self._session is None:
+            return None
+        return self._memory.identity if self._memory is not None else id(self._session)
+
     def close(self):
         if self._memory is None:
             close = getattr(self._session, 'close', None)

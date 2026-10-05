@@ -152,6 +152,39 @@ def test_old_inflight_completion_cannot_repopulate_a_replacement_session():
     assert len(new.calls) == 1
 
 
+def test_shared_session_retirement_invalidates_a_live_views_cached_vectors():
+    model, cache = Model(), QueryEmbeddingCache()
+    model.execution_identity = ('session', 0)
+    before = cache.embed(model, ['same'])[0]
+    model.execution_identity = None
+    model.offset = 1
+    after = cache.embed(model, ['same'])[0]
+    np.testing.assert_array_equal(after, before + 1)
+    assert cache.snapshot()['entries'] == 0
+    model.execution_identity = ('session', 1)
+    cache.embed(model, ['same'])
+    cache.embed(model, ['same'])
+    assert len(model.calls) == 3
+
+
+def test_native_generation_change_during_inference_prevents_cache_publication():
+    cache = QueryEmbeddingCache()
+
+    class Recovering(Model):
+        execution_identity = ('session', 0)
+
+        def embed(self, texts, **kwargs):
+            result = super().embed(texts, **kwargs)
+            self.execution_identity = ('session', len(self.calls))
+            return result
+
+    model = Recovering()
+    cache.embed(model, ['same'])
+    cache.embed(model, ['same'])
+    assert len(model.calls) == 2
+    assert cache.snapshot()['entries'] == 0
+
+
 @pytest.mark.parametrize('bad', ['count', 'dimension', 'nan', 'object'])
 def test_bad_output_preserves_unrelated_cached_queries_and_next_call_retries(bad):
     cache = QueryEmbeddingCache()

@@ -56,7 +56,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(lifecycle, 'make_embedder', construct)
     monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile'))
+    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kwargs: Reranker())
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)

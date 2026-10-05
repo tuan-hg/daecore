@@ -93,6 +93,7 @@ def make_embedder(
     *,
     intra_op_threads: int | None = None,
     cpu_batch_cap: int | None = None,
+    share_with=None,
 ):
     """Return the release-fixed managed embedder.
 
@@ -152,6 +153,7 @@ def make_embedder(
             threads=threads,
             specific_model_path=specific_path,
             batch_limit=cpu_batch_cap if providers[0] == "CPUExecutionProvider" else None,
+            **({'share_with': share_with} if share_with is not None else {}),
         )
 
     result = _load_fastembed()

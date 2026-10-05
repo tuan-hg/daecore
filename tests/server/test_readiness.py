@@ -656,7 +656,7 @@ def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path,
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: Embedder())
     monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(profile, 'placement', lambda _role: types.SimpleNamespace(served=outcome != 'unserved', detail='test profile'))
+    monkeypatch.setattr(profile, 'placement', lambda _role: types.SimpleNamespace(served=outcome != 'unserved', detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     with lifecycle.ServingContext(config_for_index(index)) as serving:

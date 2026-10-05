@@ -11,6 +11,7 @@ from threading import RLock
 
 _QUERY_CACHE_BYTES = 2 * 1024 * 1024
 _MAX_PENDING = 32
+_IMMUTABLE_OWNER = object()
 
 
 def _encode(outputs, count):
@@ -60,6 +61,7 @@ class QueryEmbeddingCache:
         self.capacity = capacity
         self._lock = RLock()
         self._owner = None
+        self._identity = None
         self._epoch = 0
         self._entries = OrderedDict()
         self._pending = {}
@@ -95,6 +97,12 @@ class QueryEmbeddingCache:
             raise ValueError('query cache requires a nonempty batch of exact query forms')
         # Length-delimited JSON preserves form boundaries and Unicode exactly.
         key = hashlib.sha256(json.dumps(tuple(forms), ensure_ascii=True).encode('ascii')).digest()
+        identity = getattr(model, 'execution_identity', _IMMUTABLE_OWNER)
+        if identity is None:
+            with self._lock:
+                self._clear()
+                self._bypasses += 1
+            return _decode(_encode(model.embed(forms, input_role='query'), len(forms)))
         try:
             owner = weakref.ref(model, self._retire)
         except TypeError:
@@ -103,9 +111,10 @@ class QueryEmbeddingCache:
                 self._bypasses += 1
             return _decode(_encode(model.embed(forms, input_role='query'), len(forms)))
         with self._lock:
-            if self._owner is None or self._owner() is not model:
+            if self._owner is None or self._owner() is not model or self._identity != identity:
                 self._clear()
                 self._owner = owner
+                self._identity = identity
             epoch = self._epoch
             entry = self._entries.get(key)
             if entry is not None:
@@ -141,7 +150,8 @@ class QueryEmbeddingCache:
             if pending is not None and self._pending.get(key) is pending:
                 del self._pending[key]
                 size = _entry_bytes(key, encoded)
-                if epoch == self._epoch and size <= self.capacity:
+                if (epoch == self._epoch and size <= self.capacity
+                        and getattr(model, 'execution_identity', _IMMUTABLE_OWNER) == identity):
                     while self._bytes + size > self.capacity:
                         _, (_, removed_bytes) = self._entries.popitem(last=False)
                         self._bytes -= removed_bytes

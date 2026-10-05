@@ -90,7 +90,40 @@ def test_concurrent_query_and_passage_calls_share_session_without_tokenizer_muta
     assert embedding.model.tokenizer.truncation['max_length'] == 9
 
 
+def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding):
+    from daecore.inference.memory_budget import MEMORY_BUDGET
+    from daecore.inference.roles.embedding import ManagedTextEmbedding
 
+    original_session = embedding.model.model
+    def footprints():
+        return {session for device in MEMORY_BUDGET.snapshot()['devices'].values()
+                for owner in device['owners'].values() for session in owner['models']}
+
+    before = footprints()
+    identity = original_session.execution_identity
+    assert identity in before
+    watcher = ManagedTextEmbedding(
+        embedding.input_spec, providers=['CPUExecutionProvider'], threads=1,
+        specific_model_path=str(embedding.model._model_dir), share_with=embedding,
+    )
+    assert watcher.model.model is original_session
+    assert watcher.model.model.execution_identity == original_session.execution_identity
+    assert footprints() == before
+    assert watcher._geometry is not embedding._geometry
+    texts = ['x', 'x ' * 20, 'x ' * 2]
+    for role in ('passage', 'query'):
+        np.testing.assert_array_equal(list(watcher.embed(texts, input_role=role)),
+                                      list(embedding.embed(texts, input_role=role)))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(lambda view, role: list(view.embed(['x ' * 20], input_role=role)), view, role)
+                 for view, role in [(watcher, 'passage'), (embedding, 'query')] * 10]
+        assert [float(call.result(timeout=5)[0][0]) for call in calls] == [37.0, 16.0] * 10
+    watcher.close()
+    assert footprints() == before
+    np.testing.assert_array_equal(list(embedding.embed(['x'])), [[12.0]])
+    embedding.close()
+    assert original_session.execution_identity is None
+    assert footprints() == before - {identity}
 
 def test_admission_preserves_its_window_after_adding_the_document_prefix(embedding):
     from tokenizers import Tokenizer
