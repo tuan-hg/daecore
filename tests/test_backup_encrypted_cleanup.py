@@ -8,6 +8,51 @@ import pytest
 pytestmark = [pytest.mark.usefixtures("offline_store_replacement_authority"), pytest.mark.ci]
 
 
+@pytest.mark.parametrize('interruption', [KeyboardInterrupt, SystemExit])
+def test_interrupted_snapshot_pin_closes_its_read_transaction(tmp_path, monkeypatch, interruption):
+    from daecore_core import sqlcipher
+
+    from daecore.backup.core import EncryptedStoreSnapshot
+    from daecore.storage import database
+
+    source, key = tmp_path / 'source.enc', b'i' * 32
+    connection = database.open_encrypted_db(source, key)
+    connection.execute('CREATE TABLE retained(value)')
+    connection.commit()
+    connection.close()
+    opened = []
+    original_open = database.open_encrypted_db
+
+    class InterruptedRead:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, sql):
+            if sql.startswith('SELECT rootpage'):
+                raise interruption('interrupted after BEGIN')
+            return self.connection.execute(sql)
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+    def open_interrupted(*args, **kwargs):
+        connection = original_open(*args, **kwargs)
+        opened.append(connection)
+        return InterruptedRead(connection)
+
+    monkeypatch.setattr(database, 'open_encrypted_db', open_interrupted)
+    with pytest.raises(interruption) as caught:
+        with EncryptedStoreSnapshot(source, key):
+            pytest.fail('the interrupted view must not become usable')
+    assert caught.value.__traceback__ is not None
+    assert len(opened) == 1
+    try:
+        with pytest.raises(sqlcipher.ProgrammingError, match='closed'):
+            opened[0].execute('SELECT 1')
+    finally:
+        opened[0].close()
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='requires the real Windows publication primitive')
 def test_backup_requests_write_through_publication(tmp_path, monkeypatch):
     from daecore import _durable_file

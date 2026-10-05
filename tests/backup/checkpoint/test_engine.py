@@ -96,6 +96,134 @@ def _seed_governed_state(home) -> None:
         store.close()
 
 
+@pytest.mark.parametrize('phase', ['applicability', 'copy', 'source', 'stage', 'verification'])
+def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeypatch, phase):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from threading import Event
+
+    from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.memory.store import MemoryStore
+    from daecore.security.key_material import derive_project_key
+
+    repo = tmp_path / 'repo'
+    home = repo / '.daecore'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    store = MemoryStore(repo, encryption_key=derive_project_key(MASTER_KEY, 'default'))
+    entered, resume = Event(), Event()
+    engine = checkpoint_engine.CanonicalCheckpointEngine(home, MASTER_KEY)
+    owner, name = {
+        'applicability': (checkpoint_engine, '_inspect_source'),
+        'copy': (checkpoint_engine.EncryptedStoreSnapshot, 'backup_to'),
+        'source': (checkpoint_engine, '_inspect_source'),
+        'stage': (type(engine), '_build_stage'),
+        'verification': (checkpoint_engine, '_verify_checkpoint'),
+    }[phase]
+    verify = getattr(owner, name)
+
+    def held_verification(*args, **kwargs):
+        entered.set()
+        assert resume.wait(15), 'the test did not release checkpoint verification'
+        return verify(*args, **kwargs)
+
+    def remember(content):
+        return store.remember(
+            content,
+            facet_posteriors={'observation': 1.0},
+            classifier_version='checkpoint-test',
+            tau_version='checkpoint-test',
+        )
+
+    try:
+        remember('Before the checkpoint snapshot.')
+        if phase != 'applicability':
+            assert engine.refresh_applicability()
+        monkeypatch.setattr(owner, name, held_verification)
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            checkpoint = workers.submit(
+                copy_context().run, engine.maybe_create_managed, changed=True, idle=True,
+            )
+            try:
+                assert entered.wait(10), 'checkpoint did not reach independent verification'
+                remember('Written while the private snapshot is being verified.')
+            finally:
+                resume.set()
+                result = checkpoint.result(timeout=10)
+        assert result.record_count == (2 if phase == 'applicability' else 1)
+        assert len(store.list_records()) == 2
+    finally:
+        resume.set()
+        store.close()
+
+
+def test_competing_managed_checkpoints_publish_only_one_snapshot(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from threading import Event
+
+    from daecore.backup.checkpoint import engine as checkpoint_engine
+
+    home = tmp_path / 'home'
+    _seed_governed_state(home)
+    _seed_project(home).close()
+    now = datetime(2026, 10, 5, tzinfo=UTC)
+    first = checkpoint_engine.CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: now)
+    second = checkpoint_engine.CanonicalCheckpointEngine(
+        home, MASTER_KEY, clock=lambda: now + timedelta(seconds=1),
+    )
+    assert first.refresh_applicability()
+    ready, resume = Event(), Event()
+    verify = checkpoint_engine._verify_checkpoint
+
+    def concurrent_verification(*args, **kwargs):
+        result = verify(*args, **kwargs)
+        if result.checkpoint_id.startswith('cp-20261005T000000000000Z-'):
+            ready.set()
+            assert resume.wait(15)
+        return result
+
+    monkeypatch.setattr(checkpoint_engine, '_verify_checkpoint', concurrent_verification)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        older = workers.submit(copy_context().run, first.maybe_create_managed, changed=True, idle=True)
+        try:
+            assert ready.wait(10)
+            newer = second.maybe_create_managed(changed=True, idle=True)
+            assert newer is not None
+        finally:
+            resume.set()
+        assert older.result(timeout=10) is None
+    assert [item.checkpoint_id for item in first.managed_inventory()] == [newer.checkpoint_id]
+    assert not list((home / 'work').glob('*/payload'))
+
+
+def test_failed_private_verification_cleans_up_without_publication(tmp_path, monkeypatch):
+    from daecore.backup.checkpoint import CheckpointError
+    from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.storage.meta_store import open_meta_store
+
+    home, target = tmp_path / 'home', tmp_path / 'checkpoint'
+    _seed_governed_state(home)
+    _seed_project(home).close()
+    engine = checkpoint_engine.CanonicalCheckpointEngine(home, MASTER_KEY)
+
+    def fail_verification(*args, **kwargs):
+        raise CheckpointError('private snapshot verification failed')
+
+    with monkeypatch.context() as failure:
+        failure.setattr(checkpoint_engine, '_verify_checkpoint', fail_verification)
+        with pytest.raises(CheckpointError, match='private snapshot verification failed') as caught:
+            engine.create_explicit(target)
+    assert caught.value.failure_recorded is True
+    assert not target.exists()
+    assert not list((home / 'work').glob('*/payload'))
+    meta = open_meta_store(home, MASTER_KEY)
+    try:
+        assert [row['state'] for row in meta.assurance_ledger().recovery_states()] == ['failed']
+    finally:
+        meta.close()
+    assert engine.create_explicit(target).record_count == 1
+
+
 def test_project_identity_and_counts_use_one_snapshot_during_a_concurrent_commit(tmp_path, monkeypatch):
     from daecore.backup.checkpoint import engine
     from daecore.memory.canonical import store_schema as encrypted_schema

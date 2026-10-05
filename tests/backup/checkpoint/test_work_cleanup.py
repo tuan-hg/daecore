@@ -37,10 +37,10 @@ def test_checkpoint_crash_cleanup_preserves_published_artifacts(tmp_path, bounda
     )
     assert child.returncode == CRASH_EXIT_CODE, child.stdout + child.stderr
     groups = [p for p in (home / 'work').iterdir() if p.is_dir()]
-    assert len(groups) == 1
+    assert len(groups) == 2
     results = WorkArea(home).collect()
-    assert [result.status for result in results] == ['removed']
-    assert not groups[0].exists()
+    assert [result.status for result in results] == ['removed', 'removed']
+    assert all(not group.exists() for group in groups)
     assert before == {p.relative_to(first): hashlib.sha256(p.read_bytes()).digest()
                       for p in first.rglob('*') if p.is_file()}
     assert verify_checkpoint(first, master_key=None).scratch_removed

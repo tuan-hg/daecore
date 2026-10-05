@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,7 +35,11 @@ from daecore.backup.checkpoint.contracts import (
     require_aware,
     retained_checkpoint_ids,
 )
-from daecore.backup.core import BackupRestoreError, backup_encrypted_store
+from daecore.backup.core import (
+    BackupRestoreError,
+    EncryptedStoreSnapshot,
+    backup_encrypted_store,
+)
 from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -94,6 +98,7 @@ def collect_checkpoint_artifacts(home: Path) -> tuple[WorkResult, ...]:
 
 @dataclass(frozen=True, slots=True)
 class _MetaIdentity:
+    source_path: Path = field(compare=False)
     semantic_sha256: str
     change_sha256: str
     schema_version: str
@@ -123,6 +128,14 @@ class _FileIdentity:
     sha256: str
     size_bytes: int
     home_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceFiles:
+    meta: Path | None
+    projects: tuple[tuple[str, Path], ...]
+    envelopes: tuple[_FileIdentity, ...]
+    identity: _FileIdentity | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +267,7 @@ def _inspect_meta(path: Path, master_key: bytes) -> _MetaIdentity:
     finally:
         conn.close()
     return _MetaIdentity(
+        source_path=path,
         semantic_sha256=semantic_digest,
         change_sha256=change_digest,
         schema_version=schema_version,
@@ -357,7 +371,7 @@ def _enumerate_project_stores(home: Path) -> tuple[tuple[str, Path], ...]:
     return tuple(projects)
 
 
-def _inspect_source(home: Path, master_key: bytes | None) -> _SourceState:
+def _source_files(home: Path, master_key: bytes | None) -> _SourceFiles:
     if home.exists() and (not home.is_dir() or home.is_symlink()):
         raise CheckpointError("Daecore home is not a trusted directory")
     meta_path = home / "meta.enc"
@@ -367,18 +381,6 @@ def _inspect_source(home: Path, master_key: bytes | None) -> _SourceState:
     has_encrypted_state = meta_path.is_file() or bool(project_sources)
     if has_encrypted_state and (master_key is None or len(master_key) != 32):
         raise CheckpointError("a 32-byte master key is required for canonical state")
-
-    meta = None
-    projects: tuple[_ProjectIdentity, ...] = ()
-    if meta_path.is_file():
-        assert master_key is not None
-        meta = _inspect_meta(meta_path, master_key)
-    if project_sources:
-        assert master_key is not None
-        projects = tuple(
-            _inspect_project(path, project_id, master_key)
-            for project_id, path in project_sources
-        )
 
     keystore = home / ".keystore"
     envelopes: tuple[_FileIdentity, ...] = ()
@@ -403,6 +405,25 @@ def _inspect_source(home: Path, master_key: bytes | None) -> _SourceState:
                 raise CheckpointError("home identity is not a trusted file")
             identity = _inspect_home_identity(identity_path)
 
+    return _SourceFiles(
+        meta_path if meta_path.is_file() else None, project_sources, envelopes, identity,
+    )
+
+
+def _inspect_source(home: Path, master_key: bytes | None) -> _SourceState:
+    files = _source_files(home, master_key)
+    meta = None
+    projects: tuple[_ProjectIdentity, ...] = ()
+    if files.meta is not None:
+        assert master_key is not None
+        meta = _inspect_meta(files.meta, master_key)
+    if files.projects:
+        assert master_key is not None
+        projects = tuple(
+            _inspect_project(path, project_id, master_key)
+            for project_id, path in files.projects
+        )
+    envelopes, identity = files.envelopes, files.identity
     source_digest = digest_json(
         {
             "meta": None if meta is None else meta.change_sha256,
@@ -575,6 +596,45 @@ class CanonicalCheckpointEngine:
             return contextlib.nullcontext()
         return store_access(self.home, operation="canonical checkpoint")
 
+    @contextlib.contextmanager
+    def _source_snapshot(self):
+        """Capture one cross-store view; inspect only private copies after unlocking."""
+        from daecore.security.key_material import derive_project_key
+
+        try:
+            with WorkArea(self.home).allocate(
+                'checkpoint-source', reason='private canonical checkpoint source',
+            ) as work:
+                snapshot = work.payload
+                snapshot.mkdir()
+                with contextlib.ExitStack() as readers:
+                    with self._home_lease():
+                        files = _source_files(self.home, self.master_key)
+                        databases = []
+                        if files.meta is not None:
+                            assert self.master_key is not None
+                            databases.append((files.meta, derive_meta_key(self.master_key)))
+                        for project_id, path in files.projects:
+                            assert self.master_key is not None
+                            databases.append((path, derive_project_key(self.master_key, project_id)))
+                        pinned = [readers.enter_context(EncryptedStoreSnapshot(path, key))
+                                  for path, key in databases]
+                        for item in (*files.envelopes, files.identity):
+                            if item is not None:
+                                _copy_exact(
+                                    item, snapshot / '.keystore' / item.name,
+                                    description=item.name,
+                                )
+                    for database in pinned:
+                        database.backup_to(
+                            snapshot / database.path.relative_to(self.home), owner_home=self.home,
+                        )
+                yield _inspect_source(snapshot, self.master_key)
+        except CheckpointError:
+            raise
+        except (BackupRestoreError, WorkError, LockHeldError, OSError) as exc:
+            raise CheckpointError(f'checkpoint source capture failed: {exc}') from exc
+
     def _managed_boundary(self) -> tuple[tuple[int, int], ...] | None:
         """Bind the owned ring, including parents below an implicitly chosen home."""
         paths = (self.home / 'recovery', self.managed_root) if self._default_managed_root else (self.managed_root,)
@@ -614,41 +674,43 @@ class CanonicalCheckpointEngine:
                             return True
                     finally:
                         store.close()
-                source = _inspect_source(self.home, self.master_key)
+            with self._source_snapshot() as source:
                 if not source.restorable:
                     return False
                 if self.master_key is None:
                     raise CheckpointError("restorable state has no usable master key")
-                store = open_meta_store(self.home, self.master_key)
-                try:
-                    ledger = store.assurance_ledger()
-                    if ledger.recovery_policy() is None:
-                        evidence_digest = digest_json(
-                            {
-                                "source_digest": source.source_digest,
-                                "project_count": len(source.projects),
-                                "record_count": source.record_count,
-                                "governed_row_count": (
-                                    0
-                                    if source.meta is None
-                                    else source.meta.governed_row_count
-                                ),
-                            }
-                        )
-                        ledger.append(
-                            AssuranceEventType.RECOVERY_APPLICABILITY_LATCHED,
-                            {
-                                "state": "applicable",
-                                "reason_code": "first_restorable_state",
-                                "evidence_digest": evidence_digest,
-                            },
-                            correlation_id=f"recovery-latch-{evidence_digest[:24]}",
-                            event_id=f"recovery-latch-{evidence_digest[:32]}",
-                            timestamp=format_timestamp(self._now()),
-                        )
-                    return True
-                finally:
-                    store.close()
+                with self._home_lease():
+                    return self._latch_applicability(source)
+
+    def _latch_applicability(self, source: _SourceState) -> bool:
+        store = open_meta_store(self.home, self.master_key)
+        try:
+            ledger = store.assurance_ledger()
+            if ledger.recovery_policy() is None:
+                evidence_digest = digest_json(
+                    {
+                        "source_digest": source.source_digest,
+                        "project_count": len(source.projects),
+                        "record_count": source.record_count,
+                        "governed_row_count": (
+                            0 if source.meta is None else source.meta.governed_row_count
+                        ),
+                    }
+                )
+                ledger.append(
+                    AssuranceEventType.RECOVERY_APPLICABILITY_LATCHED,
+                    {
+                        "state": "applicable",
+                        "reason_code": "first_restorable_state",
+                        "evidence_digest": evidence_digest,
+                    },
+                    correlation_id=f"recovery-latch-{evidence_digest[:24]}",
+                    event_id=f"recovery-latch-{evidence_digest[:32]}",
+                    timestamp=format_timestamp(self._now()),
+                )
+            return True
+        finally:
+            store.close()
 
     def _append_checkpoint_event(
         self,
@@ -669,18 +731,19 @@ class CanonicalCheckpointEngine:
             payload["evidence_digest"] = evidence_digest
         if reason_code is not None:
             payload["reason_code"] = reason_code
-        store = open_meta_store(self.home, self.master_key)
-        try:
-            event_suffix = event_type.value.replace(".", "-")
-            store.assurance_ledger().append(
-                event_type,
-                payload,
-                correlation_id=f"checkpoint-{checkpoint_id}",
-                event_id=f"{event_suffix}-{checkpoint_id}",
-                timestamp=format_timestamp(self._now()),
-            )
-        finally:
-            store.close()
+        with self._home_lease():
+            store = open_meta_store(self.home, self.master_key)
+            try:
+                event_suffix = event_type.value.replace(".", "-")
+                store.assurance_ledger().append(
+                    event_type,
+                    payload,
+                    correlation_id=f"checkpoint-{checkpoint_id}",
+                    event_id=f"{event_suffix}-{checkpoint_id}",
+                    timestamp=format_timestamp(self._now()),
+                )
+            finally:
+                store.close()
 
     def _build_stage(
         self,
@@ -699,7 +762,7 @@ class CanonicalCheckpointEngine:
             destination = stage / "canonical" / "meta.enc"
             try:
                 backup_encrypted_store(
-                    self.home / "meta.enc",
+                    source.meta.source_path,
                     destination,
                     derive_meta_key(self.master_key),
                     owner_home=self.home,
@@ -823,8 +886,8 @@ class CanonicalCheckpointEngine:
         existing destination on Windows and a non-empty one everywhere. It is
         not a complete interlock: POSIX ``rename(2)`` will still replace an
         empty directory that appeared after the recheck. Concurrency is the
-        home lease's job -- ``_create`` holds it across staging and
-        publication -- and an empty directory holds no checkpoint to lose, so
+        home lease's job -- ``_create`` holds it during publication --
+        and an empty directory holds no checkpoint to lose, so
         that residual window destroys nothing.
         """
         _refuse_existing_entry(target)
@@ -841,10 +904,10 @@ class CanonicalCheckpointEngine:
         *,
         trigger: CheckpointTrigger,
         expires_at: datetime | None,
-        source: _SourceState | None = None,
+        source: _SourceState,
         checkpoint_id: str | None = None,
         created_at: datetime | None = None,
-    ) -> CheckpointResult:
+    ) -> CheckpointResult | None:
         from daecore.testing.crashpoints import crashpoint
 
         target_parent = target.parent
@@ -866,8 +929,6 @@ class CanonicalCheckpointEngine:
             area = WorkArea.for_publication(self.home, target)
             with area.allocate('checkpoint', reason='unpublished checkpoint creation files') as work:
                 stage = work.payload
-                if source is None:
-                    source = _inspect_source(self.home, self.master_key)
                 source_verified = True
                 if resolved_id is None:
                     resolved_id = _checkpoint_id(trigger, created_at, source.source_digest)
@@ -888,23 +949,30 @@ class CanonicalCheckpointEngine:
                 # published. Dying here must leave the previous ring intact and the
                 # stage reclaimable, never a half-visible checkpoint.
                 crashpoint('checkpoint-verified-pre-publish')
-                self._publish(stage, target)
-                # The checkpoint directory is live but no ledger event names it.
-                # Dying here must not let a later read treat it as verified.
-                crashpoint('checkpoint-published-pre-event')
-                self._append_checkpoint_event(
-                    AssuranceEventType.CHECKPOINT_CREATED,
-                    checkpoint_id=resolved_id,
-                    state="created",
-                    manifest_digest=manifest_digest,
-                )
-                self._append_checkpoint_event(
-                    AssuranceEventType.CHECKPOINT_VERIFIED,
-                    checkpoint_id=resolved_id,
-                    state="verified",
-                    manifest_digest=manifest_digest,
-                    evidence_digest=verification.evidence_digest,
-                )
+                with self._home_lease():
+                    # Another creator may have finished while this private copy
+                    # was checked. Never publish an older managed snapshot over it.
+                    if trigger is CheckpointTrigger.MANAGED and not self._managed_due(
+                        created_at, source.source_digest,
+                    ):
+                        return None
+                    self._publish(stage, target)
+                    # The checkpoint directory is live but no ledger event names it.
+                    # Dying here must not let a later read treat it as verified.
+                    crashpoint('checkpoint-published-pre-event')
+                    self._append_checkpoint_event(
+                        AssuranceEventType.CHECKPOINT_CREATED,
+                        checkpoint_id=resolved_id,
+                        state="created",
+                        manifest_digest=manifest_digest,
+                    )
+                    self._append_checkpoint_event(
+                        AssuranceEventType.CHECKPOINT_VERIFIED,
+                        checkpoint_id=resolved_id,
+                        state="verified",
+                        manifest_digest=manifest_digest,
+                        evidence_digest=verification.evidence_digest,
+                    )
                 return CheckpointResult(
                     path=target,
                     checkpoint_id=resolved_id,
@@ -967,12 +1035,15 @@ class CanonicalCheckpointEngine:
             effect=Effect.MUTATE,
         ):
             self.refresh_applicability()
-            with self._home_lease():
-                return self._create(
+            with self._source_snapshot() as source:
+                result = self._create(
                     Path(target),
                     trigger=CheckpointTrigger.EXPLICIT,
                     expires_at=expires_at,
+                    source=source,
                 )
+                assert result is not None
+                return result
 
     def managed_inventory(self) -> tuple[CheckpointInventoryEntry, ...]:
         """Return every sealed checkpoint in the managed ring; ignore unknown files."""
@@ -1081,6 +1152,18 @@ class CanonicalCheckpointEngine:
                 results.append(WorkResult(source, 'failed', str(exc)))
         return tuple(results)
 
+    def _managed_due(self, now: datetime, source_digest: str | None = None) -> bool:
+        inventory = self.managed_inventory()
+        newest = inventory[0] if inventory else None
+        if newest is None or (
+            newest.path is not None and not _checkpoint_declares_current_schemas(newest.path)
+        ):
+            return True
+        return (
+            now - newest.created_at >= MANAGED_MIN_INTERVAL
+            and (source_digest is None or newest.source_digest != source_digest)
+        )
+
     def maybe_create_managed(
         self,
         *,
@@ -1098,28 +1181,12 @@ class CanonicalCheckpointEngine:
                 return None
             with self._home_lease():
                 now = self._now()
-                inventory = self.managed_inventory()
-                newest = inventory[0] if inventory else None
-                newest_schema_current = (
-                    newest is None
-                    or (
-                        newest.path is not None
-                        and _checkpoint_declares_current_schemas(newest.path)
-                    )
-                )
-                if (
-                    newest is not None
-                    and newest_schema_current
-                    and now - newest.created_at < MANAGED_MIN_INTERVAL
-                ):
+                if not self._managed_due(now):
                     return None
-                source = _inspect_source(self.home, self.master_key)
-                if (
-                    newest is not None
-                    and newest_schema_current
-                    and newest.source_digest == source.source_digest
-                ):
-                    return None
+            with self._source_snapshot() as source:
+                with self._home_lease():
+                    if not self._managed_due(now, source.source_digest):
+                        return None
                 self.managed_root.mkdir(parents=True, exist_ok=True)
                 checkpoint_id = _checkpoint_id(
                     CheckpointTrigger.MANAGED, now, source.source_digest
@@ -1133,7 +1200,10 @@ class CanonicalCheckpointEngine:
                     checkpoint_id=checkpoint_id,
                     created_at=now,
                 )
-                cleanup = self._prune_managed(now=now)
+                if result is None:
+                    return None
+                with self._home_lease():
+                    cleanup = self._prune_managed(now=now)
                 for outcome in cleanup:
                     if outcome.status == 'failed':
                         import logging

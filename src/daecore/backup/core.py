@@ -1,6 +1,7 @@
 """Encrypted-store snapshot and checkpoint-restore primitives."""
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import shutil
@@ -374,6 +375,60 @@ class _StoreRestoreRecoveryAdapter:
 STORE_RESTORE_RECOVERY_ADAPTER = _StoreRestoreRecoveryAdapter()
 
 
+class EncryptedStoreSnapshot:
+    """Pin a read view before copying it, without retaining a caller's writer lock.
+
+    The caller must prevent store replacement for this context's lifetime.
+    Checkpoint creation does so through operation admission; ordinary WAL
+    writers can commit after every database in the checkpoint has been pinned.
+    """
+
+    def __init__(self, source_path: Path, key: bytes):
+        self.path, self._key = Path(source_path), key
+        self._connection = None
+
+    def __enter__(self):
+        from daecore.storage.database import StoreFsUnsafeError, open_encrypted_db
+
+        if self._connection is not None:
+            raise BackupRestoreError('encrypted snapshot is already open')
+        if not self.path.exists():
+            raise BackupRestoreError(f'encrypted store not found: {self.path}')
+        try:
+            self._connection = open_encrypted_db(self.path, self._key, mode='recovery-ro')
+            self._connection.execute('BEGIN')
+            # BEGIN alone is deferred. Read a page now so every later digest
+            # and online backup sees this exact snapshot, including its WAL.
+            self._connection.execute('SELECT rootpage FROM sqlite_master LIMIT 1').fetchone()
+        except BaseException as exc:
+            self.__exit__(None, None, None)
+            if not isinstance(exc, Exception):
+                raise
+            if isinstance(exc, StoreFsUnsafeError):
+                raise BackupRestoreError(
+                    'source store filesystem is unsafe; relocate with '
+                    f'`daecore store relocate` before backing up: {exc}'
+                ) from exc
+            raise BackupRestoreError(f'could not pin encrypted snapshot of {self.path}: {exc}') from exc
+        return self
+
+    def __exit__(self, *_exc):
+        source, self._connection = self._connection, None
+        if source is not None:
+            try:
+                if source.in_transaction:
+                    source.rollback()
+            finally:
+                source.close()
+
+    def backup_to(self, destination: Path, *, owner_home: Path | None = None) -> Path:
+        if self._connection is None:
+            raise BackupRestoreError('encrypted snapshot is not open')
+        return _copy_encrypted_store(
+            self._connection, self.path, destination, self._key, owner_home=owner_home,
+        )
+
+
 def backup_encrypted_store(
     source_path: Path,
     dest_path: Path,
@@ -395,17 +450,17 @@ def backup_encrypted_store(
     snapshot/checkpoint fails, or the destination fails integrity or semantic
     verification.
     """
-    from daecore.storage.database import (
-        StoreFsUnsafeError,
-        open_encrypted_db,
-        verify_page_integrity,
-    )
-
     source_path = Path(source_path)
-    dest_path = Path(dest_path)
-
     if not source_path.exists():
         raise BackupRestoreError(f'encrypted store not found: {source_path}')
+    return _copy_encrypted_store(None, source_path, dest_path, key, owner_home=owner_home)
+
+
+def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes,
+                          *, owner_home: Path | None) -> Path:
+    from daecore.storage.database import open_encrypted_db, verify_page_integrity
+
+    dest_path = Path(dest_path)
 
     from daecore._atomic_file import publication_area
     from daecore._exclusive_lock import LockHeldError
@@ -424,7 +479,7 @@ def backup_encrypted_store(
     try:
         area = (WorkArea.for_publication(owner_home, dest_path)
                 if owner_home is not None else publication_area(dest_path))
-        with area.allocate('encrypted-snapshot', reason='unpublished encrypted snapshot') as work:
+        with area.allocate('encrypted-snapshot', reason='unpublished encrypted snapshot') as work, contextlib.ExitStack() as readers:
             work.payload.mkdir()
             partial_path = work.payload / 'snapshot.enc'
             dest_wal = Path(str(dest_path) + '-wal')
@@ -432,42 +487,31 @@ def backup_encrypted_store(
 
             source_digest: str | None = None
             try:
-                source = open_encrypted_db(source_path, key, mode='recovery-ro')
+                if source is None:
+                    source = readers.enter_context(EncryptedStoreSnapshot(source_path, key))._connection
+                source_digest = semantic_database_digest(source)
+                destination = open_encrypted_db(
+                    partial_path,
+                    key,
+                    durability='full',
+                )
                 try:
-                    source.execute('BEGIN')
-                    source_digest = semantic_database_digest(source)
-                    destination = open_encrypted_db(
-                        partial_path,
-                        key,
-                        durability='full',
-                    )
-                    try:
-                        source.backup(destination)
-                        checkpoint = destination.execute(
-                            'PRAGMA wal_checkpoint(TRUNCATE)'
-                        ).fetchone()
-                        if checkpoint is None or len(checkpoint) < 3:
-                            raise BackupRestoreError(
-                                'destination WAL checkpoint returned no completion verdict'
-                            )
-                        busy, log_frames, checkpointed = (int(value) for value in checkpoint[:3])
-                        if busy or (log_frames >= 0 and checkpointed < log_frames):
-                            raise BackupRestoreError(
-                                'destination WAL checkpoint did not complete: '
-                                f'busy={busy}, log={log_frames}, checkpointed={checkpointed}'
-                            )
-                    finally:
-                        destination.close()
+                    source.backup(destination)
+                    checkpoint = destination.execute(
+                        'PRAGMA wal_checkpoint(TRUNCATE)'
+                    ).fetchone()
+                    if checkpoint is None or len(checkpoint) < 3:
+                        raise BackupRestoreError(
+                            'destination WAL checkpoint returned no completion verdict'
+                        )
+                    busy, log_frames, checkpointed = (int(value) for value in checkpoint[:3])
+                    if busy or (log_frames >= 0 and checkpointed < log_frames):
+                        raise BackupRestoreError(
+                            'destination WAL checkpoint did not complete: '
+                            f'busy={busy}, log={log_frames}, checkpointed={checkpointed}'
+                        )
                 finally:
-                    if source.in_transaction:
-                        source.rollback()
-                    source.close()
-            except StoreFsUnsafeError as exc:
-                raise BackupRestoreError(
-                    'source store filesystem is unsafe; relocate with '
-                    '`daecore store relocate` before backing up: '
-                    f'{exc}'
-                ) from exc
+                    destination.close()
             except BackupRestoreError:
                 raise
             except Exception as exc:
