@@ -103,6 +103,7 @@ def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeyp
     from threading import Event
 
     from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.backup.checkpoint import verify as checkpoint_verify
     from daecore.memory.store import MemoryStore
     from daecore.security.key_material import derive_project_key
 
@@ -117,7 +118,7 @@ def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeyp
         'copy': (checkpoint_engine.EncryptedStoreSnapshot, 'backup_to'),
         'source': (checkpoint_engine, '_inspect_source'),
         'stage': (type(engine), '_build_stage'),
-        'verification': (checkpoint_engine, '_verify_checkpoint'),
+        'verification': (checkpoint_verify, 'load_manifest'),
     }[phase]
     verify = getattr(owner, name)
 
@@ -158,10 +159,12 @@ def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeyp
 
 def test_competing_managed_checkpoints_publish_only_one_snapshot(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
     from contextvars import copy_context
     from threading import Event
 
     from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.backup.checkpoint import verify as checkpoint_verify
 
     home = tmp_path / 'home'
     _seed_governed_state(home)
@@ -173,16 +176,18 @@ def test_competing_managed_checkpoints_publish_only_one_snapshot(tmp_path, monke
     )
     assert first.refresh_applicability()
     ready, resume = Event(), Event()
-    verify = checkpoint_engine._verify_checkpoint
+    access = checkpoint_verify.checkpoint_access
 
-    def concurrent_verification(*args, **kwargs):
-        result = verify(*args, **kwargs)
-        if result.checkpoint_id.startswith('cp-20261005T000000000000Z-'):
+    @contextmanager
+    def concurrent_verification(checkpoint):
+        with access(checkpoint):
+            yield
+        manifest, _digest = checkpoint_verify.load_manifest(checkpoint)
+        if manifest['checkpoint_id'].startswith('cp-20261005T000000000000Z-'):
             ready.set()
             assert resume.wait(15)
-        return result
 
-    monkeypatch.setattr(checkpoint_engine, '_verify_checkpoint', concurrent_verification)
+    monkeypatch.setattr(checkpoint_verify, 'checkpoint_access', concurrent_verification)
     with ThreadPoolExecutor(max_workers=2) as workers:
         older = workers.submit(copy_context().run, first.maybe_create_managed, changed=True, idle=True)
         try:
@@ -199,6 +204,7 @@ def test_competing_managed_checkpoints_publish_only_one_snapshot(tmp_path, monke
 def test_failed_private_verification_cleans_up_without_publication(tmp_path, monkeypatch):
     from daecore.backup.checkpoint import CheckpointError
     from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.backup.checkpoint import verify as checkpoint_verify
     from daecore.storage.meta_store import open_meta_store
 
     home, target = tmp_path / 'home', tmp_path / 'checkpoint'
@@ -206,12 +212,13 @@ def test_failed_private_verification_cleans_up_without_publication(tmp_path, mon
     _seed_project(home).close()
     engine = checkpoint_engine.CanonicalCheckpointEngine(home, MASTER_KEY)
 
-    def fail_verification(*args, **kwargs):
-        raise CheckpointError('private snapshot verification failed')
+    def unreadable_snapshot(*args, **kwargs):
+        assert kwargs['mode'] == 'recovery-ro'
+        raise OSError('private snapshot is unreadable')
 
     with monkeypatch.context() as failure:
-        failure.setattr(checkpoint_engine, '_verify_checkpoint', fail_verification)
-        with pytest.raises(CheckpointError, match='private snapshot verification failed') as caught:
+        failure.setattr(checkpoint_verify, 'open_encrypted_db', unreadable_snapshot)
+        with pytest.raises(CheckpointError, match='private snapshot is unreadable') as caught:
             engine.create_explicit(target)
     assert caught.value.failure_recorded is True
     assert not target.exists()

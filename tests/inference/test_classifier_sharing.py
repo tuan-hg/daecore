@@ -14,11 +14,21 @@ CPU, CUDA = 'CPUExecutionProvider', 'CUDAExecutionProvider'
 WRITE, BULK = cc.ModelRole.WRITE_CLASSIFICATION, cc.ModelRole.BULK_CLASSIFICATION
 
 
+def _model_bundle(path):
+    from tokenizers import Tokenizer, models
+
+    _fake_onnx_bundle(path)
+    Tokenizer(models.WordLevel({'[UNK]': 0, '[PAD]': 1}, unk_token='[UNK]')).save(
+        str(path / 'tokenizer.json'),
+    )
+
+
 @pytest.fixture
 def resident_models(tmp_path, monkeypatch):
     model = tmp_path / 'model'
-    _fake_onnx_bundle(model)
+    _model_bundle(model)
     built = []
+    loaded = []
     circuits = profile.ProviderCircuits(tmp_path / 'circuits')
 
     class Session:
@@ -38,18 +48,22 @@ def resident_models(tmp_path, monkeypatch):
             assert not self.closed, 'one native session was released twice'
             self.closed = True
 
-    def tokenizers(classifier):
-        classifier._tok = object()
+    load_default = cc.load_default
 
-    monkeypatch.setattr(cc, '_resident_classifiers', {})
+    def load(**kwargs):
+        classifier = load_default(**kwargs)
+        if classifier not in loaded:
+            loaded.append(classifier)
+        return classifier
+
+    monkeypatch.setattr(cc, 'load_default', load)
     monkeypatch.setattr(cc, '_resolve_model_dir', lambda: model)
     monkeypatch.setattr(cc, 'create_resident_session', Session)
-    monkeypatch.setattr(cc.FacetClassifier, '_bind_tokenizers', tokenizers)
     monkeypatch.setattr(providers, 'classifier_providers', lambda role: [CUDA, CPU])
     monkeypatch.setattr(profile, 'default_circuits', lambda: circuits)
     monkeypatch.setattr('daecore.inference.model.cache.record_runtime_bundle', lambda bundle: None)
     yield built, circuits
-    for _key, classifier in cc._resident_classifiers.values():
+    for classifier in loaded:
         classifier.release()
 
 
@@ -126,7 +140,7 @@ def test_changed_provider_or_bundle_does_not_reuse_the_previous_view(resident_mo
     cpu._load()
     assert cpu is not first and cpu._session is not first._session
     changed = tmp_path / 'changed-model'
-    _fake_onnx_bundle(changed)
+    _model_bundle(changed)
     monkeypatch.setattr(cc, '_resolve_model_dir', lambda: changed)
     replacement = cc.load_default(providers=[CPU], role=BULK, resident=True)
     replacement._load()
