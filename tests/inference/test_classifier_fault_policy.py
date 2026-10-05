@@ -1,5 +1,6 @@
 """The classifier's provider-fault policy: one retry, then fallthrough, then recovery by campaign."""
 import threading
+import weakref
 
 import pytest
 
@@ -41,6 +42,8 @@ def _classifier(
     built on, faults on ``failing_builds`` like a lost device, and refuses
     ``capacity_builds`` like a device with no room for the session."""
     classifier = object.__new__(FacetClassifier)
+    classifier._session_peers = weakref.WeakSet((classifier,))
+    classifier._session_key = None
     classifier._role = ROLE
     classifier._providers = None
     classifier._tiers = list(tiers)

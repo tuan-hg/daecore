@@ -129,6 +129,7 @@ def delta_update_for_file(
     bump_watermark: bool = True,
     refresh_discovered_admission: bool = False,
     document_embedder=None,
+    resident_classifier: bool = False,
 ) -> dict:
     """Apply a chunk-level diff for a single source file.
 
@@ -160,6 +161,9 @@ def delta_update_for_file(
     daemon's watcher passes its singleton so each changed file stops paying a
     cold model load). None constructs and releases a dedicated session, the
     reconcile/CLI posture.
+
+    `resident_classifier`: only a live watcher opts into the serving model's
+    lifetime. Build reconciliation and one-shot callers keep their own session.
 
     Caller responsibility:
       - Hold `_rebuild_lock` to serialize against full rebuilds.
@@ -282,6 +286,7 @@ def delta_update_for_file(
                 workspace_id=workspace_id,
                 source_path_str=source_path_str,
                 parse_outcome=parse_outcome,
+                resident_classifier=resident_classifier,
             )
 
         new_ids = [
@@ -562,6 +567,7 @@ def _project_file(
     workspace_id,
     source_path_str: str,
     parse_outcome,
+    resident_classifier: bool,
 ):
     """Stamp facets, project the canonical chunks, and cut passages; return the passages, the overflow parents
     and the file's document.
@@ -578,7 +584,7 @@ def _project_file(
     facets.classify_and_stamp_facets(
         config,
         canonical_chunks,
-        classifier=facets._load_ingest_classifier(config),
+        classifier=facets._load_ingest_classifier(config, resident=resident_classifier),
         facet_cache=freshness.read_existing_facets(
             conn,
             workspace_id=str(workspace_id or '') or None,
@@ -943,6 +949,7 @@ def delta_update_discovered_file(
     *,
     bump_watermark: bool = True,
     document_embedder=None,
+    resident_classifier: bool = False,
 ) -> tuple[dict, Config]:
     """Re-admit and apply one convention-discovered filesystem event.
 
@@ -988,6 +995,7 @@ def delta_update_discovered_file(
         bump_watermark=bump_watermark,
         refresh_discovered_admission=True,
         document_embedder=document_embedder,
+        resident_classifier=resident_classifier,
     )
     return result, updated
 

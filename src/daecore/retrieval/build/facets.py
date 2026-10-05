@@ -698,7 +698,7 @@ def _section_text(group: list[dict]) -> str:
     return "\n\n".join((c.get('content') or '') for c in group)
 
 
-def _load_ingest_classifier(config: Config, *, providers=None):
+def _load_ingest_classifier(config: Config, *, providers=None, resident=False):
     """The classifier for this ingest pass, or None.
 
     Sources are `embedding_eligible` by default, so this normally defers to the
@@ -710,11 +710,14 @@ def _load_ingest_classifier(config: Config, *, providers=None):
     the CPU list under sequential-cpu-classifier residency so the classifier
     yields the accelerator to the embedder. None keeps the active profile's
     bulk-classification placement.
+
+    Only live watchers request `resident` reuse. Index builds keep a separate
+    classifier whose session they release between stages.
     """
     if not any(getattr(s, 'embedding_eligible', False) for s in config.sources):
         return None
     from daecore.inference.roles import classifier as cc
-    return cc.load_default(providers=providers)
+    return cc.load_default(providers=providers, resident=resident)
 
 
 def _plan_facets(

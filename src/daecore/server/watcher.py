@@ -933,6 +933,7 @@ class WatcherService:
                     if route == "discovered":
                         result, config = delta_update_discovered_file(
                             config, abs_path, document_embedder=document_embedder,
+                            resident_classifier=True,
                         )
                         workspace_id = str(config.workspace_id or "")
                         if workspace_id:
@@ -942,6 +943,7 @@ class WatcherService:
                     else:
                         result = delta_update_for_file(
                             config, abs_path, document_embedder=document_embedder,
+                            resident_classifier=True,
                         )
         except GenerationLeaseHeldError:
             # Another process is publishing. The queue retries this event;

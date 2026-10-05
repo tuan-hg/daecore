@@ -57,6 +57,7 @@ import math
 import sys
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1171,6 +1172,8 @@ class FacetClassifier:
         # for a while so the write path does not rebuild an accelerated
         # session on every call while another application holds the device.
         self._tier_lock = threading.RLock()
+        self._session_peers = weakref.WeakSet((self,))
+        self._session_key = None
         self._session_generation = 0
         self._primary_hold_until = 0.0
         self._entail_idx: int | None = None
@@ -1365,13 +1368,24 @@ class FacetClassifier:
         fixed_rows = realization.fixed_rows if realization is not None else None
         if realization is not None and realization.geometry is not None:
             geometry = SessionGeometry(realization.geometry, None)
-        session = create_resident_session(
-            self.model_dir / 'model.onnx',
-            providers=provider_chain,
-            log_severity_level=3,
-            retry_on_crash=geometry is None,
-            geometry=geometry.geometry if geometry is not None else None,
+        from daecore.inference.providers import provider_entries, resident_intra_op_threads
+
+        threads = resident_intra_op_threads()
+        session_key = (
+            provider_entries(provider_chain), threads,
+            None if geometry is None else geometry.geometry,
         )
+        session = next((peer._session for peer in self._session_peers
+                        if peer._session is not None and peer._session_key == session_key), None)
+        if session is None:
+            session = create_resident_session(
+                self.model_dir / 'model.onnx',
+                providers=provider_chain,
+                intra_op_threads=threads,
+                log_severity_level=3,
+                retry_on_crash=geometry is None,
+                geometry=geometry.geometry if geometry is not None else None,
+            )
         if self._architecture in {
             ARCHITECTURE_DIRECT_MULTILABEL,
             ARCHITECTURE_GLICLASS_SINGLE_PASS,
@@ -1384,6 +1398,7 @@ class FacetClassifier:
         self._fixed_rows = fixed_rows
         self._lead_provider = lead
         self._session = LockedSession(session)
+        self._session_key = session_key
         self._session_generation += 1
 
     def _load_torch(self) -> None:
@@ -1598,8 +1613,14 @@ class FacetClassifier:
     def _drop_session(self) -> None:
         """Release the current session so its device memory is free before a
         replacement is built. Called under the transition lock."""
-        previous, self._session = self._session, None
-        self._geometry = None
+        previous = self._session
+        for peer in self._session_peers:
+            if peer._session is previous:
+                peer._session = None
+                peer._geometry = None
+                peer._session_key = None
+                if peer is not self:
+                    peer._session_generation += 1
         # An exception traceback can still own the old proxy during rebuild.
         # Explicit close queues native release even while that proxy is alive.
         close = getattr(previous, 'close', None)
@@ -2091,10 +2112,49 @@ def resolved_model_identity() -> str | None:
     )
 
 
+_resident_classifiers: dict[ModelRole, tuple[object, FacetClassifier]] = {}
+_resident_classifier_lock = threading.Lock()
+
+
+def _load_resident(providers, role):
+    """Keep at most one resident view per role; builds use independent instances."""
+    from daecore.inference.providers import (
+        classifier_providers,
+        provider_entries,
+        resident_intra_op_threads,
+    )
+
+    with _resident_classifier_lock:
+        model_dir = _resolve_model_dir()
+        if model_dir is None:
+            return None
+        chain = providers or classifier_providers(role)
+        key = (model_dir.resolve(), provider_entries(chain), resident_intra_op_threads(), providers is None)
+        previous = _resident_classifiers.get(role)
+        if previous is not None and previous[0] == key:
+            return previous[1]
+        classifier = load_default(providers=providers, role=role)
+        if classifier is None:
+            return None
+        for _key, peer in _resident_classifiers.values():
+            if peer.model_dir.resolve() == model_dir.resolve():
+                # A common transition lock protects each planned batch and
+                # invalidates every view before a shared session is closed.
+                # Placement, circuits and batch geometry remain role-owned.
+                with peer._tier_lock:
+                    classifier._tier_lock = peer._tier_lock
+                    classifier._session_peers = peer._session_peers
+                    classifier._session_peers.add(classifier)
+                break
+        _resident_classifiers[role] = (key, classifier)
+        return classifier
+
+
 def load_default(
     providers: list[str] | None = None,
     *,
     role: ModelRole = ModelRole.BULK_CLASSIFICATION,
+    resident: bool = False,
 ) -> FacetClassifier | None:
     """The resolved classifier, or None when its managed bundle or dependencies
     are unavailable. Callers treat None as
@@ -2105,7 +2165,12 @@ def load_default(
     `providers` pins the ONNX execution providers; None uses the placement of
     `role` (bulk classification unless the caller serves the asynchronous
     write role, see `engine._get_write_classifier`). The role also selects
-    the incident circuits and fallback tiers the instance answers to."""
+    the incident circuits and fallback tiers the instance answers to.
+
+    Resident callers reuse a role's prepared classifier and share compatible
+    native sessions. Build callers keep an independent release boundary."""
+    if resident:
+        return _load_resident(providers, role)
     if not available():
         return None
     model_dir = _resolve_model_dir()

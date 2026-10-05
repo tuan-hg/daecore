@@ -692,6 +692,12 @@ class DeltaStampReuseTests:
             conn.close()
         return {row[0] for row in rows}
 
+    def test_reconciliation_delta_does_not_keep_a_resident_classifier(self):
+        self.f.write_text(f'## Updated section\n\n{LONG_BODY_A}\n\n{LONG_BODY_B}\n')
+        with mock.patch.object(facets, '_load_ingest_classifier', return_value=self.classifier) as load:
+            delta.delta_update_for_file(self.cfg, self.f)
+        load.assert_called_once_with(self.cfg, resident=False)
+
     def test_only_the_new_section_reaches_the_classifier(self) -> None:
         assert len(self.classifier.seen) == 2, "seed stamps both sections"
         assert self._stamped_versions() == {"stub@1"}

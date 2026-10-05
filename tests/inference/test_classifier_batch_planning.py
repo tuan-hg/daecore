@@ -6,6 +6,7 @@ bucket the moment the device refuses it or pages it, and never silently
 drops or duplicates a row.
 """
 import threading
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -54,6 +55,8 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     CPU installs the single-row session of the pinned CPU realization."""
     live_budget = [budget_mib]
     classifier = object.__new__(FacetClassifier)
+    classifier._session_peers = weakref.WeakSet((classifier,))
+    classifier._session_key = None
     classifier._length_tok = _LengthTokenizer()
     classifier._prompt_prefix = ''
     classifier._lead_provider = 'CUDAExecutionProvider'

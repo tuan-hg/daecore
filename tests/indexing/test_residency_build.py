@@ -367,7 +367,8 @@ def test_cpu_classifier_mode_pins_cpu_providers(tmp_path, monkeypatch):
     monkeypatch.setattr('daecore.inference.providers.placement', CUDA_PROFILE.placement)
     assert CUDA_PROFILE.placement(ModelRole.WRITE_CLASSIFICATION).provider_chain[0] == 'CUDAExecutionProvider'
 
-    def _fake_load_default(providers=None):
+    def _fake_load_default(providers=None, resident=False):
+        assert resident is False, 'a build must keep its own model release boundary'
         captured.append(providers)
         return _StubClassifier()
 

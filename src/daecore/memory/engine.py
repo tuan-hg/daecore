@@ -111,6 +111,7 @@ def _get_write_classifier():
             clf = _cc.load_default(
                 providers=write_classifier_providers(),
                 role=ModelRole.WRITE_CLASSIFICATION,
+                resident=True,
             )
             if clf is not None:
                 clf.classify('warmup')  # force the ONNX session build here,

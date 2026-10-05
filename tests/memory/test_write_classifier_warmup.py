@@ -55,7 +55,7 @@ def test_concurrent_callers_build_session_exactly_once():
     build_calls: list = []
     instances: list = []
 
-    def _load_default(providers=None, role=None):
+    def _load_default(providers=None, role=None, resident=False):
         clf = _FakeClassifier(build_calls, delay=0.05)
         instances.append(clf)
         return clf
@@ -92,7 +92,7 @@ def test_build_failure_degrades_to_none_without_rebuild_storm():
     build_calls: list = []
     instances: list = []
 
-    def _load_default(providers=None, role=None):
+    def _load_default(providers=None, role=None, resident=False):
         clf = _FakeClassifier(build_calls, fail=True)
         instances.append(clf)
         return clf
@@ -120,7 +120,7 @@ def test_load_default_raising_degrades_to_none_without_rebuild_storm():
     """
     calls: list = []
 
-    def _load_default(providers=None, role=None):
+    def _load_default(providers=None, role=None, resident=False):
         calls.append(providers)
         raise RuntimeError('model dir resolution blew up')
 
@@ -143,7 +143,7 @@ def test_staging_in_progress_is_a_wait_not_a_cached_failure():
 
     calls: list = []
 
-    def _load_default(providers=None, role=None):
+    def _load_default(providers=None, role=None, resident=False):
         calls.append(providers)
         if len(calls) == 1:
             raise ModelStagingInProgress('another stager holds the bundle lock')
@@ -179,7 +179,7 @@ def test_write_classifier_is_cpu_routed():
 
     captured: dict = {}
 
-    def _load_default(providers=None, role=None):
+    def _load_default(providers=None, role=None, resident=False):
         captured['providers'] = providers
         captured['role'] = role
         return None  # availability is irrelevant; we assert the routing arg
@@ -204,7 +204,7 @@ def test_warm_write_classifier_builds_once_and_swallows():
 
     with mock.patch(
         'daecore.inference.roles.classifier.load_default',
-        side_effect=lambda providers=None, role=None: _FakeClassifier(build_calls),
+        side_effect=lambda providers=None, role=None, resident=False: _FakeClassifier(build_calls),
     ):
         _engine.warm_write_classifier()  # must not raise
     assert len(build_calls) == 1  # warmup built the session on this thread
