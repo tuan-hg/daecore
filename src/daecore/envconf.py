@@ -266,27 +266,26 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_RESIDENCY': EnvVar(
         'DAECORE_RESIDENCY', str, 'auto',
         'Force the build residency mode: auto (default; decide from probed '
-        'memory) | coresident | sequential | cpu | offline. A forced mode is '
-        'honored verbatim and may overcommit available memory.',
+        'memory) | coresident | sequential | cpu | offline. This overrides '
+        'planning; every native batch still passes live admission.',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RESIDENCY_PROBE': EnvVar(
         'DAECORE_RESIDENCY_PROBE', str, 'auto',
-        'Memory probe for the residency decision: auto (default; probe VRAM/RAM) '
-        '| off (kill switch — force an all-unknown snapshot, no GPU/psutil probe).',
+        'Memory probes for model admission and build planning: auto (default; '
+        'probe VRAM/RAM) | off (no memory probes; attempt one row on the selected device).',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_VRAM_RESERVE_MB': EnvVar(
         'DAECORE_VRAM_RESERVE_MB', int, 0,
-        'VRAM (MiB) held back from residency fit checks. 0 (default) = auto: '
-        'max(1024, 10% of total). >0 pins the reserve explicitly and wins even '
-        'below the auto floor.',
+        'Additional VRAM headroom (MiB) beyond measured external use and its '
+        '60-second peak, for all model admission. 0 adds no fixed reserve.',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RAM_RESERVE_MB': EnvVar(
         'DAECORE_RAM_RESERVE_MB', int, 0,
-        'Host RAM (MiB) held back from residency fit checks. 0 (default) = auto '
-        '(2048). >0 pins the reserve explicitly.',
+        'Additional host RAM headroom (MiB) beyond measured external use and its '
+        '60-second peak, for all model admission. 0 adds no fixed reserve.',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_WARMUP_SKIP_REBUILD': EnvVar(

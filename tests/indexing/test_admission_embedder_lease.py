@@ -43,9 +43,14 @@ class _FakeSession:
         self.providers = providers
         self.options = options
         self.model = SimpleNamespace(tokenizer=_FakeTokenizer())
+        self.closed = False
 
     def embed(self, texts, batch_size=None, parallel=None):
+        assert not self.closed
         return [("vec", text) for text in texts]
+
+    def close(self):
+        self.closed = True
 
 
 def _lease(monkeypatch):
@@ -82,7 +87,7 @@ def test_admission_uses_a_distinct_bounded_cpu_session(monkeypatch) -> None:
 
 
 def test_release_admission_does_not_drop_dense_session(monkeypatch) -> None:
-    lease, _made = _lease(monkeypatch)
+    lease, made = _lease(monkeypatch)
     lease.embed_admission(["a"])
     dense = lease.session()
 
@@ -90,6 +95,7 @@ def test_release_admission_does_not_drop_dense_session(monkeypatch) -> None:
 
     assert lease.admission_live is False
     assert lease.session() is dense
+    assert made[0].closed and not dense.closed
 
 
 def test_full_release_drops_both_sessions(monkeypatch) -> None:
@@ -101,6 +107,7 @@ def test_full_release_drops_both_sessions(monkeypatch) -> None:
 
     assert lease.live is False
     assert lease.admission_live is False
+    assert all(session.closed for session in made)
     lease.session()
     assert lease.constructions == 2
     assert len(made) == 3

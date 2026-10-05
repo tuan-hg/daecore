@@ -17,6 +17,7 @@ from tests.indexing.test_global_build import (
     _DIM,
     _chunks_by_workspace,
     _entry,
+    _FakeEmbedder,
     _make_workspace,
     _sync_stanzas,
 )
@@ -64,7 +65,7 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
                 for _ in texts
             ]
 
-    class _RecordingEmbedder:
+    class _RecordingEmbedder(_FakeEmbedder):
         def embed(self, texts, batch_size=None, parallel=None):
             seen.extend(texts)
             return [np.ones(_DIM, dtype=np.float32) for _ in texts]

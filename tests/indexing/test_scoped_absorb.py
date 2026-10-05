@@ -60,6 +60,9 @@ class _FakeEmbedder:
             vec /= np.linalg.norm(vec) + 1e-9
             yield vec
 
+    def close(self):
+        """This test embedder owns no native allocation."""
+
 
 def _make_ws_root(tmp_path: Path, name: str, body: str) -> Path:
     """Create a minimal workspace root with one doc (sources live in stanzas)."""

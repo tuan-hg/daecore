@@ -134,17 +134,17 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
         batch_geometry=(
             ("CPUExecutionProvider", RealizationGeometry(
                 max_tokens=1024, floor_rows=1, max_rows=4,
-                session_bytes=1280 << 20, bytes_per_row_token=256 << 10,
+                bytes_per_row_token=256 << 10,
                 reference_ms_per_row=1100,
             )),
             ("CUDAExecutionProvider", RealizationGeometry(
                 max_tokens=1024, floor_rows=1, max_rows=32,
-                session_bytes=1536 << 20, bytes_per_row_token=256 << 10,
+                bytes_per_row_token=256 << 10,
                 reference_ms_per_row=60,
             )),
             ("WebGpuExecutionProvider", RealizationGeometry(
                 max_tokens=1024, floor_rows=1, max_rows=8,
-                session_bytes=1536 << 20, bytes_per_row_token=512 << 10,
+                bytes_per_row_token=512 << 10,
                 reference_ms_per_row=100,
             )),
         ),

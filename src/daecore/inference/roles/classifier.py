@@ -68,9 +68,8 @@ from daecore.inference.batch_geometry import (
     padded_length,
     plan_batches,
 )
-from daecore.inference.device_memory import device_memory
 from daecore.inference.execution import (
-    GPU_PROVIDERS,
+    MODEL_SCHEDULER,
     AcceleratorError,
     record_failure,
     request_lock,
@@ -884,7 +883,7 @@ class ClassifierBundleSpec:
 # receipt binds it by canonical JSON hash.
 #
 # The realizations are the provider qualification evidence of that exact
-# graph on the 8 GB reference card: the resident session allowance, the marginal
+# graph on the reference card: the marginal
 # device cost per row per padded token at the 768-token ceiling, and the warm
 # per-row time at that ceiling. Both accelerators cap batches at eight rows;
 # fresh GPU admission permits only one row when capacity is unknown.
@@ -935,7 +934,7 @@ CLASSIFIER_BUNDLE = ClassifierBundleSpec(
             'CUDAExecutionProvider', 'gliclass-fp32-cuda',
             RealizationGeometry(
                 max_tokens=GLICLASS_MAX_LEN, floor_rows=4, max_rows=8,
-                session_bytes=657 * 1024 * 1024, bytes_per_row_token=284_000,
+                bytes_per_row_token=284_000,
                 reference_ms_per_row=45.0,
             ),
         ),
@@ -943,7 +942,7 @@ CLASSIFIER_BUNDLE = ClassifierBundleSpec(
             'WebGpuExecutionProvider', 'gliclass-fp32-vulkan',
             RealizationGeometry(
                 max_tokens=GLICLASS_MAX_LEN, floor_rows=1, max_rows=8,
-                session_bytes=1024 << 20, bytes_per_row_token=512 << 10,
+                bytes_per_row_token=512 << 10,
                 reference_ms_per_row=150.0,
             ),
         ),
@@ -1229,7 +1228,14 @@ class FacetClassifier:
         where the embedder and this classifier must not be resident at once.
         Idempotent — a later classify lazily reloads (`_load`)."""
         with self._tier_lock:
-            self._model = None
+            memory = getattr(self, '_torch_memory', None)
+            if memory is not None:
+                with MODEL_SCHEDULER.hold(provider=memory.provider, operation='evaluation model release'):
+                    self._model = None
+                    memory.released()
+                self._torch_memory = None
+            else:
+                self._model = None
             self._tokenizer = None
             self._tok = None
             self._length_tok = None
@@ -1357,11 +1363,7 @@ class FacetClassifier:
         geometry = None
         fixed_rows = realization.fixed_rows if realization is not None else None
         if realization is not None and realization.geometry is not None:
-            geometry = SessionGeometry(
-                realization.geometry,
-                None if lead in GPU_PROVIDERS else device_memory(lead, max_age_seconds=0),
-                unknown_rows=1 if lead in GPU_PROVIDERS else None,
-            )
+            geometry = SessionGeometry(realization.geometry, None)
         session = create_resident_session(
             self.model_dir / 'model.onnx',
             providers=provider_chain,
@@ -1376,18 +1378,12 @@ class FacetClassifier:
             _validate_onnx_session_geometry(session)
         if geometry is not None:
             geometry.session_started()
-            geometry.observe_budget(self._session_memory(session, lead, fresh=True))
+            geometry.observe_budget(session.device_memory())
         self._geometry = geometry
         self._fixed_rows = fixed_rows
         self._lead_provider = lead
         self._session = LockedSession(session)
         self._session_generation += 1
-
-    @staticmethod
-    def _session_memory(session, lead: str, *, fresh: bool = False):
-        if lead in GPU_PROVIDERS:
-            return session.device_memory()
-        return device_memory(lead, max_age_seconds=0 if fresh else 2.0)
 
     def _load_torch(self) -> None:
         import torch
@@ -1395,11 +1391,17 @@ class FacetClassifier:
 
         device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self._tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir))
-        self._model = (
-            AutoModelForSequenceClassification.from_pretrained(str(self.model_dir))
-            .to(device)
-            .eval()
-        )
+        from daecore.inference.memory_budget import ModelMemory
+
+        self._torch_memory = ModelMemory('CUDAExecutionProvider' if str(device).startswith('cuda') else CPU_PROVIDER,
+                                         self.model_dir)
+        with MODEL_SCHEDULER.hold(provider=str(device), operation='evaluation classifier construction'):
+            with self._torch_memory.construction():
+                self._model = (
+                    AutoModelForSequenceClassification.from_pretrained(str(self.model_dir))
+                    .to(device)
+                    .eval()
+                )
         self._device = device
         config = self._model.config.to_dict()
         if self._architecture is None:
@@ -1436,18 +1438,24 @@ class FacetClassifier:
     def _entail_probs_torch(self, premises: list[str], hypothesis: str) -> list[float]:
         import torch
 
-        with torch.no_grad():
-            enc = self._tokenizer(
-                premises,
-                [hypothesis] * len(premises),
-                truncation='only_first',
-                max_length=MAX_LEN,
-                padding=True,
-                return_tensors='pt',
-            ).to(self._device)
-            probs = torch.softmax(
-                self._model(**enc).logits.float(), -1
-            )[:, self._entail_idx].cpu().numpy()
+        try:
+            with MODEL_SCHEDULER.hold(provider=str(self._device), operation='evaluation classification'), torch.no_grad():
+                enc = self._tokenizer(
+                    premises,
+                    [hypothesis] * len(premises),
+                    truncation='only_first',
+                    max_length=MAX_LEN,
+                    padding=True,
+                    return_tensors='pt',
+                ).to(self._device)
+                with self._torch_memory.batch(None, enc):
+                    probs = torch.softmax(
+                        self._model(**enc).logits.float(), -1
+                    )[:, self._entail_idx].cpu().numpy()
+        except AcceleratorError as exc:
+            if exc.code != 'gpu_capacity_unknown' or len(premises) <= 1:
+                raise
+            return [value for text in premises for value in self._entail_probs_torch([text], hypothesis)]
         return [float(p) for p in probs]
 
     def _direct_probs_onnx(self, texts: list[str]) -> list[list[float]]:
@@ -1500,15 +1508,21 @@ class FacetClassifier:
     def _direct_probs_torch(self, texts: list[str]) -> list[list[float]]:
         import torch
 
-        with torch.no_grad():
-            enc = self._tokenizer(
-                texts,
-                truncation=True,
-                max_length=MAX_LEN,
-                padding=True,
-                return_tensors='pt',
-            ).to(self._device)
-            logits = self._model(**enc).logits.float().cpu().numpy()
+        try:
+            with MODEL_SCHEDULER.hold(provider=str(self._device), operation='evaluation classification'), torch.no_grad():
+                enc = self._tokenizer(
+                    texts,
+                    truncation=True,
+                    max_length=MAX_LEN,
+                    padding=True,
+                    return_tensors='pt',
+                ).to(self._device)
+                with self._torch_memory.batch(None, enc):
+                    logits = self._model(**enc).logits.float().cpu().numpy()
+        except AcceleratorError as exc:
+            if exc.code != 'gpu_capacity_unknown' or len(texts) <= 1:
+                raise
+            return [value for text in texts for value in self._direct_probs_torch([text])]
         return _direct_posteriors_from_logits(
             logits,
             batch_size=len(texts),
@@ -1864,9 +1878,8 @@ class FacetClassifier:
                 generation = self._session_generation
                 geometry = self._geometry
                 fixed_rows = self._fixed_rows
-                lead = self._lead_provider or CPU_PROVIDER
                 budget_changed = geometry is not None and geometry.observe_budget(
-                    self._session_memory(self._session, lead),
+                    self._session.device_memory(),
                 )
                 if generation != planned_generation or budget_changed:
                     planned_generation = generation

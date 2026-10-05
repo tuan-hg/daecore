@@ -29,22 +29,17 @@ def _run_with_forced_admission_embed(cfg, monkeypatch, *, snapshot):
         else:
             lifetime_events.append("dense_construct")
             assert "admission_release" in lifetime_events
-        return _StubEmbedder()
-
-    original_release = embedders._BuildEmbedderLease.release_admission
-
-    def _record_admission_release(self):
-        lifetime_events.append("admission_release")
-        return original_release(self)
+        session = _StubEmbedder()
+        close = session.close
+        def recorded_close():
+            close()
+            lifetime_events.append('admission_release' if provider_tuple == ('CPUExecutionProvider',) else 'dense_release')
+        session.close = recorded_close
+        return session
 
     monkeypatch.setattr(embedders, "make_embedder", _fake_make)
-    monkeypatch.setattr(
-        embedders._BuildEmbedderLease,
-        "release_admission",
-        _record_admission_release,
-    )
     monkeypatch.setattr(embedders, "embedder_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
-    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_key: snapshot)
+    monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_args, **_key: snapshot)
     monkeypatch.setattr(
         facets,
         "_load_ingest_classifier",
@@ -68,6 +63,7 @@ def _run_with_forced_admission_embed(cfg, monkeypatch, *, snapshot):
         "admission_construct",
         "admission_release",
         "dense_construct",
+        "dense_release",
     ]
     return constructs
 

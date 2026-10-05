@@ -1,0 +1,176 @@
+"""Shared memory evidence survives process boundaries and torn publications."""
+import json
+import mmap
+import os
+import struct
+import subprocess
+import sys
+import time
+import zlib
+from pathlib import Path
+
+import psutil
+import pytest
+
+from daecore.inference.hardware import CUDA_PROVIDER
+from daecore.inference.memory_budget import MEMORY_BUDGET, DeviceMemory
+from daecore.lifecycle_gate import lifecycle_control_dir
+from daecore.subprocesses import no_window_kwargs
+
+
+def publish(state, *, torn=False):
+    header = struct.Struct('<QII')
+    path = lifecycle_control_dir() / 'model-memory.state'
+    with path.open('r+b') as stream, mmap.mmap(stream.fileno(), 0) as mapping:
+        slot_bytes = (4 << 20) // 2
+        sequence, slot = max((header.unpack_from(mapping, slot * slot_bytes)[0], slot) for slot in range(2))
+        body = json.dumps(state, separators=(',', ':')).encode()
+        offset = (1 - slot) * slot_bytes
+        mapping[offset + header.size:offset + header.size + len(body)] = body
+        mapping[offset:offset + header.size] = header.pack(sequence + 1, len(body), zlib.crc32(body) ^ int(torn))
+
+
+def test_torn_publication_retains_last_complete_memory_record():
+    before = MEMORY_BUDGET.snapshot()
+    publish(dict(before, schema=999), torn=True)
+    assert MEMORY_BUDGET.snapshot() == before
+    assert (lifecycle_control_dir() / 'model-memory.state').stat().st_size == (4 << 20) + 8 + 128 * 2048
+
+
+def test_first_memory_publisher_may_die_before_committing_a_header():
+    directory = lifecycle_control_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'model-memory.state').write_bytes(bytes((4 << 20) + 8 + 128 * 2048))
+    publish({'schema': 999}, torn=True)
+    assert MEMORY_BUDGET.snapshot() == {'schema': 1, 'devices': {}, 'estimates': {}}
+
+
+def test_unknown_memory_schema_is_not_reset_over_possible_live_allocations():
+    state = MEMORY_BUDGET.snapshot()
+    publish(dict(state, schema=999))
+    with pytest.raises(RuntimeError, match='Invalid model memory journal'):
+        MEMORY_BUDGET.snapshot()
+
+
+def test_reused_pid_does_not_keep_a_dead_footprint():
+    state = MEMORY_BUDGET.snapshot()
+    state['devices']['vram:test'] = {'owners': {'old': {
+        'identity': [os.getpid(), psutil.Process().create_time() - 1],
+        'used': 1000, 'models': {}, 'observed': 0}}, 'peaks': [], 'unknown_until': 0}
+    publish(state)
+    assert MEMORY_BUDGET.snapshot()['devices'] == {}
+
+
+def test_two_processes_share_footprints_and_dead_owners_are_pruned(tmp_path):
+    children = []
+    try:
+        for label, own in [('daemon', 1000), ('build', 2000)]:
+            proc = subprocess.Popen([sys.executable, str(Path(__file__).with_name('_memory_process.py')),
+                                     str(tmp_path), label, str(own)], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, **no_window_kwargs())
+            children.append(proc)
+            until = time.monotonic() + 10
+            ready = tmp_path / (label + '.ready')
+            while not ready.exists() and proc.poll() is None and time.monotonic() < until:
+                time.sleep(.005)
+            assert ready.exists(), proc.communicate(timeout=2)[1].decode(errors='replace')
+        state = MEMORY_BUDGET.snapshot()
+        owners = state['devices']['vram:shared-adapter']['owners']
+        assert sorted(row['used'] for row in owners.values()) == [1000, 2000]
+        assert len({tuple(row['identity']) for row in owners.values()}) == 2
+        sample = DeviceMemory(CUDA_PROVIDER, 'shared-adapter', 10000, 6000, None, 0, ('fake',))
+        capacity = MEMORY_BUDGET.observe(CUDA_PROVIDER, reading=sample)
+        assert capacity.daecore_bytes == 3000
+        assert capacity.external_now_bytes == 3000
+        # The earlier external high stays reserved; a new owner cannot rewrite history.
+        assert capacity.external_peak_bytes >= 3000
+        for label, proc in zip(('daemon', 'build'), children, strict=False):
+            (tmp_path / (label + '.release')).touch()
+            assert proc.wait(timeout=10) == 0
+        remaining = MEMORY_BUDGET.snapshot()['devices']['vram:shared-adapter']['owners']
+        assert len(remaining) == 1
+        assert next(iter(remaining.values()))['identity'][0] == os.getpid()
+        assert not next(iter(remaining.values()))['models']
+    finally:
+        for proc in children:
+            if proc.poll() is None:
+                # On Windows the venv launcher can parent the actual Python process.
+                for child in psutil.Process(proc.pid).children(recursive=True):
+                    child.kill()
+                proc.kill()
+            proc.wait(timeout=5)
+            proc.stdout.close()
+            proc.stderr.close()
+
+
+
+
+def test_unverifiable_identity_loses_credit_on_every_device(monkeypatch):
+    from copy import deepcopy
+    state = MEMORY_BUDGET.snapshot()
+    owner = {'identity': [99999999, 1.], 'used': 1000, 'models': {}, 'observed': 0}
+    for key in ('ram:system', 'vram:device'):
+        state['devices'][key] = {'owners': {'unverifiable': deepcopy(owner)}, 'peaks': [], 'unknown_until': 0}
+    publish(state)
+    original = psutil.Process
+    def process(pid=None):
+        if pid == 99999999:
+            raise psutil.AccessDenied(pid)
+        return original(pid)
+    monkeypatch.setattr(psutil, 'Process', process)
+    result = MEMORY_BUDGET.snapshot()
+    assert len(result['devices']) == 2  # lack of access is not proof of death
+    assert all(row['used'] is None for device in result['devices'].values() for row in device['owners'].values())
+
+
+def test_background_admissions_are_retained_and_bounded_without_profile_logging():
+    from daecore.inference.memory_budget import MEMORY_BUDGET
+    from tests._helpers.memory_capacity import capacity
+    for index in range(140):
+        capacity(index).admit(0)
+    receipts = MEMORY_BUDGET.admissions()
+    assert len(receipts) == 128
+    assert [row['sequence'] for row in receipts] == list(range(13, 141))
+    assert [row['available_bytes'] for row in receipts] == list(range(12, 140))
+    assert all(row['executor'][0] == os.getpid() for row in receipts)
+
+
+def test_request_profile_can_correlate_its_admission_to_the_shared_receipt():
+    from daecore.inference.execution import inference_request
+    from tests._helpers.memory_capacity import capacity
+    with inference_request(deadline=None) as request:
+        capacity(1234).admit(123)
+        receipt = MEMORY_BUDGET.admissions()[-1]
+        assert request.memory_decisions[-1] == receipt
+    assert receipt['required_bytes'] == 123
+
+
+@pytest.mark.parametrize('label', ['a', '\u2318', '\x00'])
+def test_long_admission_labels_keep_numerical_evidence_and_request_correlation(label):
+    from dataclasses import replace
+
+    from daecore.inference.execution import inference_request
+    from tests._helpers.memory_capacity import capacity
+    with inference_request(deadline=None) as request:
+        replace(capacity(1234), adapter=label * 4000, sources=(label * 4000,) * 4).admit(123)
+        receipt = MEMORY_BUDGET.admissions()[-1]
+        assert request.memory_decisions[-1] == receipt
+    assert receipt['required_bytes'] == 123
+    assert receipt['available_bytes'] == 1234
+    assert len(json.dumps(receipt['adapter']).encode()) <= 128
+    assert receipt['labels_truncated'] is True
+
+
+def test_torn_admission_does_not_hide_previous_receipts_or_reuse_its_sequence():
+    from tests._helpers.memory_capacity import capacity
+    capacity(1).admit(0)
+    capacity(2).admit(0)
+    path = lifecycle_control_dir() / 'model-memory.state'
+    with path.open('r+b') as stream, mmap.mmap(stream.fileno(), 0) as mapping:
+        header = struct.Struct('<QII')
+        offset = (4 << 20) + 8 + 2 * 2048
+        sequence, length, checksum = header.unpack_from(mapping, offset)
+        mapping[offset:offset + header.size] = header.pack(sequence, length, checksum ^ 1)
+    assert [row['sequence'] for row in MEMORY_BUDGET.admissions()] == [1]
+    capacity(3).admit(0)
+    assert [row['sequence'] for row in MEMORY_BUDGET.admissions()] == [1, 3]

@@ -44,6 +44,9 @@ class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
+    def close(self):
+        """This test embedder owns no native allocation."""
+
 
 def _seed_workspace(tmp_path, wsid: str = 'ws-a') -> Path:
     repo = tmp_path / wsid

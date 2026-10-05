@@ -17,7 +17,6 @@ from daecore.inference.batch_geometry import (
     is_capacity_refusal,
     padded_length,
 )
-from daecore.inference.device_memory import device_memory
 from daecore.inference.execution import GPU_PROVIDERS, AcceleratorError, request_lock
 from daecore.inference.model.registry import EmbedModelSpec
 from daecore.inference.sessions._locked_session import LockedSession
@@ -92,10 +91,7 @@ class ManagedTextEmbedding:
             raise ValueError('embedding batch limit must be positive')
         self._provider = providers[0]
         self._batch_limit = min(batch_limit or geometry.max_rows, geometry.max_rows)
-        self._geometry = SessionGeometry(
-            geometry, None if self._provider in GPU_PROVIDERS else device_memory(self._provider),
-            unknown_rows=1 if self._provider in GPU_PROVIDERS else None,
-        )
+        self._geometry = SessionGeometry(geometry, None)
         self.model = _RoleEncoder(
             spec,
             geometry=self._geometry,
@@ -105,13 +101,19 @@ class ManagedTextEmbedding:
         )
         self.input_spec = spec
         self._batch_lock = threading.Lock()
+        self._closed = False
         self._budget_observed_at = 0.0
         self._geometry.session_started()
 
+    def close(self):
+        with self._batch_lock:
+            if not self._closed:
+                self.model.model.close()
+                self._closed = True
+
     def _observe_budget(self):
         if time.monotonic() - self._budget_observed_at >= 2.0:
-            reading = (self.model.model.device_memory() if self._provider in GPU_PROVIDERS
-                       else device_memory(self._provider))
+            reading = self.model.model.device_memory()
             self._geometry.observe_budget(reading)
             self._budget_observed_at = time.monotonic()
 
@@ -130,6 +132,8 @@ class ManagedTextEmbedding:
                 # Release the model-local lock too between GPU batches, so a
                 # queued interactive use of this same model can make progress.
                 with request_lock(self._batch_lock, provider=self._provider):
+                    if self._closed:
+                        raise ValueError('embedding view is closed')
                     self._observe_budget()
                     tokens = padded_length(lengths[pending[0]])
                     group = pending[:min(batch_size, plan.rows_for(tokens))]

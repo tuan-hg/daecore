@@ -191,8 +191,8 @@ def placement_failure(
     staging. ``providers`` defaults to CPU; deep probes pass the active
     profile's per-role chain so the proof covers the realized route. The
     WHOLE probe — session construction included — runs under the shared
-    device serialization, so a GPU probe never overlaps a live serving
-    session's ``Run()``. The gate is reentrant within the
+    user-wide scheduler, so a CPU or GPU probe never overlaps a serving
+    session's ``Run()``. Native ownership is reentrant within the
     owning thread. A probe that cannot run at all — a graph that will
     not open, a session that will not build — and a provider that did not
     load are reported as that rather than as misplaced work, so the message
@@ -268,18 +268,21 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
                 options.add_session_config_entry(
                     'session.disable_cpu_ep_fallback', '1',
                 )
+        from daecore.inference.memory_budget import ModelMemory
         from daecore.inference.providers import session_arguments
 
+        memory = ModelMemory(chain[0], path)
         session = None
         profile_path = None
         try:
             try:
                 # The same provider entries the serving session is built with,
                 # so the proof covers the numerics the product serves.
-                session = ort.InferenceSession(
-                    str(path),
-                    **session_arguments(chain, options=options),
-                )
+                with memory.construction():
+                    session = ort.InferenceSession(
+                        str(path),
+                        **session_arguments(chain, options=options),
+                    )
                 if accelerated is not None:
                     # ONNX Runtime builds a working CPU session when a provider
                     # library fails to load; that is an environment fault, not
@@ -317,7 +320,8 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
                     )
                     fill = 1 if "attention_mask" in item.name.casefold() else 0
                     inputs[item.name] = np.full(shape, fill, dtype=dtype)
-                outputs = session.run(None, inputs)
+                with memory.batch(None, inputs):
+                    outputs = session.run(None, inputs)
                 if accelerated is not None:
                     profile_path = Path(session.end_profiling())
                     events = json.loads(profile_path.read_text(encoding='utf-8'))
@@ -343,6 +347,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
                 except Exception:  # noqa: BLE001 untriaged
                     pass
             session = None
+            memory.released()
 
 
 def _profile_placement_failure(

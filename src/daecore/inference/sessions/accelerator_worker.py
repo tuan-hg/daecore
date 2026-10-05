@@ -29,17 +29,18 @@ from queue import Empty, SimpleQueue
 from typing import Any
 
 from daecore.inference.execution import (
-    ACCELERATOR_GATE,
     GPU_PROVIDERS,
+    MODEL_SCHEDULER,
     NATIVE_OPERATION_SECONDS,
     AcceleratorError,
+    RequestBudget,
     request_budget,
     request_lock,
     wait_for_availability,
 )
 from daecore.subprocesses import windowless_spawn_context
 
-_PROTOCOL_SCHEMA = 3
+_PROTOCOL_SCHEMA = 6
 _START_TIMEOUT_SEC = 20.0
 _RELEASE_TIMEOUT_SEC = 2.0
 _SHUTDOWN_TIMEOUT_SEC = 2.0
@@ -96,7 +97,7 @@ class _Resident:
 class _Call:
     """One admitted operation; caller expiry never cancels its native owner."""
 
-    def __init__(self, operation, payload, *, maximum, start, generation, provider, deadline):
+    def __init__(self, operation, payload, *, maximum, start, generation, provider, deadline, ticket):
         self.operation = operation
         self.payload = payload
         self.maximum = maximum
@@ -104,6 +105,11 @@ class _Call:
         self.generation = generation
         self.provider = provider
         self.deadline = deadline
+        self.ticket = ticket
+        self.budget = request_budget()
+        self.admission = (None if self.budget is None else
+                          {'deadline': self.budget.deadline, 'wait_remaining': self.budget.wait_remaining})
+        self.admission_wait = 0.
         self.lock = threading.Lock()
         self.done = threading.Event()
         self.abandoned = False
@@ -113,12 +119,6 @@ class _Call:
     def expired(self):
         with self.lock:
             return self.abandoned or (self.deadline is not None and time.perf_counter() >= self.deadline)
-
-
-def _memory(provider: str):
-    from daecore.inference.device_memory import device_memory
-
-    return device_memory(provider, max_age_seconds=0)
 
 
 def _plain_shape(shape: Any) -> list[int | str | None]:
@@ -225,11 +225,30 @@ def _worker_main(connection) -> None:
             except (EOFError, OSError):
                 return
             request_id = message.get("request_id") if isinstance(message, dict) else None
+            native_scope = None
+            admission = None
+            wait_remaining = 0.
             try:
-                result = _handle_worker_request(
-                    message,
-                    sessions=sessions,
-                )
+                if not isinstance(message, dict) or message.get('schema') != _PROTOCOL_SCHEMA:
+                    raise ValueError('Accelerator worker request has an unsupported schema')
+                message = dict(message)
+                ticket = message.pop('ticket', None)
+                if 'admission' not in message:
+                    raise ValueError('Accelerator worker request is missing admission limits')
+                limits = message.pop('admission')
+                if limits is not None:
+                    if (not isinstance(limits, dict) or set(limits) != {'deadline', 'wait_remaining'}
+                            or not _valid_seconds(limits['wait_remaining'])
+                            or (limits['deadline'] is not None and not _valid_seconds(limits['deadline']))):
+                        raise ValueError('Accelerator worker request has invalid admission limits')
+                    admission = RequestBudget(**limits)
+                    wait_remaining = admission.wait_remaining
+                # Admission and footprint publication belong inside the lease
+                # held by this executor, never its dispatching parent.
+                cleanup = message.get('operation') == 'release_session'
+                with MODEL_SCHEDULER.execute(ticket, cleanup=cleanup, budget=admission,
+                                             background_timeout=None if cleanup else NATIVE_OPERATION_SECONDS) as native_scope:
+                    result = _handle_worker_request(message, sessions=sessions)
             except Exception as exc:  # noqa: BLE001 - remote boundary returns typed failure
                 from daecore.inference.sessions.provider_faults import classify_fault
 
@@ -251,12 +270,25 @@ def _worker_main(connection) -> None:
                     "result": result,
                 }
             try:
+                response['memory_decisions'] = native_scope.memory_decisions if native_scope is not None else []
+                response['admission_wait'] = 0. if admission is None else wait_remaining - admission.wait_remaining
                 connection.send(response)
             except (EOFError, OSError):
                 return  # the parent has retired this connection
     finally:
-        sessions.clear()
-        connection.close()
+        try:
+            if sessions:
+                with MODEL_SCHEDULER.hold(operation='worker shutdown', background_timeout=None):
+                    sessions.clear()
+        finally:
+            connection.close()
+
+
+def _valid_seconds(value):
+    try:
+        return type(value) in {int, float} and math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
 
 
 def _handle_worker_request(
@@ -302,30 +334,27 @@ def _handle_worker_request(
             RealizationGeometry,
             SessionGeometry,
         )
+        from daecore.inference.memory_budget import ModelMemory
         from daecore.inference.providers import _ensure_cuda_ready, session_arguments
         from daecore.inference.sessions._locked_session import LockedSession
 
         _ensure_cuda_ready(providers)
         geometry = message['geometry']
-        plan = None
-        if geometry is not None:
-            plan = SessionGeometry(RealizationGeometry(**geometry), None)
-            reading = _memory(providers[0])
-            plan.observe_budget(reading)
-            plan.require_capacity(1, PAD_MULTIPLE, reading)
-
-        session = ort.InferenceSession(
-            str(model_path),
-            **session_arguments(
-                providers, options=_build_session_options(message["options"], providers),
-                cuda_memory_limit_bytes=plan.memory_limit_bytes() if plan else None,
-            ),
-        )
-        _bind_session_provider(session, providers)
+        plan = SessionGeometry(RealizationGeometry(**geometry), None) if geometry is not None else None
+        memory = ModelMemory(providers[0], model_path)
+        with memory.construction(workspace_bytes=plan.geometry.batch_bytes(1, PAD_MULTIPLE) if plan else 0) as capacity:
+            if plan is not None:
+                plan.observe_budget(capacity)
+            session = ort.InferenceSession(
+                str(model_path),
+                **session_arguments(providers, options=_build_session_options(message["options"], providers),
+                                    cuda_memory_limit_bytes=plan.memory_limit_bytes() if plan else None),
+            )
+            _bind_session_provider(session, providers)
         if plan is not None:
             plan.session_started()
         metadata = _session_metadata(session)
-        sessions[session_id] = _Resident(LockedSession(session), providers[0], plan)
+        sessions[session_id] = _Resident(LockedSession(session, memory=memory, plan=plan), providers[0], plan)
         return metadata
 
     if operation == "run_session":
@@ -359,8 +388,6 @@ def _handle_worker_request(
             ids = feeds.get('input_ids')
             if not isinstance(ids, np.ndarray) or ids.ndim != 2 or min(ids.shape) < 1:
                 raise ValueError('registered GPU geometry requires nonempty two-dimensional input_ids')
-            rows, tokens = ids.shape
-            resident.plan.require_capacity(rows, tokens, _memory(resident.provider))
         outputs = resident.session.run(output_names, feeds)
         return {'outputs': outputs, 'native_seconds': resident.session.last_run_seconds}
 
@@ -370,14 +397,16 @@ def _handle_worker_request(
             raise ValueError("Accelerator session-memory request has unexpected fields")
         if str(message["session_id"]) not in sessions:
             raise RuntimeError("Accelerator session is no longer available")
-        reading = _memory(sessions[str(message['session_id'])].provider)
+        reading = sessions[str(message['session_id'])].session.device_memory()
         return None if reading is None else asdict(reading)
 
     if operation == "release_session":
         required = {"schema", "request_id", "operation", "session_id"}
         if set(message) != required:
             raise ValueError("Accelerator release-session request has unexpected fields")
-        sessions.pop(str(message["session_id"]), None)
+        resident = sessions.pop(str(message["session_id"]), None)
+        if resident is not None:
+            resident.session.close()
         return None
 
     raise ValueError(f"unknown Accelerator worker operation: {operation!r}")
@@ -521,7 +550,7 @@ class _WorkerClient:
             with self._release_lock:
                 self._start_releases_locked()
             wait_for_availability(self._released.wait, provider=provider, operation='session release')
-        with ACCELERATOR_GATE.hold(
+        with MODEL_SCHEDULER.dispatch(
             provider=provider, operation=operation,
             background_timeout=None if operation == 'release_session' else NATIVE_OPERATION_SECONDS,
         ) as lease:
@@ -537,7 +566,7 @@ class _WorkerClient:
                 raise AcceleratorError(code, provider=provider, operation=operation)
             deadline = time.perf_counter() + seconds if math.isfinite(seconds) else None
             call = _Call(operation, payload, maximum=maximum, start=start, generation=generation,
-                         provider=provider, deadline=deadline)
+                         provider=provider, deadline=deadline, ticket=lease.identity)
             lease.retain()
             try:
                 with self._io_lock:
@@ -550,7 +579,7 @@ class _WorkerClient:
                         self._io_thread = thread
                     self._calls.put((call, lease))
             except BaseException:
-                lease.release_native()
+                lease.release()
                 raise
             started = time.perf_counter()
             try:
@@ -571,6 +600,10 @@ class _WorkerClient:
                     call.abandoned = True
                     code = 'gpu_availability_timeout' if availability_limited else 'gpu_request_deadline'
                     raise AcceleratorError(code, provider=provider, operation=operation)
+                if budget is not None and operation != 'session_memory':
+                    budget.wait_remaining = max(0., budget.wait_remaining - call.admission_wait)
+                    if budget.batch_waits:
+                        budget.batch_waits[-1]['wait_ms'] += call.admission_wait * 1000
                 if call.error is not None:
                     raise call.error
                 return call.result
@@ -594,7 +627,7 @@ class _WorkerClient:
                         call, lease = entry
                         with call.lock:
                             call.error = AcceleratorWorkerError('The GPU dispatcher stopped.', operation=call.operation)
-                            lease.release_native()
+                            lease.release()
                             call.done.set()
 
     def _dispatch_failure(self, exc, *, operation='dispatch', generation=None):
@@ -622,7 +655,7 @@ class _WorkerClient:
                     abandoned = call.abandoned
                     if not abandoned:
                         call.result, call.error = result, error
-                        lease.release_native()
+                        lease.release()
                         lease = None
                         call.done.set()
                 if abandoned:
@@ -635,7 +668,7 @@ class _WorkerClient:
                         # before giving up admission; preserve other models.
                         cleanup = _Call('release_session', {'session_id': call.payload['session_id']},
                                         maximum=_RELEASE_TIMEOUT_SEC, start=False, generation=result[1],
-                                        provider=call.provider, deadline=None)
+                                        provider=call.provider, deadline=None, ticket=call.ticket)
                         try:
                             with self._lock:
                                 self._execute_locked(cleanup)
@@ -649,12 +682,12 @@ class _WorkerClient:
                 with call.lock:
                     call.error = error
                     if lease is not None:
-                        lease.release_native()
+                        lease.release()
                         lease = None
                     call.done.set()
             finally:
                 if lease is not None:
-                    lease.release_native()
+                    lease.release()
             del entry, call, result, error
 
     def _execute_locked(self, call):
@@ -687,6 +720,8 @@ class _WorkerClient:
             "schema": _PROTOCOL_SCHEMA,
             "request_id": request_id,
             "operation": operation,
+            "ticket": call.ticket,
+            "admission": call.admission,
             **call.payload,
         }
         # The watchdog covers send and receive, not just poll: a worker
@@ -748,12 +783,26 @@ class _WorkerClient:
                 "fault_kind",
                 "code",
                 "operation",
+                "memory_decisions",
+                "admission_wait",
             })
         ):
             self._discard_locked(terminate=True)
             raise AcceleratorWorkerError(
                 f"Accelerator worker returned an invalid {operation} response"
             )
+        spent = response.get('admission_wait')
+        allowance = 0. if call.admission is None else call.admission['wait_remaining']
+        if not _valid_seconds(spent) or spent > allowance:
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerError('Accelerator worker returned invalid admission wait')
+        call.admission_wait = spent
+        observations = response.get('memory_decisions', [])
+        if not isinstance(observations, list) or not all(isinstance(row, dict) for row in observations):
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerError('Accelerator worker returned invalid memory observations')
+        if call.budget is not None:
+            call.budget.memory_decisions.extend(observations)
         if response.get("ok") is not True:
             error_type = str(response.get("error_type") or "RuntimeError")
             detail = str(response.get("detail") or "")
@@ -1013,7 +1062,7 @@ class AcceleratorSession:
         Like local probes this is best-effort. A dead worker is still
         surfaced by run(), where the role's one recovery policy owns it.
         """
-        from daecore.inference.device_memory import DeviceMemory
+        from daecore.inference.memory_budget import Capacity
 
         if not self._finalizer.alive:
             raise ValueError('accelerator session is closed')
@@ -1037,7 +1086,7 @@ class AcceleratorSession:
             # the request deadline and the worker generation before execution.
             return None
         try:
-            return None if result is None else DeviceMemory(**result)
+            return None if result is None else Capacity(**result)
         except (TypeError, ValueError):
             return None
 
@@ -1118,23 +1167,30 @@ def create_resident_session(
 
     import onnxruntime as ort
 
+    from daecore.inference.batch_geometry import PAD_MULTIPLE, SessionGeometry
+    from daecore.inference.memory_budget import ModelMemory
     from daecore.inference.providers import (
         provider_entries,
         resident_session_options,
     )
+    from daecore.inference.sessions._locked_session import LockedSession
 
     options = resident_session_options(
         log_severity_level=log_severity_level, intra_op_threads=intra_op_threads, providers=providers,
     )
     if disable_cpu_fallback:
         options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-    session = ort.InferenceSession(
-        str(model_path),
-        sess_options=options,
-        providers=provider_entries(providers),
-    )
-    _bind_session_provider(session, providers)
-    return session
+    with MODEL_SCHEDULER.hold(provider=providers[0] if providers else 'unknown', operation='session construction'):
+        memory = ModelMemory(providers[0] if providers else 'unknown', model_path)
+        plan = SessionGeometry(geometry, None) if geometry is not None else None
+        with memory.construction(workspace_bytes=geometry.batch_bytes(1, PAD_MULTIPLE) if geometry else 0):
+            session = ort.InferenceSession(
+                str(model_path),
+                sess_options=options,
+                providers=provider_entries(providers),
+            )
+            _bind_session_provider(session, providers)
+        return LockedSession(session, memory=memory, plan=plan)
 
 
 

@@ -578,7 +578,6 @@ def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
     # failed' ABSENT) flips. Returning OK is caught by rc == 4; rolling back
     # the registry is caught by the persisted config-side-effect assertion.
     from daecore.inference import residency
-    from daecore.inference.hardware import MemorySnapshot
 
     root = tmp_path / "repo-a"
     _make_workspace(
@@ -589,16 +588,8 @@ def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
 
     # A genuine OFFLINE_REQUIRED decision from the real pure decider (no free
     # VRAM to hold a model), so str(exc) is the real neutral operator sentence.
-    constrained = MemorySnapshot(
-        vram_total_mb=4096.0, vram_free_mb=128.0, vram_source="test-constrained",
-        ram_total_mb=8192.0, ram_available_mb=2048.0, ram_source="test-constrained",
-    )
-    vram_reserve, ram_reserve = residency.resolve_reserves(constrained)
-    decision = residency.decide(
-        residency.BuildClass.FULL, constrained,
-        vram_reserve_mb=vram_reserve, ram_reserve_mb=ram_reserve,
-        profile=None, override=None,
-    )
+    from tests._helpers.memory_capacity import build_memory
+    decision = residency.decide(residency.BuildClass.FULL, build_memory(device=128 << 20))
     assert decision.mode is residency.ResidencyMode.OFFLINE_REQUIRED
 
     def _escalate(*_args, **_kwargs):

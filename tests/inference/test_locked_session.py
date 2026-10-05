@@ -1,4 +1,4 @@
-"""Accelerator batches share a memory boundary; CPU calls remain concurrent."""
+"""Accelerator batches share a memory boundary; CPU calls share native exclusion."""
 from __future__ import annotations
 
 import threading
@@ -57,21 +57,20 @@ def test_vulkan_session_is_serialized():
     assert sess._peak == 1, f"VULKAN run() must serialize, saw peak={sess._peak}"
 
 
-def test_cpu_session_runs_concurrently():
+def test_cpu_session_is_serialized():
     sess = _FakeSession(['CPUExecutionProvider'])
     wrapped = LockedSession(sess)
     _hammer(wrapped)
-    # CPU is concurrency-safe: calls must be allowed to overlap (no lock).
-    assert sess._peak > 1, f"CPU run() must not serialize, saw peak={sess._peak}"
+    assert sess._peak == 1, f"CPU run() must serialize, saw peak={sess._peak}"
 
 
-def test_cpu_call_does_not_wait_on_a_busy_gpu_gate():
-    from daecore.inference.execution import ACCELERATOR_GATE, inference_request
+def test_cpu_call_waits_on_the_same_scheduler_as_gpu_work():
+    from daecore.inference.execution import MODEL_SCHEDULER, AcceleratorError, inference_request
 
     entered, finish = threading.Event(), threading.Event()
 
     def gpu():
-        with ACCELERATOR_GATE.hold():
+        with MODEL_SCHEDULER.hold():
             entered.set()
             assert finish.wait(2)
 
@@ -81,7 +80,8 @@ def test_cpu_call_does_not_wait_on_a_busy_gpu_gate():
         assert entered.wait(1)
         with inference_request(deadline=time.perf_counter() + 5) as budget:
             budget.wait_remaining = 0
-            assert LockedSession(_FakeSession(['CPUExecutionProvider'])).run(None, {}) == ['ok']
+            with pytest.raises(AcceleratorError, match='availability-wait'):
+                LockedSession(_FakeSession(['CPUExecutionProvider'])).run(None, {})
             assert budget.wait_remaining == 0
     finally:
         finish.set()
@@ -153,7 +153,7 @@ def test_native_timing_excludes_waiting_for_the_shared_gate(monkeypatch):
     clock = [0.0]
 
     class Gate:
-        def hold(self):
+        def hold(self, **_kwargs):
             return self
 
         def __enter__(self):
@@ -168,7 +168,7 @@ def test_native_timing_excludes_waiting_for_the_shared_gate(monkeypatch):
             clock[0] += 1
             return ['ok']
 
-    monkeypatch.setattr(module, 'ACCELERATOR_GATE', Gate())
+    monkeypatch.setattr(module, 'MODEL_SCHEDULER', Gate())
     monkeypatch.setattr(module.time, 'perf_counter', lambda: clock[0])
     wrapped = LockedSession(Session(['CUDAExecutionProvider']))
     elapsed = []
@@ -209,3 +209,60 @@ def test_missing_attribute_raises_not_recurses():
     # internal-name guard: a missing underscore attr must raise, never recurse.
     with pytest.raises(AttributeError):
         _ = wrapped._not_a_real_internal
+
+
+def test_live_admission_preserves_inputs_outputs_shrink_options_and_native_duration(tmp_path):
+    import numpy as np
+    from test_memory_budget import reading
+
+    from daecore.inference.execution import MODEL_SCHEDULER, inference_request
+    from daecore.inference.hardware import CUDA_PROVIDER
+    from daecore.inference.memory_budget import MemoryBudget, ModelMemory
+
+    artifact = tmp_path / 'model.onnx'
+    artifact.write_bytes(b'graph')
+    owner = MemoryBudget(probe=lambda p: reading(provider=p))
+    tracker = ModelMemory(CUDA_PROVIDER, artifact, owner=owner)
+    feeds = {'input_ids': np.arange(64, dtype=np.int64).reshape(2, 32)}
+    output = [np.array([[1, 2]], dtype=np.float32)]
+    seen = []
+    class Native:
+        def get_providers(self): return [CUDA_PROVIDER]
+        def run(self, names, inputs, **kwargs):
+            seen.append((names, inputs, inputs['input_ids'].tobytes(), kwargs['run_options']))
+            return output
+    with MODEL_SCHEDULER.hold(), tracker.construction():
+        session = LockedSession(Native(), memory=tracker)
+    with inference_request(deadline=None) as request:
+        assert session.run(None, feeds) is output
+    assert seen[0][1] is feeds and seen[0][2] == feeds['input_ids'].tobytes()
+    assert seen[0][3].get_run_config_entry('memory.enable_memory_arena_shrinkage') == 'gpu:0'
+    assert session.last_run_seconds >= 0
+    assert len(request.memory_decisions) == 2
+    assert all(row['attribution'] == 'reported-processes' for row in request.memory_decisions)
+    session.close()
+
+
+
+def test_finalizer_during_scheduler_initialization_defers_native_release(monkeypatch):
+    import gc
+
+    import daecore.lifecycle_gate as lifecycle
+    from daecore.inference.execution import MODEL_SCHEDULER
+    released = []
+    class Native:
+        def get_providers(self): return ['CPUExecutionProvider']
+        def __del__(self): released.append('native')
+    class Memory:
+        def released(self): released.append('footprint')
+    pending = [LockedSession(Native(), memory=Memory())]
+    original = lifecycle.lifecycle_control_dir
+    def directory():
+        pending.clear()  # exactly the finalizer reentry that used to take the state lock twice
+        gc.collect()
+        assert released == []
+        return original()
+    monkeypatch.setattr(lifecycle, 'lifecycle_control_dir', directory)
+    with MODEL_SCHEDULER.hold():
+        assert released == ['native', 'footprint']
+    assert released == ['native', 'footprint']

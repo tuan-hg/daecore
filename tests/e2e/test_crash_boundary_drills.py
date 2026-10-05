@@ -88,7 +88,6 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
     import pytest
 
     from daecore.config import load_config
-    from daecore.inference.hardware import MemorySnapshot
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import (
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
@@ -96,8 +95,9 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
     )
     from daecore.operations.runtime import operation_scope
     from daecore.retrieval import embedders
-    from daecore.retrieval.build import global_build, pipeline
+    from daecore.retrieval.build import global_build
     from daecore.retrieval.build import residency as build_residency
+    from tests._helpers.memory_capacity import roomy_build_memory
     from daecore.workspace.registry import (
         Registry,
         WorkspaceEntry,
@@ -111,12 +111,7 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
     # The residency gate probes live VRAM/RAM and would otherwise decide
     # differently on every host; a fixed roomy reading keeps the build shape
     # identical between the seed run and every drill run.
-    roomy = MemorySnapshot(
-        vram_total_mb=49152.0, vram_free_mb=40960.0, vram_source='drill',
-        ram_total_mb=65536.0, ram_available_mb=49152.0, ram_source='drill',
-    )
-    build_residency.probe_memory_snapshot = lambda **_k: roomy
-    pipeline.probe_memory_snapshot = lambda **_k: roomy
+    build_residency.capture_build_memory = roomy_build_memory
 
 
     class _ConstantEmbedder:
@@ -126,6 +121,10 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
 
         def embed(self, texts, batch_size=None, parallel=None):
             return [np.ones(768, dtype=np.float32) for _ in texts]
+
+        def close(self):
+            # No native allocation: only the real build's lifetime is exercised.
+            pass
 
 
     embedders.make_embedder = lambda *_a, **_k: _ConstantEmbedder()

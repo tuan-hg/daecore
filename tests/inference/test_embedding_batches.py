@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.device_memory import DeviceMemory
 from daecore.inference.model.registry import EMBED_MODEL_SPECS, RealizationGeometry
 from daecore.inference.roles import embedding
+from tests._helpers.memory_capacity import capacity
 
 
 @pytest.fixture(params=['WebGpuExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider'])
@@ -26,7 +26,7 @@ def planned(monkeypatch, request):
 
         def device_memory(self, **_kwargs):
             self.reads += 1
-            return DeviceMemory(request.param, 'test', 8 << 30, None, 7 << 30, self.memory_used, ('test',))
+            return capacity((7 << 30) - self.memory_used, provider=request.param)
 
         def tokenize(self, texts, **_kwargs):
             return [SimpleNamespace(attention_mask=[1] * (int(text) % 100 + 1)) for text in texts]
@@ -49,13 +49,11 @@ def planned(monkeypatch, request):
             self.rebuilds += 1
 
     monkeypatch.setattr(embedding, '_RoleEncoder', Encoder)
-    monkeypatch.setattr(embedding, 'device_memory', lambda *_args: None)
     spec = replace(next(iter(EMBED_MODEL_SPECS.values())), batch_geometry=((request.param, RealizationGeometry(
-        max_tokens=1024, floor_rows=1, max_rows=4, session_bytes=1280 << 20,
+        max_tokens=1024, floor_rows=1, max_rows=4,
         bytes_per_row_token=160 << 10, reference_ms_per_row=80,
     )),))
     result = embedding.ManagedTextEmbedding(spec, providers=[request.param], threads=1, specific_model_path='fixture')
-    monkeypatch.setattr(embedding, 'device_memory', lambda *_args: result.model.device_memory())
     return result
 
 

@@ -22,5 +22,8 @@ class FakeEmbedder:
         for _ in batch:
             yield [self.value] * self.dim
 
+    def close(self):
+        """No native allocation; retain the call log for assertions after release."""
+
 
 __all__ = ["FakeEmbedder"]

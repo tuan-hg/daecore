@@ -1,21 +1,21 @@
-"""Request budgets and fair admission at the shared accelerator boundary.
+"""Request budgets and user-wide admission for every native model batch.
 
 The request owns one allowance for availability waits and checks. Started
 native work has its own hard deadline and can outlive the caller's wait.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
-from collections import deque
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
+from queue import Empty, SimpleQueue
 
 AVAILABILITY_WAIT_SECONDS = 2.0
 NATIVE_OPERATION_SECONDS = 30.0
 RESPONSE_RESERVE_SECONDS = 0.5
-_INTERACTIVE_BURST = 4
 GPU_PROVIDERS = frozenset({'CUDAExecutionProvider', 'WebGpuExecutionProvider'})
 TEMPORARY_ACCELERATOR_CODES = frozenset({
     'gpu_memory_insufficient', 'gpu_capacity_unknown', 'gpu_allocation_failed',
@@ -106,6 +106,8 @@ class RequestBudget:
     deadline: float | None
     wait_remaining: float = AVAILABILITY_WAIT_SECONDS
     failures: list[AcceleratorError] = field(default_factory=list)
+    batch_waits: list[dict] = field(default_factory=list)
+    memory_decisions: list[dict] = field(default_factory=list)
 
     def operation_seconds(self, maximum: float) -> float:
         if self.deadline is None:
@@ -128,6 +130,18 @@ def inference_request(*, deadline: float | None):
         yield budget
     finally:
         _REQUEST.reset(token)
+        if budget.batch_waits:
+            import json
+
+            from daecore.observability.profile_io import profile_write
+
+            payload = {
+                'queue_ms': sum(row['wait_ms'] for row in budget.batch_waits),
+                'batches': budget.batch_waits,
+            }
+            if budget.memory_decisions:
+                payload['memory'] = budget.memory_decisions
+            profile_write('daecore profile: model_queue ' + json.dumps(payload, separators=(',', ':')))
 
 
 def request_budget() -> RequestBudget | None:
@@ -186,6 +200,49 @@ def _wait_failure(*, provider: str, operation: str) -> AcceleratorError:
     return AcceleratorError(code, provider=provider, operation=operation)
 
 
+class _AdmissionWait:
+    """One blocked interval, capped by the caller's fixed execution deadline."""
+
+    def __init__(self, budget, background_timeout):
+        self.budget = budget
+        self.operation_deadline = None if budget is None or budget.deadline is None else budget.deadline - RESPONSE_RESERVE_SECONDS
+        self.seconds = max(0., min(budget.wait_remaining, NATIVE_OPERATION_SECONDS)) if budget is not None else background_timeout
+        self.started = None
+
+    def on_wait(self):
+        if self.started is None:
+            self.started = time.perf_counter()
+
+    def deadline(self):
+        end = None if self.seconds is None else (self.started if self.started is not None else time.perf_counter()) + self.seconds
+        if self.operation_deadline is not None:
+            end = self.operation_deadline if end is None else min(end, self.operation_deadline)
+        return end
+
+    def check(self):
+        end = self.deadline()
+        if ((self.operation_deadline is not None and time.perf_counter() >= self.operation_deadline)
+                or (self.started is not None and end is not None and time.perf_counter() >= end)):
+            raise TimeoutError('Native execution admission timed out')
+
+    def pause(self):
+        self.on_wait()
+        self.check()
+        end = self.deadline()
+        time.sleep(.001 if end is None else max(0., min(.001, end - time.perf_counter())))
+
+    def failure(self, *, provider, operation):
+        expired = self.operation_deadline is not None and time.perf_counter() >= self.operation_deadline
+        return AcceleratorError('gpu_request_deadline' if expired else 'gpu_queue_timeout',
+                                provider=provider, operation=operation)
+
+    def finish(self):
+        spent = 0. if self.started is None else time.perf_counter() - self.started
+        if self.budget is not None:
+            self.budget.wait_remaining = max(0., self.budget.wait_remaining - spent)
+        return spent
+
+
 def wait_for_availability(wait, *, provider: str, operation: str) -> None:
     """Wait for a dependency using the request's remaining availability allowance."""
     ready = wait(timeout=0)
@@ -203,8 +260,8 @@ def wait_for_availability(wait, *, provider: str, operation: str) -> None:
 
 @contextmanager
 def request_lock(lock, *, provider: str, availability_wait: bool = True):
-    """Bound GPU contention; initialization dependencies use the execution deadline."""
-    if (provider not in GPU_PROVIDERS and provider != 'GPU') or _REQUEST.get() is None:
+    """Bound model contention; initialization dependencies use the execution deadline."""
+    if _REQUEST.get() is None:
         with lock:
             yield
         return
@@ -227,104 +284,229 @@ def request_lock(lock, *, provider: str, availability_wait: bool = True):
         lock.release()
 
 
-class _GateLease:
-    def __init__(self, gate):
-        self.gate = gate
-        self.thread = threading.get_ident()
-        self.references = 1
-        self.pending = 0
+class _DispatchTicket:
+    """The caller and I/O owner share cancellation, never the native OS handle."""
+
+    def __init__(self, state, identity, defer_completion):
+        self.state, self.identity = state, identity
+        self._defer_completion = defer_completion
+        self._lock = threading.Lock()
+        self._references = 1
 
     def retain(self):
-        """Keep admission until a dispatched native call completes."""
-        with self.gate._condition:
-            if self.gate._owner is not self:
-                raise RuntimeError('accelerator admission has already ended')
-            self.references += 1
-            self.pending += 1
-
-    def release_native(self):
-        with self.gate._condition:
-            self.pending -= 1
-            self.release()
+        with self._lock:
+            if not self._references:
+                raise RuntimeError('native dispatch has already ended')
+            self._references += 1
 
     def release(self):
-        with self.gate._condition:
-            self.references -= 1
-            if self.references == 0:
-                self.gate._owner = None
-                self.gate._condition.notify_all()
+        with self._lock:
+            self._references -= 1
+            if self._references == 0:
+                try:
+                    self.state.complete(self.identity, deadline=time.perf_counter())
+                except TimeoutError:
+                    self._defer_completion(self.state, self.identity)
 
 
-class AcceleratorGate:
-    """FIFO within each class; at most four interactive operations before a waiting background one.
+@dataclass
+class _NativeScope:
+    pid: int
+    thread: int
+    active: bool = True
+    memory_decisions: list[dict] = field(default_factory=list)
 
-    Reentry belongs to a lexical scope, not a reusable thread identity. A
-    native call can retain its lease after that scope stops waiting, without
-    admitting the caller's next request alongside unfinished work.
+
+class ModelScheduler:
+    """One user-wide FIFO queue per class, with a four-interactive burst limit.
+
+    Dispatchers register and wait BEFORE sending work to a native worker. The
+    executor adopts that ticket and owns the actual OS lease. A parent exit or
+    a caller deadline cannot unlock a child still inside native code.
     """
 
     def __init__(self):
-        self._condition = threading.Condition()
-        self._interactive = deque()
-        self._background = deque()
-        self._owner = None
-        self._scope = ContextVar('accelerator_admission', default=None)
-        self._burst = 0
+        self._cleanup = SimpleQueue()
+        self._scope = ContextVar('native_execution', default=None)
+        self._state_lock = threading.Lock()
+        self._cached = None
+        self._completions = SimpleQueue()
+        self._completion_lock = threading.Lock()
+        self._completion_thread = None
+
+    def _state(self, *, deadline=None, on_wait=None):
+        from daecore.inference._execution_state import ExecutionState, thread_lock
+        from daecore.lifecycle_gate import lifecycle_control_dir
+
+        # Environment changes are test isolation boundaries. Production keeps
+        # one namespace across homes; only the platform user control root picks it.
+        key = (os.getpid(), *(os.environ.get(name) for name in (
+            'LOCALAPPDATA', 'XDG_RUNTIME_DIR', 'XDG_STATE_HOME', 'HOME', 'USERPROFILE',
+            'DAECORE_HOME', 'DAECORE_MEMORY_HOME',
+        )))
+        with thread_lock(self._state_lock, deadline=deadline, on_wait=on_wait):
+            if self._cached is None or self._cached[0] != key:
+                self._cached = (key, ExecutionState(lifecycle_control_dir(), deadline=deadline, on_wait=on_wait))
+            return self._cached[1]
+
+    def _defer_completion(self, state, identity):
+        # The last dispatcher reference is gone, but bookkeeping contention
+        # cannot extend its caller's wait. No native lease is released here.
+        self._completions.put((state, identity))
+        self._start_completions()
+
+    def _start_completions(self):
+        # A resource shortage can prevent thread creation. Keep the pending
+        # cancellation and retry on the next ordinary admission. A current
+        # starter or departing worker takes responsibility if this lock is busy.
+        if self._completions.empty() or not self._completion_lock.acquire(blocking=False):
+            return
+        try:
+            if self._completion_thread is None:
+                thread = threading.Thread(target=Context().run, args=(self._finish_completions,),
+                                          name='daecore-model-queue-cleanup', daemon=True)
+                self._completion_thread = thread
+                try:
+                    thread.start()
+                except BaseException:
+                    self._completion_thread = None
+                    raise
+        finally:
+            self._completion_lock.release()
+
+    def _finish_completions(self):
+        while True:
+            with self._completion_lock:
+                try:
+                    state, identity = self._completions.get_nowait()
+                except Empty:
+                    self._completion_thread = None
+                    break
+            try:
+                state.complete(identity)
+            except Exception:  # noqa: BLE001 - report failed bookkeeping without losing other completions
+                import logging
+
+                logging.getLogger(__name__).exception('Deferred model queue cleanup failed')
+        # An enqueue can race the final empty check while its producer cannot
+        # take the mutex. Recheck after releasing it so that work has an owner.
+        self._start_completions()
+
+    def snapshot(self):
+        """Content-free queue diagnostics, pruning only demonstrably dead owners."""
+        return self._state().snapshot()
+
+    def _owns_native(self):
+        scope = self._scope.get()
+        return (scope is not None and scope.active and scope.pid == os.getpid()
+                and scope.thread == threading.get_ident())
+
+    def record_memory(self, decision):
+        """Collect admission evidence without an extra log append per batch."""
+        if self._owns_native():
+            self._scope.get().memory_decisions.append(decision)
+        budget = request_budget()
+        if budget is not None:
+            budget.memory_decisions.append(decision)
+
+    def defer_cleanup(self, callback):
+        """Finalizers must never acquire locks; drain their resources during work."""
+        self._cleanup.put(callback)
+
+    def _drain_cleanup(self):
+        while True:
+            try:
+                callback = self._cleanup.get_nowait()
+            except Empty:
+                return
+            callback()
 
     @contextmanager
-    def hold(self, *, provider: str = 'GPU', operation: str = 'inference',
-             background_timeout: float | None = NATIVE_OPERATION_SECONDS):
-        thread = threading.get_ident()
-        ticket = object()
-        interactive = _REQUEST.get() is not None
-        queue = self._interactive if interactive else self._background
-        with self._condition:
-            lease = self._scope.get()
-            if lease is not None and self._owner is lease and lease.thread == thread:
-                if lease.pending:
-                    raise _wait_failure(provider=provider, operation=operation)
-                lease.references += 1
-            else:
-                queue.append(ticket)
-                started = time.perf_counter()
-                # Finalizer cleanup keeps its FIFO position until admission;
-                # repeatedly expiring and rejoining could starve it. This
-                # never extends an interactive request's availability budget.
-                seconds = _wait_seconds() if interactive else background_timeout
-                deadline = None if seconds is None else started + seconds
-                waited = False
-                try:
-                    while True:
-                        if waited and deadline is not None and time.perf_counter() >= deadline:
-                            raise _wait_failure(provider=provider, operation=operation)
-                        preferred = (self._interactive if self._interactive
-                                     and (not self._background or self._burst < _INTERACTIVE_BURST)
-                                     else self._background)
-                        if self._owner is None and preferred and preferred[0] is ticket:
-                            if operation_seconds() <= 0:
-                                raise AcceleratorError('gpu_request_deadline', provider=provider, operation=operation)
-                            queue.popleft()
-                            lease = _GateLease(self)
-                            self._owner = lease
-                            self._burst = min(self._burst + 1, _INTERACTIVE_BURST) if interactive else 0
-                            break
-                        remaining = None if deadline is None else deadline - time.perf_counter()
-                        if remaining is not None and remaining <= 0:
-                            raise _wait_failure(provider=provider, operation=operation)
-                        waited = True
-                        self._condition.wait(remaining)
-                finally:
-                    if waited:
-                        _spend_wait(started)
-                    if ticket in queue:
-                        queue.remove(ticket)
-                        self._condition.notify_all()
-        token = self._scope.set(lease)
+    def dispatch(self, *, provider='GPU', operation='inference',
+                 background_timeout=NATIVE_OPERATION_SECONDS):
+        if self._owns_native():
+            raise RuntimeError('cannot dispatch a worker while holding native execution')
+        budget = request_budget()
+        wait = _AdmissionWait(budget, background_timeout)
+        started = time.perf_counter()
+        ticket = None
+        admitted = False
         try:
-            yield lease
+            try:
+                self._start_completions()
+                wait.check()
+                state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
+                identity = state.register(interactive=budget is not None, deadline=wait.operation_deadline,
+                                          wait_deadline=wait.deadline, on_wait=wait.on_wait)
+                ticket = _DispatchTicket(state, identity, self._defer_completion)
+                while True:
+                    wait.check()
+                    if state.select(ticket.identity, deadline=wait.deadline, on_wait=wait.on_wait):
+                        wait.check()
+                        admitted = True
+                        break
+                    wait.pause()
+            except TimeoutError as exc:
+                raise wait.failure(provider=provider, operation=operation) from exc
+            finally:
+                wait_seconds = time.perf_counter() - started
+                wait.finish()
+                if budget is not None:
+                    budget.batch_waits.append({'provider': provider, 'operation': operation,
+                                               'wait_ms': wait_seconds * 1000, 'admitted': admitted})
+            yield ticket
         finally:
-            self._scope.reset(token)
-            lease.release()
+            if ticket is not None:
+                ticket.release()
+
+    @contextmanager
+    def execute(self, identity, *, cleanup=False, budget=None,
+                background_timeout=NATIVE_OPERATION_SECONDS):
+        """Executor-only boundary for admission, native work, and memory publication."""
+        if not isinstance(identity, str) or not identity:
+            raise ValueError('native execution requires a dispatch ticket')
+        if self._owns_native():
+            raise RuntimeError('a native executor cannot adopt another dispatch')
+        budget = request_budget() if budget is None else budget
+        wait = _AdmissionWait(budget, background_timeout)
+        try:
+            wait.check()
+            state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
+            while True:
+                wait.check()
+                native = state.claim(identity, cleanup=cleanup, deadline=wait.deadline, on_wait=wait.on_wait)
+                if native is not None:
+                    break
+                wait.pause()
+        except TimeoutError as exc:
+            raise wait.failure(provider='GPU', operation='native dispatch') from exc
+        finally:
+            spent = wait.finish()
+            if budget is not None and budget.batch_waits:
+                budget.batch_waits[-1]['wait_ms'] += spent * 1000
+        scope = _NativeScope(os.getpid(), threading.get_ident())
+        token = self._scope.set(scope)
+        try:
+            self._drain_cleanup()
+            yield scope
+        finally:
+            try:
+                self._drain_cleanup()
+            finally:
+                scope.active = False
+                self._scope.reset(token)
+                state.complete(identity, native=native)
+
+    @contextmanager
+    def hold(self, *, provider='GPU', operation='inference',
+             background_timeout=NATIVE_OPERATION_SECONDS):
+        if self._owns_native():
+            yield  # A worker's LockedSession stays inside its adopted batch.
+            return
+        with self.dispatch(provider=provider, operation=operation,
+                           background_timeout=background_timeout) as ticket:
+            with self.execute(ticket.identity, background_timeout=background_timeout):
+                yield
 
 
-ACCELERATOR_GATE = AcceleratorGate()
+MODEL_SCHEDULER = ModelScheduler()

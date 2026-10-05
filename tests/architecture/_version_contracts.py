@@ -42,6 +42,13 @@ def _group(
 
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/inference/test_execution_state.py', rows={
+            'src/daecore/inference/_execution_state.py:_QUEUE_SCHEMA':
+                'inference.native-execution-queue',
+        },
+    ),
+    **_group(
         kind='semantic-identity', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_citations.py', rows={
             'src/daecore/memory/records/citations.py:EDGE_IDENTITY_SCHEMA': 'memory.edge-identity',
@@ -164,10 +171,10 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='fail-soft-reset', disposition='current',
-        test_owner='tests/inference/test_execution_profile.py', rows={
-            'src/daecore/inference/residency.py:RESIDENCY_PROFILE_VERSION':
-                'inference.residency-profile',
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/inference/test_memory_budget.py', rows={
+            'src/daecore/inference/_memory_state.py:_SCHEMA':
+                'inference.model-memory',
         },
     ),
     **_group(

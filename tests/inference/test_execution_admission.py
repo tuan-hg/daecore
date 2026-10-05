@@ -1,0 +1,337 @@
+"""Request limits include queue bookkeeping, with real process contention."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from queue import Empty
+
+import pytest
+
+from daecore.inference.execution import AcceleratorError, ModelScheduler, inference_request
+from daecore.lifecycle_gate import lifecycle_control_dir
+from daecore.subprocesses import no_window_kwargs
+
+_HOLDER = """
+import sys
+from daecore._exclusive_lock import lock_operations
+lock, unlock = lock_operations(exclusive=True)
+with open(sys.argv[1], 'a+b') as stream:
+    print('ready', flush=True)
+    input()
+    lock(stream.fileno())
+    try:
+        print('locked', flush=True)
+        input()
+    finally:
+        unlock(stream.fileno())
+"""
+
+
+def _request(gate, done, failures=None, *, request_seconds=5, wait_seconds=.1):
+    try:
+        with inference_request(deadline=time.perf_counter() + request_seconds) as budget:
+            budget.wait_remaining = wait_seconds
+            try:
+                with gate.hold(provider='CPUExecutionProvider'):
+                    code = 'ran'
+            except AcceleratorError as exc:
+                code = exc.code
+                if failures is not None:
+                    failures.append(exc)
+            return code, budget.wait_remaining
+    finally:
+        done.set()
+
+
+@pytest.mark.parametrize('phase', ['initialization', 'registration', 'selection', 'adoption'])
+@pytest.mark.parametrize('limit', ['availability', 'request'])
+def test_control_contention_times_out_and_cancels_without_ending_the_owner(monkeypatch, phase, limit):
+    gate = ModelScheduler()
+    if phase != 'initialization':
+        gate.snapshot()
+    path = lifecycle_control_dir() / 'model-execution-state.lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(
+        [sys.executable, '-u', '-c', _HOLDER, str(path)], env=dict(os.environ),
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, **no_window_kwargs(),
+    )
+    locked = False
+
+    def take_control():
+        nonlocal locked
+        holder.stdin.write('\n')
+        holder.stdin.flush()
+        assert holder.stdout.readline().strip() == 'locked'
+        locked = True
+
+    done = threading.Event()
+    descriptors, failures = [], []
+    try:
+        assert holder.stdout.readline().strip() == 'ready'
+        if phase == 'initialization':
+            original_open = os.open
+
+            def observe_open(path, *args, **kwargs):
+                descriptor = original_open(path, *args, **kwargs)
+                if str(path).endswith(('model-execution-state.lock', 'model-execution.lock')):
+                    descriptors.append(descriptor)
+                return descriptor
+
+            monkeypatch.setattr(os, 'open', observe_open)
+        if phase in {'selection', 'adoption'}:
+            # Pause immediately before the real selection or adoption. No
+            # queue operation or returned value is replaced.
+            state = gate._state()
+            method = 'select' if phase == 'selection' else 'claim'
+            original = getattr(state, method)
+
+            def after_contention(*args, **kwargs):
+                take_control()
+                return original(*args, **kwargs)
+
+            monkeypatch.setattr(state, method, after_contention)
+        else:
+            take_control()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(_request, gate, done, failures,
+                                 request_seconds=.7 if limit == 'request' else 5,
+                                 wait_seconds=2 if limit == 'request' else .1)
+            try:
+                returned_while_held = done.wait(1)
+            finally:
+                if locked:
+                    holder.stdin.write('\n')
+                    holder.stdin.flush()
+            result = future.result(timeout=5)
+        assert holder.wait(timeout=5) == 0
+        assert returned_while_held, 'queue bookkeeping ignored the request wait allowance'
+        if limit == 'request':
+            assert result[0] == 'gpu_request_deadline' and 0 < result[1] < 2
+        else:
+            assert result == ('gpu_queue_timeout', 0.)
+        if phase == 'initialization':
+            assert failures and descriptors
+            # Keeping the error for reporting must not keep a failed
+            # scheduler's partially opened files alive through its traceback.
+            for descriptor in descriptors:
+                with pytest.raises(OSError):
+                    os.fstat(descriptor)
+        # Keep the requester alive. Process-death pruning cannot hide a lost
+        # cancellation after a ticket was registered but never dispatched.
+        deadline = time.monotonic() + 2
+        while True:
+            state = gate.snapshot()
+            if state['active'] is None and state['waiting'] == []:
+                break
+            assert time.monotonic() < deadline, 'the canceled request still blocks the queue'
+            time.sleep(.005)
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+        holder.communicate(timeout=5)
+
+
+@pytest.mark.parametrize('lock_name', ['_state_lock', '_completion_lock'])
+def test_local_scheduler_locks_cannot_extend_the_request_wait(lock_name):
+    gate = ModelScheduler()
+    gate.snapshot()
+    done = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with getattr(gate, lock_name):
+            future = pool.submit(_request, gate, done)
+            returned_while_held = done.wait(1)
+        result = future.result(timeout=5)
+    assert returned_while_held, 'local scheduler initialization ignored the wait allowance'
+    assert result == (('ran', .1) if lock_name == '_completion_lock' else ('gpu_queue_timeout', 0.))
+
+
+def test_cancellation_recovers_when_its_cleanup_thread_could_not_start(monkeypatch):
+    gate = ModelScheduler()
+    state = gate._state()
+    start = threading.Thread.start
+
+    def cannot_start_cleanup(thread):
+        if thread.name == 'daecore-model-queue-cleanup':
+            raise RuntimeError("can't start new thread")
+        return start(thread)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(threading.Thread, 'start', cannot_start_cleanup)
+            with pytest.raises(RuntimeError, match="can't start new thread"):
+                with gate.dispatch() as ticket:
+                    state._threads.acquire()
+            state._threads.release()
+        assert gate.snapshot()['active']['id'] == ticket.identity
+        with inference_request(deadline=time.perf_counter() + 5) as budget:
+            budget.wait_remaining = .1
+            with gate.hold(provider='CPUExecutionProvider'):
+                assert gate.snapshot()['active']['id'] != ticket.identity
+        assert gate.snapshot()['active'] is None
+    finally:
+        if state._threads.locked():
+            state._threads.release()
+        gate._finish_completions()
+
+
+def test_cancellation_does_not_wait_for_the_cleanup_coordinator():
+    gate = ModelScheduler()
+    state = gate._state()
+    held, done = threading.Event(), threading.Event()
+
+    def request():
+        try:
+            with inference_request(deadline=time.perf_counter() + .7) as budget:
+                budget.wait_remaining = .1
+                with gate.dispatch() as ticket:
+                    state._threads.acquire()
+                    gate._completion_lock.acquire()
+                    held.set()
+                return ticket.identity, budget.wait_remaining
+        finally:
+            done.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(request)
+        try:
+            assert held.wait(2)
+            returned_while_held = done.wait(1)
+        finally:
+            state._threads.release()
+            gate._completion_lock.release()
+        identity, remaining = future.result(timeout=5)
+    assert returned_while_held, 'cancellation blocked on the cleanup coordinator'
+    assert remaining == .1
+    with inference_request(deadline=time.perf_counter() + 5):
+        with gate.hold():
+            assert gate.snapshot()['active']['id'] != identity
+    assert gate.snapshot()['active'] is None
+
+
+def test_cancellation_racing_the_cleanup_workers_exit_keeps_an_owner(monkeypatch):
+    gate = ModelScheduler()
+    state = gate._state()
+    pending = gate._completions
+    exiting, resume = threading.Event(), threading.Event()
+
+    class PausedQueue:
+        put = pending.put
+        empty = pending.empty
+
+        def get_nowait(self):
+            try:
+                return pending.get_nowait()
+            except Empty:
+                if not exiting.is_set():
+                    # Pause after a real empty read while the cleanup worker
+                    # still owns its coordinator mutex.
+                    exiting.set()
+                    assert resume.wait(2)
+                raise
+
+    monkeypatch.setattr(gate, '_completions', PausedQueue())
+
+    def cancel():
+        try:
+            with gate.dispatch() as ticket:
+                state._threads.acquire()
+            return ticket.identity
+        finally:
+            state._threads.release()
+
+    try:
+        cancel()
+        assert exiting.wait(2)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(cancel)
+            try:
+                future.result(timeout=1)
+            finally:
+                resume.set()
+        deadline = time.monotonic() + 2
+        while True:
+            snapshot = gate.snapshot()
+            if snapshot['active'] is None and not snapshot['waiting']:
+                break
+            assert time.monotonic() < deadline, 'the departing worker lost a concurrent cancellation'
+            time.sleep(.005)
+    finally:
+        resume.set()
+
+
+def _echo_worker(connection):
+    from daecore.inference.sessions import accelerator_worker as worker
+
+    # Exercise the real process, protocol and admission. Native model work is
+    # an echo so this queue regression needs no installed accelerator or model.
+    worker._handle_worker_request = lambda message, **kwargs: message['operation']
+    worker._worker_main(connection)
+
+
+def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkeypatch):
+    from daecore.inference.execution import MODEL_SCHEDULER
+    from daecore.inference.sessions import accelerator_worker as worker
+
+    client = worker._WorkerClient(worker_main=_echo_worker, start_timeout_sec=5)
+    holder = None
+    try:
+        client.request('warm', {}, timeout_sec=5, start=True)
+        path = lifecycle_control_dir() / 'model-execution-state.lock'
+        holder = subprocess.Popen(
+            [sys.executable, '-u', '-c', _HOLDER, str(path)], env=dict(os.environ),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, **no_window_kwargs(),
+        )
+        assert holder.stdout.readline().strip() == 'ready'
+        execute = client._execute_locked
+
+        def contend_after_selection(call):
+            holder.stdin.write('\n')
+            holder.stdin.flush()
+            assert holder.stdout.readline().strip() == 'locked'
+            return execute(call)
+
+        monkeypatch.setattr(client, '_execute_locked', contend_after_selection)
+        done = threading.Event()
+
+        def request():
+            try:
+                with inference_request(deadline=time.perf_counter() + 5) as budget:
+                    budget.wait_remaining = .1
+                    try:
+                        result, _ = client.request('run', {}, timeout_sec=5, start=False)
+                    except AcceleratorError as exc:
+                        result = exc.code
+                    return result, budget.wait_remaining
+            finally:
+                done.set()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(request)
+            try:
+                returned_while_held = done.wait(1)
+            finally:
+                holder.stdin.write('\n')
+                holder.stdin.flush()
+            result = future.result(timeout=5)
+        assert holder.wait(timeout=5) == 0
+        assert returned_while_held, 'the worker ignored its caller\'s admission allowance'
+        assert result == ('gpu_queue_timeout', 0.)
+        assert client._process.is_alive(), 'queue contention must not retire the worker'
+        deadline = time.monotonic() + 2
+        while MODEL_SCHEDULER.snapshot()['active'] is not None:
+            assert time.monotonic() < deadline
+            time.sleep(.005)
+        monkeypatch.setattr(client, '_execute_locked', execute)
+        assert client.request('recovered', {}, timeout_sec=5, start=False)[0] == 'recovered'
+    finally:
+        if holder is not None:
+            if holder.poll() is None:
+                holder.kill()
+            holder.communicate(timeout=5)
+        client.shutdown()

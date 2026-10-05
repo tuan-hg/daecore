@@ -22,32 +22,12 @@ usually a class-name typo or a forgotten test prefix.
 The guard only activates on full-suite runs (where config.args matches
 testpaths). Targeted single-file runs are skipped to avoid false positives.
 
-## Host-independent residency probe
+## Host-independent build capacity
 
-Any test that drives a real index build consults a residency decision that
-probes live VRAM/RAM. On a real host that shells out to nvidia-smi/pynvml and
-yields a host-dependent verdict: a roomy reading proceeds, a constrained or
-unknown one escalates to the offline maintenance path and raises. That verdict
-is almost never what such a test means to exercise, so an autouse fixture pins
-a roomy in-memory snapshot for the whole suite.
-
-It lives here rather than per-directory because build-driving tests are spread
-across at least ten directories and each new one silently reintroduced the
-host dependence. Pinning at the root closes the class instead of tracking the
-set by hand.
-
-Three seams, because independent decisions bind `probe_memory_snapshot` in
-their own module namespaces: the build kernel's gate (`retrieval.build.residency`,
-`retrieval.build.pipeline`) and the daemon's pre-build decision
-(`retrieval.resource_posture`). Pinning one does not cover the others.
-
-`DAECORE_RESIDENCY` is cleared rather than set: a forced mode is honored
-verbatim and would bypass the memory legs entirely, masking the real
-`decide()` this pin means to run on roomy inputs.
-
-Tests that fake these seams themselves still win -- their patches apply after
-this fixture -- and probe-level tests that call
-`hardware.probe_memory_snapshot` directly are untouched by these bindings.
+A root fixture pins the shared build-planning capture to explicit roomy
+capacities and model needs. Native inference and memory-owner tests keep their
+own probe seams. Tests exercising planning replace the capture after this
+fixture; no ambient device or host load can select their operation posture.
 """
 from __future__ import annotations
 
@@ -57,18 +37,6 @@ import threading
 from pathlib import Path
 
 import pytest
-
-from daecore.inference.hardware import MemorySnapshot
-
-# Large enough that decide() reads CORESIDENT with headroom to spare.
-ROOMY_SNAPSHOT = MemorySnapshot(
-    vram_total_mb=49152.0,
-    vram_free_mb=40960.0,
-    vram_source="test-roomy",
-    ram_total_mb=65536.0,
-    ram_available_mb=49152.0,
-    ram_source="test-roomy",
-)
 
 
 @pytest.fixture(autouse=True)
@@ -137,17 +105,12 @@ def _fence_home_activation(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _pin_roomy_residency_probe(monkeypatch):
-    """Pin every residency probe seam to a roomy snapshot (host-independent)."""
-    from daecore.retrieval import resource_posture
-    from daecore.retrieval.build import pipeline
+    """Pin build planning only; native capacity tests exercise the real owner."""
     from daecore.retrieval.build import residency as build_residency
+    from tests._helpers.memory_capacity import roomy_build_memory
 
-    monkeypatch.delenv("DAECORE_RESIDENCY", raising=False)
-    monkeypatch.setattr(build_residency, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
-    monkeypatch.setattr(pipeline, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
-    monkeypatch.setattr(
-        resource_posture, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT,
-    )
+    monkeypatch.delenv('DAECORE_RESIDENCY', raising=False)
+    monkeypatch.setattr(build_residency, 'capture_build_memory', roomy_build_memory)
     yield
 
 

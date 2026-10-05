@@ -18,24 +18,14 @@ from pathlib import Path
 def main() -> int:
     from daecore import relay
     from daecore.config import load_config
-    from daecore.inference.hardware import MemorySnapshot
     from daecore.retrieval import resource_posture
-    from daecore.retrieval.build import pipeline
     from daecore.retrieval.build import residency as build_residency
     from daecore.transfer import receive_continuity
+    from tests._helpers.memory_capacity import roomy_build_memory
     from tests._helpers.model_stubs import model_free_release_stack
 
-    roomy = MemorySnapshot(
-        vram_total_mb=49152.0,
-        vram_free_mb=40960.0,
-        vram_source='test-roomy',
-        ram_total_mb=65536.0,
-        ram_available_mb=49152.0,
-        ram_source='test-roomy',
-    )
     relay.tcp_alive = lambda *_args, **_kwargs: False
-    for module in (build_residency, pipeline, resource_posture):
-        module.probe_memory_snapshot = lambda **_k: roomy
+    build_residency.capture_build_memory = roomy_build_memory
     from daecore.daemon.identity import runtime_fingerprint
 
     print(f'[runtime] {runtime_fingerprint()} {Path(resource_posture.__file__).parent.parent}', file=sys.stderr)

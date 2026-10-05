@@ -1,5 +1,6 @@
 """Native inference keeps role prefixes and limits isolated on one session."""
 import json
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
@@ -51,11 +52,20 @@ def embedding(tmp_path, request):
                           pooling='DISABLED', normalize=False, max_seq_len=passage_limit, query_max_seq_len=query_limit,
                           query_prefix='query ', document_prefix='passage ',
                           batch_geometry=(('CPUExecutionProvider', RealizationGeometry(
-                              max_tokens=passage_limit, floor_rows=1, max_rows=4,
-                              session_bytes=1 << 20, bytes_per_row_token=1024, reference_ms_per_row=1,
+                              max_tokens=passage_limit, floor_rows=1, max_rows=4, bytes_per_row_token=1024, reference_ms_per_row=1,
                           )),))
     _register_custom(spec)
     return ManagedTextEmbedding(spec, providers=['CPUExecutionProvider'], threads=1, specific_model_path=str(tmp_path))
+
+
+def test_managed_close_releases_native_memory_before_another_model_runs(embedding):
+    native = weakref.ref(embedding.model.model._session)
+    assert native() is not None
+    embedding.close()
+    embedding.close()
+    assert native() is None
+    with pytest.raises(ValueError, match='closed'):
+        list(embedding.embed(['x']))
 
 
 def test_role_inputs_include_prefix_and_special_tokens_in_total_budget(embedding):

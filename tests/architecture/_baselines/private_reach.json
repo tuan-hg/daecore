@@ -556,14 +556,10 @@
   "_run_reconcile_rounds"
  ],
  "daecore.retrieval.build.residency": [
-  "_coresident_perf_not_degraded",
   "_estimate_classify_progress_units",
   "_estimate_embed_progress_units",
-  "_ingest_perf_sig",
-  "_maybe_write_residency_profile",
   "_record_ingest_perf",
-  "_residency_gate",
-  "_residency_profile_path"
+  "_residency_gate"
  ],
  "daecore.retrieval.build.source": [
   "_parse_source_path",
@@ -623,7 +619,6 @@
  ],
  "daecore.retrieval.resource_posture": [
   "_decide_for_build_class",
-  "_residency_profile_path",
   "_residency_skip_path",
   "_serving_index_resolves"
  ],

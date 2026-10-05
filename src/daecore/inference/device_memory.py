@@ -15,7 +15,7 @@ authorities are read and combined:
 
 A plan takes the smaller of the two limits. Every probe is best-effort: a
 platform that can answer neither yields ``None``. GPU serving then attempts
-one conservative row; CPU geometry keeps its registered fallback.
+one conservative row on the selected device, including CPU.
 """
 from __future__ import annotations
 
@@ -58,31 +58,6 @@ class DeviceMemory:
     # allocations completed after this observation against its old usage.
     observed_at_ns: int = field(default_factory=time.perf_counter_ns)
 
-    def capacity_bytes(
-        self, *, session_bytes: int, headroom_bytes: int, own_bytes: int | None,
-    ) -> int | None:
-        """Bytes a session may plan its batches with, beyond the session itself.
-
-        ``own_bytes`` is this session's resident/arena estimate, never the
-        entire process footprint. Other sessions in the same process consume
-        both physical room and the process budget. Before construction the
-        caller supplies zero; an unknown own footprint earns no credit.
-        """
-        own = max(0, own_bytes or 0)
-        for used in (self.process_used_bytes, self.device_used_bytes):
-            if used is not None:
-                own = min(own, max(0, used))
-        limits: list[int] = []
-        if self.device_used_bytes is not None:
-            others = max(0, self.device_used_bytes - own)
-            limits.append(self.total_bytes - others)
-        if self.process_budget_bytes is not None and self.process_used_bytes is not None:
-            limits.append(self.process_budget_bytes - max(0, self.process_used_bytes - own))
-        if not limits:
-            return None
-        return max(0, min(limits) - session_bytes - headroom_bytes)
-
-
 _lock = threading.Lock()
 _cache: dict[str, tuple[float, DeviceMemory | None]] = {}
 
@@ -103,7 +78,7 @@ def device_memory(provider: str, *, max_age_seconds: float = _CACHE_SECONDS) -> 
             at, reading = cached
             if now - at <= max_age_seconds:
                 return reading
-    reading = _probe(provider)
+    reading = _guarded(_probe, provider)
     with _lock:
         _cache[provider] = (now, reading)
     return reading
@@ -118,11 +93,15 @@ def _probe(provider: str) -> DeviceMemory | None:
             memory = psutil.virtual_memory()
         except (ImportError, OSError):
             return None
+        try:
+            process_bytes = private_resident_bytes()
+        except (psutil.Error, OSError, AttributeError):
+            process_bytes = None
         return DeviceMemory(
             provider=provider, adapter='system RAM', total_bytes=memory.total,
             device_used_bytes=memory.total - memory.available,
-            process_budget_bytes=None, process_used_bytes=None,
-            sources=('system-available-memory',), observed_at_ns=started_at_ns,
+            process_budget_bytes=None, process_used_bytes=process_bytes,
+            sources=('system-available-memory', 'private-resident-memory'), observed_at_ns=started_at_ns,
         )
     process = _guarded(_dxgi_reading, provider) if os.name == 'nt' else None
     devices = []
@@ -134,8 +113,13 @@ def _probe(provider: str) -> DeviceMemory | None:
                                    _guarded(_nvml_reading, provider)) if row is not None]
     if process is None and not devices:
         return None
-    primary = devices[0] if devices else process
+    # Prefer the driver's physical picture. Readings from different adapters
+    # must never lend each other allocation credit or a process budget.
+    primary = next((row for row in devices if 'nvml' in row.sources), devices[0] if devices else process)
     assert primary is not None
+    devices = [row for row in devices if row.adapter == primary.adapter]
+    if process is not None and process.adapter != primary.adapter:
+        process = None
     total = min(row.total_bytes for row in devices) if devices else primary.total_bytes
     free = min((row.total_bytes - row.device_used_bytes for row in devices
                 if row.device_used_bytes is not None), default=None)
@@ -164,10 +148,67 @@ def _probe(provider: str) -> DeviceMemory | None:
     )
 
 
-def _guarded(probe, provider: str) -> DeviceMemory | None:
+def _guarded(probe, argument):
     try:
-        return probe(provider)
+        return probe(argument)
     except Exception:  # noqa: BLE001 - every probe is best-effort
+        return None
+
+
+class _ProcessMemoryCountersEx2(ctypes.Structure):
+    _fields_ = [('cb', ctypes.c_ulong), ('PageFaultCount', ctypes.c_ulong), *(
+        (name, ctypes.c_size_t) for name in (
+            'PeakWorkingSetSize', 'WorkingSetSize', 'QuotaPeakPagedPoolUsage',
+            'QuotaPagedPoolUsage', 'QuotaPeakNonPagedPoolUsage', 'QuotaNonPagedPoolUsage',
+            'PagefileUsage', 'PeakPagefileUsage', 'PrivateUsage', 'PrivateWorkingSetSize',
+        )), ('SharedCommitUsage', ctypes.c_ulonglong)]
+
+
+@functools.cache
+def _process_memory_api():
+    library = ctypes.WinDLL('kernel32', use_last_error=True)
+    library.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessMemoryCountersEx2), ctypes.c_ulong]
+    library.K32GetProcessMemoryInfo.restype = ctypes.c_int
+    library.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    library.OpenProcess.restype = ctypes.c_void_p
+    library.CloseHandle.argtypes = [ctypes.c_void_p]
+    library.CloseHandle.restype = ctypes.c_int
+    return library
+
+
+def _private_working_set(pid):
+    """Constant-cost private resident counter on supported Windows versions."""
+    library = _process_memory_api()
+    current = pid is None or pid == os.getpid()
+    handle = ctypes.c_void_p(-1) if current else library.OpenProcess(0x1000 | 0x10, False, pid)
+    if not handle:
+        return None
+    try:
+        counters = _ProcessMemoryCountersEx2()
+        counters.cb = ctypes.sizeof(counters)
+        # Older kernels may accept a larger structure but leave the extension
+        # untouched. Never mistake that for a measured zero footprint.
+        counters.PrivateWorkingSetSize = ctypes.c_size_t(-1).value
+        if (library.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+                and counters.PrivateWorkingSetSize <= counters.WorkingSetSize):
+            return int(counters.PrivateWorkingSetSize)
+        return None
+    finally:
+        if not current:
+            library.CloseHandle(handle)
+
+
+def private_resident_bytes(pid=None):
+    """Private resident bytes; shared pages and paged-out commitment earn no credit."""
+    if os.name == 'nt':
+        result = _guarded(_private_working_set, pid)
+        if result is not None:
+            return result
+    import psutil
+
+    try:
+        return psutil.Process(pid).memory_full_info().uss
+    except (psutil.Error, OSError, AttributeError):
         return None
 
 
@@ -315,11 +356,10 @@ def _dxgi_reading(provider: str) -> DeviceMemory | None:
                 # With one NVIDIA adapter, the vendor match binds NVML to
                 # this Vulkan device without waking CUDA or guessing an
                 # ordinal across two APIs. Other adapters use their OS budget.
-                physical = (_guarded(_nvml_reading, provider)
-                            if provider == VULKAN_PROVIDER and desc.VendorId == _NVIDIA_VENDOR_ID else None)
+                physical = _guarded(_nvml_reading, provider) if desc.VendorId == _NVIDIA_VENDOR_ID else None
                 return DeviceMemory(
                     provider=provider,
-                    adapter=str(desc.Description),
+                    adapter=physical.adapter if physical is not None else f'dxgi:{desc.AdapterLuid.HighPart}:{desc.AdapterLuid.LowPart}',
                     total_bytes=physical.total_bytes if physical is not None else int(desc.DedicatedVideoMemory),
                     device_used_bytes=physical.device_used_bytes if physical is not None else None,
                     process_budget_bytes=int(info.Budget),
@@ -366,15 +406,48 @@ def _cudart_reading(provider: str) -> DeviceMemory | None:
     library.cudaMemGetInfo.restype = ctypes.c_int
     if library.cudaMemGetInfo(ctypes.byref(free), ctypes.byref(total)) != 0:
         return None
+    identify = getattr(library, 'cudaDeviceGetPCIBusId', None)
+    current = getattr(library, 'cudaGetDevice', None)
+    if identify is None or current is None:
+        return None
+    device = ctypes.c_int()
+    current.argtypes, current.restype = [ctypes.POINTER(ctypes.c_int)], ctypes.c_int
+    pci = ctypes.create_string_buffer(32)
+    identify.argtypes, identify.restype = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int], ctypes.c_int
+    if current(ctypes.byref(device)) != 0 or identify(pci, len(pci), device) != 0:
+        return None
     return DeviceMemory(
         provider=provider,
-        adapter='cuda:0',
+        adapter=_guarded(_nvml_uuid_for_pci, pci.value.decode('ascii')) or 'pci:' + pci.value.decode('ascii').lower(),
         total_bytes=int(total.value),
         device_used_bytes=int(total.value) - int(free.value),
         process_budget_bytes=None,
         process_used_bytes=None,
         sources=('cudart',),
     )
+
+
+def _nvml_uuid_for_pci(pci: str) -> str | None:
+    library = _nvml_library()
+    lookup = getattr(library, 'nvmlDeviceGetHandleByPciBusId_v2', None)
+    if lookup is None:
+        return None
+    lookup.argtypes, lookup.restype = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)], ctypes.c_int
+    handle = ctypes.c_void_p()
+    if lookup(pci.encode('ascii'), ctypes.byref(handle)) != 0:
+        return None
+    return _nvml_uuid(library, handle)
+
+
+def _nvml_uuid(library, handle):
+    identify = getattr(library, 'nvmlDeviceGetUUID', None)
+    if identify is None:
+        return None
+    identifier = ctypes.create_string_buffer(96)
+    identify.argtypes, identify.restype = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint], ctypes.c_int
+    if identify(handle, identifier, len(identifier)) != 0 or not identifier.value:
+        return None
+    return identifier.value.decode('ascii').lower()
 
 
 class _NvmlMemory(ctypes.Structure):
@@ -418,8 +491,11 @@ def _nvml_reading(provider: str) -> DeviceMemory | None:
         return None
     if not 0 <= info.free <= info.total or not 0 <= info.used <= info.total or info.total == 0:
         return None
+    identifier = _nvml_uuid(library, handle)
+    if identifier is None:
+        return None
     return DeviceMemory(
-        provider=provider, adapter='nvidia:0', total_bytes=int(info.total),
+        provider=provider, adapter=identifier, total_bytes=int(info.total),
         device_used_bytes=int(info.total - info.free),
         process_budget_bytes=None,
         process_used_bytes=None,
@@ -431,6 +507,8 @@ def reset_cache_for_tests() -> None:
     with _lock:
         _cache.clear()
     _nvml_library.cache_clear()
+    _cudart_library.cache_clear()
+    _process_memory_api.cache_clear()
 
 
 __all__ = [

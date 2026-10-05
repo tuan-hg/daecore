@@ -80,6 +80,9 @@ LAYERS = {
     },
     'daecore.inference': {
         'hardware': (
+            'daecore.inference._execution_state',
+            'daecore.inference._memory_state',
+            'daecore.inference.memory_budget',
             'daecore.inference.device_memory',
             'daecore.inference.execution',
             'daecore.inference.hardware',

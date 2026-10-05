@@ -1,7 +1,7 @@
 """Unit tests for the automatic offline-escalation seam.
 
 Every test fakes the memory probe and/or the pure residency decision at the
-consuming seam (`resource_posture.probe_memory_snapshot` / `.decide`), so no
+consuming seam (`build.residency.capture_build_memory` / `resource_posture.decide`), so no
 test touches real hardware.
 """
 from __future__ import annotations
@@ -11,12 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.hardware import MemorySnapshot
 from daecore.inference.residency import (
     BuildClass,
     ResidencyDecision,
     ResidencyMode,
-    ResidencyProfile,
 )
 from daecore.operations.registry import (
     REFRESH_OFFLINE_OPERATION_TYPE,
@@ -24,17 +22,12 @@ from daecore.operations.registry import (
     descriptor_for,
 )
 from daecore.retrieval import resource_posture as rp
+from daecore.retrieval.build import residency as build_residency
+from tests._helpers.memory_capacity import build_memory
 
 
-def _snapshot() -> MemorySnapshot:
-    return MemorySnapshot(
-        vram_total_mb=8192.0,
-        vram_free_mb=512.0,
-        vram_source="pynvml",
-        ram_total_mb=16384.0,
-        ram_available_mb=4096.0,
-        ram_source="psutil",
-    )
+def _snapshot():
+    return build_memory(device=512 << 20)
 
 
 def _decision(mode: ResidencyMode, *, build_class: BuildClass = BuildClass.FULL) -> ResidencyDecision:
@@ -49,8 +42,8 @@ def _decision(mode: ResidencyMode, *, build_class: BuildClass = BuildClass.FULL)
         ram_available_mb=4096.0,
         vram_reserve_mb=1024.0,
         ram_reserve_mb=2048.0,
-        quantized_free_mb=512.0,
-        profile_used=False,
+
+
         override=None,
     )
 
@@ -62,10 +55,46 @@ def _refresh_args(**flags):
 
 
 def _cfg():
-    # A config with a resolvable index_path (its parent hosts the residency
-    # profile the decision reads). The path is intentionally absent so
-    # load_residency_profile yields the conservative None.
+    # An absent index parent has no legacy profile to retire.
     return SimpleNamespace(index_path="does-not-exist-xyz/index.db")
+
+
+def test_preflight_retires_only_legacy_profile_even_when_invalid(tmp_path, monkeypatch):
+    profile = tmp_path / 'residency-profile.json'
+    profile.write_bytes(b'invalid legacy record')
+    neighbour = tmp_path / 'retained.json'
+    neighbour.write_bytes(b'retained')
+    monkeypatch.setattr(build_residency, 'capture_build_memory', lambda *_a, **_k: build_memory())
+    cfg = SimpleNamespace(index_path=tmp_path / 'index.db')
+    for _ in range(2):
+        operation, decision = rp.resolve_cli_residency(
+            REFRESH_OPERATION_TYPE, _refresh_args(rebuild_global=True, cold=True), cfg,
+        )
+        assert operation == REFRESH_OPERATION_TYPE and decision.mode is ResidencyMode.CORESIDENT
+        assert not profile.exists()
+        assert neighbour.read_bytes() == b'retained'
+
+
+def test_locked_legacy_profile_is_logged_and_retried_without_deciding_fit(tmp_path, monkeypatch, caplog):
+    from pathlib import Path
+    profile = tmp_path / 'residency-profile.json'
+    profile.write_bytes(b'obsolete')
+    cfg = SimpleNamespace(index_path=tmp_path / 'index.db')
+    monkeypatch.setattr(build_residency, 'capture_build_memory', lambda *_a, **_k: build_memory())
+    unlink = Path.unlink
+    def locked(path, **kwargs):
+        if path == profile:
+            raise PermissionError('synthetic file lock')
+        return unlink(path, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'unlink', locked)
+        operation, decision = rp.resolve_cli_residency(
+            REFRESH_OPERATION_TYPE, _refresh_args(rebuild_global=True, cold=True), cfg,
+        )
+    assert profile.exists() and 'cleanup failed' in caplog.text
+    assert operation == REFRESH_OPERATION_TYPE and decision.mode is ResidencyMode.CORESIDENT
+    rp.resolve_cli_residency(REFRESH_OPERATION_TYPE, _refresh_args(rebuild_global=True, cold=True), cfg)
+    assert not profile.exists()
 
 
 # --- classify_refresh_build -------------------------------------------------
@@ -113,18 +142,6 @@ def test_classify_explicit_cold_is_cold_with_a_serving_index(monkeypatch):
     ) is BuildClass.COLD
 
 
-def test_profile_path_matches_the_build_kernel_location():
-    # Consistency oracle: the CLI pre-admission decision must read the SAME
-    # residency profile the build kernel reads/writes (beside the served index).
-    # If they diverge, a measured profile could widen the kernel's decision
-    # while the CLI ignores it and over-escalates to offline. Killing mutation:
-    # resolving the profile from <home>/state instead of beside the index.
-    from daecore.retrieval.build import residency as build_residency
-
-    config = SimpleNamespace(index_path="some/dir/index.db")
-    assert rp._residency_profile_path(config) == build_residency._residency_profile_path(config)
-
-
 def test_serving_index_resolves_reads_false_on_broken_pointer(monkeypatch):
     # Behavior: a broken/absent activation pointer raises from the resolver and
     # must read as 'nothing servable' (COLD), never crash classification.
@@ -148,7 +165,7 @@ def test_resolve_passes_through_non_refresh_without_probing(monkeypatch):
     # Killing mutation: dropping the early return so decide runs.
     monkeypatch.setattr(rp, "decide", lambda *a, **k: pytest.fail("decide must not run"))
     monkeypatch.setattr(
-        rp, "probe_memory_snapshot", lambda *a, **k: pytest.fail("probe must not run")
+        build_residency, "capture_build_memory", lambda *a, **k: pytest.fail("probe must not run")
     )
     out_type, decision = rp.resolve_cli_residency(
         "daecore.cli.status", _refresh_args(rebuild_global=True), object()
@@ -163,7 +180,7 @@ def test_resolve_passes_through_scoped_refresh_untouched(monkeypatch):
     # probing/deciding. Killing mutation: escalating scoped refresh.
     monkeypatch.setattr(rp, "decide", lambda *a, **k: pytest.fail("decide must not run"))
     monkeypatch.setattr(
-        rp, "probe_memory_snapshot", lambda *a, **k: pytest.fail("probe must not run")
+        build_residency, "capture_build_memory", lambda *a, **k: pytest.fail("probe must not run")
     )
     out_type, decision = rp.resolve_cli_residency(REFRESH_OPERATION_TYPE, _refresh_args(), object())
     assert out_type == REFRESH_OPERATION_TYPE
@@ -176,7 +193,7 @@ def test_resolve_rewrites_to_offline_on_offline_required(monkeypatch):
     # Killing mutation: returning the live type on offline-required (which would
     # take the shared live lease and dead-lock the fence).
     monkeypatch.setattr(rp, "_serving_index_resolves", lambda _c: True)
-    monkeypatch.setattr(rp, "probe_memory_snapshot", lambda *a, **k: _snapshot())
+    monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     made = _decision(ResidencyMode.OFFLINE_REQUIRED)
     monkeypatch.setattr(rp, "decide", lambda *a, **k: made)
     out_type, decision = rp.resolve_cli_residency(
@@ -191,7 +208,7 @@ def test_resolve_keeps_live_type_for_live_fit_decision(monkeypatch):
     # still returns the decision. Killing mutation: rewriting to offline for any
     # non-None decision (which would fence every full rebuild).
     monkeypatch.setattr(rp, "_serving_index_resolves", lambda _c: True)
-    monkeypatch.setattr(rp, "probe_memory_snapshot", lambda *a, **k: _snapshot())
+    monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     made = _decision(ResidencyMode.SEQUENTIAL)
     monkeypatch.setattr(rp, "decide", lambda *a, **k: made)
     out_type, decision = rp.resolve_cli_residency(
@@ -205,7 +222,7 @@ def test_decide_forwards_daecore_residency_override(monkeypatch):
     # Behavior: the DAECORE_RESIDENCY env override reaches decide() verbatim, so
     # an operator can force offline. Killing mutation: dropping override=.
     monkeypatch.setenv("DAECORE_RESIDENCY", "offline")
-    monkeypatch.setattr(rp, "probe_memory_snapshot", lambda *a, **k: _snapshot())
+    monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     captured = {}
 
     def _fake_decide(build_class, snapshot, **kw):
@@ -219,50 +236,13 @@ def test_decide_forwards_daecore_residency_override(monkeypatch):
     assert captured["build_class"] is BuildClass.FULL
 
 
-def test_pre_admission_prices_the_detected_cpu_embedder(monkeypatch):
-    monkeypatch.setattr(rp, "probe_memory_snapshot", lambda *a, **k: _snapshot())
-    monkeypatch.setattr(rp, "embedder_providers", lambda: ["CPUExecutionProvider"])
-    captured = {}
-
-    def _fake_decide(build_class, snapshot, **kwargs):
-        captured.update(kwargs)
-        return _decision(ResidencyMode.SEQUENTIAL)
-
-    monkeypatch.setattr(rp, "decide", _fake_decide)
-    rp._decide_for_build_class(BuildClass.FULL, _cfg())
-
-    assert captured["embedder_target"] == "cpu"
-
-
-def test_pre_admission_ignores_profile_for_a_different_embedder(
-    tmp_path, monkeypatch,
-):
-    """CLI routing and the kernel must reject the same stale profile."""
-    config = SimpleNamespace(
-        index_path=tmp_path / "index.db",
-        embedder_model="current/model",
-    )
-    monkeypatch.setattr(rp, "probe_memory_snapshot", lambda *a, **k: _snapshot())
-    monkeypatch.setattr(
-        rp,
-        "load_residency_profile",
-        lambda _path: ResidencyProfile(
-            version=1,
-            perf_sig="retired/model|seq512|vulkan|classifier",
-            coresident_proven=True,
-            measured_at=1.0,
-        ),
-    )
-    captured = {}
-
-    def _fake_decide(*args, **kwargs):
-        captured["profile"] = kwargs["profile"]
-        return _decision(ResidencyMode.OFFLINE_REQUIRED)
-
-    monkeypatch.setattr(rp, "decide", _fake_decide)
-    rp._decide_for_build_class(BuildClass.FULL, config)
-
-    assert captured["profile"] is None
+def test_pre_admission_and_kernel_receive_the_same_dynamic_cpu_capacity(monkeypatch):
+    memory = build_memory(cpu=True)
+    monkeypatch.setattr(build_residency, 'capture_build_memory', lambda *_a, **_k: memory)
+    result = rp._decide_for_build_class(BuildClass.FULL, _cfg())
+    assert result.embedder_target == 'cpu'
+    assert result.mode is ResidencyMode.SEQUENTIAL
+    assert result == build_residency._residency_gate(_cfg(), BuildClass.FULL)
 
 
 # --- rewritten descriptor demands OFFLINE -----------------------------------
@@ -285,7 +265,7 @@ def test_rewritten_offline_type_descriptor_demands_offline_posture():
 
 def test_daemon_decision_is_full_when_serving_index_resolves(monkeypatch):
     monkeypatch.setattr(rp, "_serving_index_resolves", lambda _c: True)
-    monkeypatch.setattr(rp, "probe_memory_snapshot", lambda *a, **k: _snapshot())
+    monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     seen = {}
     monkeypatch.setattr(rp, "decide", lambda bc, *a, **k: seen.setdefault("bc", bc) or _decision(ResidencyMode.SEQUENTIAL))
     rp.decide_daemon_build_residency(_cfg())
@@ -294,7 +274,7 @@ def test_daemon_decision_is_full_when_serving_index_resolves(monkeypatch):
 
 def test_daemon_decision_is_cold_when_no_serving_index(monkeypatch):
     monkeypatch.setattr(rp, "_serving_index_resolves", lambda _c: False)
-    monkeypatch.setattr(rp, "probe_memory_snapshot", lambda *a, **k: _snapshot())
+    monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     seen = {}
     monkeypatch.setattr(rp, "decide", lambda bc, *a, **k: seen.setdefault("bc", bc) or _decision(ResidencyMode.SEQUENTIAL))
     rp.decide_daemon_build_residency(_cfg())

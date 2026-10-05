@@ -26,17 +26,11 @@ from pathlib import Path
 from typing import Any
 
 from daecore import envconf
-from daecore.inference.hardware import probe_memory_snapshot
-from daecore.inference.providers import embedder_providers
 from daecore.inference.residency import (
     BuildClass,
     ResidencyDecision,
     ResidencyMode,
     decide,
-    embedder_target_for_providers,
-    load_residency_profile,
-    profile_for_embedder,
-    resolve_reserves,
 )
 from daecore.operations.registry import (
     REFRESH_OFFLINE_OPERATION_TYPE,
@@ -53,17 +47,6 @@ RESIDENCY_SKIP_FILENAME = "residency-skip.json"
 def _residency_state_dir() -> Path:
     """The durable per-condition record directory under the resolved home."""
     return home() / "state"
-
-
-def _residency_profile_path(config: Any) -> Path:
-    """The measured residency profile beside the served index.
-
-    Deliberately the SAME path the build kernel's residency gate reads and its
-    post-build writer updates (``<index>.parent/residency-profile.json``), so a
-    CLI pre-admission decision and the kernel's in-build decision consult one
-    profile and cannot disagree. Absent → conservative default.
-    """
-    return Path(config.index_path).parent / "residency-profile.json"
 
 
 def _residency_skip_path() -> Path:
@@ -113,38 +96,16 @@ def classify_refresh_build(
 
 
 def _decide_for_build_class(build_class: BuildClass, config: Any) -> ResidencyDecision:
-    """Probe memory, resolve reserves + stored profile, and decide. Never raises.
-
-    ``probe_memory_snapshot`` and ``decide`` are module names so a consuming
-    seam's tests fake them without hardware; the env override is read here so
-    the pure decision stays deterministic.
-    """
-    snapshot = probe_memory_snapshot()
-    vram_reserve_mb, ram_reserve_mb = resolve_reserves(snapshot)
-    profile = load_residency_profile(_residency_profile_path(config))
-    profile = profile_for_embedder(
-        profile,
-        getattr(config, "embedder_model", None),
-    )
-    override = envconf.get("DAECORE_RESIDENCY")
-    # Registry-filtered: a provider the registered graph excludes must not
-    # plan VRAM residency for an embedder that will actually run on CPU.
-    from daecore.inference.model.registry import filter_embed_providers
+    """Use the build kernel's capacity owner before choosing the operation lane."""
+    from daecore.retrieval.build.residency import capture_build_memory, retire_legacy_profile
     from daecore.storage.index import model_policy
 
-    embed_providers = filter_embed_providers(
-        getattr(config, "embedder_model", None) or model_policy.EMBED_MODEL,
-        embedder_providers(),
+    retire_legacy_profile(config)
+    memory = capture_build_memory(
+        getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
+        classifier_cpu=envconf.get('DAECORE_RESIDENCY') == 'cpu',
     )
-    return decide(
-        build_class,
-        snapshot,
-        vram_reserve_mb=vram_reserve_mb,
-        ram_reserve_mb=ram_reserve_mb,
-        profile=profile,
-        override=override,
-        embedder_target=embedder_target_for_providers(embed_providers),
-    )
+    return decide(build_class, memory, override=envconf.get('DAECORE_RESIDENCY'))
 
 
 def resolve_cli_residency(

@@ -241,7 +241,6 @@ def _build_global_index_leased(
     # The prior best throughput under this build's stack, read BEFORE the build
     # overwrites it — a fresh candidate always folds best==last, so a healthy run
     # can only be told from a regression against the pre-build baseline.
-    prior_ingest_perf = build_residency._read_ingest_perf_record(serving)
 
     resolved_workspace_configs: dict[str, Config] = {}
     try:
@@ -411,20 +410,6 @@ def _build_global_index_leased(
                 result['publication_incomplete'] = publication.reason
         finally:
             hint_session.close()
-        # A build that ran coresident (auto, not an operator override) and whose
-        # throughput did not regress is empirical proof this host sustains both
-        # models at once — persist it so a later constrained/unknown-total build
-        # can trust coresidency. Never written after sequential/CPU/override.
-        if (
-            residency_decision.mode is residency.ResidencyMode.CORESIDENT
-            and residency_decision.override is None
-        ):
-            build_residency._maybe_write_residency_profile(
-                config,
-                sealed.classifier,
-                measured=result.get('ingest_perf_last') or {},
-                prior_perf=prior_ingest_perf,
-            )
         with build_metrics.measure("prune"):
             gens.prune_generations(src_path)
         result['metrics'] = build_metrics.as_dict()
@@ -439,9 +424,11 @@ def _build_global_index_leased(
                     )
         return result
     finally:
-        embed_lease.release()
-        for pcfg in resolved_workspace_configs.values():
-            discovery._release_discovery_content_snapshot(pcfg)
+        try:
+            embed_lease.release()
+        finally:
+            for pcfg in resolved_workspace_configs.values():
+                discovery._release_discovery_content_snapshot(pcfg)
 
 
 def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
@@ -474,11 +461,7 @@ def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
     embed_lease = embedders._BuildEmbedderLease(
         model_id=config.embedder_model,
         providers=embedder_providers,
-        cpu_batch_cap=(
-            residency.CPU_EMBEDDER_CONSTRAINED_BATCH
-            if residency_decision.rule == residency.CPU_CONSTRAINED_RULE
-            else None
-        ),
+        cpu_batch_cap=residency_decision.batch_cap,
     )
     return residency_decision, classifier_providers, embed_lease
 

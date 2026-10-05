@@ -1,7 +1,7 @@
 """Batch geometry for accelerated sessions, planned against the live device budget.
 
 An accelerated realization is qualified with a memory model — resident
-session cost plus a marginal cost per row per padded token — and a time
+footprint measured by the executor plus a marginal cost per row per padded token — and a time
 reference. A session turns that model into concrete batch sizes from the
 budget the device reports when the session is built, re-plans when the
 budget itself moves (another process took or released memory), learns a
@@ -15,14 +15,12 @@ from __future__ import annotations
 
 import math
 import threading
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from daecore.inference.device_memory import DeviceMemory
+from daecore.inference.memory_budget import Capacity
 
 PAD_MULTIPLE = 32
-_MIB = 1024 * 1024
 _BUDGET_MOVE_FRACTION = 0.10
 _SPILL_FACTOR = 6.0
 # A warm batch is read as paged only when it exceeds its reference by the
@@ -51,9 +49,8 @@ _OUT_OF_MEMORY_MARKERS = (
 class RealizationGeometry:
     """The qualified batch envelope and memory model of one accelerated realization.
 
-    ``floor_rows`` always fits the smallest host the realization is
-    qualified for and is what a session plans with when the device budget
-    cannot be read; ``max_rows`` is the qualified ceiling no budget may
+    ``floor_rows`` records the qualified reference geometry; unknown capacity
+    always plans one row. ``max_rows`` is the qualified ceiling no budget may
     exceed, which also bounds how many distinct shapes Vulkan compiles.
     ``bytes_per_row_token`` is the marginal device cost of one row of one
     padded token, measured at ``max_tokens`` where attention scratch is
@@ -63,20 +60,14 @@ class RealizationGeometry:
     max_tokens: int
     floor_rows: int
     max_rows: int
-    session_bytes: int
     bytes_per_row_token: int
     reference_ms_per_row: float
-    headroom_fraction: float = 0.10
-    headroom_floor_bytes: int = 512 * _MIB
 
     def __post_init__(self) -> None:
         if self.max_tokens <= 0 or self.floor_rows <= 0 or self.max_rows < self.floor_rows:
             raise ValueError('realization geometry rows and tokens must be positive with floor <= max')
-        if self.session_bytes < 0 or self.bytes_per_row_token <= 0 or self.reference_ms_per_row <= 0:
+        if self.bytes_per_row_token <= 0 or self.reference_ms_per_row <= 0:
             raise ValueError('realization geometry costs must be positive')
-
-    def headroom(self, budget_bytes: int) -> int:
-        return max(self.headroom_floor_bytes, int(budget_bytes * self.headroom_fraction))
 
     def batch_bytes(self, rows: int, padded_tokens: int) -> int:
         return rows * padded_tokens * self.bytes_per_row_token
@@ -105,10 +96,9 @@ def is_capacity_refusal(exc: BaseException) -> bool:
 class SessionGeometry:
     """The live batch plan of one accelerated session.
 
-    Capacity is what the device leaves this session beyond its own resident
-    cost and headroom, bounded by the OS budget for the serving process.
-    Only this session's resident cost receives allocation credit; all scratch
-    allocations and other sessions remain charged. Another allocation moves the plan
+    Capacity comes from the shared admission owner, after all live Daecore
+    allocations and the external-use peak. Geometry adds no resident-size
+    estimate or reserve. Another allocation moves the plan
     once capacity has moved by more than ten percent. A refused allocation
     halves the learned ceiling of its length bucket for the session's
     lifetime; a warm batch slower than six times its reference is treated
@@ -117,18 +107,16 @@ class SessionGeometry:
     """
 
     def __init__(
-        self, geometry: RealizationGeometry, reading: DeviceMemory | None,
-        *, session_resident: bool = False, unknown_rows: int | None = None,
+        self, geometry: RealizationGeometry, reading: Capacity | None,
     ) -> None:
         self.geometry = geometry
-        self._unknown_rows = geometry.floor_rows if unknown_rows is None else unknown_rows
+        self._unknown_rows = 1
         if not 1 <= self._unknown_rows <= geometry.max_rows:
             raise ValueError('unknown-capacity rows must fit the realization')
         self._lock = threading.Lock()
         self._capacity_bytes: int | None = None
+        self._resident_bytes = 0
         self._sources: tuple[str, ...] = ()
-        self._session_resident = session_resident
-        self._resident_since_ns = 0
         self._last_observation: int | None = None
         self._ceilings: dict[int, int] = {}
         # Rows per padded length are fixed once planned so a session presents
@@ -147,7 +135,7 @@ class SessionGeometry:
     def overflow_events(self) -> int:
         return self._overflow_events
 
-    def observe_budget(self, reading: DeviceMemory | None) -> bool:
+    def observe_budget(self, reading: Capacity | None) -> bool:
         """Re-plan when measured capacity moves; missing evidence cannot erase learning.
 
         Fresh worker admission still rejects multi-row work when capacity is
@@ -155,17 +143,12 @@ class SessionGeometry:
         """
         if reading is None:
             return False
-        geometry = self.geometry
         with self._lock:
             if self._last_observation is not None and reading.observed_at_ns <= self._last_observation:
                 return False
             self._last_observation = reading.observed_at_ns
-            resident_observed = self._session_resident and reading.observed_at_ns >= self._resident_since_ns
-            capacity = reading.capacity_bytes(
-                session_bytes=geometry.session_bytes,
-                headroom_bytes=geometry.headroom(reading.total_bytes),
-                own_bytes=geometry.session_bytes if resident_observed else 0,
-            )
+            self._resident_bytes = reading.resident_bytes
+            capacity = reading.available_bytes
             if capacity is None:
                 return False
             previous = self._capacity_bytes
@@ -179,15 +162,13 @@ class SessionGeometry:
     def session_started(self) -> None:
         """Record construction before requesting a fresh worker/device reading."""
         with self._lock:
-            self._session_resident = True
-            self._resident_since_ns = time.perf_counter_ns()
             # Keep learned safe ceilings; the rebuilt session has cold shapes.
             self._capacity_bytes = None
             self._last_observation = None
             self._planned_rows.clear()
             self._seen_shapes.clear()
 
-    def require_capacity(self, rows: int, padded_tokens: int, reading: DeviceMemory | None) -> None:
+    def require_capacity(self, rows: int, padded_tokens: int, reading: Capacity | None) -> None:
         """Final admission uses a current observation, not the planner's cached row choice.
 
         Unknown memory permits a conservative attempt. The native worker owns
@@ -199,22 +180,7 @@ class SessionGeometry:
             if rows > 1:
                 raise AcceleratorError('gpu_capacity_unknown', operation='batch admission')
             return
-        with self._lock:
-            geometry = self.geometry
-            resident = self._session_resident and reading.observed_at_ns >= self._resident_since_ns
-            capacity = reading.capacity_bytes(
-                session_bytes=geometry.session_bytes, headroom_bytes=geometry.headroom(reading.total_bytes),
-                own_bytes=geometry.session_bytes if resident else 0,
-            )
-            required = geometry.batch_bytes(rows, padded_tokens)
-            if capacity is None and rows > 1:
-                raise AcceleratorError('gpu_capacity_unknown', provider=reading.provider,
-                                       operation='batch admission')
-            if capacity is not None and capacity < required:
-                raise AcceleratorError(
-                    'gpu_memory_insufficient', provider=reading.provider, operation='batch admission',
-                    detail=f'Available batch budget: {capacity} bytes; estimated batch requirement: {required} bytes.',
-                )
+        reading.admit(self.geometry.batch_bytes(rows, padded_tokens), rows=rows)
 
     def memory_limit_bytes(self) -> int | None:
         """The hard device allocation cap for this session, when capacity is known.
@@ -234,7 +200,7 @@ class SessionGeometry:
             return None
         geometry = self.geometry
         one_row = geometry.batch_bytes(1, geometry.max_tokens)
-        return geometry.session_bytes + max(self._capacity_bytes, one_row)
+        return self._resident_bytes + max(self._capacity_bytes, one_row)
 
     def rows_for(self, padded_tokens: int) -> int:
         geometry = self.geometry

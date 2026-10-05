@@ -1,9 +1,9 @@
-"""Bound accelerator work to one native batch at a time.
+"""Bound all model work to one user-wide native batch at a time.
 
 CUDA sessions return unused arena regions after each batch. Running another
-model during that release can stall every stream; this shared gate keeps the
-three models within the same device budget. CPU calls remain concurrent.
-CUDA and Vulkan serving sessions share an isolated worker and this batch gate.
+model during that release can stall every stream; the scheduler keeps the
+three models within the same device budget. CPU calls share this boundary.
+CUDA and Vulkan serving sessions adopt their dispatch ticket in the worker.
 """
 from __future__ import annotations
 
@@ -12,34 +12,39 @@ import time
 from contextlib import nullcontext
 from typing import Any
 
-from daecore.inference.execution import ACCELERATOR_GATE
+from daecore.inference.execution import MODEL_SCHEDULER
 
 
 def device_serialization(providers):
-    """Share the serving gate with short native placement proofs."""
-    if any(str(provider) != 'CPUExecutionProvider' for provider in providers):
-        return ACCELERATOR_GATE.hold(operation='provider proof')
-    return nullcontext()
+    """Share the user-wide scheduler with short native placement proofs."""
+    return MODEL_SCHEDULER.hold(provider=next(iter(providers), 'unknown'), operation='provider proof')
 
 
 class LockedSession:
-    """One accelerator batch and its working-memory lifetime.
+    """One model batch and its working-memory lifetime.
 
-    The gate ends with the native call, not tokenization or a full request.
+    The lease ends with the native call, not tokenization or a full request.
     Other session attributes delegate unchanged.
     """
 
-    def __init__(self, session: Any) -> None:
+    def __new__(cls, session=None, **kwargs):
+        return session if isinstance(session, cls) else super().__new__(cls)
+
+    def __init__(self, session: Any, *, memory=None, plan=None) -> None:
+        if session is self:
+            return
         # object.__setattr__ so __getattr__ can never recurse on these internals
         # (e.g. if a caller copies/pickles a partially constructed wrapper).
         object.__setattr__(self, '_session', session)
+        self._memory = memory
+        self._plan = plan
         try:
-            providers = set(session.get_providers())
+            providers = list(session.get_providers())
         except Exception:  # noqa: BLE001 untriaged - an unknown provider remains serialized
-            providers = set()
-        # One native accelerator batch; CPU callers can overlap.
+            providers = []
+        self._provider = providers[0] if providers else 'unknown'
+        # Remote proxies dispatch tickets; the worker owns their native lease.
         self._remote = getattr(session, 'isolated_accelerator', False) is True
-        self._serialized = providers != {'CPUExecutionProvider'} and not self._remote
 
         self._timing = threading.local()
         self._run_options = None
@@ -59,12 +64,49 @@ class LockedSession:
     def run(self, *args, **kwargs):
         if self._run_options is not None and len(args) < 3 and kwargs.get('run_options') is None:
             kwargs['run_options'] = self._run_options
-        with ACCELERATOR_GATE.hold() if self._serialized else nullcontext():
-            started = time.perf_counter()
-            try:
-                return self._session.run(*args, **kwargs)
-            finally:
-                self._timing.seconds = time.perf_counter() - started
+        with MODEL_SCHEDULER.hold(provider=self._provider) if not self._remote else nullcontext():
+            feeds = args[1] if len(args) > 1 else kwargs.get('input_feed', {})
+            with self._memory.batch(self._plan, feeds) if self._memory is not None else nullcontext():
+                started = time.perf_counter()
+                try:
+                    return self._session.run(*args, **kwargs)
+                finally:
+                    self._timing.seconds = time.perf_counter() - started
+
+    def device_memory(self):
+        if self._memory is not None:
+            return self._memory.capacity()
+        if self._remote:
+            return self._session.device_memory()
+        from daecore.inference.memory_budget import MEMORY_BUDGET
+
+        return MEMORY_BUDGET.observe(self._provider)
+
+    @property
+    def memory_pressure(self):
+        return self._memory.pressure if self._memory is not None else None
+
+    def close(self):
+        if self._memory is None:
+            close = getattr(self._session, 'close', None)
+            if callable(close):
+                close()
+            return
+        with MODEL_SCHEDULER.hold(provider=self._provider, operation='session release', background_timeout=None):
+            previous, self._session = self._session, None
+            del previous
+            memory, self._memory = self._memory, None
+            memory.released()
+
+    def __del__(self):
+        memory = getattr(self, '_memory', None)
+        if memory is not None:
+            session, self._session, self._memory = self._session, None, None
+            retained = [session]
+            def release():
+                retained.clear()
+                memory.released()
+            MODEL_SCHEDULER.defer_cleanup(release)
 
     def __getattr__(self, name: str):
         # Reached only for attributes not resolved normally. Guard internal

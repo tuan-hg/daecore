@@ -12,7 +12,6 @@ from uuid import uuid4
 from daecore import term
 from daecore.config import Config
 from daecore.inference import residency
-from daecore.inference.hardware import probe_memory_snapshot
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
 from daecore.retrieval.build.cancellation import defer_first_sigint
 from daecore.retrieval.build.candidate import CandidateCompatibility
@@ -134,25 +133,20 @@ def _open_serving_cache(path: Path, *, metadata_only: bool = False):
         return _connections.open_db_readonly(path, allow_wal=True, metadata_only=True)
 
 
-def _boundary_pressure(snapshot) -> dict:
-    """Note whether the embedder working set still fits at the classify->embed
-    boundary under a refreshed reading. Advisory only: the build proceeds no
-    matter what (mid-build never escalates), so this is persisted as evidence,
-    never acted on."""
-    free = snapshot.vram_free_mb
-    note: dict = {
-        "reprobe_vram_free_mb": free,
-        "reprobe_vram_source": snapshot.vram_source,
-    }
-    if free is None:
-        note["embedder_fits"] = None
-        note["pressure"] = False
-        return note
-    vram_reserve, _ram_reserve = residency.resolve_reserves(snapshot)
-    fits = (free - vram_reserve) >= residency.EMBEDDER_WORKING_MB
-    note["embedder_fits"] = bool(fits)
-    note["pressure"] = not fits
-    return note
+def _boundary_pressure(memory) -> dict:
+    """Advisory boundary receipt; final admission belongs to the executor."""
+    device = memory.device if memory.embedder_target != 'cpu' else None
+    capacity = device or memory.host
+    legs = [(memory.host, memory.host_embedder)]
+    if device is not None:
+        legs.append((device, memory.device_embedder))
+    checks = [leg.available_bytes >= need.working
+              if leg.known and need.working is not None else None for leg, need in legs]
+    fits = False if False in checks else None if None in checks else True
+    return {'available_bytes': capacity.available_bytes, 'external_now_bytes': capacity.external_now_bytes,
+            'external_peak_bytes': capacity.external_peak_bytes, 'attribution': capacity.attribution,
+            'host_available_bytes': memory.host.available_bytes, 'host_embedder_fits': checks[0],
+            'embedder_fits': fits, 'pressure': fits is not True}
 
 
 def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> bool:
@@ -968,7 +962,7 @@ def run_candidate_pipeline(
                     _release_clf = getattr(candidate_clf, "release", None)
                     if _release_clf is not None:
                         _release_clf()
-                refreshed = probe_memory_snapshot(refresh=True)
+                refreshed = build_residency.capture_build_memory(contract.embedder_model)
                 residency_pressure = _boundary_pressure(refreshed)
             if missing and embedder is None:
                 embedder = embedders.make_embedder(

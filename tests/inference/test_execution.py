@@ -7,7 +7,7 @@ import pytest
 
 from daecore.inference.execution import (
     AcceleratorError,
-    AcceleratorGate,
+    ModelScheduler,
     inference_request,
     request_lock,
 )
@@ -46,7 +46,7 @@ def test_nested_inference_does_not_restart_the_budget():
 
 @pytest.mark.parametrize('boundary', ['lock', 'gate'])
 def test_caller_expiry_while_queued_is_not_capacity_pressure(boundary):
-    lock, gate = threading.Lock(), AcceleratorGate()
+    lock, gate = threading.Lock(), ModelScheduler()
     entered, finish = threading.Event(), threading.Event()
 
     def occupy():
@@ -91,7 +91,7 @@ def test_model_initialization_uses_the_request_deadline_without_spending_gpu_ava
 
 
 def test_priority_is_bounded_and_background_progresses():
-    gate = AcceleratorGate()
+    gate = ModelScheduler()
     order = []
 
     def background():
@@ -110,8 +110,7 @@ def test_priority_is_bounded_and_background_progresses():
             deadline = time.monotonic() + 2
             # Observe registration without sleeps deciding which class wins.
             while True:
-                with gate._condition:
-                    queued = len(gate._interactive) + len(gate._background)
+                queued = len(gate.snapshot()['waiting'])
                 if queued == 7:
                     break
                 assert time.monotonic() < deadline
@@ -122,8 +121,30 @@ def test_priority_is_bounded_and_background_progresses():
     assert sorted(item for item in order if isinstance(item, int)) == list(range(6))
 
 
+def test_background_tickets_preserve_registration_order():
+    scheduler = ModelScheduler()
+    order = []
+
+    def run(index):
+        with scheduler.hold():
+            order.append(index)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        with scheduler.hold():
+            futures = []
+            for index in range(4):
+                futures.append(pool.submit(run, index))
+                deadline = time.monotonic() + 2
+                while len(scheduler.snapshot()['waiting']) != index + 1:
+                    assert time.monotonic() < deadline
+                    time.sleep(.001)
+        for future in futures:
+            future.result(timeout=2)
+    assert order == list(range(4))
+
+
 def test_expired_ticket_never_executes_or_blocks_its_successor():
-    gate = AcceleratorGate()
+    gate = ModelScheduler()
     ran = []
 
     def expired():
@@ -143,27 +164,28 @@ def test_expired_ticket_never_executes_or_blocks_its_successor():
 
 
 def test_a_late_notification_does_not_admit_an_expired_waiter(monkeypatch):
-    gate = AcceleratorGate()
+    gate = ModelScheduler()
+    blocker = gate.dispatch()
+    blocker.__enter__()
     clock = [100.]
     monkeypatch.setattr('daecore.inference.execution.time.perf_counter', lambda: clock[0])
-    gate._owner = -1
 
-    def late_notification(timeout):
-        clock[0] += timeout + .01
-        gate._owner = None
+    def late_notification(_timeout):
+        clock[0] += 3
+        blocker.__exit__(None, None, None)
 
-    monkeypatch.setattr(gate._condition, 'wait', late_notification)
+    monkeypatch.setattr('daecore.inference.execution.time.sleep', late_notification)
     with inference_request(deadline=110.):
         with pytest.raises(AcceleratorError) as caught:
             with gate.hold(provider=GPU):
                 pytest.fail('late availability admitted expired work')
     assert caught.value.code == 'gpu_queue_timeout'
     with gate.hold():
-        pass  # the expired ticket did not block the next operation
+        pass
 
 
 def test_uncontended_admission_does_not_spend_availability_time():
-    gate = AcceleratorGate()
+    gate = ModelScheduler()
     lock = threading.RLock()
     with inference_request(deadline=time.perf_counter() + 5) as budget:
         for _ in range(100):
@@ -172,51 +194,95 @@ def test_uncontended_admission_does_not_spend_availability_time():
         assert budget.wait_remaining == 2.
 
 
-def test_retained_native_lease_cannot_be_reentered_or_inherited_by_the_next_scope():
-    gate = AcceleratorGate()
-    with gate.hold() as lease:
+def test_retained_dispatch_cannot_be_inherited_by_the_next_scope():
+    gate = ModelScheduler()
+    with gate.hold():
         with gate.hold():
-            pass  # ordinary nested provider proofs remain supported
-        lease.retain()
-        with pytest.raises(AcceleratorError, match='availability-wait'):
-            with gate.hold():
-                pytest.fail('a nested proof overlapped detached native work')
+            pass
+    with gate.dispatch() as ticket:
+        ticket.retain()
     with inference_request(deadline=time.perf_counter() + 5) as budget:
         budget.wait_remaining = 0
         with pytest.raises(AcceleratorError, match='availability-wait'):
             with gate.hold():
-                pytest.fail('a new scope inherited the old thread admission')
-    lease.release_native()
+                pytest.fail('a new scope inherited detached admission')
+    ticket.release()
     with gate.hold():
         pass
 
 
 def test_cleanup_keeps_its_queue_position_past_an_ordinary_background_timeout(monkeypatch):
-    gate = AcceleratorGate()
+    gate = ModelScheduler()
+    blocker = gate.dispatch()
+    blocker.__enter__()
     clock = [100.]
     monkeypatch.setattr('daecore.inference.execution.time.perf_counter', lambda: clock[0])
-    gate._owner = object()
-    waits = []
+    seen = []
 
-    def long_busy_period(timeout):
-        waits.append(timeout)
-        ticket = gate._background[0]
+    def long_busy_period(_timeout):
+        seen.append(gate.snapshot()['waiting'][0]['id'])
         clock[0] += 120
-        assert gate._background[0] is ticket
-        gate._owner = None
+        assert gate.snapshot()['waiting'][0]['id'] == seen[-1]
+        blocker.__exit__(None, None, None)
 
-    monkeypatch.setattr(gate._condition, 'wait', long_busy_period)
+    monkeypatch.setattr('daecore.inference.execution.time.sleep', long_busy_period)
     with gate.hold(operation='session release', background_timeout=None):
         pass
-    assert waits == [None]
+    assert len(seen) == 1
+    with gate.dispatch():
+        with inference_request(deadline=clock[0] + 5) as budget:
+            budget.wait_remaining = 0
+            with pytest.raises(AcceleratorError, match='availability-wait'):
+                with gate.hold(background_timeout=None):
+                    pytest.fail('interactive cleanup bypassed admission')
 
-    # The cleanup allowance cannot be used to bypass an interactive budget.
-    gate._owner = object()
-    with inference_request(deadline=clock[0] + 5) as budget:
-        budget.wait_remaining = 0
-        with pytest.raises(AcceleratorError, match='availability-wait'):
-            with gate.hold(background_timeout=None):
-                pytest.fail('interactive cleanup bypassed admission')
+
+def test_request_telemetry_records_each_batch_queue_wait(monkeypatch):
+    from daecore.observability import profile_io
+
+    rows = []
+    monkeypatch.setattr(profile_io, 'profile_write', rows.append)
+    gate = ModelScheduler()
+    with inference_request(deadline=None) as budget:
+        with gate.hold(provider='CPUExecutionProvider', operation='embedding'):
+            pass
+        assert len(budget.batch_waits) == 1
+        row = budget.batch_waits[0]
+        assert row['provider'] == 'CPUExecutionProvider' and row['operation'] == 'embedding'
+        assert row['admitted'] and row['wait_ms'] >= 0
+    import json
+
+    assert len(rows) == 1
+    telemetry = json.loads(rows[0].split('model_queue ', 1)[1])
+    assert telemetry == {'batches': budget.batch_waits, 'queue_ms': row['wait_ms']}
+
+
+def test_copied_native_context_cannot_reenter_after_its_scope_has_finished():
+    from contextvars import copy_context
+
+    gate = ModelScheduler()
+    with gate.hold():
+        old_identity = gate.snapshot()['active']['id']
+        copied = copy_context()
+
+    def next_batch():
+        with gate.hold():
+            assert gate.snapshot()['active']['id'] != old_identity
+
+    copied.run(next_batch)
+
+
+def test_completed_dispatch_can_only_be_readopted_for_cleanup():
+    scheduler = ModelScheduler()
+    with scheduler.dispatch() as ticket:
+        with scheduler.execute(ticket.identity):
+            pass
+        with pytest.raises(RuntimeError, match='not available'):
+            with scheduler.execute(ticket.identity):
+                pytest.fail('a second batch reused its predecessor\'s queue position')
+        with scheduler.execute(ticket.identity, cleanup=True):
+            pass
+    assert scheduler.snapshot()['active'] is None
 
 
 def test_accelerator_errors_preserve_diagnosis_when_copied_or_serialized():

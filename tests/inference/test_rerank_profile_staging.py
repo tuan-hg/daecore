@@ -15,6 +15,21 @@ from daecore.storage.index import model_policy
 from tests._helpers.rerank_staging import _fixture_realization
 
 
+def test_registered_serving_identities_keep_the_qualified_score_mapping():
+    # These published identities bind the packaged calibration. Changing one
+    # requires a newly qualified mapping, even when inference itself is unchanged.
+    expected = {
+        'cuda-fp16': 'bb87e78ec567a2b9f4a12860df1c91152edaf5b8bf1bd7f7777232fba9507b55',
+        'vulkan-fp32': '8f94ce4b56ddf2fed6492a3759b03d34cf27231f1c8574b8bdfef939d7e3c4c9',
+    }
+    actual = {
+        realization.realization: spec.serving_identity(realization)['sha256']
+        for spec in reranker.RERANK_BUNDLE_SPECS.values()
+        for realization in spec.realizations
+    }
+    assert actual == expected
+
+
 class SharedSequenceBudgetAlignmentTests:
     def test_reranker_default_max_length_is_the_bert_family_floor(self):
         default = inspect.signature(

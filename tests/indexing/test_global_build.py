@@ -60,6 +60,9 @@ class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
+    def close(self):
+        """Publication fixtures own no native model allocation."""
+
 
 def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
@@ -479,7 +482,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
                 for _ in texts
             ]
 
-    class _RecordingEmbedder:
+    class _RecordingEmbedder(_FakeEmbedder):
         def embed(self, texts, batch_size=None, parallel=None):
             seen.extend(texts)
             return [np.ones(_DIM, dtype=np.float32) for _ in texts]
@@ -578,7 +581,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
 
     seen: list[str] = []
 
-    class _RecordingEmbedder:
+    class _RecordingEmbedder(_FakeEmbedder):
         def embed(self, texts, batch_size=None, parallel=None):
             seen.extend(texts)
             return [np.ones(_DIM, dtype=np.float32) for _ in texts]
@@ -665,7 +668,7 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     assert ptr_before is not None
     live_bytes = ptr_before.path.read_bytes()
 
-    class _RaisingEmbedder:
+    class _RaisingEmbedder(_FakeEmbedder):
         def embed(self, texts, batch_size=None, parallel=None):
             raise RuntimeError("simulated mid-build embed failure")
 

@@ -34,7 +34,7 @@ def test_worker_failure_uses_connection_with_missing_standard_streams(monkeypatc
 
     connection = Mock()
     connection.recv.side_effect = [
-        {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'unknown-operation'},
+        {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'unknown-operation', 'admission': None},
         EOFError(),
     ]
     with monkeypatch.context() as child:
@@ -45,7 +45,8 @@ def test_worker_failure_uses_connection_with_missing_standard_streams(monkeypatc
     assert ready == {'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'}
     assert failure['ok'] is False
     assert failure['error_type'] == 'ValueError'
-    assert 'unknown-operation' in failure['detail']
+    # The protocol refuses any request without a dispatch ticket first.
+    assert failure['detail'] == 'native execution requires a dispatch ticket'
     connection.close.assert_called_once()
 
 
@@ -112,7 +113,7 @@ def test_native_execution_failure_reaches_the_recovery_owner(identity_model, mon
 
     # Keep ORT's real Python run/retry boundary. If its independent fallback
     # is enabled, it reconstructs CPU and returns success instead of raising.
-    monkeypatch.setattr(session, '_sess', FailedBackend())
+    monkeypatch.setattr(session._session, '_sess', FailedBackend())
     with pytest.raises(EPFail, match='injected native provider failure'):
         session.run(None, {'input': np.array([7], dtype=np.float32)})
 
@@ -166,6 +167,7 @@ def _echo_after_ready(connection) -> None:
             "schema": worker._PROTOCOL_SCHEMA,
             "request_id": message["request_id"],
             "ok": True,
+            "admission_wait": 0.,
             "result": message["operation"],
         })
 
@@ -225,14 +227,13 @@ def _memory_after_ready(connection) -> None:
             process_used_bytes=5000, sources=(f'age={max_age_seconds}',),
         )
 
-    memory.device_memory = probe
-    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
-    while True:
-        message = connection.recv()
-        if message.get('operation') == 'shutdown':
-            return
-        result = worker._handle_worker_request(message, sessions={'s': SimpleNamespace(provider='WebGpuExecutionProvider')})
-        connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'], 'ok': True, 'result': result})
+    from daecore.inference.memory_budget import MEMORY_BUDGET
+    MEMORY_BUDGET.probe = lambda provider: probe(provider, max_age_seconds=0)
+    handle = worker._handle_worker_request
+    resident = SimpleNamespace(provider='WebGpuExecutionProvider', session=SimpleNamespace(
+        device_memory=lambda: MEMORY_BUDGET.observe('WebGpuExecutionProvider')))
+    worker._handle_worker_request = lambda message, **kwargs: handle(message, sessions={'s': resident})
+    worker._worker_main(connection)
 
 
 def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_reuse_it(monkeypatch):
@@ -249,7 +250,7 @@ def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_re
         proxy._requested_providers = ['WebGpuExecutionProvider']
         reading = proxy.device_memory()
         assert int(reading.adapter) == client._process.pid != os.getpid()
-        assert reading.process_used_bytes == 5000
+        assert reading.daecore_bytes == 5000
         assert reading.sources == ('age=0',)
         assert proxy.device_memory().sources == ('age=0',), 'admission reads current worker usage'
         client._generation += 1
@@ -356,6 +357,86 @@ def test_worker_arms_read_only_models_before_publication(monkeypatch) -> None:
         ("send", {"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"}),
     ]
     assert calls[-1] == ("close", None)
+
+
+@pytest.mark.parametrize('ticket', [None, 'unregistered'])
+def test_worker_refuses_native_work_without_an_admitted_ticket(monkeypatch, ticket):
+    native_calls = []
+    monkeypatch.setattr(worker, '_handle_worker_request', lambda *args, **kwargs: native_calls.append(args))
+    responses = []
+    messages = iter([{'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1,
+                      'operation': 'run_session', 'ticket': ticket, 'admission': None}])
+
+    class Connection:
+        def send(self, response):
+            responses.append(response)
+
+        def recv(self):
+            try:
+                return next(messages)
+            except StopIteration as exc:
+                raise EOFError from exc
+
+        def close(self):
+            pass
+
+    worker._worker_main(Connection())
+    assert not native_calls
+    assert responses[-1]['ok'] is False
+
+
+@pytest.mark.parametrize('limits', [
+    {}, {'admission': True}, {'admission': {}},
+    {'admission': {'deadline': None}},
+    *({'admission': {'deadline': None, 'wait_remaining': value}}
+      for value in [-1, True, float('nan'), float('inf'), 10 ** 400]),
+    {'admission': {'deadline': False, 'wait_remaining': .1}},
+    {'admission': {'deadline': None, 'wait_remaining': .1, 'unknown': 1}},
+])
+def test_worker_rejects_invalid_admission_limits_before_native_work(monkeypatch, limits):
+    from unittest.mock import Mock
+
+    calls = []
+    monkeypatch.setattr(worker, '_handle_worker_request', lambda *args, **kwargs: calls.append(args))
+    with worker.MODEL_SCHEDULER.dispatch() as ticket:
+        connection = Mock()
+        connection.recv.side_effect = [
+            {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1,
+             'operation': 'run_session', 'ticket': ticket.identity, **limits},
+            EOFError(),
+        ]
+        worker._worker_main(connection)
+        response = connection.send.call_args_list[-1].args[0]
+        assert not calls and response['ok'] is False
+        assert response['error_type'] == 'ValueError' and 'admission' in response['detail']
+        assert response['admission_wait'] == 0.
+
+
+def _invalid_admission_wait_after_ready(connection):
+    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
+    message = connection.recv()
+    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
+                     'ok': True, 'result': None, 'admission_wait': message['bad_wait']})
+    connection.recv()  # stay alive until the parent retires the invalid owner
+
+
+@pytest.mark.parametrize('spent', [None, -1, True, float('nan'), float('inf'), 10 ** 400, .2])
+def test_parent_rejects_invalid_worker_wait_accounting(spent):
+    from daecore.inference.execution import inference_request
+
+    client = worker._WorkerClient(worker_main=_invalid_admission_wait_after_ready)
+    try:
+        client._start_locked(deadline=time.perf_counter() + 5)
+        child = client._process
+        with inference_request(deadline=time.perf_counter() + 5) as budget:
+            budget.wait_remaining = .1
+            with pytest.raises(worker.AcceleratorWorkerError, match='invalid admission wait'):
+                client.request('run', {'bad_wait': spent}, timeout_sec=5, start=False)
+        child.join(2)
+        assert not child.is_alive()
+        assert worker.MODEL_SCHEDULER.snapshot()['active'] is None
+    finally:
+        client.shutdown()
 
 
 def test_worker_session_options_preserve_thread_and_fallback_policy(
@@ -576,7 +657,7 @@ def _release_order_after_ready(connection):
             return
         operations.append(message['operation'])
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
-                         'ok': True, 'result': list(operations)})
+                         'ok': True, 'result': list(operations), 'admission_wait': 0.})
 
 
 def test_session_release_survives_an_expired_request_and_precedes_replacement(monkeypatch):
@@ -627,10 +708,8 @@ def test_worker_admission_prevents_native_execution_when_memory_drops(monkeypatc
         get_inputs=lambda: [], get_outputs=lambda: [], disable_fallback=lambda: None,
     )
     monkeypatch.setattr(ort, 'InferenceSession', lambda *a, **kw: session)
-    monkeypatch.setattr('daecore.inference.device_memory.device_memory', lambda *a, **kw: None)
-    geometry = RealizationGeometry(max_tokens=32, floor_rows=1, max_rows=4,
-                                   session_bytes=0, bytes_per_row_token=1, reference_ms_per_row=1,
-                                   headroom_fraction=0, headroom_floor_bytes=0)
+    monkeypatch.setattr('daecore.inference.memory_budget.device_memory', lambda *a, **kw: None)
+    geometry = RealizationGeometry(max_tokens=32, floor_rows=1, max_rows=4, bytes_per_row_token=1, reference_ms_per_row=1,)
     model = tmp_path / 'model.onnx'
     model.touch()
     sessions = {}
@@ -642,12 +721,12 @@ def test_worker_admission_prevents_native_execution_when_memory_drops(monkeypatc
     }, sessions=sessions)
     message = {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'run_session',
                'session_id': 's', 'output_names': None, 'feeds': {'input_ids': np.zeros((2, 32), dtype=np.int64)}}
-    monkeypatch.setattr('daecore.inference.device_memory.device_memory',
+    monkeypatch.setattr('daecore.inference.memory_budget.device_memory',
                         lambda provider, **kw: DeviceMemory(provider, 'device', 100, 100, None, None, ('fixture',)))
     with pytest.raises(worker.AcceleratorError) as caught:
         worker._handle_worker_request(message, sessions=sessions)
     assert caught.value.code == 'gpu_memory_insufficient' and calls == []
-    monkeypatch.setattr('daecore.inference.device_memory.device_memory', lambda *a, **kw: None)
+    monkeypatch.setattr('daecore.inference.memory_budget.device_memory', lambda *a, **kw: None)
     with pytest.raises(worker.AcceleratorError) as unknown:
         worker._handle_worker_request(message, sessions=sessions)
     assert unknown.value.code == 'gpu_capacity_unknown' and calls == []
@@ -669,7 +748,7 @@ def _delayed_after_ready(connection):
         operations.append(message['operation'])
         time.sleep(message.get('delay', .25 if message['operation'] == 'session_memory' else 0))
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
-                         'ok': True, 'result': list(operations)})
+                         'ok': True, 'result': list(operations), 'admission_wait': 0.})
 
 
 def test_caller_expiry_preserves_started_work_and_other_resident_sessions():
@@ -806,7 +885,8 @@ def _session_after_ready(connection):
             result = {'outputs': [7], 'native_seconds': .25}
         else:
             result = None
-        connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'], 'ok': True, 'result': result})
+        connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'], 'ok': True,
+                         'result': result, 'admission_wait': 0.})
 
 
 def test_close_survives_expired_deadline_and_preserves_started_native_work(monkeypatch, tmp_path):

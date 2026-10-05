@@ -36,10 +36,45 @@ def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch
         raise AcceleratorError('gpu_queue_timeout', operation=operation)
         yield
 
-    monkeypatch.setattr(execution.ACCELERATOR_GATE, 'hold', refused)
+    monkeypatch.setattr(execution.MODEL_SCHEDULER, 'hold', refused)
     with pytest.raises(AcceleratorError) as caught:
         assurance_provider.placement_failure(tmp_path / 'model.onnx', [CUDA])
     assert caught.value.code == 'gpu_queue_timeout'
+
+
+def test_cpu_placement_proof_owns_the_native_lease_through_disposal(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    import numpy as np
+
+    from daecore.inference.execution import MODEL_SCHEDULER
+
+    observed = []
+
+    def observe(stage):
+        active = MODEL_SCHEDULER.snapshot()['active']
+        observed.append((stage, active['executor'][0] if active else None))
+
+    class Session:
+        def __init__(self, *args, **kwargs):
+            observe('construction')
+
+        def get_inputs(self):
+            return []
+
+        def run(self, *args):
+            observe('run')
+            return [np.asarray([.5])]
+
+        def __del__(self):
+            observe('disposal')
+
+    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(InferenceSession=Session))
+    monkeypatch.setattr('daecore.inference.providers.session_arguments', lambda *args, **kwargs: {})
+    assert assurance_provider.placement_failure(tmp_path / 'model.onnx', [CPU]) is None
+    assert observed == [(stage, os.getpid()) for stage in ('construction', 'run', 'disposal')]
+    assert MODEL_SCHEDULER.snapshot()['active'] is None
 
 
 @pytest.mark.parametrize('provider,realization,filename', [

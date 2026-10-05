@@ -298,16 +298,22 @@ class _BuildEmbedderLease:
         )
 
     def release_admission(self) -> None:
-        if self._admission_session is not None:
-            self._admission_session = None
-            import gc
+        self._release_session('_admission_session')
 
-            gc.collect()
+    def _release_session(self, name: str) -> None:
+        session = getattr(self, name)
+        if session is not None:
+            # Native finalizers defer disposal until later scheduler work.
+            # Builds release now; retain the owner if close needs a retry.
+            session.close()
+            setattr(self, name, None)
 
     def release(self) -> None:
-        if self._session is not None or self._admission_session is not None:
-            self._session = None
-            self._admission_session = None
-            import gc
-
-            gc.collect()
+        failures = []
+        for name in ('_admission_session', '_session'):
+            try:
+                self._release_session(name)
+            except Exception as exc:  # noqa: BLE001 - try every release, then report all failures
+                failures.append(exc)
+        if failures:
+            raise ExceptionGroup('Build embedding sessions could not be released', failures)

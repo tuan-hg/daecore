@@ -24,69 +24,36 @@ import pytest
 from daecore.cli import exit_codes
 from daecore.cli.common import host_memory_floor_refusal
 from daecore.inference import residency
-from daecore.inference.hardware import MemorySnapshot
 
-# The final processor-only floor is the reduced-batch working set plus the
-# unchanged reserve.  A host above this point takes the constrained rung;
-# below it the offline refusal remains final.
+# Model requirements in this fixture are explicit evidence, not serving constants.
 _FLOOR_AVAILABLE_MB = 3800.0
-_EXPECTED_SHORTFALL_MB = (
-    residency.CPU_EMBEDDER_CONSTRAINED_WORKING_MB
-    + residency.DEFAULT_RAM_RESERVE_MB
-    - _FLOOR_AVAILABLE_MB
-)
+_EXPECTED_SHORTFALL_MB = 296.0
 
 
 def _decide(*, embedder_target, ram_available_mb, vram_free_mb=None):
-    snapshot = MemorySnapshot(
-        vram_total_mb=4096.0,
-        vram_free_mb=vram_free_mb,
-        vram_source="test",
-        ram_total_mb=16384.0,
-        ram_available_mb=ram_available_mb,
-        ram_source="test",
-    )
-    return residency.decide(
-        residency.BuildClass.FULL,
-        snapshot,
-        vram_reserve_mb=residency.DEFAULT_VRAM_RESERVE_MB,
-        ram_reserve_mb=residency.DEFAULT_RAM_RESERVE_MB,
-        profile=None,
-        override=None,
-        embedder_target=embedder_target,
-    )
+    from tests._helpers.memory_capacity import build_memory
+    memory = build_memory(cpu=embedder_target == 'cpu',
+                          host=None if ram_available_mb is None else int(ram_available_mb * (1 << 20)),
+                          device=None if vram_free_mb is None else int(vram_free_mb * (1 << 20)),
+                          embed=4096 << 20, classifier=1024 << 20)
+    return residency.decide(residency.BuildClass.FULL, memory)
 
 
 def _floor_decision(ram_available_mb=_FLOOR_AVAILABLE_MB):
-    decision = _decide(embedder_target="cpu", ram_available_mb=ram_available_mb)
-    assert decision.rule == residency.HOST_MEMORY_FLOOR_RULE
-    return decision
+    return _decide(embedder_target='cpu', ram_available_mb=ram_available_mb)
 
 
 def _ram_escalated_offline_decision(ram_available_mb=3072.0):
-    # An accelerator-target build with room in VRAM but host RAM below
-    # even the smallest live rung's need: the RAM leg walks the whole
-    # ladder down to offline. The same floor as the processor-only rule,
-    # reached from the other ladder.
-    decision = _decide(
-        embedder_target='accelerator',
-        ram_available_mb=ram_available_mb,
-        vram_free_mb=4096.0,
-    )
-    assert decision.mode is residency.ResidencyMode.OFFLINE_REQUIRED
-    assert decision.rule == 'ram-escalation-offline'
-    return decision
+    result = _decide(embedder_target='accelerator', ram_available_mb=ram_available_mb, vram_free_mb=8192)
+    assert result.mode is residency.ResidencyMode.OFFLINE_REQUIRED
+    return result
 
 
 def _routable_decision():
-    # No free accelerator memory to hold a model: an escalation that exclusive
-    # maintenance completes for a reason unrelated to host RAM.
-    decision = _decide(
-        embedder_target="accelerator", ram_available_mb=8192.0, vram_free_mb=128.0,
-    )
-    assert decision.mode is residency.ResidencyMode.OFFLINE_REQUIRED
-    assert decision.rule != residency.HOST_MEMORY_FLOOR_RULE
-    return decision
+    result = _decide(embedder_target='accelerator', ram_available_mb=8192, vram_free_mb=128)
+    assert result.mode is residency.ResidencyMode.OFFLINE_REQUIRED
+    assert result.host_shortfall_mb is None
+    return result
 
 
 class TestShortfall:
@@ -101,14 +68,7 @@ class TestShortfall:
         # this build could have used, not the processor-only embedder's
         # working set -- quoting the larger figure would demand memory
         # the build never needed.
-        rung_need = max(
-            residency.EMBEDDER_WORKING_MB, residency.CLASSIFIER_WORKING_MB,
-        )
-        assert residency.host_memory_shortfall_mb(
-            _ram_escalated_offline_decision()
-        ) == pytest.approx(
-            rung_need + residency.DEFAULT_RAM_RESERVE_MB - 3072.0
-        )
+        assert residency.host_memory_shortfall_mb(_ram_escalated_offline_decision()) == 1024
 
     def test_a_routable_escalation_reports_no_shortfall(self):
         assert residency.host_memory_shortfall_mb(_routable_decision()) is None
@@ -123,7 +83,7 @@ class TestShortfall:
         # fence, where the remedy differs. It used to say "the build is
         # deferred", which was true of neither side.
         reason = _floor_decision().reason
-        assert reason == "Host memory is below what a processor-only build needs."
+        assert reason == "The live memory budget is below the requirement for one model and its batch."
 
 
 class TestRefusalRendering:
@@ -136,17 +96,11 @@ class TestRefusalRendering:
     def test_a_non_residency_error_is_left_alone(self):
         assert host_memory_floor_refusal(RuntimeError("disk"), subject="refresh") is None
 
-    def test_an_unmeasurable_host_is_still_refused_as_a_floor(self):
-        # Being unable to state the shortfall does not make the refusal
-        # routable; without this the case the change exists for falls back to
-        # the wording that loops.
-        refusal = host_memory_floor_refusal(
-            residency.ResidencyEscalationRequired(_floor_decision(None)),
-            subject='refresh',
-        )
-        assert refusal is not None
-        assert 'MB more must be free' not in refusal.detail
-        assert refusal.fix.startswith('free host memory')
+    def test_an_unmeasurable_host_keeps_its_placement_and_attempts_one_row(self):
+        decision = _floor_decision(None)
+        assert decision.mode is residency.ResidencyMode.SEQUENTIAL
+        assert decision.batch_cap == 1 and decision.capacity_unknown
+        assert host_memory_floor_refusal(residency.ResidencyEscalationRequired(decision), subject='refresh') is None
 
     def test_the_accelerator_ram_floor_is_refused_the_same_way(self):
         # Both host-RAM floors loop identically under the rerun hint, so
@@ -176,14 +130,11 @@ class TestRefusalRendering:
     def test_a_host_at_the_reduced_batch_floor_is_admitted(self):
         decision = _decide(
             embedder_target="cpu",
-            ram_available_mb=(
-                residency.CPU_EMBEDDER_CONSTRAINED_WORKING_MB
-                + residency.DEFAULT_RAM_RESERVE_MB
-            ),
+            ram_available_mb=4096,
         )
 
         assert decision.mode is residency.ResidencyMode.SEQUENTIAL
-        assert decision.rule == residency.CPU_CONSTRAINED_RULE
+        assert decision.rule == 'sequential-fit'
 
 
 class TestRefreshSurfaces:

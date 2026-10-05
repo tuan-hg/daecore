@@ -64,13 +64,34 @@ classification use CPU. Ettin shares one weight file between its fast CUDA
 FP16 graph and its Vulkan FP32 graph. The CPU profile preserves fusion order
 and exposes that state in the result packet.
 
-The managed embedding and reranking adapters share the classifier's resource
-planner. Model-owned memory costs and row ceilings bound each batch; current
-memory readings can lower that bound, and refused allocations lower the affected
-length bucket. CPU embedding uses available RAM. CPU classification and admission
-retain their qualified one-row ceilings.
+The managed embedding, classifier and reranking adapters consume one live
+memory budget for VRAM and host RAM (`inference.memory_budget`). Capacity is
+total minus the larger of current external use and its sampled 60-second peak,
+minus any explicit operator reserve. All live Daecore allocations remain
+charged. Model residency comes from executor measurements or, before a measured
+load, the artifact bytes including external tensors. Geometry retains its
+per-token workspace coefficients and row ceilings, adding no separate reserve
+or fixed resident allowance. Build planning uses the same evidence and preserves
+stage release. Unknown evidence keeps placement and attempts one row; it does
+not prove that offline maintenance or CPU placement is needed.
 
-One shared gate schedules accelerator work at each native batch boundary.
+One user-wide scheduler admits CPU and accelerator work at each native batch
+boundary. Callers register before dispatch; the executing process holds the OS
+lease until native work ends. A caller's timeout or a parent's death cannot
+release a worker's lease. The user control namespace contains three fixed files:
+two held locks and a bounded queue mapping. A fourth fixed file holds memory
+observations in checksummed publication slots and the last 128 admission receipts.
+That bounded receipt ring also covers background and detached calls; active
+requests additionally carry their admission sequence numbers in profiles. Executor footprints carry the
+adapter, provider, artifact identity, PID and process start time. Access prunes
+dead owners; writes expire peak history in place. A bounded monotone peak queue
+reports unknown if it cannot retain the exact window. Aggregate-only probes
+supply conservative capacity without inventing per-process attribution. CPU
+accounting uses private resident memory to avoid crediting shared pages twice.
+Finalizers defer release to the next native lease without acquiring locks or
+waking an idle process; explicit stage release remains synchronous.
+Dead tickets are pruned by process
+identity and start time on access, without any idle sampling or wakeups.
 Interactive requests share a two-second allowance across inference locks, device
 queueing and capacity rechecks, inside their overall deadline. Queues preserve
 arrival order within each class; at most four interactive operations precede
@@ -82,8 +103,9 @@ completion of concurrent calls free of native waits. Resident classifier
 batch contention spends the GPU allowance; cold construction does not.
 CUDA returns unused arena regions after each call; those released allocations
 cannot count as reusable memory in the next plan. Timings used to detect paging
-exclude queue wait and belong to the calling thread. CPU native calls remain
-concurrent. Input order is restored after grouping, and a failed window cannot
+exclude queue wait and belong to the calling thread. Request profiles record
+each batch's scheduler wait separately, along with admission inputs, attribution
+quality, unknown-capacity and pressure flags. Input order is restored after grouping, and a failed window cannot
 publish duplicated partial results.
 
 CUDA and Vulkan sessions use one shared child-process mechanism. Each process

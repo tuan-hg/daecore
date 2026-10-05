@@ -71,16 +71,15 @@ def host_memory_floor_refusal(exc, *, subject: str):
     Once that has happened there is nothing left for the same command to
     free, and repeating it returns the identical refusal -- so the operator
     is given the precondition instead. The rule decides this, not the
-    shortfall: a host whose free memory could not be measured is floored just
-    as firmly and simply cannot be told the number.
+    measured shortfall. Unknown capacity keeps the one-row attempt and does
+    not manufacture a host-memory refusal.
     """
     from daecore.inference.residency import (
-        HOST_MEMORY_FLOOR_NEED_MB,
         host_memory_shortfall_mb,
     )
 
     decision = getattr(exc, 'decision', None)
-    if decision is None or decision.rule not in HOST_MEMORY_FLOOR_NEED_MB:
+    if decision is None or decision.host_shortfall_mb is None:
         return None
     shortfall = host_memory_shortfall_mb(decision)
     detail = str(exc)

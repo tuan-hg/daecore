@@ -23,6 +23,9 @@ class FakeEmbedder:
         for _ in texts:
             yield [0.0] * 768
 
+    def close(self):
+        """This stateless geometry double owns no native allocation."""
+
 
 def character_geometry(limit: int = 1024) -> HybridChunkGeometry:
     return HybridChunkGeometry(

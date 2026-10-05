@@ -65,6 +65,9 @@ class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
+    def close(self):
+        """Publication fixtures own no native model allocation."""
+
 
 def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     root.mkdir(parents=True, exist_ok=True)

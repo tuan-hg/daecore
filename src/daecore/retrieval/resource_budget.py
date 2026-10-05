@@ -95,6 +95,7 @@ def derive_search_budget() -> SearchBudget:
 
 def ram_reserve_bytes() -> int:
     """Host memory kept free of the search cache: the one residency reserve rule, in bytes."""
-    from daecore.inference.residency import ram_reserve_mb
+    from daecore.inference.hardware import CPU_PROVIDER
+    from daecore.inference.memory_budget import reserve_bytes
 
-    return int(ram_reserve_mb()) << 20
+    return reserve_bytes(CPU_PROVIDER)

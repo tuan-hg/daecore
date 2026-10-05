@@ -793,36 +793,11 @@ def test_prune_sweeps_sidecars_orphaned_from_their_generation(tmp_path):
     assert live_wal.exists(), 'sidecars of a live generation are untouched'
 
 
-def _pin_roomy_residency_probe(monkeypatch):
-    """Pin the live VRAM/RAM probe the way the build-suite conftests do.
-
-    The residency gate shells out to a host probe and escalates a genuinely
-    constrained host to the offline path; these two tests exercise publication
-    ordering, not residency, so the decision must not depend on the machine
-    running the suite.
-    """
-    from daecore.inference.hardware import MemorySnapshot
-    from daecore.retrieval.build import pipeline
-    from daecore.retrieval.build import residency as build_residency
-
-    roomy = MemorySnapshot(
-        vram_total_mb=49152.0,
-        vram_free_mb=40960.0,
-        vram_source='test-roomy',
-        ram_total_mb=65536.0,
-        ram_available_mb=49152.0,
-        ram_source='test-roomy',
-    )
-    monkeypatch.setattr(build_residency, 'probe_memory_snapshot', lambda **_k: roomy)
-    monkeypatch.setattr(pipeline, 'probe_memory_snapshot', lambda **_k: roomy)
-
-
 def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch):
     from daecore.config import load_config
     from daecore.retrieval.build import global_build
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    _pin_roomy_residency_probe(monkeypatch)
     config = load_config(repo_root=tmp_path)
     config = replace(
         config,
@@ -860,7 +835,6 @@ def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatc
     from daecore.storage.index.key import IndexKeyUnavailable
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    _pin_roomy_residency_probe(monkeypatch)
     config = load_config(repo_root=tmp_path)
     config = replace(
         config,

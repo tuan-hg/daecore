@@ -30,8 +30,8 @@ def decision(mode: ResidencyMode) -> ResidencyDecision:
         ram_available_mb=2048.0,
         vram_reserve_mb=1024.0,
         ram_reserve_mb=2048.0,
-        quantized_free_mb=0.0,
-        profile_used=False,
+
+
         override=None,
     )
 

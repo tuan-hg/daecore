@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 from daecore.inference.batch_geometry import RealizationGeometry, SessionGeometry
-from daecore.inference.device_memory import DeviceMemory
 from daecore.inference.roles import lora_reranker as module
+from tests._helpers.memory_capacity import capacity
 from tests._helpers.rerank_staging import build_pair_tokenizer
 
 
@@ -23,8 +23,7 @@ def reranker(monkeypatch):
     model.input_names = {'input_ids', 'attention_mask'}
     model._pad_id, model._pad_type_id, model._pad_token = 0, 0, '[PAD]'
     model._geometry = SessionGeometry(RealizationGeometry(
-        max_tokens=128, floor_rows=1, max_rows=4,
-        session_bytes=1 << 20, bytes_per_row_token=1024, reference_ms_per_row=1,
+        max_tokens=128, floor_rows=1, max_rows=4, bytes_per_row_token=1024, reference_ms_per_row=1,
     ), None)
     model.calls = []
     model.ceiling = 4
@@ -51,10 +50,8 @@ def reranker(monkeypatch):
             raise RuntimeError('CUDA out of memory')
         return [np.asarray(feeds['input_ids'][:, 0], dtype=np.float32)]
 
-    model.session = SimpleNamespace(run=run, device_memory=lambda **_kw: module.device_memory(model._provider))
-    monkeypatch.setattr(module, 'device_memory', lambda *_args: DeviceMemory(
-        model._provider, 'fixture', 8 << 30, None, 7 << 30, model.used, ('fixture',),
-    ))
+    model.session = SimpleNamespace(run=run, device_memory=lambda **_kw: capacity(
+        (7 << 30) - model.used, provider=model._provider))
     return model
 
 
@@ -116,14 +113,9 @@ def test_vulkan_plans_from_worker_memory_and_bounds_probe_frequency(reranker, mo
 
     def worker_memory():
         probes.append('worker')
-        return DeviceMemory('WebGpuExecutionProvider', 'worker', 8 << 30, None,
-                            7 << 30, 7 << 30 if len(probes) == 1 else 0, ('dxgi',))
-
-    def parent_memory(*_args):
-        pytest.fail('the parent process does not own Vulkan allocations')
+        return capacity(0 if len(probes) == 1 else 7 << 30, provider='WebGpuExecutionProvider', sources=('dxgi',))
 
     reranker.session.device_memory = worker_memory
-    monkeypatch.setattr(module, 'device_memory', parent_memory)
     monkeypatch.setattr(module._time, 'monotonic', lambda: clock[0])
     assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]
     assert reranker.calls == [(1, 3), (1, 2), (1, 1)]
@@ -137,7 +129,7 @@ def test_vulkan_plans_from_worker_memory_and_bounds_probe_frequency(reranker, mo
 
 def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
     build_pair_tokenizer(tmp_path / 'tokenizer.json')
-    memory = DeviceMemory('WebGpuExecutionProvider', 'worker', 8 << 30, None, 7 << 30, 0, ('dxgi',))
+    memory = capacity(provider='WebGpuExecutionProvider', sources=('dxgi',))
     probes, providers = [], []
 
     def worker_memory():
@@ -146,15 +138,13 @@ def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
 
     def session(_path, **kwargs):
         providers.append(kwargs['providers'])
-        return SimpleNamespace(get_inputs=lambda: [], device_memory=worker_memory)
+        return SimpleNamespace(get_inputs=lambda: [], device_memory=worker_memory, isolated_accelerator=True)
 
     monkeypatch.setattr(module, 'create_resident_session', session)
-    monkeypatch.setattr(module, 'device_memory', lambda *_args: pytest.fail('Vulkan memory belongs to its worker'))
     model = module.LoraOnnxReranker(
         tmp_path, providers=['CPUExecutionProvider', 'WebGpuExecutionProvider'],
         required_provider='WebGpuExecutionProvider', include_cpu_control_provider=True,
-        geometry=RealizationGeometry(max_tokens=512, floor_rows=1, max_rows=8,
-                                     session_bytes=64 << 20, bytes_per_row_token=1024, reference_ms_per_row=1),
+        geometry=RealizationGeometry(max_tokens=512, floor_rows=1, max_rows=8, bytes_per_row_token=1024, reference_ms_per_row=1),
     )
     model._observe_budget()
     assert probes == ['worker']
@@ -174,7 +164,7 @@ def test_vulkan_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkey
     created = []
     run = reranker.session.run
     def memory(**_kwargs):
-        return DeviceMemory('WebGpuExecutionProvider', 'worker', 8 << 30, None, 7 << 30, 0, ('dxgi',))
+        return capacity(provider='WebGpuExecutionProvider', sources=('dxgi',))
 
     def fail(_names, _feeds):
         if fault != 'allocation':

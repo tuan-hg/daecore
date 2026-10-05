@@ -59,15 +59,15 @@ applies.
 | `DAECORE_EMBED_BATCH_SIZE` | int | `64` | Embedder batch size |
 | `DAECORE_INGEST_MAX_RAM_PCT` | int | `95` | System-RAM percent at/above which ingest slows down — a last-resort guard against a 100%-RAM freeze, NOT a comfort margin. Below it the build runs at full batch (GPU fully utilized); at/above it the embed batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op without psutil). |
 | `DAECORE_ORT_INTRA_OP_THREADS` | int | `0` | Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count)) |
-| `DAECORE_RAM_RESERVE_MB` | int | `0` | Host RAM (MiB) held back from residency fit checks. 0 (default) = auto (2048). >0 pins the reserve explicitly. |
+| `DAECORE_RAM_RESERVE_MB` | int | `0` | Additional host RAM headroom (MiB) beyond measured external use and its 60-second peak, for all model admission. 0 adds no fixed reserve. |
 | `DAECORE_REFRESH_PRIORITY_WAIT_SEC` | int | `180` | How long a manual refresh waits for an automatic build to yield the generation lifecycle. The manual run holds a priority fence: the in-flight automatic build cancels at its next durable batch boundary (its candidate work is preserved) and the daemon defers new automatic index mutation until the manual run finishes. 0 = fail fast on a held lease (the pre-fence behavior). |
 | `DAECORE_RERANK_MODE` | str | `replace` | Rerank mode: replace (default; cross-encoder reorder) \| off (disable) |
-| `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| coresident \| sequential \| cpu \| offline. A forced mode is honored verbatim and may overcommit available memory. |
-| `DAECORE_RESIDENCY_PROBE` | str | `auto` | Memory probe for the residency decision: auto (default; probe VRAM/RAM) \| off (kill switch — force an all-unknown snapshot, no GPU/psutil probe). |
+| `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| coresident \| sequential \| cpu \| offline. This overrides planning; every native batch still passes live admission. |
+| `DAECORE_RESIDENCY_PROBE` | str | `auto` | Memory probes for model admission and build planning: auto (default; probe VRAM/RAM) \| off (no memory probes; attempt one row on the selected device). |
 | `DAECORE_SEARCH_CACHE_MB` | int | `0` | Search cache envelope in MiB; 0 = derive from host memory with a 1,536 MiB floor |
 | `DAECORE_SEARCH_PRELOAD` | bool | `True` | Warm sign codes, the keyword reader and resident vector rows in the background after the daemon starts, so the first recall does not pay their load |
 | `DAECORE_SEARCH_THREADS` | int | `0` | Worker threads for the native sign-code sweep; 0 = auto (half the physical cores, at least one) |
-| `DAECORE_VRAM_RESERVE_MB` | int | `0` | VRAM (MiB) held back from residency fit checks. 0 (default) = auto: max(1024, 10% of total). >0 pins the reserve explicitly and wins even below the auto floor. |
+| `DAECORE_VRAM_RESERVE_MB` | int | `0` | Additional VRAM headroom (MiB) beyond measured external use and its 60-second peak, for all model admission. 0 adds no fixed reserve. |
 | `DAECORE_WARMUP_SKIP_REBUILD` | bool | `False` | Skip rebuild during warmup (debug) |
 
 ## security

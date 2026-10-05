@@ -30,14 +30,15 @@ _CONTENTION_ERRNOS = frozenset(
 )
 
 
-def lock_operations(*, exclusive: bool, offset: int = 0) -> tuple[Callable[[int], None], Callable[[int], None]]:
+def lock_operations(*, exclusive: bool, offset: int = 0, blocking: bool = False) -> tuple[Callable[[int], None], Callable[[int], None]]:
+    """Default to immediate refusal; blocking callers wait in the OS without polling."""
     if os.name != "nt":
         import fcntl
 
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
 
         def lock(fd: int) -> None:
-            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            fcntl.flock(fd, mode | (0 if blocking else fcntl.LOCK_NB))
 
         def unlock(fd: int) -> None:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -76,7 +77,7 @@ def lock_operations(*, exclusive: bool, offset: int = 0) -> tuple[Callable[[int]
         ctypes.POINTER(OVERLAPPED),
     ]
     unlock_file.restype = wintypes.BOOL
-    flags = 0x1 | (0x2 if exclusive else 0x0)
+    flags = (0 if blocking else 0x1) | (0x2 if exclusive else 0x0)
     overlapped = OVERLAPPED()
     overlapped.Offset = offset & 0xFFFFFFFF
     overlapped.OffsetHigh = offset >> 32

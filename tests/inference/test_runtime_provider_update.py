@@ -151,6 +151,12 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
     native_calls = []
 
     def construct(*args, **kwargs):
+        import os
+
+        from daecore.inference.execution import MODEL_SCHEDULER
+
+        active = MODEL_SCHEDULER.snapshot()['active']
+        assert active is not None and active['executor'][0] == os.getpid()
         native_calls.append(kwargs)
         return session
 

@@ -36,6 +36,9 @@ class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):  # noqa: ARG002
         return [np.ones(768, dtype=np.float32) for _ in texts]
 
+    def close(self):
+        """This test embedder owns no native allocation."""
+
 
 def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     repo = tmp_path / "repo"

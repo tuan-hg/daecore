@@ -30,8 +30,7 @@ from daecore.inference.batch_geometry import (
     SessionGeometry,
     padded_length,
 )
-from daecore.inference.device_memory import device_memory
-from daecore.inference.execution import GPU_PROVIDERS, AcceleratorError, request_lock
+from daecore.inference.execution import AcceleratorError, request_lock
 from daecore.inference.hardware import (
     CUDA_RUNTIME_REQUIREMENT,
     ONNX_RUNTIME_BASE_REQUIREMENT,
@@ -152,10 +151,7 @@ class LoraOnnxReranker:
         self.length_sort = bool(length_sort)
         self._batch_lock = _threading.Lock()
         self._provider = required_provider or requested_providers[0]
-        self._geometry = SessionGeometry(
-            geometry, None if self._provider in GPU_PROVIDERS else device_memory(self._provider),
-            unknown_rows=1 if self._provider in GPU_PROVIDERS else None,
-        ) if geometry is not None else None
+        self._geometry = SessionGeometry(geometry, None) if geometry is not None else None
         self._budget_observed_at = float('-inf')
         if geometry is not None:
             self.batch_size = min(self.batch_size, geometry.max_rows)
@@ -234,8 +230,7 @@ class LoraOnnxReranker:
 
     def _observe_budget(self) -> None:
         if _time.monotonic() - self._budget_observed_at >= 2.0:
-            reading = (self.session.device_memory() if self._provider in GPU_PROVIDERS
-                       else device_memory(self._provider))
+            reading = self.session.device_memory()
             self._geometry.observe_budget(reading)
             self._budget_observed_at = _time.monotonic()
 
@@ -442,6 +437,9 @@ class RerankRealization:
     geometry: RealizationGeometry
     include_cpu_control_provider: bool = False
     plugin_requirement: str = ""
+    # Historical qualification input retained only in the published identity.
+    # Admission and batch planning use measured capacity, never this value.
+    qualified_session_bytes: int | None = None
 
     @property
     def local_onnx_file(self) -> str:
@@ -507,7 +505,15 @@ class RerankBundleSpec:
                 "schema": "daecore.rerank-serving-realization.v2",
                 "artifact_sha256": artifact.source_sha256,
                 "include_cpu_control_provider": realization.include_cpu_control_provider,
-                "batch_geometry": asdict(realization.geometry),
+                "batch_geometry": {
+                    **asdict(realization.geometry),
+                    # The v2 qualification record included these memory inputs.
+                    # They bind its score mapping, not current admission policy.
+                    **({'session_bytes': realization.qualified_session_bytes,
+                        'headroom_fraction': 0.10,
+                        'headroom_floor_bytes': 512 << 20}
+                       if realization.qualified_session_bytes is not None else {}),
+                },
                 "onnx_file": realization.onnx_file,
                 "precision": realization.precision,
                 "required_provider": realization.required_provider,
@@ -558,9 +564,10 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
             required_provider="CUDAExecutionProvider",
             include_cpu_control_provider=True,
             runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
+            qualified_session_bytes=768 << 20,
             geometry=RealizationGeometry(
                 max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=16,
-                session_bytes=768 << 20, bytes_per_row_token=256 << 10,
+                bytes_per_row_token=256 << 10,
                 reference_ms_per_row=47,
             ),
         ), RerankRealization(
@@ -570,9 +577,10 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
             include_cpu_control_provider=True,
             runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
             plugin_requirement=VULKAN_RUNTIME_REQUIREMENT,
+            qualified_session_bytes=1024 << 20,
             geometry=RealizationGeometry(
                 max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=8,
-                session_bytes=1024 << 20, bytes_per_row_token=512 << 10,
+                bytes_per_row_token=512 << 10,
                 reference_ms_per_row=200,
             ),
         )),

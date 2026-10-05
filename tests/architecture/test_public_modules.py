@@ -101,6 +101,7 @@ PUBLIC_MODULES = {
         'daecore.inference.accelerator',
         'daecore.inference.admission_teacher',
         'daecore.inference.execution',
+        'daecore.inference.memory_budget',
         'daecore.inference.hardware',
         'daecore.inference.model',
         'daecore.inference.model.assets',
@@ -291,10 +292,6 @@ FAULT_TEST_INTERNALS = {
             'worker budgets changing after readiness, exhausted or unknown capacity, and stale memory replies',
         'tests/inference/test_batch_geometry.py':
             'missing native libraries, partial or ambiguous adapter evidence, and changing readings',
-        'tests/inference/test_classifier_batch_planning.py': 'device budgets that shrink or vanish between batches',
-        'tests/inference/test_embedding_batches.py':
-            'synthetic per-provider budgets and exhausted headroom between embedding calls',
-        'tests/inference/test_reranker_batches.py': 'worker and parent device readings on a Vulkan host',
         'tests/inference/test_vulkan.py':
             'synthetic native adapters, ambiguous enumeration, enumeration failure and handle release',
     },
@@ -317,7 +314,7 @@ FAULT_TEST_INTERNALS = {
     },
     'daecore.inference.sessions._locked_session': {
         'tests/inference/test_locked_session.py':
-            'concurrent accelerator calls, CPU overlap, CUDA arena release and native timing',
+            'concurrent model calls, CPU exclusion, CUDA arena release and native timing',
     },
     'daecore.inference.sessions.provider_faults': {
         'tests/inference/test_provider_incidents.py': 'native fault messages and types from each provider failure class',

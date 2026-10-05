@@ -14,14 +14,14 @@ import pytest
 import daecore.inference.roles.classifier as cc
 from daecore.inference import profile as execution_profile
 from daecore.inference.batch_geometry import RealizationGeometry, SessionGeometry
-from daecore.inference.device_memory import DeviceMemory
 from daecore.inference.profile import ProviderCircuits
 from daecore.inference.providers import provider_entries
 from daecore.inference.roles.classifier import FACETS, ClassifierRealization, FacetClassifier
+from tests._helpers.memory_capacity import capacity
 
 MIB = 1024 * 1024
 GEOMETRY = RealizationGeometry(
-    max_tokens=768, floor_rows=8, max_rows=32, session_bytes=657 * MIB,
+    max_tokens=768, floor_rows=8, max_rows=32,
     bytes_per_row_token=284_000, reference_ms_per_row=45.0,
 )
 
@@ -37,11 +37,8 @@ class _LengthTokenizer:
         return [_Encoding(text) for text in texts]
 
 
-def _reading(budget_mib: int) -> DeviceMemory:
-    return DeviceMemory(
-        provider='CUDAExecutionProvider', adapter='test', total_bytes=8192 * MIB, device_used_bytes=None,
-        process_budget_bytes=budget_mib * MIB, process_used_bytes=0, sources=('test',),
-    )
+def _reading(budget_mib: int):
+    return capacity(budget_mib * MIB)
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +61,7 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     classifier._providers = None
     classifier._tiers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
     classifier._tier_index = 0
-    classifier._session = SimpleNamespace(device_memory=lambda **kw: cc.device_memory(classifier._lead_provider, **kw))
+    classifier._session = SimpleNamespace(device_memory=lambda **kw: None if live_budget[0] is None else _reading(live_budget[0]))
     classifier._tier_lock = threading.RLock()
     classifier._session_generation = 1
     classifier._primary_hold_until = 0.0
@@ -78,7 +75,7 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
         tier = classifier._tiers[classifier._tier_index]
         classifier.builds.append(tier)
         classifier._lead_provider = tier
-        classifier._session = SimpleNamespace(device_memory=lambda **kw: cc.device_memory(classifier._lead_provider, **kw))
+        classifier._session = SimpleNamespace(device_memory=lambda **kw: None if live_budget[0] is None else _reading(live_budget[0]))
         classifier._geometry = (
             SessionGeometry(GEOMETRY, None if rebuilt_budget_mib is None else _reading(rebuilt_budget_mib))
             if tier == 'CUDAExecutionProvider'
@@ -88,9 +85,6 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
         classifier._session_generation += 1
 
     monkeypatch.setattr(classifier, '_build_session', build)
-    monkeypatch.setattr(cc, 'device_memory', lambda provider, **_kwargs: (
-        None if live_budget[0] is None else _reading(live_budget[0])
-    ))
     return classifier
 
 
@@ -174,19 +168,19 @@ def test_rows_are_grouped_longest_first_by_the_budget_plan(monkeypatch):
     assert [done for done, _ in progress] == list(range(1, len(calls) + 1))
 
 
-def test_an_unreadable_budget_plans_the_qualified_floor(monkeypatch):
+def test_an_unreadable_budget_plans_one_row(monkeypatch):
     classifier = _planned_classifier(monkeypatch, budget_mib=None)
     texts = ['x' * 768] * 20
     calls: list = []
     classifier._classify_planned(texts, _probs_recorder(calls), [{} for _ in texts], None)
-    assert [len(batch) for batch in calls] == [8, 8, 4]
+    assert [len(batch) for batch in calls] == [1] * 20
 
 
 def test_a_long_call_replans_when_the_live_budget_changes_without_a_session_transition(monkeypatch):
     classifier = _planned_classifier(monkeypatch, budget_mib=7256)
     rows = classifier._geometry.rows_for(768)
     budget = [7256]
-    monkeypatch.setattr(cc, 'device_memory', lambda _provider, **_kwargs: _reading(budget[0]))
+    monkeypatch.setattr(classifier._session, 'device_memory', lambda **_kwargs: _reading(budget[0]))
     calls = []
     texts = ['x' * 768] * (rows * 3)
     posteriors = [{} for _ in texts]
@@ -205,7 +199,7 @@ def test_a_long_call_replans_when_the_live_budget_changes_without_a_session_tran
 def test_successful_tokenization_and_execution_cannot_cross_another_callers_fallthrough(monkeypatch):
     import numpy as np
 
-    classifier = _planned_classifier(monkeypatch, budget_mib=None)
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
     tokenizing = threading.Event()
     proceed = threading.Event()
     other_started = threading.Event()
@@ -224,7 +218,7 @@ def test_successful_tokenization_and_execution_cannot_cross_another_callers_fall
             self.provider = provider
 
         def device_memory(self, **kwargs):
-            return cc.device_memory(self.provider, **kwargs)
+            return _reading(7256)
 
         def run(self, _names, feeds):
             rows = len(feeds['input_ids'])
