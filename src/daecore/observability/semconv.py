@@ -455,7 +455,7 @@ _REINDEX_EVENTS = {
         'substages': DICT,
         'unchanged_replays': INT,
     }),
-    # Both lifecycle events carry `pid`: the last event in the log is only
+    # Watcher lifecycle events carry `pid`: the last event in the log is only
     # evidence about the CURRENT watcher if it came from the process now
     # serving. Without it a previous boot's success answered for a boot that
     # has since failed to start.
@@ -467,6 +467,11 @@ _REINDEX_EVENTS = {
         'error': STR,
     }, {
         'pid': INT,
+    }),
+    'watcher_deferred': _schema({
+        'pid': INT,
+        'reason': STR,
+        'workspace_count': INT,
     }),
     # The boot-time synthetic change sweep: how many current source files it
     # saw across the watched workspaces, how many of those workspaces it had

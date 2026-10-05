@@ -177,6 +177,17 @@ def test_append_reindex_event_wrapper_uses_semconv(tmp_path, monkeypatch) -> Non
     assert rows[0]['kind'] == 'watcher_failed'
 
 
+def test_watcher_deferral_requires_a_reason_and_process_bound_workspace_count():
+    from daecore.observability.semconv import validate_event_record
+
+    row = {'ts': '2026-01-01T00:00:00Z', 'kind': 'watcher_deferred',
+           'pid': 123, 'reason': 'workspace_verification', 'workspace_count': 2}
+    assert validate_event_record('reindex_events', row) == []
+    for missing in ('pid', 'reason', 'workspace_count'):
+        assert validate_event_record('reindex_events', {name: value for name, value in row.items() if name != missing})
+    assert validate_event_record('reindex_events', {**row, 'workspace_count': 'unknown'})
+
+
 def test_config_watcher_receipts_are_registered(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 

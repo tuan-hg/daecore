@@ -2526,8 +2526,9 @@ class WatcherService:
     def start_corpus(self) -> None:
         """Boot the watchdog Observer. Idempotent.
 
-        Returns quietly only when automatic synchronization is off. Every enabled
-        attempt records either ``watcher_started`` or ``watcher_failed``.
+        Enabled attempts record a start, failure, or deferral while the daemon's
+        first workspace-root checks are pending. Their owner retries coverage
+        when a verified root becomes available.
         """
         if self._lifecycle_stopping.is_set():
             return
@@ -2557,6 +2558,18 @@ class WatcherService:
                 return
 
             try:
+                # Decide before resolving/caching the routing view. A root can
+                # finish verification during this check; its owner will retry
+                # coverage after this startup lock is released.
+                lifecycle = self._workspace_lifecycle
+                entries = self._cached_registry().serving_workspaces()
+                if (lifecycle is not None and entries
+                        and not any(lifecycle.verified_for_watching(entry) for entry in entries)):
+                    _append_reindex_event({
+                        'kind': 'watcher_deferred', 'reason': 'workspace_verification',
+                        'workspace_count': len(entries), 'pid': os.getpid(),
+                    })
+                    return
                 specs = self._resolve_watch_specs(config)
             except Exception as exc:  # noqa: BLE001 — record the enabled boot failure
                 _append_watcher_failed(

@@ -296,6 +296,89 @@ def test_partial_watch_scheduling_reports_actual_and_requested_coverage(monkeypa
         assert event['pid'] == os.getpid()
 
 
+def test_watch_start_waits_for_root_proof_and_adds_each_verified_workspace(monkeypatch, tmp_path):
+    from daecore.workspace.filesystem import inspect_root
+    from daecore.workspace.probes import RootProbePool
+    from tests._helpers.watching import wait_for
+
+    _workspaces(tmp_path, ['checked', 'later'])
+    ready = set()
+
+    def poll(_pool, entries, **_kwargs):
+        return [(entry, inspect_root(entry.root_path, entry.root_identity))
+                for entry in entries if entry.workspace_id in ready]
+
+    monkeypatch.setattr(RootProbePool, 'poll', poll)
+    monkeypatch.setattr(observers, 'Observer', PollingObserver)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    config = replace(config_for_index(tmp_path / 'index.db'), is_global=True)
+    with lifecycle.ServingContext(config) as serving:
+        service = serving.watchers
+        service.reconcile_corpus()
+        service.start_corpus()
+        assert _events() and not any(row['kind'] == 'watcher_failed' for row in _events())
+        deferred = _event('watcher_deferred')
+        assert deferred['reason'] == 'workspace_verification'
+        assert deferred['workspace_count'] == 2 and deferred['pid'] == os.getpid()
+        assert service.snapshot()['corpus']['state'] == 'not_running'
+
+        ready.add('ws-checked')
+        service.reconcile_corpus()
+        wait_for(lambda: service.snapshot()['corpus']['watch_count'] == 1)
+        assert _event('watcher_started')['watch_count'] == 1
+        ready.add('ws-later')
+        service.reconcile_corpus()
+        wait_for(lambda: service.snapshot()['corpus']['watch_count'] == 2)
+        assert service.snapshot()['corpus']['state'] == 'active'
+        assert not any(row['kind'] == 'watcher_failed' for row in _events())
+
+
+def test_empty_watch_set_still_reports_failure_without_pending_roots(monkeypatch, tmp_path):
+    _workspaces(tmp_path, [])
+    monkeypatch.setattr(observers, 'Observer', PollingObserver)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    config = replace(config_for_index(tmp_path / 'index.db'), is_global=True)
+    with lifecycle.ServingContext(config) as serving:
+        serving.watchers.start_corpus()
+        assert _event('watcher_failed')['error'] == 'no source directories resolved to watch'
+        assert not any(row['kind'] == 'watcher_deferred' for row in _events())
+
+
+def test_root_verification_finishing_during_start_does_not_cache_an_empty_watch_set(monkeypatch, tmp_path):
+    from daecore.server.workspace_lifecycle import WorkspaceLifecycle
+    from daecore.workspace.filesystem import inspect_root
+    from daecore.workspace.probes import RootProbePool
+
+    _workspaces(tmp_path, ['checked'])
+    automatic, ready = [False], [False]
+    completed = threading.Event()
+    verified = WorkspaceLifecycle.verified_for_watching
+
+    def poll(_pool, entries, **_kwargs):
+        return [(entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries] if ready[0] else []
+
+    def finish_observation(owner, entry):
+        result = verified(owner, entry)
+        if not result and not completed.is_set():
+            completed.set()
+            ready[0] = True
+            owner.wake()
+        return result
+
+    monkeypatch.setattr(RootProbePool, 'poll', poll)
+    monkeypatch.setattr(WorkspaceLifecycle, 'verified_for_watching', finish_observation)
+    monkeypatch.setattr(observers, 'Observer', PollingObserver)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=automatic[0]))
+    config = replace(config_for_index(tmp_path / 'index.db'), is_global=True)
+    with lifecycle.ServingContext(config) as serving:
+        serving.watchers.reconcile_corpus()
+        automatic[0] = True
+        serving.watchers.start_corpus()
+        assert completed.is_set()
+        assert not any(row['kind'] == 'watcher_failed' for row in _events())
+        assert _event('watcher_started')['watch_count'] == 1
+
+
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_startup_replays_an_offline_edit_and_publishes_its_real_counts(monkeypatch, tmp_path):
     from daecore.config import LiveReindexConfig
