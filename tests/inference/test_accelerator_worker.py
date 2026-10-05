@@ -498,8 +498,12 @@ def test_accelerator_constructor_selects_the_isolated_proxy(monkeypatch, provide
     ]
 
 
-def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch) -> None:
+@pytest.mark.parametrize('final', [False, True])
+def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch, final) -> None:
+    from daecore.inference.execution import inference_batch
+
     calls = []
+    markers = []
 
     class _Client:
         def __init__(self):
@@ -525,6 +529,7 @@ def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch) -> N
                     "inputs": [],
                     "outputs": [],
                 }, self.generation)
+            markers.append(payload['final_batch'])
             if not self.failed:
                 self.failed = True
                 raise worker.AcceleratorWorkerCrashed(
@@ -542,7 +547,8 @@ def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch) -> N
         providers=["WebGpuExecutionProvider"],
     )
 
-    assert session.run(None, {}) == ["scores"]
+    with inference_batch(final=final):
+        assert session.run(None, {}) == ["scores"]
     session.close()
     assert calls == [
         "create_session",
@@ -550,6 +556,7 @@ def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch) -> N
         "create_session",
         "run_session",
     ]
+    assert markers == [final, final]
 
 
 def test_fail_fast_session_surfaces_a_worker_crash_without_recreating(
@@ -620,6 +627,31 @@ def test_protocol_rejects_unknown_fields_before_native_execution() -> None:
             sessions={"session": object()},
 
         )
+
+
+def test_worker_applies_the_required_final_batch_marker_before_native_execution():
+    from daecore.inference.execution import final_inference_batch
+
+    seen = []
+    session = SimpleNamespace(
+        run=lambda *_args: seen.append(final_inference_batch()) or ['scores'],
+        last_run_seconds=.01,
+    )
+    sessions = {'session': SimpleNamespace(session=session, provider='CUDAExecutionProvider', plan=None)}
+    message = {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'run_session',
+               'session_id': 'session', 'output_names': None, 'feeds': {}}
+    with pytest.raises(ValueError, match='unexpected fields'):
+        worker._handle_worker_request(message, sessions=sessions)
+    for value in (None, 0, 1, 'false'):
+        with pytest.raises(ValueError, match='must be a boolean'):
+            worker._handle_worker_request(dict(message, final_batch=value), sessions=sessions)
+    assert seen == []
+    for value in (False, True):
+        assert worker._handle_worker_request(dict(message, final_batch=value), sessions=sessions) == {
+            'outputs': ['scores'], 'native_seconds': .01,
+        }
+        assert final_inference_batch() is True
+    assert seen == [False, True]
 
 
 def _stuck_before_read(connection):
@@ -722,7 +754,8 @@ def test_worker_admission_prevents_native_execution_when_memory_drops(monkeypatc
         'geometry': asdict(geometry),
     }, sessions=sessions)
     message = {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'run_session',
-               'session_id': 's', 'output_names': None, 'feeds': {'input_ids': np.zeros((2, 32), dtype=np.int64)}}
+               'session_id': 's', 'output_names': None, 'feeds': {'input_ids': np.zeros((2, 32), dtype=np.int64)},
+               'final_batch': True}
     monkeypatch.setattr('daecore.inference.memory_budget.device_memory',
                         lambda provider, **kw: DeviceMemory(provider, 'device', 100, 100, None, None, ('fixture',)))
     with pytest.raises(worker.AcceleratorError) as caught:

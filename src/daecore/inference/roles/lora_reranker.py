@@ -30,7 +30,7 @@ from daecore.inference.batch_geometry import (
     SessionGeometry,
     padded_length,
 )
-from daecore.inference.execution import AcceleratorError, request_lock
+from daecore.inference.execution import AcceleratorError, inference_batch, request_lock
 from daecore.inference.hardware import (
     CUDA_RUNTIME_REQUIREMENT,
     ONNX_RUNTIME_BASE_REQUIREMENT,
@@ -381,7 +381,8 @@ class LoraOnnxReranker:
                 tokens = padded_length(max(lengths[index] for index in indices))
                 tick = _time.perf_counter()
                 try:
-                    scores = self._score_encodings(self._pad_encodings([encodings[index] for index in indices]))
+                    with inference_batch(final=len(indices) == len(pending)):
+                        scores = self._score_encodings(self._pad_encodings([encodings[index] for index in indices]))
                 except Exception as exc:
                     if plan is None:
                         raise

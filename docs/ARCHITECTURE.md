@@ -101,8 +101,12 @@ does not spend the GPU availability allowance.
 Reranker warmup owns a separate transition lock, leaving state updates and
 completion of concurrent calls free of native waits. Resident classifier
 batch contention spends the GPU allowance; cold construction does not.
-CUDA returns unused arena regions after each call; those released allocations
-cannot count as reusable memory in the next plan. Timings used to detect paging
+CUDA returns unused arena regions on the final real batch of a model call,
+or on every batch admitted under pressure or unknown capacity. Streaming
+embedding keeps its existing bounded windows and releases at each window's
+end without reading ahead. Cancellation before the final batch triggers no
+extra run, and there is no idle cleanup. Retained allocations remain charged
+against the live budget; they do not create assumed reuse credit. Timings used to detect paging
 exclude queue wait and belong to the calling thread. Request profiles record
 each batch's scheduler wait separately, along with admission inputs, attribution
 quality, unknown-capacity and pressure flags. Input order is restored after grouping, and a failed window cannot

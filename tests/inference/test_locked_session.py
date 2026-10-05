@@ -243,6 +243,79 @@ def test_live_admission_preserves_inputs_outputs_shrink_options_and_native_durat
     session.close()
 
 
+@pytest.mark.parametrize('capacity_state', ['known', 'unknown', 'full'])
+def test_arena_release_uses_the_current_admission_and_final_real_batch(tmp_path, capacity_state):
+    import numpy as np
+    from test_memory_budget import reading
+
+    from daecore.inference.execution import final_inference_batch, inference_batch
+    from daecore.inference.hardware import CUDA_PROVIDER
+    from daecore.inference.memory_budget import MemoryBudget, ModelMemory
+
+    def probe(provider):
+        if capacity_state == 'unknown':
+            return None
+        return reading(provider=provider, used=10000 if capacity_state == 'full' else 4000)
+
+    tracker = ModelMemory(CUDA_PROVIDER, None, owner=MemoryBudget(probe=probe))
+    feeds = {'input_ids': np.ones((1, 32), dtype=np.int64)}
+    output = [np.ones((1, 2))]
+    releases = []
+
+    class Native:
+        def get_providers(self): return [CUDA_PROVIDER]
+        def run(self, names, inputs, **kwargs):
+            assert names is None and inputs is feeds
+            options = kwargs.get('run_options')
+            releases.append(options is not None)
+            if options is not None:
+                assert options.get_run_config_entry('memory.enable_memory_arena_shrinkage') == 'gpu:0'
+            return output
+
+    session = LockedSession(Native(), memory=tracker)
+    try:
+        with inference_batch(final=False):
+            assert session.run(None, feeds) is output
+        # A caller stopping before its last batch must not launch a trim run.
+        with pytest.raises(RuntimeError, match='cancelled'), inference_batch(final=False):
+            raise RuntimeError('cancelled')
+        assert final_inference_batch() is True and len(releases) == 1
+        with inference_batch(final=True):
+            assert session.run(None, feeds) is output
+        assert releases == ([False, True] if capacity_state == 'known' else [True, True])
+    finally:
+        session.close()
+
+
+def test_pressure_discovered_after_native_execution_does_not_launch_another_run():
+    import numpy as np
+    from test_memory_budget import reading
+
+    from daecore.inference.execution import inference_batch
+    from daecore.inference.hardware import CUDA_PROVIDER
+    from daecore.inference.memory_budget import MemoryBudget, ModelMemory
+
+    known = [True]
+    calls = []
+    tracker = ModelMemory(CUDA_PROVIDER, None, owner=MemoryBudget(
+        probe=lambda provider: reading(provider=provider) if known[0] else None))
+
+    class Native:
+        def get_providers(self): return [CUDA_PROVIDER]
+        def run(self, *_args, **kwargs):
+            calls.append(kwargs.get('run_options'))
+            known[0] = False
+            return ['result']
+
+    session = LockedSession(Native(), memory=tracker)
+    try:
+        with inference_batch(final=False):
+            assert session.run(None, {'input_ids': np.zeros((1, 32))}) == ['result']
+        assert calls == [None]
+    finally:
+        session.close()
+
+
 
 def test_finalizer_during_scheduler_initialization_defers_native_release(monkeypatch):
     import gc

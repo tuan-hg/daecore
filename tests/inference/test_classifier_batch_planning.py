@@ -126,6 +126,26 @@ def test_admission_pressure_does_not_demote_or_change_learned_ceilings(monkeypat
     assert calls[-1] == 4
 
 
+def test_final_batch_marker_survives_replanning_without_changing_results(monkeypatch):
+    from daecore.inference.execution import AcceleratorError, final_inference_batch
+
+    classifier = _planned_classifier(monkeypatch, 7000)
+    observed = []
+
+    def direct(batch):
+        observed.append((len(batch), final_inference_batch()))
+        if len(observed) == 1:
+            raise AcceleratorError('gpu_memory_insufficient')
+        return [[.1] * len(FACETS) for _ in batch]
+
+    texts = ['hello'] * 4
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, direct, posteriors, None)
+    assert observed == [(4, True), (2, False), (2, True)]
+    assert all(row == dict.fromkeys(FACETS, .1) for row in posteriors)
+    assert final_inference_batch() is True
+
+
 def test_resident_classifier_contention_spends_the_shared_gpu_allowance(monkeypatch):
     import time
 

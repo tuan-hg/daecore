@@ -35,13 +35,15 @@ from daecore.inference.execution import (
     NATIVE_OPERATION_SECONDS,
     AcceleratorError,
     RequestBudget,
+    final_inference_batch,
+    inference_batch,
     request_budget,
     request_lock,
     wait_for_availability,
 )
 from daecore.subprocesses import windowless_spawn_context
 
-_PROTOCOL_SCHEMA = 6
+_PROTOCOL_SCHEMA = 7
 _START_TIMEOUT_SEC = 20.0
 _RELEASE_TIMEOUT_SEC = 2.0
 _SHUTDOWN_TIMEOUT_SEC = 2.0
@@ -366,9 +368,12 @@ def _handle_worker_request(
             "session_id",
             "output_names",
             "feeds",
+            "final_batch",
         }
         if set(message) != required:
             raise ValueError("Accelerator run-session request has unexpected fields")
+        if type(message['final_batch']) is not bool:
+            raise ValueError('Accelerator final batch marker must be a boolean')
         resident = sessions.get(str(message["session_id"]))
         if resident is None:
             raise RuntimeError("Accelerator session is no longer available")
@@ -389,7 +394,8 @@ def _handle_worker_request(
             ids = feeds.get('input_ids')
             if not isinstance(ids, np.ndarray) or ids.ndim != 2 or min(ids.shape) < 1:
                 raise ValueError('registered GPU geometry requires nonempty two-dimensional input_ids')
-        outputs = resident.session.run(output_names, feeds)
+        with inference_batch(final=message['final_batch']):
+            outputs = resident.session.run(output_names, feeds)
         return {'outputs': outputs, 'native_seconds': resident.session.last_run_seconds}
 
     if operation == "session_memory":
@@ -1146,6 +1152,7 @@ class AcceleratorSession:
                 "session_id": self._session_id,
                 "output_names": output_names,
                 "feeds": feeds,
+                "final_batch": final_inference_batch(),
             },
             timeout_sec=self._operation_timeout_sec,
             start=False,

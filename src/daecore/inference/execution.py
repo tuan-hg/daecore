@@ -116,6 +116,24 @@ class RequestBudget:
 
 
 _REQUEST: ContextVar[RequestBudget | None] = ContextVar('inference_request', default=None)
+_FINAL_BATCH: ContextVar[bool] = ContextVar('inference_final_batch', default=True)
+
+
+@contextmanager
+def inference_batch(*, final: bool):
+    """Mark the last real batch without retaining a lease between batches."""
+    if type(final) is not bool:
+        raise ValueError('final batch marker must be a boolean')
+    token = _FINAL_BATCH.set(final)
+    try:
+        yield
+    finally:
+        _FINAL_BATCH.reset(token)
+
+
+def final_inference_batch() -> bool:
+    """Unmarked direct session calls are complete single-batch operations."""
+    return _FINAL_BATCH.get()
 
 
 @contextmanager

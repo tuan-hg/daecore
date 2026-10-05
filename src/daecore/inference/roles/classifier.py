@@ -71,6 +71,7 @@ from daecore.inference.batch_geometry import (
 from daecore.inference.execution import (
     MODEL_SCHEDULER,
     AcceleratorError,
+    inference_batch,
     record_failure,
     request_lock,
 )
@@ -1891,9 +1892,10 @@ class FacetClassifier:
                     else None
                 )
                 try:
-                    probabilities, seconds = self._run_direct(
-                        direct_probs, [texts[index] for index in idxs],
-                    )
+                    with inference_batch(final=len(idxs) == len(pending)):
+                        probabilities, seconds = self._run_direct(
+                            direct_probs, [texts[index] for index in idxs],
+                        )
                 except _SessionReplaced:
                     continue
                 except Exception as exc:  # noqa: BLE001 - only an allocation refusal is re-planned
@@ -2003,8 +2005,9 @@ class FacetClassifier:
             for start in range(0, len(order), BATCH_SIZE):
                 idxs = order[start:start + BATCH_SIZE]
                 batch = [premises[i] for i in idxs]
-                for offset, p in enumerate(entail_probs(batch, hypothesis)):
-                    posteriors[idxs[offset]][facet] = float(p)
+                with inference_batch(final=done_units + 1 == total_units):
+                    for offset, p in enumerate(entail_probs(batch, hypothesis)):
+                        posteriors[idxs[offset]][facet] = float(p)
                 done_units += 1
                 if on_progress is not None:
                     on_progress(done_units, total_units)

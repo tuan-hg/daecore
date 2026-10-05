@@ -1,8 +1,8 @@
 """Bound all model work to one user-wide native batch at a time.
 
-CUDA sessions return unused arena regions after each batch. Running another
-model during that release can stall every stream; the scheduler keeps the
-three models within the same device budget. CPU calls share this boundary.
+CUDA sessions return unused arena regions at the final batch, or sooner under
+memory pressure. Running another model during that release can stall every
+stream; the scheduler keeps the models within the same device budget. CPU calls share this boundary.
 CUDA and Vulkan serving sessions adopt their dispatch ticket in the worker.
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ import time
 from contextlib import nullcontext
 from typing import Any
 
-from daecore.inference.execution import MODEL_SCHEDULER
+from daecore.inference.execution import MODEL_SCHEDULER, final_inference_batch
 
 
 def device_serialization(providers):
@@ -62,11 +62,14 @@ class LockedSession:
         return getattr(self._timing, 'seconds', None)
 
     def run(self, *args, **kwargs):
-        if self._run_options is not None and len(args) < 3 and kwargs.get('run_options') is None:
-            kwargs['run_options'] = self._run_options
         with MODEL_SCHEDULER.hold(provider=self._provider) if not self._remote else nullcontext():
             feeds = args[1] if len(args) > 1 else kwargs.get('input_feed', {})
             with self._memory.batch(self._plan, feeds) if self._memory is not None else nullcontext():
+                # Admission owns the fresh pressure reading. Without a memory
+                # owner there is no evidence that retaining the arena is safe.
+                shrink = final_inference_batch() or self._memory is None or self._memory.pressure
+                if shrink and self._run_options is not None and len(args) < 3 and kwargs.get('run_options') is None:
+                    kwargs['run_options'] = self._run_options
                 started = time.perf_counter()
                 try:
                     return self._session.run(*args, **kwargs)

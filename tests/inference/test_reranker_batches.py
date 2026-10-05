@@ -62,6 +62,23 @@ def test_oom_replans_pending_pairs_and_preserves_shorter_shapes(reranker):
     assert reranker._geometry.overflow_events == 1
 
 
+def test_final_batch_marker_follows_replanned_unpublished_pairs(reranker, monkeypatch):
+    from daecore.inference.execution import final_inference_batch
+
+    observed = []
+    run = reranker.session.run
+
+    def capture(names, feeds):
+        observed.append(final_inference_batch())
+        return run(names, feeds)
+
+    monkeypatch.setattr(reranker.session, 'run', capture)
+    reranker.ceiling = 2
+    assert list(reranker.rerank('query', ['1', '2', '3', '4'])) == [1., 2., 3., 4.]
+    assert observed == [True, False, True]
+    assert final_inference_batch() is True
+
+
 def test_memory_pressure_bounds_the_first_batch(reranker):
     reranker.used = 7 << 30
     assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]

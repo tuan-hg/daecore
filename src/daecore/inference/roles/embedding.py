@@ -19,7 +19,12 @@ from daecore.inference.batch_geometry import (
     is_capacity_refusal,
     padded_length,
 )
-from daecore.inference.execution import GPU_PROVIDERS, AcceleratorError, request_lock
+from daecore.inference.execution import (
+    GPU_PROVIDERS,
+    AcceleratorError,
+    inference_batch,
+    request_lock,
+)
 from daecore.inference.model.registry import EmbedModelSpec
 from daecore.inference.sessions._locked_session import LockedSession
 from daecore.inference.sessions.accelerator_worker import (
@@ -248,14 +253,18 @@ class ManagedTextEmbedding:
                     group = pending[:min(batch_size, plan.rows_for(tokens))]
                     tick = time.perf_counter()
                     try:
-                        values = list(
-                            encoder.embed(
-                                [window[index] for index in group],
-                                batch_size=len(group),
-                                parallel=None,
-                                input_role=input_role,
+                        # Each bounded window is an inference unit. Its last
+                        # batch releases the arena without reading ahead from
+                        # a lazy input or delaying already-complete outputs.
+                        with inference_batch(final=len(group) == len(pending)):
+                            values = list(
+                                encoder.embed(
+                                    [window[index] for index in group],
+                                    batch_size=len(group),
+                                    parallel=None,
+                                    input_role=input_role,
+                                )
                             )
-                        )
                     except Exception as exc:
                         if generation != self._native.generation and not crash_retried:
                             # Another borrower already retired this generation.

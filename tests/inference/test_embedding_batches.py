@@ -74,6 +74,26 @@ def test_planned_embedding_is_bounded_and_restores_input_order(planned):
     assert planned.model.reads == 1
 
 
+def test_each_bounded_window_releases_only_on_its_last_successful_batch(planned, monkeypatch):
+    from daecore.inference.execution import final_inference_batch
+
+    observed = []
+    embed = planned.model.embed
+
+    def capture(*args, **kwargs):
+        observed.append(final_inference_batch())
+        yield from embed(*args, **kwargs)
+
+    monkeypatch.setattr(planned.model, 'embed', capture)
+    planned.model.fail_over = 2
+    values = planned.embed((str(i) for i in range(6)), batch_size=4)
+    assert next(values) == 0
+    assert observed == [True, False, True]
+    assert final_inference_batch() is True
+    assert list(values) == [1, 2, 3, 4, 5]
+    assert observed[-1] is True
+
+
 def test_oom_rebuilds_before_retrying_smaller_batches_without_duplicate_rows(planned):
     planned.model.fail_over = 2
     assert list(planned.embed(['1', '2', '3', '4', '5', '6'])) == [1, 2, 3, 4, 5, 6]
