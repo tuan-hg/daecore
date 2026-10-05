@@ -253,24 +253,30 @@ class LoraOnnxReranker:
             action=action,
         )
 
-    def _encode_pair(self, query_encoding, passage: str):
-        """Assemble one pair without allowing query tokens to consume passage."""
+    def _encode_pairs(self, query_encoding, passages):
+        """Encode passages together while keeping each input's own token limit."""
 
         if self.sequence_profile is None:
             raise RuntimeError("independent pair encoding requires a sequence profile")
-        passage_encoding = self.tokenizer.encode(
-            passage,
+        # The batch API also accepts text pairs; a passage must remain one text.
+        if any(not isinstance(passage, str) for passage in passages):
+            raise TypeError("TextInputSequence must be str")
+        passage_encodings = self.tokenizer.encode_batch(
+            passages,
             add_special_tokens=False,
         )
-        passage_encoding.truncate(self.sequence_profile.passage_content_tokens)
-        pair = self.tokenizer.post_process(
-            query_encoding,
-            passage_encoding,
-            add_special_tokens=True,
-        )
-        if len(pair.ids) > self.sequence_profile.pair_total_tokens:
-            raise RuntimeError("reranker emitted an over-budget pair")
-        return pair
+        pairs = []
+        for passage_encoding in passage_encodings:
+            passage_encoding.truncate(self.sequence_profile.passage_content_tokens)
+            pair = self.tokenizer.post_process(
+                query_encoding,
+                passage_encoding,
+                add_special_tokens=True,
+            )
+            if len(pair.ids) > self.sequence_profile.pair_total_tokens:
+                raise RuntimeError("reranker emitted an over-budget pair")
+            pairs.append(pair)
+        return pairs
 
     def _pad_encodings(self, encodings):
         # An allocation retry can regroup these rows at a shorter length.
@@ -356,7 +362,7 @@ class LoraOnnxReranker:
             raise ValueError("reranker batch size must be positive")
         if self.sequence_profile is not None:
             query_encoding = self._encode_query(query)
-            encodings = [self._encode_pair(query_encoding, passage) for passage in passages]
+            encodings = self._encode_pairs(query_encoding, passages)
         else:
             encodings = self.tokenizer.encode_batch([(query, passage) for passage in passages])
         lengths = [sum(encoding.attention_mask) for encoding in encodings]

@@ -19,6 +19,7 @@ from daecore.inference.sequence_budget import (
     RETRIEVAL_PASSAGE_TOTAL_TOKENS,
     RerankQueryOverflow,
     content_tokenizer_fingerprint,
+    materialize_hf_rerank_pairs,
     rerank_contract_identity,
     tokenize_hf_rerank_pairs,
     tokenizer_post_processor_fingerprint,
@@ -78,10 +79,10 @@ def test_passage_boundary_is_independent_of_query(
 ) -> None:
     instance = _envelope_only_reranker()
     query_encoding = instance._encode_query(_content(RERANK_QUERY_CONTENT_TOKENS))
-    pair = instance._encode_pair(
+    pair = instance._encode_pairs(
         query_encoding,
-        _content(passage_total - 2),
-    )
+        [_content(passage_total - 2)],
+    )[0]
 
     assert pair.sequence_ids.count(1) == visible_content
     assert len(pair.ids) == (
@@ -94,7 +95,7 @@ def test_passage_boundary_is_independent_of_query(
 def test_query_boundary_does_not_change_passage_tokens(query_tokens: int) -> None:
     instance = _envelope_only_reranker()
     query_encoding = instance._encode_query(_content(query_tokens))
-    pair = instance._encode_pair(query_encoding, _content(1023))
+    pair = instance._encode_pairs(query_encoding, [_content(1023)])[0]
 
     assert pair.sequence_ids.count(1) == 1022
     assert len(query_encoding.ids) == query_tokens
@@ -146,10 +147,44 @@ def test_training_pair_ids_match_registered_serving_assembly() -> None:
         return_tensors=None,
     )
     serving = _envelope_only_reranker()
-    pair = serving._encode_pair(serving._encode_query(query), passage)
+    pair = serving._encode_pairs(serving._encode_query(query), [passage])[0]
 
     assert training["input_ids"][0] == pair.ids
     assert training["attention_mask"][0] == pair.attention_mask
+
+
+@pytest.mark.parametrize('query,passages', [
+    ('', []),
+    ('hello', ['', 'hello', 'hello world', 'hello', '\u4f60\u597d caf\u00e9']),
+    ('hello ' * 128, ['hello ' * 1021, 'hello ' * 1022, 'hello ' * 1023, '']),
+])
+def test_batched_passages_match_training_tokens_without_private_assets(tmp_path, query, passages):
+    from tokenizers import Tokenizer
+
+    from tests._helpers.rerank_staging import build_pair_tokenizer
+
+    path = build_pair_tokenizer(tmp_path / 'tokenizer.json')
+    instance = reranker_module.LoraOnnxReranker.__new__(reranker_module.LoraOnnxReranker)
+    instance.tokenizer = Tokenizer.from_file(str(path))
+    instance.tokenizer.no_padding()
+    instance.tokenizer.no_truncation()
+    instance.sequence_profile = PRODUCTION_RERANK_SEQUENCE_PROFILE
+    pairs = instance._encode_pairs(instance._encode_query(query), passages)
+    expected = materialize_hf_rerank_pairs(
+        SimpleNamespace(backend_tokenizer=Tokenizer.from_file(str(path)),
+                        model_input_names=('input_ids', 'attention_mask', 'token_type_ids')),
+        query, passages, profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
+    )
+    assert [{'input_ids': pair.ids, 'attention_mask': pair.attention_mask,
+             'token_type_ids': pair.type_ids} for pair in pairs] == expected
+
+
+@pytest.mark.parametrize('passage', [('hello', 'world'), ['hello', 'world'], None, b'hello', 1])
+def test_batched_passages_preserve_scalar_input_refusal(passage):
+    instance = reranker_module.LoraOnnxReranker.__new__(reranker_module.LoraOnnxReranker)
+    instance.sequence_profile = PRODUCTION_RERANK_SEQUENCE_PROFILE
+    with pytest.raises(TypeError, match='^TextInputSequence must be str$'):
+        instance._encode_pairs(None, [passage])
 
 
 def test_tokenizer_identity_separates_content_from_pair_template(
@@ -283,9 +318,9 @@ def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() ->
 
     lengths = {"p0": 5, "p1": 2, "p2": 4, "p3": 3}
     instance._encode_query = lambda _query: object()
-    instance._encode_pair = lambda _query, passage: _Encoding(
-        int(passage[1:]), lengths[passage]
-    )
+    instance._encode_pairs = lambda _query, passages: [
+        _Encoding(int(passage[1:]), lengths[passage]) for passage in passages
+    ]
 
     class _Session:
         def run(self, _outputs, feeds):
