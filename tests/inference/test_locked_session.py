@@ -243,6 +243,62 @@ def test_live_admission_preserves_inputs_outputs_shrink_options_and_native_durat
     session.close()
 
 
+@pytest.mark.parametrize('refusal', ['admission', 'allocation', 'unrelated'])
+def test_a_memory_retry_releases_unused_arena_on_its_next_real_batch(refusal):
+    import numpy as np
+    from test_memory_budget import reading
+
+    from daecore.inference.execution import AcceleratorError, inference_batch, inference_request
+    from daecore.inference.hardware import CUDA_PROVIDER
+    from daecore.inference.memory_budget import MemoryBudget, ModelMemory
+
+    owner = MemoryBudget(probe=lambda p: reading(provider=p))
+    tracker = ModelMemory(CUDA_PROVIDER, None, owner=owner)
+    class Plan:
+        # Supply a fixed cost to the real admission owner; this test does not
+        # plan batch sizes or learn geometry from execution timings.
+        @property
+        def geometry(self): return self
+        def batch_bytes(self, rows, tokens): return rows * tokens * 16
+        def observe_budget(self, capacity): pass
+        def require_capacity(self, rows, tokens, capacity):
+            capacity.admit(self.batch_bytes(rows, tokens), rows=rows)
+
+    plan = Plan()
+    seen = []
+    output = [np.array([1.0], dtype=np.float32)]
+
+    class Native:
+        def get_providers(self):
+            return [CUDA_PROVIDER]
+
+        def run(self, names, feeds, **kwargs):
+            options = kwargs.get('run_options')
+            shrink = options is not None and options.get_run_config_entry(
+                'memory.enable_memory_arena_shrinkage',
+            ) == 'gpu:0'
+            seen.append((feeds, shrink))
+            if len(seen) == 1 and refusal != 'admission':
+                raise RuntimeError('CUDA out of memory' if refusal == 'allocation' else 'invalid input')
+            return output
+
+    session = LockedSession(Native(), memory=tracker, plan=plan)
+    large = {'input_ids': np.zeros((16 if refusal == 'admission' else 4, 32), dtype=np.int64)}
+    small = {'input_ids': large['input_ids'][:2]}
+    try:
+        with inference_request(deadline=None), inference_batch(final=False):
+            with pytest.raises(AcceleratorError if refusal == 'admission' else RuntimeError):
+                session.run(None, large)
+            if refusal == 'admission':
+                assert not seen, 'a refused batch must not run to release memory'
+            assert session.run(None, small) is output
+            assert seen[-1][0] is small and seen[-1][1] is (refusal != 'unrelated')
+            assert session.run(None, small) is output
+            assert seen[-1][0] is small and not seen[-1][1], 'a completed retry must not keep forcing releases'
+    finally:
+        session.close()
+
+
 @pytest.mark.parametrize('capacity_state', ['known', 'unknown', 'full'])
 def test_arena_release_uses_the_current_admission_and_final_real_batch(tmp_path, capacity_state):
     import numpy as np

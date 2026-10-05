@@ -12,6 +12,7 @@ import time
 from contextlib import nullcontext
 from typing import Any
 
+from daecore.inference.batch_geometry import is_capacity_refusal
 from daecore.inference.execution import MODEL_SCHEDULER, final_inference_batch
 
 
@@ -38,6 +39,7 @@ class LockedSession:
         object.__setattr__(self, '_session', session)
         self._memory = memory
         self._plan = plan
+        self._retry_pressure = False
         try:
             providers = list(session.get_providers())
         except Exception:  # noqa: BLE001 untriaged - an unknown provider remains serialized
@@ -64,17 +66,26 @@ class LockedSession:
     def run(self, *args, **kwargs):
         with MODEL_SCHEDULER.hold(provider=self._provider) if not self._remote else nullcontext():
             feeds = args[1] if len(args) > 1 else kwargs.get('input_feed', {})
-            with self._memory.batch(self._plan, feeds) if self._memory is not None else nullcontext():
-                # Admission owns the fresh pressure reading. Without a memory
-                # owner there is no evidence that retaining the arena is safe.
-                shrink = final_inference_batch() or self._memory is None or self._memory.pressure
-                if shrink and self._run_options is not None and len(args) < 3 and kwargs.get('run_options') is None:
-                    kwargs['run_options'] = self._run_options
-                started = time.perf_counter()
-                try:
-                    return self._session.run(*args, **kwargs)
-                finally:
-                    self._timing.seconds = time.perf_counter() - started
+            try:
+                with self._memory.batch(self._plan, feeds) if self._memory is not None else nullcontext():
+                    # A smaller retry fitting does not undo the pressure that
+                    # caused it. Release unused memory on that real batch.
+                    shrink = (self._retry_pressure or final_inference_batch()
+                              or self._memory is None or self._memory.pressure)
+                    if shrink and self._run_options is not None and len(args) < 3 and kwargs.get('run_options') is None:
+                        kwargs['run_options'] = self._run_options
+                    started = time.perf_counter()
+                    try:
+                        result = self._session.run(*args, **kwargs)
+                    finally:
+                        self._timing.seconds = time.perf_counter() - started
+            except Exception as exc:
+                self._retry_pressure = (self._retry_pressure or is_capacity_refusal(exc)
+                                        or self._memory is not None and self._memory.pressure)
+                raise
+            else:
+                self._retry_pressure = False
+            return result
 
     def device_memory(self):
         if self._memory is not None:
