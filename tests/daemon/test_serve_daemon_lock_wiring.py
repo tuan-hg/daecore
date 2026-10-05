@@ -36,7 +36,7 @@ def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
     # Leaked threads then fire inside LATER tests' mock windows — the
     # test_server_guards Path.replace flake in full-suite order. Never start it.
     monkeypatch.setattr(cli_daemon, '_start_assurance_monitor_loop', lambda *_a, **_k: None)
-    monkeypatch.setattr(srv_mod, 'run_http', lambda host, port: None)
+    monkeypatch.setattr(srv_mod, 'run_http', lambda host, port, *, listener_failed: None)
 
 
 class CmdServeLockWiringTests:
@@ -219,6 +219,48 @@ class LockContractIntegrationTests:
     lock and reports DOWN where STARTING is required.
     """
 
+    def test_lost_listener_defers_exit_until_an_admitted_request_finishes(self, monkeypatch, tmp_path):
+        from daecore import server as srv_mod
+        from daecore.cli import daemon_commands as cli_daemon
+        from daecore.daemon import drain
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+        controller = drain.DrainController(force_close_timeout_sec=.01)
+        monkeypatch.setattr(drain, 'get_controller', lambda: controller)
+        deferred, exited = threading.Event(), threading.Event()
+        reopen = controller.reopen_after_failed_maintenance
+        exit_codes = []
+
+        def defer():
+            result = reopen()
+            deferred.set()
+            return result
+
+        def exit_process(code):
+            exit_codes.append(code)
+            exited.set()
+
+        def lose_listener(host, port, *, listener_failed):
+            assert controller.try_admit_request()
+            listener_failed.set()
+            try:
+                assert deferred.wait(5), 'the failed listener never started draining'
+                assert not exited.is_set(), 'shutdown discarded an admitted request'
+                assert controller.state is drain.DrainState.ACTIVE
+                assert listener_failed.is_set(), 'a deferred drain cleared the failure'
+            finally:
+                controller.finish_request()
+            assert exited.wait(5), 'shutdown did not retry after the request finished'
+
+        monkeypatch.setattr(controller, 'reopen_after_failed_maintenance', defer)
+        monkeypatch.setattr('os._exit', exit_process)
+        monkeypatch.setattr(srv_mod, 'run_http', lose_listener)
+
+        assert cli_daemon.cmd_serve(_make_args(tmp_path)) is None
+        assert exit_codes == [0]
+        assert controller.state is drain.DrainState.DRAINED
+
     def test_runtime_health_reports_starting_during_lock_window(self, monkeypatch, tmp_path):
         """While cmd_serve holds daemon.lock, runtime.health() == STARTING.
 
@@ -243,7 +285,8 @@ class LockContractIntegrationTests:
         in_lock_window = threading.Event()
         release_signal = threading.Event()
 
-        def blocking_run_http(host, port):
+        def blocking_run_http(host, port, *, listener_failed):
+            assert isinstance(listener_failed, threading.Event)
             in_lock_window.set()
             # Main thread releases this once it has observed state.
             release_signal.wait(timeout=5.0)

@@ -566,6 +566,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
 
             service_stop = _threading.Event()
             startup_cancel = _threading.Event()
+            listener_failed = _threading.Event()
 
             # Heartbeat thread — writes wall-clock timestamp every 60s so downstream
             # tooling can compute offline duration without querying the daemon.
@@ -575,6 +576,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             lifecycle_watcher_stop = _pkg._start_lifecycle_watcher(
                 pidfile,
                 baseline_doc=_daemon_authority_doc,
+                listener_failed=listener_failed,
             )
             # Pidfile is written inside a startup thread that polls until the port is
             # actually bound. This ensures the launcher never reads a pidfile pointing
@@ -751,7 +753,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
 
             try:
                 from daecore.server import run_http
-                run_http(host=host, port=port)
+                run_http(host=host, port=port, listener_failed=listener_failed)
             finally:
                 startup_cancel.set()
                 service_stop.set()
@@ -1194,7 +1196,7 @@ def _shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
     )
 
 
-def _start_lifecycle_watcher(pidfile, *, baseline_doc=None):
+def _start_lifecycle_watcher(pidfile, *, listener_failed, baseline_doc=None):
     """Observe the durable user sentinel for the lifetime of the daemon."""
     import threading as _threading
 
@@ -1206,6 +1208,15 @@ def _start_lifecycle_watcher(pidfile, *, baseline_doc=None):
 
     def _watch() -> None:
         while not stop_event.is_set():
+            if listener_failed.is_set():
+                import daecore.cli.daemon_commands as _pkg
+
+                if _pkg._drain_and_exit(pidfile, reason='listener failed'):
+                    return
+                # Admitted work still owns a safe shutdown boundary. Keep the
+                # failure latched and retry through the existing drain path.
+                stop_event.wait(1.0)
+                continue
             if _shutdown_daemon_if_lifecycle_fenced(pidfile):
                 return
             try:

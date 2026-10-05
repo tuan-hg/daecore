@@ -1,8 +1,10 @@
 """Transport and watcher startup through owned lifetimes and real SDK boundaries."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import socket
 import threading
 import time
 from dataclasses import replace
@@ -53,7 +55,7 @@ def test_shutdown_keeps_the_original_failure_and_reports_cleanup_faults(
         if primary_site == 'boot':
             raise primary
 
-    def run(**_kwargs):
+    async def run(**_kwargs):
         if primary_site == 'transport':
             raise primary
 
@@ -66,13 +68,13 @@ def test_shutdown_keeps_the_original_failure_and_reports_cleanup_faults(
 
     with monkeypatch.context() as faults:
         faults.setattr(transport, '_common_boot', boot)
-        faults.setattr(transport.mcp, 'run', run)
+        faults.setattr(transport.mcp, 'run_streamable_http_async', run)
         faults.setattr(get_controller(), 'request_drain', drain)
         if close_fails:
             faults.setattr(serving.watchers, 'close', close)
         expected = ValueError if primary_site else OSError if drain_fails else ExceptionGroup
         with pytest.raises(expected) as caught:
-            transport.run_http()
+            transport.run_http(listener_failed=threading.Event())
         if primary_site:
             assert caught.value is primary
             notes = '\n'.join(primary.__notes__)
@@ -185,16 +187,16 @@ def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed):
     monkeypatch.setattr('daecore.sentinel.lifecycle.sentinel_state_any', lambda **_kwargs: 'enabled')
     network_calls = []
 
-    def run(**kwargs):
+    async def run(**kwargs):
         assert boot == [{'start_lifecycle_services': True}], 'HTTP bound before boot completed'
         network_calls.append(kwargs)
         if failed:
             raise RuntimeError('transport stopped')
 
     stdio = AsyncMock(side_effect=RuntimeError('transport stopped') if failed else None)
-    monkeypatch.setattr(transport.mcp, 'run', run)
+    monkeypatch.setattr(transport.mcp, 'run_streamable_http_async', run)
     monkeypatch.setattr('daecore.server.response_write.serve_stdio', stdio)
-    operation = (lambda: transport.run_http(host='127.0.0.2', port=8123)) if kind == 'http' else transport.run_stdio
+    operation = (lambda: transport.run_http(host='127.0.0.2', port=8123, listener_failed=threading.Event())) if kind == 'http' else transport.run_stdio
     if failed:
         with pytest.raises(RuntimeError, match='transport stopped'):
             operation()
@@ -202,12 +204,95 @@ def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed):
         operation()
     assert boot == [{'start_lifecycle_services': kind == 'http'}]
     if kind == 'http':
-        assert network_calls == [{'transport': 'streamable-http', 'host': '127.0.0.2', 'port': 8123}]
+        assert network_calls == [{'host': '127.0.0.2', 'port': 8123}]
     else:
         stdio.assert_awaited_once_with(transport.mcp)
     assert serving.snapshot().stopping
     with pytest.raises(lifecycle.ServingClosed):
         serving.config()
+
+
+@pytest.mark.parametrize('owned,accept_failure', [(True, True), (False, True), (True, False)])
+@pytest.mark.parametrize('server_fails', [False, True])
+def test_listener_failure_keeps_other_errors_and_restores_the_loop_handler(
+    monkeypatch, owned, accept_failure, server_fails,
+):
+    import anyio
+
+    failed = threading.Event()
+    reports = []
+    monkeypatch.setattr(transport, '_common_boot', lambda **_kwargs: None)
+    run_async = anyio.run
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        port = listener.getsockname()[1]
+        context = {'message': 'Accept failed on a socket' if accept_failure else 'Task exception was never retrieved',
+                   'exception': OSError('connection reset'), 'socket': listener}
+
+        async def run(**kwargs):
+            asyncio.get_running_loop().call_exception_handler(context)
+            if server_fails:
+                raise RuntimeError('server stopped')
+
+        async def exercise(operation, *args):
+            loop = asyncio.get_running_loop()
+
+            def original(_loop, context):
+                reports.append(context)
+
+            loop.set_exception_handler(original)
+            try:
+                await operation(*args)
+            finally:
+                assert loop.get_exception_handler() is original
+
+        monkeypatch.setattr(transport.mcp, 'run_streamable_http_async', run)
+        monkeypatch.setattr(anyio, 'run', lambda operation, *args: run_async(exercise, operation, *args))
+        if server_fails:
+            with pytest.raises(RuntimeError, match='server stopped'):
+                transport.run_http(port=port if owned else port + 1, listener_failed=failed)
+        else:
+            transport.run_http(port=port if owned else port + 1, listener_failed=failed)
+    assert failed.is_set() is (owned and accept_failure)
+    assert reports == [context]
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows proactor listener failure')
+def test_a_proactor_accept_failure_closes_the_socket_and_signals_its_owner(monkeypatch):
+    failed = threading.Event()
+    monkeypatch.setattr(transport, '_common_boot', lambda **_kwargs: None)
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        port = listener.getsockname()[1]
+
+        async def run(**kwargs):
+            loop = asyncio.get_running_loop()
+            original = loop._proactor.accept
+
+            def refuse(sock):
+                if sock is listener:
+                    future = loop.create_future()
+                    future.set_exception(OSError(22, 'The specified network name is no longer available', None, 64))
+                    return future
+                return original(sock)
+
+            # Only the native accept result is faulted. The real event loop
+            # handles it and closes the real listening socket as in production.
+            monkeypatch.setattr(loop._proactor, 'accept', refuse)
+            server = await loop.create_server(asyncio.Protocol, sock=listener)
+            try:
+                for _ in range(100):
+                    if failed.is_set():
+                        break
+                    await asyncio.sleep(.01)
+                assert failed.is_set()
+                assert listener.fileno() == -1
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        monkeypatch.setattr(transport.mcp, 'run_streamable_http_async', run)
+        transport.run_http(port=port, listener_failed=failed)
 
 
 @pytest.mark.parametrize('lane', ['corpus', 'native'])

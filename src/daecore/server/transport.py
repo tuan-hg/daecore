@@ -291,7 +291,37 @@ def run_stdio() -> None:
         anyio.run(serve_stdio, mcp)
 
 
-def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
+async def _serve_http(host: str, port: int, listener_failed: threading.Event) -> None:
+    """Report a lost listener to its lifetime owner without hiding the error."""
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+
+    def report_failure(loop, context):
+        if context.get('message') == 'Accept failed on a socket':
+            try:
+                owned = context['socket'].getsockname()[1] == port
+            except (KeyError, AttributeError, IndexError, OSError, TypeError):
+                owned = False
+            if owned:
+                # Windows' proactor closes this listener after reporting the
+                # error. The daemon must drain itself: another process cannot
+                # authenticate a dead listener to replace its lock owner.
+                listener_failed.set()
+        if previous is None:
+            loop.default_exception_handler(context)
+        else:
+            previous(loop, context)
+
+    loop.set_exception_handler(report_failure)
+    try:
+        await mcp.run_streamable_http_async(host=host, port=port)
+    finally:
+        loop.set_exception_handler(previous)
+
+
+def run_http(
+    host: str = '127.0.0.1', port: int = 7424, *, listener_failed: threading.Event,
+) -> None:
     """Daemon entry: serve MCP over `streamable-http` on `host:port`.
 
     Pairs with `cmd_serve` (CLI) and the auto-spawn launcher. Localhost
@@ -305,7 +335,9 @@ def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
         failure = None
         try:
             _common_boot(start_lifecycle_services=True)
-            mcp.run(transport='streamable-http', host=host, port=port)
+            import anyio
+
+            anyio.run(_serve_http, host, port, listener_failed)
         except BaseException as exc:
             failure = exc
             raise

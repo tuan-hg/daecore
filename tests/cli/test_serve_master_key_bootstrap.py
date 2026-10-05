@@ -9,6 +9,7 @@ the diagnostic plane serve keeps when no key opens the store.
 from __future__ import annotations
 
 import os
+import threading
 import types
 from contextlib import nullcontext
 from unittest import mock
@@ -164,7 +165,9 @@ class ServeKeyMaterialTests:
             assert rc is None
             assert attempt.outcome() == (None if published else 'failed')
             assert lock_state.snapshot().locked
-            run_http.assert_called_once_with(host='127.0.0.1', port=0)
+            listener_failed = run_http.call_args.kwargs['listener_failed']
+            assert isinstance(listener_failed, threading.Event)
+            run_http.assert_called_once_with(host='127.0.0.1', port=0, listener_failed=listener_failed)
             scheduler.assert_not_called()
             assurance_monitor.assert_not_called()
             convergence.assert_not_called()
