@@ -205,9 +205,13 @@
  },
  "src/daecore/server/health.py": {
   "_accelerator_info_cached: except Exception": 1,
-  "_build_health_snapshot: except Exception": 4,
-  "_build_health_snapshot: except Exception as exc": 2,
-  "_host_sandboxes_cached: except Exception as exc": 1
+  "_attachments_block: except Exception": 1,
+  "_host_sandboxes_cached: except Exception as exc": 1,
+  "_identity_block: except Exception as exc": 1,
+  "_in_flight: except Exception": 1,
+  "_models_warm: except Exception": 1,
+  "_posture_block: except Exception as exc": 1,
+  "_readiness_block: except Exception": 1
  },
  "src/daecore/server/http/admin.py": {
   "admin_replace: except Exception": 1,

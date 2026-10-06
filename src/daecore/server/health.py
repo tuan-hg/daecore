@@ -297,25 +297,7 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
     serializable even when one subsystem is broken.
     """
     serving = get_context().snapshot()
-
-    drain_block: dict
-    try:
-        from daecore.daemon.drain import get_controller as _drain_get
-        controller = _drain_get()
-        drain_block = {'state': controller.state.value}
-    except Exception as exc:  # noqa: BLE001 untriaged
-        drain_block = {'state': 'unknown', 'error': str(exc)}
-
-    from daecore import __version__
-
-    identity = {
-        'pid': os.getpid(),
-        'version': __version__,
-        'runtime_fingerprint': runtime_fingerprint(),
-        'protocol_version': RELAY_PROTOCOL_VERSION,
-        'started_at': serving.started_wall,
-        'drain': drain_block,
-    }
+    identity = _identity_block(serving)
     if not include_private:
         return identity
     uptime = max(0.0, time.monotonic() - serving.started_mono)
@@ -330,48 +312,10 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
 
     _locked = _lock_snapshot()
 
-    # --- fail-soft visibility fields ---
-    # Each wrapped independently so /health stays JSON-serializable even
+    # Each section degrades on its own, so /health stays JSON-serializable even
     # when one subsystem is broken.
-
-    models_warm: bool
-    try:
-
-        models_warm = bool(get_context().is_warm())
-    except Exception:  # noqa: BLE001 untriaged
-        models_warm = False
-
-    # Component residency booleans — purely explanatory visibility for the
-    # status and doctor surfaces. These must NEVER feed a resource budget: the
-    # free-memory probe (daecore.retrieval.resource_posture) is the sole
-    # authority on whether a build fits. Read WITHOUT the construction lock: that
-    # lock is held across the multi-second model/store construction in
-    # server/lifecycle, so acquiring it here would stall a /health GET through a
-    # cold load. Each read is a single atomic `is not None` check on
-    # already-published state, safe to observe lock-free — the same lock-free
-    # shape as the models_warm read above.
-    try:
-        _embedder_resident = serving.embedder_resident
-        _searcher_resident = serving.searcher_resident
-        _reranker_resident = serving.reranker_resident
-    except Exception:  # noqa: BLE001 — /health must stay serializable if state is broken
-        _embedder_resident = _reranker_resident = _searcher_resident = False
-    try:
-        from daecore.memory import engine as _mem_engine
-        _write_classifier_resident = _mem_engine.write_classifier_resident()
-    except Exception:  # noqa: BLE001 — independent path; a broken read degrades to False
-        _write_classifier_resident = False
-    model_residency = {
-        'embedder': _embedder_resident,
-        # The reranker is owned by SemanticSearcher but initializes and primes
-        # independently. A resident session alone cannot claim warmth because
-        # Vulkan can defer material work until first inference.
-        'reranker': _reranker_resident,
-        # Compatibility/readiness component. It is not counted as an inference
-        # model by the human formatter.
-        'searcher': _searcher_resident,
-        'write_classifier': _write_classifier_resident,
-    }
+    models_warm = _models_warm()
+    model_residency = _model_residency(serving)
 
     # Static per process — detected once + cached so /health never re-spawns the
     # GPU-detection subprocesses on the event loop.
@@ -381,41 +325,11 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
     # memoization (see _read_generation_state).
     generation, last_flip = _read_generation_state()
 
-    try:
-        live_updates = get_context().watchers.snapshot()
-    except Exception:  # noqa: BLE001 - health remains available if watcher state is broken
-        live_updates = None
-
-    # Demand-lifetime facts: content-free counts and posture only — no lease
-    # ids or tokens ever leave the process.
-    attachments_block: dict | None
-    registry = server_attachments._attachment_registry()
-    try:
-        attachments_block = registry.snapshot() if registry is not None else None
-    except Exception:  # noqa: BLE001 untriaged
-        attachments_block = None
-    in_flight: int
-    try:
-        from daecore.daemon.drain import get_controller as _inflight_get
-        in_flight = _inflight_get().active_request_count
-    except Exception:  # noqa: BLE001 untriaged
-        in_flight = 0
-
-    readiness_block: dict | None
-    try:
-
-        readiness_block = get_context().readiness.snapshot().payload()
-    except Exception:  # noqa: BLE001 untriaged
-        readiness_block = None
-
-    # Private filesystem posture of the home, relay directory, and pidfile.
-    # Observed on authenticated reads so Doctor and ``status`` see an exposure
-    # the moment it appears; never repaired from here.
-    posture_block: dict | None = None
-    try:
-        posture_block = _home_posture().as_dict()
-    except Exception as exc:  # noqa: BLE001 untriaged
-        posture_block = {'error': str(exc)}
+    live_updates = _live_updates()
+    attachments_block = _attachments_block()
+    in_flight = _in_flight()
+    readiness_block = _readiness_block()
+    posture_block = _posture_block()
 
     return {
         **identity,
@@ -454,6 +368,111 @@ def _build_health_snapshot(*, include_private: bool = True) -> dict:
             ),
         },
     }
+
+
+def _identity_block(serving) -> dict:
+    """The public process identity the relay and launcher recognize a daemon by."""
+    drain_block: dict
+    try:
+        from daecore.daemon.drain import get_controller as _drain_get
+        controller = _drain_get()
+        drain_block = {'state': controller.state.value}
+    except Exception as exc:  # noqa: BLE001 untriaged
+        drain_block = {'state': 'unknown', 'error': str(exc)}
+
+    from daecore import __version__
+
+    return {
+        'pid': os.getpid(),
+        'version': __version__,
+        'runtime_fingerprint': runtime_fingerprint(),
+        'protocol_version': RELAY_PROTOCOL_VERSION,
+        'started_at': serving.started_wall,
+        'drain': drain_block,
+    }
+
+
+def _models_warm() -> bool:
+    try:
+        return bool(get_context().is_warm())
+    except Exception:  # noqa: BLE001 untriaged
+        return False
+
+
+def _model_residency(serving) -> dict:
+    """Which model components are resident, as explanatory status only."""
+    # These must NEVER feed a resource budget: the free-memory probe
+    # (daecore.retrieval.resource_posture) is the sole authority on whether a
+    # build fits. Read WITHOUT the construction lock: that lock is held across
+    # the multi-second model/store construction in server/lifecycle, so acquiring
+    # it here would stall a /health GET through a cold load. Each read is a single
+    # atomic `is not None` check on already-published state, safe to observe
+    # lock-free — the same lock-free shape as the models_warm read.
+    try:
+        _embedder_resident = serving.embedder_resident
+        _searcher_resident = serving.searcher_resident
+        _reranker_resident = serving.reranker_resident
+    except Exception:  # noqa: BLE001 — /health must stay serializable if state is broken
+        _embedder_resident = _reranker_resident = _searcher_resident = False
+    try:
+        from daecore.memory import engine as _mem_engine
+        _write_classifier_resident = _mem_engine.write_classifier_resident()
+    except Exception:  # noqa: BLE001 — independent path; a broken read degrades to False
+        _write_classifier_resident = False
+    return {
+        'embedder': _embedder_resident,
+        # The reranker is owned by SemanticSearcher but initializes and primes
+        # independently. A resident session alone cannot claim warmth because
+        # Vulkan can defer material work until first inference.
+        'reranker': _reranker_resident,
+        # Compatibility/readiness component. It is not counted as an inference
+        # model by the human formatter.
+        'searcher': _searcher_resident,
+        'write_classifier': _write_classifier_resident,
+    }
+
+
+def _live_updates() -> dict | None:
+    try:
+        return get_context().watchers.snapshot()
+    except Exception:  # noqa: BLE001 - health remains available if watcher state is broken
+        return None
+
+
+def _attachments_block() -> dict | None:
+    """Demand-lifetime facts: content-free counts and posture, never lease ids or tokens."""
+    registry = server_attachments._attachment_registry()
+    try:
+        return registry.snapshot() if registry is not None else None
+    except Exception:  # noqa: BLE001 untriaged
+        return None
+
+
+def _in_flight() -> int:
+    try:
+        from daecore.daemon.drain import get_controller as _inflight_get
+        return _inflight_get().active_request_count
+    except Exception:  # noqa: BLE001 untriaged
+        return 0
+
+
+def _readiness_block() -> dict | None:
+    try:
+        return get_context().readiness.snapshot().payload()
+    except Exception:  # noqa: BLE001 untriaged
+        return None
+
+
+def _posture_block() -> dict | None:
+    """Private filesystem posture of the home, relay directory, and pidfile.
+
+    Observed on authenticated reads so Doctor and ``status`` see an exposure
+    the moment it appears; never repaired from here.
+    """
+    try:
+        return _home_posture().as_dict()
+    except Exception as exc:  # noqa: BLE001 untriaged
+        return {'error': str(exc)}
 
 
 def _load_last_index_duration_ms(index_path: Path) -> tuple[bool, float | None]:
