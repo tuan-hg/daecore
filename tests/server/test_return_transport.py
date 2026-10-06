@@ -16,7 +16,7 @@ import asyncio, json, threading, time
 import anyio
 from mcp.server.mcpserver import MCPServer, Context
 from daecore.relay import _stamp_daemon_meta, _RelayState
-from daecore.server import return_credit
+from daecore.server import return_credit, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
 
@@ -129,13 +129,13 @@ from mcp.server.mcpserver import Context
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.memory.store import MemoryStore
 from daecore.security import key_material
-from daecore.server import transport, return_credit
+from daecore.server import transport, return_credit, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.relay import _RelayState, _stamp_daemon_meta, _daemon_headers, _parse_response_body
 from tests.server._auth_support import ticket_header_bytes
 from daecore.server.reads import service
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
-import daecore.server as server
+import daecore.server.application as server
 from daecore.server.lifecycle import get_context, close_serving
 
 home = Path(sys.argv[1])
@@ -174,7 +174,7 @@ server.mcp.remove_tool('recall')
 def controlled_recall(ctx: Context) -> ToolPacket:
     result = PendingToolResult({**envelope('recall', outcome='served', duration_ms=0.0),
                           'items': [{'id': record.id, 'content': body}]})
-    return_credit.prepare_return(result, bundle=bundle, request=ctx.request_context.request,
+    response_write.prepare_return(result, bundle=bundle, request=ctx.request_context.request,
         request_id=ctx.request_context.request_id, requester='probe', retrieval_identity='test-ranking', eligible=True)
     return result.serialize(__import__('time').perf_counter())
 app = server.mcp.streamable_http_app()
@@ -260,7 +260,7 @@ def test_real_stdio_descriptors_keep_accidental_prints_out_of_the_response(tmp_p
 import anyio, os, sys
 from pathlib import Path
 from mcp.server.mcpserver import MCPServer, Context
-from daecore.server import return_credit
+from daecore.server import return_credit, response_write
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
 server = MCPServer('pipe-probe')
 def credit(value, serving):

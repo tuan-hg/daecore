@@ -135,24 +135,12 @@
       "groups": [
         [
           "daecore.server.application",
-          "daecore.server.tools",
-          "daecore.server.tools.admin",
-          "daecore.server.tools.browse",
-          "daecore.server.tools.correction",
-          "daecore.server.tools.explore",
-          "daecore.server.tools.inspect",
-          "daecore.server.tools.memory",
-          "daecore.server.tools.recall",
           "daecore.server.transport"
         ],
         [
           "daecore.server.lifecycle",
           "daecore.server.watcher",
           "daecore.server.workspace_lifecycle"
-        ],
-        [
-          "daecore.server.response_write",
-          "daecore.server.return_credit"
         ]
       ]
     },
@@ -548,15 +536,15 @@
       "reason": "Existing callers import this package interface.",
       "remove_when": "Remove when callers import the modules that own these operations directly."
     },
-    "daecore.server.tools": {
-      "owner": "server.tools module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
     "daecore.storage.database": {
       "owner": "storage public interface",
       "reason": "This is the approved public interface of one deep module.",
       "remove_when": "Remove if this package ceases to be a published deep-module interface."
+    },
+    "daecore.server": {
+      "owner": "server update interface",
+      "reason": "The installed updater probes candidate runtimes through daecore.server.mcp.",
+      "remove_when": "Remove when the installed updater imports daecore.server.application."
     }
   }
 }

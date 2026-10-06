@@ -32,7 +32,7 @@ def test_broken_managed_installation_is_a_controlled_startup_failure(tmp_path, m
     monkeypatch.setattr(relay, 'select_runtime', select)
 
     if caller == 'mcp':
-        monkeypatch.setattr('daecore.server.run_stdio', lambda: pytest.fail('refusal fell back in process'))
+        monkeypatch.setattr('daecore.server.transport.run_stdio', lambda: pytest.fail('refusal fell back in process'))
         monkeypatch.setattr(mcp_launcher, '_run_proxy_hard', lambda *_a, **_k: pytest.fail('refusal attached'))
         with pytest.raises(SystemExit) as stopped:
             mcp_launcher.main()

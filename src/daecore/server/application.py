@@ -1,8 +1,6 @@
 """The fixed MCP application: tool/resource registration and SDK capabilities."""
 from __future__ import annotations
 
-from importlib import import_module
-
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver import MCPServer
 
@@ -13,6 +11,7 @@ from daecore.server._utils import _resource_json
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import require_public_mcp_tool_inventory
 from daecore.server.tool_runtime import ToolRequestMiddleware, harden_registered_tool_arguments
+from daecore.server.tools import admin, browse, correction, explore, inspect, memory, recall
 from daecore.storage.index import profiles
 
 
@@ -356,8 +355,14 @@ def resource_memory_stats() -> str:
     return _resource_json(payload)
 
 
-# The application is constructed once. Tool decorators import this instance;
-# tests use the same SDK registration rather than reloading package globals.
-import_module('daecore.server.tools')
+# The application owns registration; tool implementations never import it.
+for tool in (
+    admin.health, browse.browse, browse.fetch_stats,
+    correction.supersede_memory, correction.merge_memories,
+    correction.revert_correction, correction.annotate_memory,
+    explore.explore_link, inspect.inspect, memory.remember, memory.update_citations,
+    recall.recall, recall.timeline, recall.recent_context,
+):
+    mcp.tool(structured_output=False)(tool)
 harden_registered_tool_arguments(mcp)
 require_public_mcp_tool_inventory(mcp)

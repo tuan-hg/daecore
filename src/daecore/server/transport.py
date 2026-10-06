@@ -1338,7 +1338,7 @@ def wrap_http_app(app):
             with serving.request():
                 check_content_access('retrieval', breach_check=True, content_readiness=parsed.mode == 'search')
                 execution = execute_retrieval(parsed)
-                from daecore.server.return_credit import prepare_return
+                from daecore.server.response_write import prepare_return
 
                 return prepare_return(
                     execution.response.to_payload(), bundle=execution.bundle,

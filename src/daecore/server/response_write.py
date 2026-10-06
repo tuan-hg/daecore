@@ -266,3 +266,32 @@ async def serve_stdio(server, *, stdin=None, stdout=None):
                 sys.stdout.flush()
             finally:
                 restore()
+
+
+def prepare_return(
+    body, *, bundle, request, requester, retrieval_identity, eligible, request_id=None
+):
+    """Bind evidence to transport-owned request state; composition grants nothing."""
+    if not eligible or request is None:
+        return body
+
+    from daecore.server.return_credit import ReturnedRecall, returned_links
+
+    scope = getattr(request, "scope", {})
+    write = scope.get(RESPONSE_WRITE_SCOPE_KEY)
+    if isinstance(write, ResponseWrite):
+        recalled = ReturnedRecall(
+            response_id=write.response_id,
+            query=str(bundle.get("query") or ""),
+            focus=bundle.get("focus"),
+            requester=requester,
+            retrieval_identity=retrieval_identity,
+            links=returned_links(bundle),
+        )
+        if isinstance(body, dict):
+            write.prepare_payload(body, recalled)
+        else:
+            # The guard adds final timing after worker cleanup and audit. Bind
+            # the transmitted JSON then, never an earlier serialization.
+            body.on_serialized = lambda serialized: write.prepare(request_id, serialized, recalled)
+    return body

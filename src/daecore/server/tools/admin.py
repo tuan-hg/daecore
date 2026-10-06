@@ -8,7 +8,6 @@ from mcp.server.mcpserver import Context
 
 from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
 from daecore.server._utils import _memory_health_block
-from daecore.server.application import mcp
 from daecore.server.lifecycle import get_context
 from daecore.server.notices import tool_notice
 from daecore.server.packets import HealthPacket, PendingToolResult, envelope
@@ -112,7 +111,6 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
     ]
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('health')
 def health(ctx: Context | None = None) -> HealthPacket:
     """Report Daecore's own operational state: readiness, counts, backlog, models, latency and faults.

@@ -1,16 +1,4 @@
-"""MCP tools for correction, consolidation, additive notes, and reversal.
-
-Supersession-as-Correction (SAC) — the agent-facing, per-record hard-correction
-surface. Correction and the user's terminal `daecore forget` command are the
-only two ways a memory leaves recall; only the latter erases content, and it
-is permanent, delayed, and never exposed as an MCP tool. These tools replace
-the soft confidence-nudge of `resolve_conflict`: instead of leaving a wrong
-record live with lowered confidence, the agent retires or replaces it outright
-(losslessly, reversibly).
-
-Writes commit synchronously through `MemoryStore`. The tool decorators register
-these handlers on the MCP instance created in daecore.server.__init__.
-"""
+"""Governed memory correction and annotation MCP tools."""
 from __future__ import annotations
 
 import functools
@@ -22,7 +10,6 @@ from pydantic import Field
 
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
-from daecore.server.application import mcp
 
 # mcp is bound before tools is imported
 from daecore.server.attribution import (
@@ -119,7 +106,6 @@ def _check_replacement(factory, store, *, citations, source, reason_citations, r
     return None
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('supersede_memory')
 def supersede_memory(
     target_memory_id: Annotated[str, Field(description=(
@@ -368,7 +354,6 @@ def supersede_memory(
                    memory_id=result.get('winner_id'))
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('merge_memories')
 def merge_memories(
     target_memory_ids: Annotated[list[str], Field(description=(
@@ -631,7 +616,6 @@ def merge_memories(
                    target_ids=list(result['target_ids']), memory_id=result['winner_id'])
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('revert_correction')
 def revert_correction(
     correction_id: Annotated[str, Field(description=(
@@ -716,7 +700,6 @@ def revert_correction(
                    citations_removed=list(result.get('citations_removed') or []))
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('annotate_memory')
 def annotate_memory(
     target_memory_id: Annotated[str, Field(description=(

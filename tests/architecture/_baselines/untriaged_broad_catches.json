@@ -243,8 +243,8 @@
   "health: except Exception as exc": 1
  },
  "src/daecore/server/tools/recall.py": {
-  "_make_recent_context_tool._tool: except Exception": 2,
-  "_make_timeline_recall_tool._tool: except Exception": 2
+  "recent_context: except Exception": 2,
+  "timeline: except Exception": 2
  },
  "src/daecore/server/transport.py": {
   "_accelerator_info_cached: except Exception": 1,

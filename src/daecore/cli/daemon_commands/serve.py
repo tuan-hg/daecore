@@ -752,7 +752,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             ).start()
 
             try:
-                from daecore.server import run_http
+                from daecore.server.transport import run_http
                 run_http(host=host, port=port, listener_failed=listener_failed)
             finally:
                 startup_cancel.set()

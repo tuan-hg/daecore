@@ -651,7 +651,7 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
         'from daecore.config import load_daemon_config\n'
         'from mcp.server.mcpserver import MCPServer\n'
         'load_daemon_config()\n'
-        'import daecore.server as server\n'
+        'import daecore.server.application as server\n'
         'assert isinstance(server.mcp, MCPServer), type(server.mcp)\n'
     )
     checks = (

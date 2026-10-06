@@ -46,7 +46,7 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
 
 
 def test_return_credit_binds_only_the_final_timed_body(monkeypatch):
-    from daecore.server import return_credit
+    from daecore.server import response_write
     from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
 
     clock = [100.0]
@@ -60,7 +60,7 @@ def test_return_credit_binds_only_the_final_timed_body(monkeypatch):
     @tool_runtime.mcp_tool_guard('recall')
     def operation() -> RememberPacket:
         result = PendingToolResult(envelope('recall', outcome='served', duration_ms=0))
-        return_credit.prepare_return(result, bundle={'items': []},
+        response_write.prepare_return(result, bundle={'items': []},
                                      request=SimpleNamespace(scope={RESPONSE_WRITE_SCOPE_KEY: write}),
                                      requester='probe', retrieval_identity='test', eligible=True, request_id=7)
         assert bindings == []

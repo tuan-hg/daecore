@@ -42,34 +42,6 @@ def returned_links(bundle: dict[str, Any]) -> tuple[dict[str, Any], ...]:
     )
 
 
-def prepare_return(
-    body, *, bundle, request, requester, retrieval_identity, eligible, request_id=None
-):
-    """Bind evidence to transport-owned request state; composition grants nothing."""
-    if not eligible or request is None:
-        return body
-    from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
-
-    scope = getattr(request, "scope", {})
-    write = scope.get(RESPONSE_WRITE_SCOPE_KEY)
-    if isinstance(write, ResponseWrite):
-        recalled = ReturnedRecall(
-            response_id=write.response_id,
-            query=str(bundle.get("query") or ""),
-            focus=bundle.get("focus"),
-            requester=requester,
-            retrieval_identity=retrieval_identity,
-            links=returned_links(bundle),
-        )
-        if isinstance(body, dict):
-            write.prepare_payload(body, recalled)
-        else:
-            # The guard adds final timing after worker cleanup and audit. Bind
-            # the transmitted JSON then, never an earlier serialization.
-            body.on_serialized = lambda serialized: write.prepare(request_id, serialized, recalled)
-    return body
-
-
 def record_written(recalled: ReturnedRecall, serving) -> None:
     """Best-effort canonical write after transport success, never agent-use proof."""
     from daecore.daemon.quiescence import background_mutation_unit

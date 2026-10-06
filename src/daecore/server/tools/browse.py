@@ -13,7 +13,6 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from daecore.server.application import mcp
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
@@ -92,7 +91,6 @@ def _audit(tool: str, *, records_read: int, started: float) -> None:
         pass
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('browse', breach_check=True)
 def browse(
     filters: Annotated[dict | None, Field(description=(
@@ -178,7 +176,6 @@ def browse(
     return PendingToolResult(browse_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('fetch_stats', breach_check=True)
 def fetch_stats(
     filters: Annotated[dict | None, Field(description=(

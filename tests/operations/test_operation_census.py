@@ -77,7 +77,7 @@ def _literal_http_routes() -> set[str]:
 
 
 def _live_mcp_tools() -> set[str]:
-    import daecore.server as server
+    import daecore.server.application as server
 
     direct = getattr(server.mcp, "_tools", None)
     if isinstance(direct, list):

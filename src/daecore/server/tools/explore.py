@@ -13,7 +13,6 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from daecore.server.application import mcp
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import ExplorePacket, PendingToolResult, explore_packet
@@ -57,7 +56,6 @@ def _audit(*, items: int, started: float) -> None:
         pass
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('explore_link', breach_check=True)
 def explore_link(
     root: Annotated[str, Field(description=(

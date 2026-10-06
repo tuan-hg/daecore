@@ -47,7 +47,7 @@ class RealMcpImportTests:
     def test_server_constructs_real_mcpserver_instance(self):
         """daecore.server.mcp must be the real MCPServer, not the test fake."""
         probe = (
-            "import daecore.server as srv; "
+            "import daecore.server.application as srv; "
             "from mcp.server.mcpserver import MCPServer; "
             "cls = type(srv.mcp); "
             "assert isinstance(srv.mcp, MCPServer), f'wrong server: {cls}'; "
@@ -63,7 +63,7 @@ class RealMcpImportTests:
     def test_server_can_build_streamable_http_app(self):
         """The HTTP transport wrapper must be reachable on the real MCPServer."""
         probe = (
-            "import daecore.server as srv; "
+            "import daecore.server.application as srv; "
             "fm = srv.mcp; "
             # streamable_http_app is the entrypoint used by run_http;
             # if MCPServer's API changes, this catches it before prod.
@@ -81,7 +81,7 @@ class RealMcpImportTests:
         assert result.stdout.strip() == 'OK', result.stdout
 
     def test_tools_actually_register_on_real_mcpserver(self):
-        """Every ``@mcp.tool()`` decorator must produce a live registration.
+        """The application must register tools on the real server.
 
         Class-identity alone (test above) doesn't catch a regression where
         the real MCPServer silently drops registrations — wrong decorator
@@ -94,7 +94,7 @@ class RealMcpImportTests:
         """
         probe = (
             "import asyncio\n"
-            "import daecore.server as srv\n"
+            "import daecore.server.application as srv\n"
             "tools = asyncio.run(srv.mcp.list_tools())\n"
             "assert len(tools) > 0, f'no tools registered on real MCPServer: {tools}'\n"
             "print('OK', len(tools))\n"
@@ -112,7 +112,7 @@ class RealMcpImportTests:
 
     def test_recall_tools_receive_request_context(self):
         probe = (
-            "import daecore.server as srv\n"
+            "import daecore.server.application as srv\n"
             "names = ('recall', 'timeline', 'recent_context', "
             "'inspect')\n"
             "tools = srv.mcp._tool_manager._tools\n"
@@ -133,7 +133,7 @@ class RealMcpImportTests:
 
     def test_registered_tools_reject_unknown_arguments(self):
         probe = (
-            "import daecore.server as srv\n"
+            "import daecore.server.application as srv\n"
             "from pydantic import ValidationError\n"
             "tools = srv.mcp._tool_manager._tools\n"
             "for name, tool in tools.items():\n"
@@ -187,7 +187,7 @@ class RealMcpImportTests:
             "    os.environ['DAECORE_MODELS_HOME'] = str(Path(raw) / 'models')\n"
             "    os.environ['DAECORE_MODELS_READ_ONLY'] = '1'\n"
             "    os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'\n"
-            "    import daecore.server as srv\n"
+            "    import daecore.server.application as srv\n"
             "    from daecore.memory import engine\n"
             "    engine._get_write_classifier = lambda: None\n"
             "    tool = srv.mcp._tool_manager._tools['remember']\n"

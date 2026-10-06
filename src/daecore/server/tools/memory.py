@@ -1,9 +1,4 @@
-"""Owned-memory remember tool.
-
-Patchable parent-module helpers are resolved through the module at call time
-so patch.object(server, ...) in tests works. The @mcp.tool(structured_output=False) decorator fires
-at import time using the `mcp` instance created early in daecore.server.
-"""
+"""Remember and citation-edit MCP tools."""
 from __future__ import annotations
 
 import logging
@@ -13,7 +8,6 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from daecore.memory.canonical.errors import MemoryWriteTimeError
-from daecore.server.application import mcp
 
 # mcp is bound before tools is imported
 from daecore.server.attribution import (
@@ -47,7 +41,6 @@ def _remember_failed(code: str, text: str, *, retryable: bool = False):
     ))
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('remember')
 def remember(
     content: Annotated[str, Field(description=(
@@ -218,7 +211,6 @@ def _citations_failed(code: str, message: str, *, memory_id: str | None = None, 
     ))
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('update_citations')
 def update_citations(
     id: Annotated[str, Field(description=(

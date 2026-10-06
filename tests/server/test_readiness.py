@@ -487,7 +487,7 @@ def test_first_readiness_finisher_publishes_fields_and_event_atomically(monkeypa
 
 
 def test_readiness_middleware_is_registered_on_the_real_server():
-    import daecore.server as server
+    import daecore.server.application as server
 
     assert any(
         isinstance(item, tool_runtime.ToolRequestMiddleware)

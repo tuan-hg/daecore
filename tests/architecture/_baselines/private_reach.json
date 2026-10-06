@@ -711,10 +711,6 @@
  "daecore.server.tools.memory": [
   "_remember_result"
  ],
- "daecore.server.tools.recall": [
-  "_make_recent_context_tool",
-  "_make_timeline_recall_tool"
- ],
  "daecore.server.transport": [
   "_MaintenanceAdmissionCache",
   "_accelerator_info_cached",

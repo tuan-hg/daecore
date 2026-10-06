@@ -193,7 +193,7 @@ def test_non_mapping_arguments_pass_through(armed, tmp_path, monkeypatch):
 
 def test_screen_is_armed_from_the_published_schema() -> None:
     """The accepted set is the schema clients are served, not a second list."""
-    import daecore.server as srv
+    import daecore.server.application as srv
 
     tools = {tool.name: tool for tool in asyncio.run(srv.mcp.list_tools())}
     assert tool_runtime._TOOL_ARGUMENT_NAMES, 'hardening did not arm the screen'

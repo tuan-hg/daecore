@@ -155,7 +155,7 @@ class ServeKeyMaterialTests:
                 'daecore.cli.daemon_commands.serve._daemon_listener_owned',
                 return_value=True,
             ), mock.patch(
-                'daecore.server.run_http', side_effect=run_service,
+                'daecore.server.transport.run_http', side_effect=run_service,
             ) as run_http:
                 rc = relay.report_spawn_failure(daemon_commands._cmd_serve_with_lifecycle_lease)(
                     args,

@@ -273,7 +273,7 @@ def test_sdk_launcher_does_not_recreate_home_after_completed_purge(
         ),
     )
     # Import the server before replacing a dependency used by SDK annotations.
-    monkeypatch.setattr('daecore.server.run_stdio', _popen_must_not_run)
+    monkeypatch.setattr('daecore.server.transport.run_stdio', _popen_must_not_run)
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
     with pytest.raises(SystemExit) as exc:
@@ -491,7 +491,7 @@ def test_mode_off_launcher_recovers_dormant_intent_before_stdio(
     _publish_dormant_intent()
     monkeypatch.setenv('DAECORE_DAEMON_MODE', 'off')
     calls = []
-    monkeypatch.setattr('daecore.server.run_stdio', lambda: calls.append('stdio'))
+    monkeypatch.setattr('daecore.server.transport.run_stdio', lambda: calls.append('stdio'))
 
     mcp_launcher.main()
 

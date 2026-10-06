@@ -136,8 +136,8 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
         'explore_link': harness['explore_link'],
         'merge_memories': harness['merge_memories'], 'revert_correction': harness['revert_correction'],
         'annotate_memory': harness['annotate_memory'],
-        'timeline': recall_tools._make_timeline_recall_tool(),
-        'recent_context': recall_tools._make_recent_context_tool(),
+        'timeline': recall_tools.timeline,
+        'recent_context': recall_tools.recent_context,
     }
     assert set(functions) == set(PUBLIC_MCP_TOOL_NAMES)
     for name, fn in functions.items():
@@ -989,7 +989,7 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
     from daecore.server.reads import timeline
     from daecore.server.tools import recall as recall_tools
 
-    tool = recall_tools._make_timeline_recall_tool()
+    tool = recall_tools.timeline
     monkeypatch.setattr(serving_context(), 'searcher', lambda **_kwargs: SimpleNamespace())
     page = {'items': [{'reference': corp_ref('t'), 'kind': 'source_projection', 'text': 'retry limit',
                        'timeline_at': '2026-09-01', 'time_basis': 'corpus_date', 'time_precision': 'day',
@@ -1033,7 +1033,7 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
     from daecore.server.tools import recall as recall_tools
     from daecore.storage.database import ReadPoolUnavailable
 
-    tool = recall_tools._make_recent_context_tool()
+    tool = recall_tools.recent_context
     item = {'reference': mem_ref('recent'), 'memory_id': mem_ref('recent'), 'kind': 'owned_memory',
             'origin': 'authored', 'origin_subtype': None, 'workspace_id': None, 'source_path': None,
             'activity_at': '2026-09-09T00:00:00.000000Z', 'activity_kind': 'created',

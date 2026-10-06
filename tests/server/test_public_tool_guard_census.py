@@ -58,7 +58,7 @@ class PublicToolGuardCensusTests:
 
     def test_the_retired_per_tool_rate_limiter_is_gone_from_the_surface(self):
         """No tool body can reach a private limiter that no longer exists."""
-        import daecore.server as server_package
+        import daecore.server.application as server_package
 
         assert not hasattr(server_package, '_check_mcp_rate_limit')
 

@@ -655,7 +655,7 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
     from daecore.storage.index.errors import SchemaMismatchError
 
     srv, reranker = fused_recall()
-    from daecore.server.tools.recall import _make_recent_context_tool
+    from daecore.server.tools.recall import recent_context
 
     failures = {
         'absent': FileNotFoundError('index absent'),
@@ -668,7 +668,7 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
         raise failures[fault]
 
     monkeypatch.setattr(serving_context(), 'searcher', unavailable)
-    response = _make_recent_context_tool()()
+    response = recent_context()
     result = json.loads(response.content[0].text)
     assert result['ok'] is True
     assert {item['id'] for item in result['items']} == {shown(_memory_ref(i)) for i in range(6)}
@@ -946,7 +946,7 @@ def test_context_capture_uses_one_serving_pass_and_cannot_pass_a_skipped_memory_
 
 
 def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_recall, monkeypatch):
-    from daecore.server.tools.recall import _make_timeline_recall_tool
+    from daecore.server.tools.recall import timeline
 
     srv, reranker = fused_recall()
     from contextlib import closing
@@ -957,7 +957,7 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
         index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
         index.commit()
     monkeypatch.setattr(serving_context(), 'embed', lambda *_: pytest.fail('timeline must not embed'))
-    output = json.loads(_make_timeline_recall_tool().__wrapped__(
+    output = json.loads(timeline.__wrapped__(
         'corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None,
     ).serialize(time.perf_counter()).content[0].text)
     assert output['ok'] is True
@@ -970,13 +970,13 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
 def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fused_recall, monkeypatch):
     import inspect
 
-    from daecore.server.tools.recall import _make_recent_context_tool
+    from daecore.server.tools.recall import recent_context
 
     srv, reranker = fused_recall()
     monkeypatch.setattr(serving_context(), 'embed', lambda *_: pytest.fail('activity must not embed'))
-    monkeypatch.setattr('daecore.server.return_credit.prepare_return',
+    monkeypatch.setattr('daecore.server.response_write.prepare_return',
                         lambda *args, **kwargs: pytest.fail('activity must not issue relevance credit'))
-    tool = _make_recent_context_tool()
+    tool = recent_context
     assert set(inspect.signature(tool).parameters) == {'cursor', 'ctx'}, (
         'the activity feed takes a continuation and nothing that could widen its scope')
     before = serving_context().memory_store().backend.record_revision()
@@ -997,7 +997,7 @@ def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fus
     embeddings = []
     receipts = []
     monkeypatch.setattr(serving_context(), 'embed', lambda query: embeddings.append(query) or [(query, [1.0, 0.0, 0.0])])
-    monkeypatch.setattr('daecore.server.return_credit.prepare_return',
+    monkeypatch.setattr('daecore.server.response_write.prepare_return',
                         lambda response, **kwargs: receipts.append(kwargs) or response)
     for focus in (*FOCUS_VALUES, 'general'):
         body = _text(server_tools_recall.recall('memory and corpus evidence', focus=focus))
@@ -1083,7 +1083,7 @@ def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fu
         eligibility.append(eligible)
         return response
 
-    monkeypatch.setattr('daecore.server.return_credit.prepare_return', receipt_boundary)
+    monkeypatch.setattr('daecore.server.response_write.prepare_return', receipt_boundary)
     current = _text(server_tools_recall.recall('memory and corpus evidence'))
     assert eligibility == [True], 'the control must be calibrated and credit-eligible'
     assert shown(_memory_ref(0)) in current

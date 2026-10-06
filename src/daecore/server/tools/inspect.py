@@ -12,8 +12,6 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from daecore.server.application import mcp
-
 # mcp is bound before tools is imported
 from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
 from daecore.server.packets import InspectionPacket, inspection_result
@@ -24,7 +22,6 @@ logger = logging.getLogger(__name__)
 _AMBIGUOUS_ACTION = 'call inspect again with one of the ids the error names'
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('inspect', breach_check=True)
 def inspect(
     id: Annotated[str, Field(description=(

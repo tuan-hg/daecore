@@ -66,7 +66,9 @@ def test_dynamic_import_sites_are_registered():
 def test_every_registered_string_route_is_found():
     routes = _import_graph.import_graph().string_routes
     registered = {route for route in _import_graph.DYNAMIC_IMPORT_SITES.values() if route}
-    empty = sorted(route for route in registered | {'literal_imports'} if not routes.get(route))
+    # Literal importlib calls need not occur in production after explicit tool
+    # registration. Their scanner is exercised by the literal-import fixture.
+    empty = sorted(route for route in registered if not routes.get(route))
     assert not empty, f'string routes the census no longer finds: {empty}'
 
 

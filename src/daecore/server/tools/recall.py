@@ -1,16 +1,4 @@
-"""The public relevance-recall surface: `recall`, `timeline`,
-`recent_context`.
-
-One relevance front door. `recall` ranks eligible source projections and owned
-memory in ONE fused pass over one shared relevance order, composes the result
-through the retrieval-closed Composer, and returns one canonical packet.
-`focus` selects presentation only. `timeline` answers topic chronology
-and `recent_context` answers recent continuity, because chronology and recency
-are different operations rather than presentation modes.
-
-Shared retrieval helpers are accessed via the parent module so
-patch.object(server, ...) in tests patches the live binding.
-"""
+"""Relevance recall, chronology and recent activity MCP tools."""
 from __future__ import annotations
 
 import time
@@ -18,8 +6,6 @@ from typing import Annotated
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
-
-from daecore.server.application import mcp
 
 # mcp is bound before tools is imported
 from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
@@ -137,7 +123,6 @@ def _corpus_query_log_row(
     return row
 
 
-@mcp.tool(structured_output=False)
 @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
 def recall(
     query: Annotated[str, Field(description=(
@@ -473,7 +458,7 @@ def recall(
     except Exception:  # noqa: BLE001 — audit must never break recall
         pass
     from daecore.observability.rolling import record_recall
-    from daecore.server.return_credit import prepare_return
+    from daecore.server.response_write import prepare_return
 
     packet['duration_ms'] = round(elapsed_ms, 1)
     try:
@@ -497,214 +482,142 @@ def recall(
     return result
 
 
-def _make_timeline_recall_tool():
-    """Build dated word pagination independently of relevance recall."""
-    @mcp_tool_guard('timeline', breach_check=True, content_readiness=True)
-    def _tool(
-        query: Annotated[str, Field(description=(
-            'A few distinctive topic words, such as "retry limit"; at most 32 distinct words.'
-        ))],
-        from_date: Annotated[str | None, Field(description='Optional inclusive YYYY-MM-DD lower bound.')] = None,
-        to_date: Annotated[str | None, Field(description='Optional inclusive YYYY-MM-DD upper bound.')] = None,
-        direction: Annotated[str, Field(description=(
-            '`oldest_first` (default) for the sequence of events, or `newest_first` when the latest matter first.'
-        ))] = 'oldest_first',
-        match: Annotated[str, Field(description=(
-            '`all` (default): every word somewhere in the entry. `phrase`: the words in that order, the sharpest '
-            'choice for a name or a quoted term. `any`: at least one word, to widen a search that found too '
-            'little; a common word then adds noise.'
-        ))] = 'all',
-        cursor: Annotated[str | None, Field(description=(
-            'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
-        ))] = None,
-        workspaces: Workspaces = 'current',
-        ctx: Context | None = None,
-    ) -> TimelinePacket:
-        import dataclasses
+@mcp_tool_guard('timeline', breach_check=True, content_readiness=True)
+def timeline(
+    query: Annotated[str, Field(description=(
+        'A few distinctive topic words, such as "retry limit"; at most 32 distinct words.'
+    ))],
+    from_date: Annotated[str | None, Field(description='Optional inclusive YYYY-MM-DD lower bound.')] = None,
+    to_date: Annotated[str | None, Field(description='Optional inclusive YYYY-MM-DD upper bound.')] = None,
+    direction: Annotated[str, Field(description=(
+        '`oldest_first` (default) for the sequence of events, or `newest_first` when the latest matter first.'
+    ))] = 'oldest_first',
+    match: Annotated[str, Field(description=(
+        '`all` (default): every word somewhere in the entry. `phrase`: the words in that order, the sharpest '
+        'choice for a name or a quoted term. `any`: at least one word, to widen a search that found too '
+        'little; a common word then adds noise.'
+    ))] = 'all',
+    cursor: Annotated[str | None, Field(description=(
+        'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
+    ))] = None,
+    workspaces: Workspaces = 'current',
+    ctx: Context | None = None,
+) -> TimelinePacket:
+    'List dated entries matching exact words, in time order, from source documents and memory.\n\n    Use when dates and sequence answer the question: when a topic first\n    appeared, how a decision changed. Not relevance: `recall` finds the best\n    explanation and `recent_context` shows recent activity without a topic.\n    Words match exactly, ignoring case and accents; nothing is ranked, scored\n    or read by a model.\n\n    Each item has a short `id` (inspect reads it whole), `content` (at most\n    800 characters; `shortened` when cut), and `timeline_at` with its\n    `time_basis` and `time_precision`: the metadata date that orders it, which\n    a date written in the text need not match. Where known it also carries\n    `source_path`, `section_path` and `workspace_id`, and a retained memory\n    revision its `invalid_at` and `superseded_by`.\n\n    A page holds up to 20 entries. A `cursor` means more may remain, even\n    after a short or empty page; continue only while the question needs more.\n    `cursor_stale` (retryable: sources, memory or workspace access changed)\n    or `invalid_cursor` means start again without the cursor.\n    `invalid_request` names the argument to fix; `timeline_unavailable` means\n    storage could not be read. Read-only; returned memory earns no lifecycle\n    credit.\n    '
+    import dataclasses
 
-        from daecore.memory.consent import consent_state
-        from daecore.server.reads.timeline import PageError, timeline_page
-        from daecore.server.scoping import _load_registry_or_none
+    from daecore.memory.consent import consent_state
+    from daecore.server.reads.timeline import PageError, timeline_page
+    from daecore.server.scoping import _load_registry_or_none
 
-        started = time.perf_counter()
+    started = time.perf_counter()
 
-        def failed(code: str, message: str):
-            return PendingToolResult(timeline_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
-                                               code=code, error=message, retryable=code in _RETRYABLE_CODES))
+    def failed(code: str, message: str):
+        return PendingToolResult(timeline_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
+                                           code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
-        try:
-            cwd = extract_request_cwd(ctx)
-            selection = resolve_workspace_selection(workspaces, cwd=cwd)
+    try:
+        cwd = extract_request_cwd(ctx)
+        selection = resolve_workspace_selection(workspaces, cwd=cwd)
 
-            def policy_snapshot():
-                registry = _load_registry_or_none()
-                if registry is None:
-                    raise PageError('timeline_unavailable', 'the workspace registry could not be read')
-                if resolve_workspace_selection(workspaces, cwd=cwd) != selection:
-                    raise PageError('cursor_stale', 'workspace access changed; restart without a cursor')
-                return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
+        def policy_snapshot():
+            registry = _load_registry_or_none()
+            if registry is None:
+                raise PageError('timeline_unavailable', 'the workspace registry could not be read')
+            if resolve_workspace_selection(workspaces, cwd=cwd) != selection:
+                raise PageError('cursor_stale', 'workspace access changed; restart without a cursor')
+            return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
 
-            store = get_context().memory_store(prepare=False)
-            page = timeline_page(
-                query, searcher=get_context().searcher(allow_build=False), memory_backend=store.backend if store else None,
-                selection=selection, policy_snapshot=policy_snapshot, from_date=from_date,
-                to_date=to_date, direction=direction, match=match, cursor=cursor,
-            )
-        except PageError as exc:
-            return failed(exc.code, str(exc))
-        except ValueError as exc:
-            return failed('invalid_request', str(exc))
-        except Exception:  # noqa: BLE001 untriaged
-            # Do not mislabel unavailable/corrupt storage as an empty timeline
-            # or as a transient cursor race. Doctor owns storage diagnostics.
-            return failed('timeline_unavailable', 'timeline storage could not be read; run daecore doctor')
-        try:
-            from daecore.observability.event_log import append_mcp_event
+        store = get_context().memory_store(prepare=False)
+        page = timeline_page(
+            query, searcher=get_context().searcher(allow_build=False), memory_backend=store.backend if store else None,
+            selection=selection, policy_snapshot=policy_snapshot, from_date=from_date,
+            to_date=to_date, direction=direction, match=match, cursor=cursor,
+        )
+    except PageError as exc:
+        return failed(exc.code, str(exc))
+    except ValueError as exc:
+        return failed('invalid_request', str(exc))
+    except Exception:  # noqa: BLE001 untriaged
+        # Do not mislabel unavailable/corrupt storage as an empty timeline
+        # or as a transient cursor race. Doctor owns storage diagnostics.
+        return failed('timeline_unavailable', 'timeline storage could not be read; run daecore doctor')
+    try:
+        from daecore.observability.event_log import append_mcp_event
 
-            append_mcp_event('read_audit', 'info', tool='timeline',
-                             records_read=len(page['items']),
-                             duration_ms=round((time.perf_counter() - started) * 1000, 1))
-        except Exception:  # noqa: BLE001 untriaged - telemetry cannot break a successful read
-            pass
-        # Chronological delivery has no relevance probability or memory credit.
-        return PendingToolResult(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
-
-    _tool.__name__ = 'timeline'
-    _tool.__doc__ = """List dated entries matching exact words, in time order, from source documents and memory.
-
-    Use when dates and sequence answer the question: when a topic first
-    appeared, how a decision changed. Not relevance: `recall` finds the best
-    explanation and `recent_context` shows recent activity without a topic.
-    Words match exactly, ignoring case and accents; nothing is ranked, scored
-    or read by a model.
-
-    Each item has a short `id` (inspect reads it whole), `content` (at most
-    800 characters; `shortened` when cut), and `timeline_at` with its
-    `time_basis` and `time_precision`: the metadata date that orders it, which
-    a date written in the text need not match. Where known it also carries
-    `source_path`, `section_path` and `workspace_id`, and a retained memory
-    revision its `invalid_at` and `superseded_by`.
-
-    A page holds up to 20 entries. A `cursor` means more may remain, even
-    after a short or empty page; continue only while the question needs more.
-    `cursor_stale` (retryable: sources, memory or workspace access changed)
-    or `invalid_cursor` means start again without the cursor.
-    `invalid_request` names the argument to fix; `timeline_unavailable` means
-    storage could not be read. Read-only; returned memory earns no lifecycle
-    credit.
-    """
-    return _tool
+        append_mcp_event('read_audit', 'info', tool='timeline',
+                         records_read=len(page['items']),
+                         duration_ms=round((time.perf_counter() - started) * 1000, 1))
+    except Exception:  # noqa: BLE001 untriaged - telemetry cannot break a successful read
+        pass
+    # Chronological delivery has no relevance probability or memory credit.
+    return PendingToolResult(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
 
 
-def _make_recent_context_tool():
-    """Build a queryless view of current source and memory activity."""
-    @mcp_tool_guard('recent_context', breach_check=True)
-    def _tool(
-        cursor: Annotated[str | None, Field(description=(
-            'The `cursor` an earlier page returned, for the next 10 older changes. Omit to start.'
-        ))] = None,
-        ctx: Context | None = None,
-    ) -> ActivityPacket:
-        import dataclasses
+@mcp_tool_guard('recent_context', breach_check=True)
+def recent_context(
+    cursor: Annotated[str | None, Field(description=(
+        'The `cursor` an earlier page returned, for the next 10 older changes. Omit to start.'
+    ))] = None,
+    ctx: Context | None = None,
+) -> ActivityPacket:
+    'Show the latest changes to source documents and memory, newest first.\n\n    Use when what changed recently is a real gap in the task, such as "what\n    changed since we last worked on this?". Do not call it routinely at\n    session start or after every message. For older dated material by topic\n    use `timeline`; for relevance, `recall`; for one entry in full, `inspect`.\n\n    A page holds up to 10 changes: source documents of the request\'s own\n    workspace, and owned or imported memory, which is installation-global.\n    Each document or imported file appears once however much of it changed.\n    Unchanged rebuilds and recall activity move nothing here; deleted,\n    retired, held or disabled material is left out. Each item has a short\n    `id`, `activity_at`, `activity_kind` (such as `source_changed`, `created`,\n    `imported`, `annotated`, `corrected`, `merged`), a bounded `content`\n    excerpt (`shortened` when cut) and, where known, `source_path`,\n    `workspace_id` and `origin`.\n\n    Continue with `cursor` only when the dates shown do not reach back far\n    enough; a short or empty page can still carry one, and an unreadable entry\n    advances the page with a notice. `activity_changed` or `cursor_stale`\n    (retryable: sources, memory activity or workspace access changed) or\n    `invalid_cursor` means start again without the cursor; `retrieval_busy`\n    means retry shortly. An unresolved workspace returns memory only, with a\n    `corpus_workspace_unresolved` notice. Read-only: no model runs and\n    nothing earns lifecycle credit.\n    '
+    import dataclasses
 
-        from daecore.memory.consent import consent_state
-        from daecore.server.reads.pagination import PageError
-        from daecore.server.reads.recent_context import ActivityChanged, recent_context_snapshot
-        from daecore.server.scoping import CorpusWorkspaceSelection, _load_registry_or_none
-        from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
-        from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
+    from daecore.memory.consent import consent_state
+    from daecore.server.reads.pagination import PageError
+    from daecore.server.reads.recent_context import ActivityChanged, recent_context_snapshot
+    from daecore.server.scoping import CorpusWorkspaceSelection, _load_registry_or_none
+    from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
+    from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
-        started = time.perf_counter()
+    started = time.perf_counter()
 
-        def failed(code: str, message: str):
-            return PendingToolResult(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
-                                               code=code, error=message, retryable=code in _RETRYABLE_CODES))
+    def failed(code: str, message: str):
+        return PendingToolResult(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
+                                           code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
-        try:
-            cwd = extract_request_cwd(ctx)
-            scope = resolve_request_workspace(cwd)
-            selection = (CorpusWorkspaceSelection.pinned(scope.workspace_id) if scope.resolved
-                         else CorpusWorkspaceSelection.unresolved(scope.reason, scope.display_name))
+    try:
+        cwd = extract_request_cwd(ctx)
+        scope = resolve_request_workspace(cwd)
+        selection = (CorpusWorkspaceSelection.pinned(scope.workspace_id) if scope.resolved
+                     else CorpusWorkspaceSelection.unresolved(scope.reason, scope.display_name))
 
-            def policy_snapshot():
-                if resolve_request_workspace(cwd) != scope:
-                    raise ActivityChanged('workspace access changed; retry the request')
-                registry = _load_registry_or_none()
-                return {'registry': dataclasses.asdict(registry) if registry is not None else None,
-                        'consent': consent_state()}
+        def policy_snapshot():
+            if resolve_request_workspace(cwd) != scope:
+                raise ActivityChanged('workspace access changed; retry the request')
+            registry = _load_registry_or_none()
+            return {'registry': dataclasses.asdict(registry) if registry is not None else None,
+                    'consent': consent_state()}
 
-            store = get_context().memory_store(prepare=False)
-            searcher = None
-            if selection.workspace_ids:
-                try:
-                    searcher = get_context().searcher(allow_build=False)
-                except (OSError, EncryptedDbUnavailable, SchemaMismatchError, EmbedderMismatchError, *DB_ERRORS):
-                    # Current activity can still read canonical memory when
-                    # the independently derived corpus index cannot be opened.
-                    pass
-            page = recent_context_snapshot(
-                searcher=searcher,
-                memory_backend=store.backend if store else None,
-                selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
-            )
-        except PageError as exc:
-            return failed(exc.code, str(exc))
-        except ActivityChanged as exc:
-            return failed('activity_changed', str(exc))
-        except ReadPoolUnavailable as exc:
-            return failed('retrieval_busy', str(exc))
-        except Exception:  # noqa: BLE001 untriaged
-            return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
-        try:
-            from daecore.observability.event_log import append_mcp_event
+        store = get_context().memory_store(prepare=False)
+        searcher = None
+        if selection.workspace_ids:
+            try:
+                searcher = get_context().searcher(allow_build=False)
+            except (OSError, EncryptedDbUnavailable, SchemaMismatchError, EmbedderMismatchError, *DB_ERRORS):
+                # Current activity can still read canonical memory when
+                # the independently derived corpus index cannot be opened.
+                pass
+        page = recent_context_snapshot(
+            searcher=searcher,
+            memory_backend=store.backend if store else None,
+            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
+        )
+    except PageError as exc:
+        return failed(exc.code, str(exc))
+    except ActivityChanged as exc:
+        return failed('activity_changed', str(exc))
+    except ReadPoolUnavailable as exc:
+        return failed('retrieval_busy', str(exc))
+    except Exception:  # noqa: BLE001 untriaged
+        return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
+    try:
+        from daecore.observability.event_log import append_mcp_event
 
-            append_mcp_event('read_audit', 'info', tool='recent_context',
-                             records_read=len(page['items']),
-                             duration_ms=round((time.perf_counter() - started) * 1000, 1))
-        except Exception:  # noqa: BLE001 untriaged - telemetry cannot break a successful read
-            pass
-        return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
-
-    _tool.__name__ = 'recent_context'
-    _tool.__doc__ = """Show the latest changes to source documents and memory, newest first.
-
-    Use when what changed recently is a real gap in the task, such as "what
-    changed since we last worked on this?". Do not call it routinely at
-    session start or after every message. For older dated material by topic
-    use `timeline`; for relevance, `recall`; for one entry in full, `inspect`.
-
-    A page holds up to 10 changes: source documents of the request's own
-    workspace, and owned or imported memory, which is installation-global.
-    Each document or imported file appears once however much of it changed.
-    Unchanged rebuilds and recall activity move nothing here; deleted,
-    retired, held or disabled material is left out. Each item has a short
-    `id`, `activity_at`, `activity_kind` (such as `source_changed`, `created`,
-    `imported`, `annotated`, `corrected`, `merged`), a bounded `content`
-    excerpt (`shortened` when cut) and, where known, `source_path`,
-    `workspace_id` and `origin`.
-
-    Continue with `cursor` only when the dates shown do not reach back far
-    enough; a short or empty page can still carry one, and an unreadable entry
-    advances the page with a notice. `activity_changed` or `cursor_stale`
-    (retryable: sources, memory activity or workspace access changed) or
-    `invalid_cursor` means start again without the cursor; `retrieval_busy`
-    means retry shortly. An unresolved workspace returns memory only, with a
-    `corpus_workspace_unresolved` notice. Read-only: no model runs and
-    nothing earns lifecycle credit.
-    """
-    return _tool
-
-
-def _register_recall_tools() -> None:
-    """Register the fixed recall surface: timeline + recent context.
-
-    `recall` registers itself through its own decorator above.
-    """
-    mcp.tool(name='timeline', structured_output=False)(_make_timeline_recall_tool())
-    mcp.tool(name='recent_context', structured_output=False)(_make_recent_context_tool())
-
-
-# Register the fixed recall tools immediately on import. The parent module
-# (mcp + config) is fully initialized before this module is imported.
-
-_register_recall_tools()
+        append_mcp_event('read_audit', 'info', tool='recent_context',
+                         records_read=len(page['items']),
+                         duration_ms=round((time.perf_counter() - started) * 1000, 1))
+    except Exception:  # noqa: BLE001 untriaged - telemetry cannot break a successful read
+        pass
+    return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000))

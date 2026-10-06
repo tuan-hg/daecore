@@ -185,7 +185,7 @@ def _exit_if_lifecycle_disabled() -> None:
 
 def _run_in_process_stdio() -> None:
     """Serve MCP in-process over stdio for explicit DAECORE_DAEMON_MODE=off."""
-    from daecore.server import run_stdio
+    from daecore.server.transport import run_stdio
     run_stdio()
 
 
