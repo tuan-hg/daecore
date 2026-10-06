@@ -33,7 +33,7 @@ _MUTATION_UNITS = {
         "memory-store-initialize",
         "package-convergence",
     },
-    "src/daecore/server/watcher.py": {
+    "src/daecore/server/watch_queues.py": {
         "live-reindex-watcher",
         "native-memory-sync",
     },

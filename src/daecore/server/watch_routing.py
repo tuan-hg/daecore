@@ -349,7 +349,8 @@ def _is_corpus_event_candidate(path: Path) -> bool:
     return path.suffix.lower() in PARSER_DOCUMENT_SUFFIXES
 
 
-def _path_within_or_equal(path: str | Path, root: str | Path) -> bool:
+def _lexically_within_or_equal(path: str | Path, root: str | Path) -> bool:
+    """Whether ``path`` is ``root`` or under it, comparing normalized absolute text without resolving links."""
     path_text = os.path.normcase(os.path.abspath(os.fspath(path)))
     root_text = os.path.normcase(os.path.abspath(os.fspath(root)))
     return path_text == root_text or path_text.startswith(root_text + os.sep)

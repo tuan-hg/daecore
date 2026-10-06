@@ -10,7 +10,7 @@ import pytest
 from watchdog.events import FileCreatedEvent, FileModifiedEvent
 
 from daecore.retrieval import delta as delta_module
-from daecore.server import watcher
+from daecore.server import watch_queues
 from daecore.server.watcher_state import read_corpus_pause
 from daecore.storage.index import connections, errors, metadata, pointer
 from tests._helpers.serving_index import publish_index
@@ -98,7 +98,7 @@ def test_only_a_later_publication_rearms_a_blocked_scope(watched_corpus, monkeyp
 def test_geometry_drift_pauses_once_without_reporting_recovery(watched_corpus, monkeypatch, overflow, error_type, reason):
     harness = watched_corpus
     if overflow:
-        monkeypatch.setattr(watcher, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+        monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
     paths = [harness.root / 'docs' / name for name in ('a.md', 'b.md')]
     for path in paths:
         path.write_text('# Guide\n', encoding='utf-8')
@@ -123,7 +123,7 @@ def test_geometry_drift_pauses_once_without_reporting_recovery(watched_corpus, m
 @pytest.mark.parametrize('permanent', [False, True])
 def test_recovery_retries_only_bad_files_and_keeps_healthy_files_live(watched_corpus, monkeypatch, permanent):
     harness = watched_corpus
-    monkeypatch.setattr(watcher, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+    monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
     paths = [harness.root / 'docs' / name for name in ('bad.md', 'good.md')]
     for path in paths:
         path.write_text('# Guide\n', encoding='utf-8')
@@ -153,7 +153,7 @@ def test_recovery_retries_only_bad_files_and_keeps_healthy_files_live(watched_co
 
 def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(watched_corpus, monkeypatch):
     harness = watched_corpus
-    monkeypatch.setattr(watcher, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+    monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
     bad, good, fresh = [harness.root / 'docs' / name for name in ('bad.md', 'good.md', 'fresh.md')]
     for path in (bad, good):
         path.write_text('# Guide\n', encoding='utf-8')
@@ -192,7 +192,7 @@ def test_foreground_observation_defers_inventory_work_and_can_run_between_paths(
     from daecore.daemon.quiescence import get_quiescence_controller
 
     harness = watched_corpus
-    monkeypatch.setattr(watcher, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+    monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
     paths = [harness.root / 'docs' / name for name in ('a.md', 'b.md')]
     for path in paths:
         path.write_text('# Guide\n', encoding='utf-8')

@@ -17,7 +17,7 @@ from watchdog.events import (
 
 from daecore.retrieval import delta as delta_module
 from daecore.retrieval import freshness
-from daecore.server import watch_events, watcher
+from daecore.server import watch_events, watch_queues
 from daecore.server.watcher_state import clear_corpus_pause, latch_corpus_pause
 from daecore.workspace.registry import set_workspace_disabled
 from tests._helpers.watching import wait_for
@@ -76,7 +76,7 @@ def test_generation_contention_defers_delta_without_an_error_receipt(watched_cor
     config = service._config_for_event_path(path)
     assert config is not None
     with generation_lease(config.index_path):
-        assert service._apply_corpus_queued_event(str(path), 'ws-test', config) is QueueOutcome.DEFER
+        assert service._watch_queues._apply_corpus_queued_event(str(path), 'ws-test', config) is QueueOutcome.DEFER
     assert not deltas and not harness.receipts('error')
     assert 'delta failed' not in capsys.readouterr().err
 
@@ -188,7 +188,7 @@ def test_a_routing_refusal_releases_the_startup_claim(watched_corpus, monkeypatc
 def test_a_discarded_startup_event_cannot_tag_a_later_live_edit_as_replay(watched_corpus, monkeypatch, deltas, overflow):
     harness = watched_corpus
     if overflow:
-        monkeypatch.setattr(watcher, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+        monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
     paths = [write_document(harness, name) for name in ('a.md', 'b.md')]
     latch_corpus_pause(scope='ws-test', reason='passage_geometry_drift', detail='old geometry', required_action='daecore refresh --all')
     harness.restart()
@@ -204,7 +204,7 @@ def test_a_discarded_startup_event_cannot_tag_a_later_live_edit_as_replay(watche
 def test_config_pause_retains_work_and_a_disabled_workspace_drops_it(watched_corpus, monkeypatch, deltas, overflow):
     harness = watched_corpus
     if overflow:
-        monkeypatch.setattr(watcher, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+        monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
     latch_corpus_pause(scope='ws-test', reason='global_config_invalid', detail='invalid authority', required_action='repair configuration')
     paths = [write_document(harness, name) for name in ('a.md', 'b.md')]
     harness.emit(*(FileCreatedEvent(str(path)) for path in paths))
@@ -230,7 +230,7 @@ def test_config_pause_retains_work_and_a_disabled_workspace_drops_it(watched_cor
 def test_repairing_a_config_pause_applies_retained_work(watched_corpus, monkeypatch, deltas, overflow):
     harness = watched_corpus
     if overflow:
-        monkeypatch.setattr(watcher, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+        monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
     latch_corpus_pause(scope='ws-test', reason='global_config_invalid', detail='invalid authority', required_action='repair configuration')
     paths = [write_document(harness, name) for name in ('a.md', 'b.md')]
     harness.emit(*(FileCreatedEvent(str(path)) for path in paths))

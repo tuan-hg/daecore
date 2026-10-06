@@ -11,7 +11,7 @@ from daecore.memory import native_import
 from daecore.memory.native_providers import SOURCE_CLAUDE
 from daecore.operations.context import current_operation_context
 from daecore.operations.contract import Authority, Effect
-from daecore.server import native_sync, watcher
+from daecore.server import native_sync, watch_queues
 from tests._helpers.watching import wait_for
 
 
@@ -81,7 +81,7 @@ def test_both_observers_route_native_content_only_to_its_consented_store_owner(n
 @pytest.mark.parametrize('failure', ['errors', 'transient_unavailable_sources', 'skipped_oversize'])
 def test_native_overflow_retries_only_its_root_without_false_removal_or_recovery(native_events, monkeypatch, permanent, failure):
     harness, sources = native_events
-    monkeypatch.setattr(watcher, 'NATIVE_CHANGE_QUEUE_LIMIT', 1)
+    monkeypatch.setattr(watch_queues, 'NATIVE_CHANGE_QUEUE_LIMIT', 1)
     paths = [native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md')]
     attempts = []
 

@@ -168,7 +168,7 @@ def delta_update_for_file(
     Caller responsibility:
       - Hold `_rebuild_lock` to serialize against full rebuilds.
       - Result-cache invalidation is the caller's concern (see
-        server._apply_delta_event).
+        ``server.corpus_mutation.CorpusMutation.apply_delta_event``).
     """
     abs_path = Path(abs_path)
     repo_root = Path(config.repo_root)

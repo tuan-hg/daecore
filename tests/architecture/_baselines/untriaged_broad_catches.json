@@ -276,11 +276,13 @@
   "Warmup.warm._track_rerank: except BaseException as exc": 1,
   "Warmup.warm: except BaseException as e": 1
  },
+ "src/daecore/server/watch_queues.py": {
+  "WatchQueues.close: except Exception as exc": 1
+ },
  "src/daecore/server/watcher.py": {
   "WatcherService._accept_corpus_deletion: except Exception": 1,
   "WatcherService._accept_corpus_event: except Exception": 1,
   "WatcherService._cleanup_failed_start: except Exception as exc": 1,
-  "WatcherService._close_change_queues: except Exception as exc": 1,
   "WatcherService._ensure_corpus_watch_coverage: except Exception as exc": 1,
   "WatcherService._is_native_memory_event_path: except Exception": 1,
   "WatcherService._native_watcher_supervisor: except Exception": 1,
