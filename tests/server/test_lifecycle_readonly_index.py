@@ -116,7 +116,7 @@ def test_opted_in_background_rebuild_is_dispatched_once(monkeypatch, tmp_path):
     monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _cfg: True)
     monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
     with lifecycle.ServingContext(_config(path)) as serving:
-        monkeypatch.setattr(serving, 'rebuild', rebuild)
+        monkeypatch.setattr(serving.index_rebuilds, 'rebuild', rebuild)
         try:
             first = serving.searcher()
             assert entered.wait(5)

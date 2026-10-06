@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from daecore.config import Config
-from daecore.server import lifecycle
+from daecore.server import lifecycle, model_residency
 from daecore.server.lifecycle import ServingContext
 from daecore.server.work import ServingClosed
 
@@ -24,9 +24,9 @@ class _Model:
 
 def test_construction_and_queryless_observation_create_nothing(tmp_path, monkeypatch):
     from daecore import paths
-    from daecore.server import lifecycle
+    from daecore.server import model_residency
 
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: pytest.fail('model construction'))
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: pytest.fail('model construction'))
     home = paths.home()
     with ServingContext(_config(tmp_path)) as serving:
         assert not serving.snapshot().embedder_resident
@@ -43,7 +43,7 @@ def test_concurrent_embedding_constructs_one_model(tmp_path, monkeypatch):
     import numpy as np
 
     from daecore.inference.model import registry
-    from daecore.server import lifecycle
+    from daecore.server import model_residency
 
     entered, release = threading.Event(), threading.Event()
     constructions = []
@@ -63,8 +63,8 @@ def test_concurrent_embedding_constructs_one_model(tmp_path, monkeypatch):
         return _Model()
 
     monkeypatch.setattr(registry, 'register_embed_model', register)
-    monkeypatch.setattr(lifecycle, 'make_embedder', construct)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', construct)
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     with ServingContext(_config(tmp_path)) as serving, ThreadPoolExecutor(2) as pool:
         def query():
             with serving.request():
@@ -86,7 +86,7 @@ def test_concurrent_embedding_constructs_one_model(tmp_path, monkeypatch):
 
 def test_failed_construction_can_retry_without_replacing_the_lifetime(tmp_path, monkeypatch):
     from daecore.inference.model import registry
-    from daecore.server import lifecycle
+    from daecore.server import model_residency
 
     attempts = 0
 
@@ -98,8 +98,8 @@ def test_failed_construction_can_retry_without_replacing_the_lifetime(tmp_path, 
         return _Model()
 
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
-    monkeypatch.setattr(lifecycle, 'make_embedder', construct)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', construct)
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     with ServingContext(_config(tmp_path)) as serving:
         with pytest.raises(RuntimeError, match='interrupted'):
             serving.embed('retry query')
@@ -124,8 +124,8 @@ def test_registration_failure_cannot_fall_through_to_model_construction(tmp_path
         return _Model()
 
     monkeypatch.setattr(registry, 'register_embed_model', register)
-    monkeypatch.setattr(lifecycle, 'make_embedder', construct)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', construct)
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     with ServingContext(_config(tmp_path)) as serving:
         with pytest.raises(failure) as caught:
             serving.embed('preparation failure')

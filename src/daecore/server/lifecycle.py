@@ -13,30 +13,14 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore.config import Config
-from daecore.inference.providers import query_path_providers
-from daecore.retrieval.embedders import make_embedder
 from daecore.retrieval.freshness import index_is_stale
-from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
-from daecore.server import boot_profile
+from daecore.retrieval.searcher import SemanticSearcher
+from daecore.server.index_rebuilds import IndexRebuilds
 from daecore.server.memory_projection import MemoryProjection
+from daecore.server.model_residency import ModelResidency
+from daecore.server.warmup import Warmup
 from daecore.server.work import ServingClosed, ServingWork
 from daecore.storage.index import errors
-
-
-def _resolve_rerank_eager() -> tuple[str, bool]:
-    """Resolve ``DAECORE_RERANK_MODE`` and decide whether warmup eagerly loads
-    the reranker.
-
-    Returns ``(mode, eager)`` where ``mode`` is the lowercased env value
-    (empty string when unset) and ``eager`` is True only when the recall path
-    consumes the cross-encoder (``'replace'``). The readiness coordinator
-    (``server.readiness``) drives warm-up at daemon startup. Reranker failure
-    enters its qualified fusion-only fallback; failure of the critical
-    embedder execution is surfaced to readiness and never deferred to the
-    first recall.
-    """
-    mode = resolve_rerank_mode()
-    return mode, mode == 'replace'
 
 
 class ResidentDeltaEmbedderHandle:
@@ -87,8 +71,6 @@ class ServingContext:
 
     def __init__(self, config: Config | None = None) -> None:
         self._config: Config | None = config
-        self._model = None
-        self._model_key: tuple | None = None
         from daecore.server._embedding_handoff import EmbeddingHandoff
 
         self._embedding_handoff = EmbeddingHandoff()
@@ -96,14 +78,8 @@ class ServingContext:
             config=self.config, model=lambda: self._get_model(),
             store=lambda: self._memory_store, handoff=self._embedding_handoff,
         )
-        self._model_primed = False
         self._searcher: SemanticSearcher | None = None
         self._stale_check_done: bool = False
-        # Set once warm-up has sized the search envelope and scheduled the
-        # first preload; a searcher reopened after that warms itself.
-        self._search_warmed: bool = False
-        self._delta_embedder = None
-        self._delta_embedder_key: tuple | None = None
         self._searcher_generation_token: tuple[int, float, int] | None = None
         self._singleton_lock: threading.RLock = threading.RLock()
         self._memory_store = None
@@ -114,6 +90,21 @@ class ServingContext:
         self._closed = False
         self._close_lock = threading.Lock()
         self._pending_close: list[object] = []
+        # Collaborators call this context's config() on each use, as its own
+        # methods do.
+        self._model_residency = ModelResidency(
+            config=lambda: self.config(), ensure_open=self._ensure_open,
+            model_build_lock=self._model_build_lock, singleton_lock=self._singleton_lock,
+            keep_failed_close=self._keep_for_close,
+        )
+        self._index_rebuilds = IndexRebuilds(
+            config=lambda: self.config(), work=self._work,
+            rebuild_lock=self._rebuild_lock, retire_searcher=self._retire_searcher,
+        )
+        self._warmup = Warmup(
+            self, get_model=lambda **kwargs: self._get_model(**kwargs),
+            stopping=self._work.stopping, skip_stale_check=self._skip_lazy_stale_check,
+        )
         from daecore.server.rate_limit import MCPRateLimiter
         from daecore.server.readiness import ReadinessCoordinator
         from daecore.server.watcher import WatcherService
@@ -142,6 +133,10 @@ class ServingContext:
         """A lazy document encoder; unchanged files never load a model."""
         return self._delta_handle
 
+    @property
+    def index_rebuilds(self):
+        return self._index_rebuilds
+
     def snapshot(self) -> ServingSnapshot:
         # These are independent advisory facts. Do not take the construction
         # lock: health must remain responsive while a store or index opens.
@@ -149,7 +144,7 @@ class ServingContext:
         return ServingSnapshot(
             self._started_mono, self._started_wall,
             Path(config.index_path) if config is not None else None,
-            self._model is not None, searcher is not None,
+            self._model_residency.model is not None, searcher is not None,
             searcher is not None and searcher.reranker_status == 'warm',
             self._work.stopping.is_set(),
         )
@@ -268,15 +263,14 @@ class ServingContext:
         with self._rebuild_lock, self._model_build_lock, self._singleton_lock:
             if not self._closed:
                 seen = set()
-                for resource in (self._searcher, self._memory_store, self._delta_embedder, self._model):
+                for resource in (self._searcher, self._memory_store, *self._model_residency.retire()):
                     if resource is not None and id(resource) not in seen:
                         self._pending_close.append(resource)
                         seen.add(id(resource))
                 self._closed = True
                 self._embedding_handoff.close()
-                self._searcher = self._memory_store = self._delta_embedder = self._model = None
-                self._model_primed = self._search_warmed = False
-                self._searcher_generation_token = self._delta_embedder_key = self._model_key = None
+                self._searcher = self._memory_store = None
+                self._searcher_generation_token = None
         pending = []
         for resource in self._pending_close:
             close = getattr(resource, 'close', None)
@@ -419,11 +413,11 @@ class ServingContext:
 
     def _probe_similar_memory(self, content: str):
         """Use warm resources; the writer turns unavailable hints into a notice."""
-        if self._work.stopping.is_set() or not self._model_primed:
+        if self._work.stopping.is_set() or not self._model_residency.primed:
             raise RuntimeError('similarity resources are not ready')
         # Capture published owners without loading a model or generation here.
         # Let a concurrent retirement reach the writer's optional-probe handler.
-        searcher, model = self._searcher, self._model
+        searcher, model = self._searcher, self._model_residency.model
         if searcher is None or model is None:
             raise RuntimeError('similarity resources are unavailable')
         identity = getattr(model, 'execution_identity', None)
@@ -443,142 +437,15 @@ class ServingContext:
 
 
     def _get_model(self, *, wait: bool = False):
-        # Warm path must be genuinely local. Model staging may consult the Hugging
-        # Face cache/network, so doing it before this singleton check turns every
-        # query into a potential I/O operation even when the model is already live.
-        with self._singleton_lock:
-            self._ensure_open()
-            if self._model is not None:
-                return self._model
-
-        cfg = self.config()
-        # Resolve the registered bundle OUTSIDE every lock read by requests.
-        # Foreground callers refuse contention promptly. Background warmup uses
-        # the existing bounded wait for staging and cache ownership.
-        # Missing bytes, invalid registration, and ownership failures must reach
-        # the caller unchanged. Retrying through construction could hide the
-        # first error or wait behind preparation that already refused this call.
-        from daecore.inference.model.registry import register_embed_model
-
-        register_embed_model(cfg.embedder_model, wait=wait)
-        # Construction takes the dedicated build lock, NEVER the singleton lock:
-        # `make_embedder` re-enters staging (and waits there), so holding
-        # `_singleton_lock` across it would stall every reader of that lock —
-        # the warm-admission gate and the daemon's readiness path included —
-        # for the length of a cold download. Double-checked publish, so a
-        # thread that waited out a sibling's construction reuses its result.
-        from daecore.inference.execution import request_lock
-
-        providers = query_path_providers()
-        from daecore.inference.profile import ModelRole, placement
-
-        key = (cfg.embedder_model, placement(ModelRole.QUERY_EMBEDDING).realization, tuple(providers))
-        with request_lock(self._model_build_lock, provider=providers[0], availability_wait=False):
-            with self._singleton_lock:
-                if self._model is not None:
-                    return self._model
-            # The query-time embedder must use the same authority-resolved model
-            # as the indexer; otherwise queries vectorize with bge-base
-            # while the index was built with a LoRA (or vice-versa) and recall
-            # collapses.
-            model = make_embedder(
-                providers=providers,
-                model_id=cfg.embedder_model,
-                **({'share_with': self._delta_embedder}
-                   if self._delta_embedder is not None and self._delta_embedder_key == key else {}),
-            )
-            with self._singleton_lock:
-                if self._model is None:
-                    self._model = model
-                    self._model_key = key
-                return self._model
-
+        return self._model_residency.query_model(wait=wait)
 
     def _resident_delta_embedder(self):
-        """Daemon-resident corpus-embedding session for watched-file deltas.
+        return self._model_residency.delta_embedder()
 
-        One reusable session serves every incremental file change instead of a
-        multi-second cold load per changed file. Keyed by the active profile's
-        corpus placement, so a placement change rebuilds it; gated by the shared
-        circuit breaker, so a suspect corpus-embedding role refuses the session
-        (the watcher defers the work) instead of re-running a failing device.
-        Raises when construction fails or the breaker is open; the caller treats
-        that as a deferred delta, never a crash.
-        """
-        from daecore.inference.profile import (
-            ModelRole,
-            ResidencyRefused,
-            breaker_snapshot,
-            note_failure,
-            placement,
-            should_attempt,
-        )
-        from daecore.inference.providers import embedder_providers
-
-        corpus = placement(ModelRole.CORPUS_EMBEDDING)
-        cfg = self.config()
-        key = (cfg.embedder_model, corpus.realization, tuple(corpus.provider_chain))
-        if not should_attempt(ModelRole.CORPUS_EMBEDDING):
-            snapshot = breaker_snapshot(ModelRole.CORPUS_EMBEDDING)
-            with self._singleton_lock:
-                previous = self._delta_embedder
-                self._delta_embedder = None
-                self._delta_embedder_key = None
-            self._close_embedding_view(previous)
-            raise ResidencyRefused(
-                f'corpus embedding is {snapshot.state} '
-                f'({snapshot.last_failure_reason}); deferring live updates'
-            )
+    def _keep_for_close(self, resource) -> None:
+        """Keep a resource whose release failed owned until shutdown retries it."""
         with self._singleton_lock:
-            self._ensure_open()
-            if self._delta_embedder is not None and self._delta_embedder_key == key:
-                return self._delta_embedder
-        from daecore.inference.execution import request_lock
-
-        with request_lock(self._model_build_lock, provider=corpus.provider_chain[0], availability_wait=False):
-            with self._singleton_lock:
-                if (
-                    self._delta_embedder is not None
-                    and self._delta_embedder_key == key
-                ):
-                    return self._delta_embedder
-            try:
-                model = make_embedder(
-                    providers=embedder_providers(),
-                    model_id=cfg.embedder_model,
-                    **({'share_with': self._model}
-                       if self._model is not None and self._model_key == key else {}),
-                )
-            except Exception as exc:
-                note_failure(
-                    ModelRole.CORPUS_EMBEDDING,
-                    exc,
-                    context='resident session construction failed',
-                )
-                # ResidencyRefused = "already fed the breaker": the embed path
-                # re-raises it without a second note_failure.
-                raise ResidencyRefused(
-                    f'resident session construction failed: '
-                    f'{type(exc).__name__}: {exc}'
-                ) from exc
-            with self._singleton_lock:
-                previous = self._delta_embedder
-                self._delta_embedder = model
-                self._delta_embedder_key = key
-            self._close_embedding_view(previous)
-            return model
-
-    def _close_embedding_view(self, previous):
-        close = getattr(previous, 'close', None)
-        if callable(close):
-            try:
-                close()
-            except BaseException:
-                # Publication can replace a view before its native release
-                # finishes. Keep failed cleanup owned for shutdown's retry.
-                with self._singleton_lock:
-                    self._pending_close.append(previous)
-                raise
+            self._pending_close.append(resource)
 
 
     def searcher(self, *, allow_build: bool = True) -> SemanticSearcher | None:
@@ -625,7 +492,7 @@ class ServingContext:
         # used by ``_background_rebuild_and_swap`` and CLI refresh.
         if not gens.index_exists(config.index_path):
             if allow_build:
-                self.run_background('daecore-first-build', self._background_first_build)
+                self._index_rebuilds.start_first_build()
             # Only the build kernel publishes a usable generation. In particular,
             # a schema-only file is not a valid empty retrieval index.
             return None
@@ -640,7 +507,7 @@ class ServingContext:
                             "(serving existing snapshot until swap)...",
                             file=sys.stderr,
                         )
-                        self._start_background_rebuild("stale_index_opt_in")
+                        self._index_rebuilds.start_background_rebuild("stale_index_opt_in")
                     elif envconf.get('DAECORE_WARMUP_SKIP_REBUILD'):
                         print(
                             "daecore: WARNING — index is stale; serving as-is per "
@@ -712,8 +579,7 @@ class ServingContext:
                 # A generation reopened after warm-up starts with an empty
                 # share of the search cache; warm it again. Warm-up itself
                 # schedules the first searcher's pass once the envelope exists.
-                if self._search_warmed:
-                    self._schedule_search_preload(searcher)
+                self._warmup.preload_reopened(searcher)
                 return self._searcher
             else:
                 raise RuntimeError(
@@ -763,9 +629,7 @@ class ServingContext:
             # This exact session has completed inference. Query-cache hits are
             # session-bound too. Duplicate detection needs this fact, not the
             # independent reranker's construction or whole-serving readiness.
-            with self._singleton_lock:
-                if self._model is model:
-                    self._model_primed = True
+            self._model_residency.mark_primed(model)
         return pairs
 
 
@@ -813,10 +677,10 @@ class ServingContext:
         return self._cold_component_for(self._searcher)
 
     def _cold_component_for(self, searcher) -> str | None:
-        model = self._model
+        model = self._model_residency.model
         if self.index_build_in_progress() and searcher is None:
             return 'index'
-        if model is None or searcher is None or not self._model_primed:
+        if model is None or searcher is None or not self._model_residency.primed:
             return 'recall-path'
         try:
             if searcher.reranker_status == 'cold':
@@ -837,498 +701,24 @@ class ServingContext:
         self.run_background('daecore-recall-warm', run)
 
     def warm(self) -> None:
-        """Pre-load DB + embedder + reranker so first tool call is hot.
-
-        Strategy:
-          - First-build path: build the first valid generation in the background;
-            readiness waits for it while tools report that the index is building.
-          - Existing-index path: open the searcher against the existing (possibly
-            stale) index immediately, warm embedder + reranker ONNX in parallel
-            (independent loads). If stale, start a background rebuild that
-            writes to a temp file and atomic-swaps when complete; tool calls during
-            the rebuild are served from the existing snapshot, not blocked.
-
-          Stale index default: serve as-is until live reindex or explicit refresh.
-          ``DAECORE_AUTO_REFRESH_ON_STALE=1`` opts into background stale rebuild.
-          ``DAECORE_WARMUP_SKIP_REBUILD=1`` keeps the old debug opt-out explicit.
-
-        ``searcher`` refuses schema or embedder drift and directs the
-        operator to an explicit refresh; a read request never repairs the index.
-        """
-        t_total = time.perf_counter()
-
-        t = time.perf_counter()
-        config = self.config()
-        boot_profile.stage('config_load', (time.perf_counter() - t) * 1000)
-        skip = bool(envconf.get('DAECORE_WARMUP_SKIP_REBUILD'))
-        t = time.perf_counter()
-        from daecore.storage.index import generations as gens
-        # Resolve the pointer: the generational layout retires the bare index.db, so
-        # a raw exists-check would report is_first_build=True on every daemon start
-        # and dispatch a needless full-corpus rebuild each boot.
-        is_first_build = not gens.index_exists(config.index_path)
-        boot_profile.stage('index_path_check', (time.perf_counter() - t) * 1000)
-
-        if is_first_build:
-            print('daecore: building the first index in the background...', file=sys.stderr)
-            t = time.perf_counter()
-            self.run_background('daecore-first-build', self._background_first_build)
-            boot_profile.stage('first_build_dispatch', (time.perf_counter() - t) * 1000)
-            is_stale = False
-        else:
-            t = time.perf_counter()
-            is_stale = index_is_stale(config)
-            boot_profile.stage('stale_check', (time.perf_counter() - t) * 1000)
-
-        boot_profile.state(first_build=is_first_build, stale=is_stale, skip=skip)
-
-        # One envelope per process, from the operator override or the host's
-        # memory: it sizes the dense cache and what the preload may keep resident.
-        t = time.perf_counter()
-        from daecore.retrieval.dense import activate_search_budget
-
-        budget = activate_search_budget()
-        boot_profile.stage('search_budget', (time.perf_counter() - t) * 1000)
-        boot_profile.state(search_budget_source=budget.source, search_budget_mb=budget.limit_bytes >> 20)
-
-        # Suppress the lazy stale-check inside ``searcher`` — staleness is
-        # owned by this function from here on out.
-        with self._singleton_lock:
-            self._stale_check_done = True
-
-        t = time.perf_counter()
-        searcher = self.searcher(allow_build=False)
-        boot_profile.stage('searcher_open', (time.perf_counter() - t) * 1000)
-
-        rerank_mode, rerank_eager = _resolve_rerank_eager()
-        boot_profile.state(
-            rerank_eager=rerank_eager, rerank_mode=rerank_mode or 'off',
-        )
-
-        # Parallel ONNX init: embedder warmup || reranker session construction
-        # (when eager). The reranker inference probe runs only after both threads
-        # settle so two accelerator executions do not compete during startup.
-        index_err: list[BaseException] = []
-        embed_err: list[BaseException] = []
-        rerank_err: list[BaseException] = []
-        embed_dt: list[float] = [0.0]
-        rerank_dt: list[float] = [0.0]
-
-        def _track_embed() -> None:
-            t0 = time.perf_counter()
-            try:
-                # Parallel startup can briefly own the model-cache guard.
-                self._get_model(wait=True)
-                self.embed("warmup")
-            except BaseException as e:  # noqa: BLE001 — surface, don't crash
-                embed_err.append(e)
-            embed_dt[0] = (time.perf_counter() - t0) * 1000
-
-        def _track_rerank() -> None:
-            nonlocal searcher
-            t0 = time.perf_counter()
-            if searcher is None:
-                try:
-                    searcher = self._wait_for_first_index()
-                except BaseException as exc:  # noqa: BLE001 untriaged
-                    index_err.append(exc)
-                    return
-            if not rerank_eager:
-                # Stage still emitted (with 0.0ms) so the trace shape stays
-                # stable for grep / dashboards; pair with the state line above
-                # to disambiguate skipped from instant.
-                rerank_dt[0] = (time.perf_counter() - t0) * 1000
-                return
-            try:
-                if searcher is not None:
-                    # The embedder can briefly own the shared cache guard.
-                    # Wait for that update, not for a competing bundle download.
-                    searcher.prepare_reranker(cache_wait=True)
-            except BaseException as e:  # noqa: BLE001 untriaged
-                rerank_err.append(e)
-            rerank_dt[0] = (time.perf_counter() - t0) * 1000
-
-        t_parallel = time.perf_counter()
-        t_embed = threading.Thread(target=_track_embed, name='daecore-embedder-warmup')
-        t_rerank = threading.Thread(target=_track_rerank, name='daecore-reranker-warmup')
-        started = []
-        try:
-            for thread in (t_embed, t_rerank):
-                try:
-                    thread.start()
-                finally:
-                    if thread.ident is not None:
-                        started.append(thread)
-        finally:
-            # A failed second start still leaves the first native load owned.
-            for thread in started:
-                thread.join()
-        parallel_dt = (time.perf_counter() - t_parallel) * 1000
-
-        rerank_prime_dt = 0.0
-        if rerank_eager and searcher is not None and not rerank_err:
-            t0 = time.perf_counter()
-            try:
-                # Constructing an ONNX session is not sufficient on providers
-                # that defer graph/kernel work to first inference. Execute a
-                # synthetic representative batch after embedder warmup so eager
-                # load removes the first-real-recall penalty without competing
-                # accelerator work.
-                searcher.warm_reranker()
-            except BaseException as e:  # noqa: BLE001 untriaged
-                rerank_err.append(e)
-            rerank_prime_dt = (time.perf_counter() - t0) * 1000
-
-        boot_profile.stage('embedder_warmup', embed_dt[0])
-        boot_profile.stage('reranker_init', rerank_dt[0])
-        boot_profile.stage('parallel_block', parallel_dt)
-        boot_profile.stage('reranker_prime', rerank_prime_dt)
-        boot_profile.stage('reranker_warmup', rerank_dt[0] + rerank_prime_dt)
-
-        if index_err:
-            raise index_err[0]
-        if embed_err:
-            # Creating the singleton is not readiness proof: provider graph or
-            # first-inference work can fail only when embed() actually runs. Never
-            # publish a full posture from an object that failed this execution or
-            # push the same failure onto the first recall.
-            print(f"daecore: embedder warmup failed ({embed_err[0]})", file=sys.stderr)
-            raise RuntimeError(
-                f'critical embedder warm-up failed: {embed_err[0]}'
-            ) from embed_err[0]
-        if rerank_err:
-            # Reranker failure is non-fatal: retrieval keeps the fused order and
-            # exposes the degradation on the response and diagnostic surfaces.
-            print(f"daecore: reranker warmup failed ({rerank_err[0]})", file=sys.stderr)
-
-        # Existing stale snapshots serve as-is by default. Operators who explicitly
-        # opt into AUTO_REFRESH get a temp-file rebuild + atomic swap; ordinary
-        # recall/read access does not start rebuild work.
-        if is_stale and not is_first_build:
-            if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE') and not skip:
-                print(
-                    "daecore: index stale; rebuilding in background because "
-                    "DAECORE_AUTO_REFRESH_ON_STALE=1 (serving existing snapshot "
-                    "until swap)...",
-                    file=sys.stderr,
-                )
-                t = time.perf_counter()
-                self._start_background_rebuild("warmup_stale_index_opt_in")
-                boot_profile.stage('background_rebuild_dispatch', (time.perf_counter() - t) * 1000)
-            else:
-                print(
-                    "daecore: WARNING — index is stale; serving as-is per "
-                    f"{'DAECORE_WARMUP_SKIP_REBUILD=1' if skip else 'default no-auto-refresh'}. "
-                    "Run `daecore refresh` when ready.",
-                    file=sys.stderr,
-                )
-
-        self._search_warmed = True
-        self._schedule_search_preload(searcher)
-
-        boot_profile.stage('total', (time.perf_counter() - t_total) * 1000)
-
-    def _schedule_search_preload(self, searcher) -> None:
-        """Warm one searcher's share of the search cache on a background worker.
-
-        Off the request path: a query arriving meanwhile loads what it needs
-        itself and the preload simply finds those entries present. Each
-        searcher gets its own worker, so a generation reopened while the
-        previous preload winds down is warmed too. A daemon already stopping
-        has no first recall left to warm.
-        """
-        if searcher is None or not envconf.get('DAECORE_SEARCH_PRELOAD'):
-            return
-        try:
-            self.run_background(f'daecore-search-preload-{id(searcher)}', lambda: self._preload_search(searcher))
-        except ServingClosed:
-            boot_profile.state(search_preload_skipped='stopping')
-        except Exception as exc:  # noqa: BLE001 - optional warming cannot refuse a healthy request
-            boot_profile.state(search_preload_skipped=type(exc).__name__)
-            print(f'daecore: search preload could not start ({exc})', file=sys.stderr)
-
-    def _preload_search(self, searcher) -> None:
-        """Warm sign codes, the keyword reader and resident rows before the first recall."""
-        from daecore.retrieval.searcher import RetrievalStateChanged
-        from daecore.storage.database import ReadPoolUnavailable
-
-        t = time.perf_counter()
-        try:
-            report = searcher.preload_search_state(should_stop=self._work.stopping.is_set, pace_seconds=0.002)
-        except (RetrievalStateChanged, ReadPoolUnavailable) as exc:
-            # The searcher reloaded or its readers were busy: ordinary daemon
-            # conditions the pass is designed to yield to, not failures.
-            boot_profile.state(search_preload_skipped=type(exc).__name__)
-            return
-        except (errors.SchemaMismatchError, errors.EmbedderMismatchError, ValueError) as exc:
-            # Preload is a read: the operator's explicit refresh owns repair.
-            boot_profile.state(search_preload_failed=type(exc).__name__)
-            print(f'daecore: search preload found an invalid index ({exc}); run `daecore refresh --all`.',
-                  file=sys.stderr)
-            return
-        except Exception as exc:  # noqa: BLE001 — availability work; a failure never blocks serving
-            print(f"daecore: search preload failed ({exc})", file=sys.stderr)
-            return
-        boot_profile.stage('search_preload', (time.perf_counter() - t) * 1000)
-        if report is not None:
-            boot_profile.state(search_preload_code_blocks=report['code_blocks'], search_preload_row_blocks=report['row_blocks'],
-                           search_preload_resident=report['rows_resident'], search_preload_stopped=report['stopped'])
-
-    def _start_background_rebuild(self, reason: str) -> bool:
-        started = self.run_background('daecore-rebuild', self._run_automatic_index_build)
-        if started:
-            boot_profile.state(background_rebuild_started=reason)
-        return started
+        """Pre-load DB + embedder + reranker so first tool call is hot."""
+        self._warmup.warm()
 
     def index_build_in_progress(self) -> bool:
         """Observe the owned first build without opening an index or model."""
-        return self._work.running('daecore-first-build')
+        return self._index_rebuilds.first_build_in_progress()
 
-    def _background_first_build(self) -> None:
-        from daecore.storage.index import generations as gens
+    def _skip_lazy_stale_check(self) -> None:
+        with self._singleton_lock:
+            self._stale_check_done = True
 
-        # An operator may have published while this worker was starting.
-        if gens.index_exists(self.config().index_path):
-            return
-        try:
-            swapped = self._run_automatic_index_build()
-        except Exception as exc:  # noqa: BLE001 untriaged
-            print(f'daecore: first index build failed ({exc})', file=sys.stderr)
-            return
-        print(
-            'daecore: first index build complete' if swapped else
-            'daecore: first index build deferred or failed; run `daecore refresh`',
-            file=sys.stderr,
-        )
-
-    def _wait_for_first_index(self):
-        """Wait only in owned warm-up work, never in a request or health read."""
-        from daecore.server.readiness import IndexUnavailable
-        from daecore.storage.index import generations as gens
-
-        if not self._work.wait_for('daecore-first-build'):
-            raise ServingClosed('the daemon stopped during the first index build')
-        searcher = self.searcher(allow_build=False)
-        if searcher is None:
-            raise IndexUnavailable(gens.generation_token(self.config().index_path))
-        return searcher
-
-    def _run_automatic_index_build(self) -> bool:
-        """Run one daemon-owned build only while background mutation is admitted."""
-        from daecore.daemon.quiescence import background_mutation_unit
-
-        with background_mutation_unit("automatic-index-build") as admitted:
-            if not admitted:
-                return False
-            return bool(self.rebuild())
-
-
-    def rebuild(self, config_override=None) -> bool:
-        """Gate every automatic build on the cross-process generation lease.
-
-        A daemon never self-fences. Before taking the lease, resolve the build
-        residency: a rebuild the residency decision rules `offline-required` is
-        DEFERRED to an operator `daecore refresh` (which enters the exclusive
-        maintenance fence) rather than forced from inside the live daemon. The
-        deferral is recorded durably and cleared on the next successful automatic
-        build. The residency decision never raises; the kernel-raised escalation is
-        a mid-build backstop caught below.
-        """
-        from daecore.inference.residency import (
-            ResidencyEscalationRequired,
-            ResidencyMode,
-        )
-        from daecore.retrieval.build.vectors import BuildCancelled
-        from daecore.retrieval.resource_posture import (
-            clear_daemon_residency_skip,
-            decide_daemon_build_residency,
-            record_daemon_residency_skip,
-        )
-        from daecore.storage.index import generations as gens
-
-        config = config_override if config_override is not None else self.config()
-        decision = decide_daemon_build_residency(config)
-        if decision.mode is ResidencyMode.OFFLINE_REQUIRED:
-            # A daemon never self-fences: record the deferral and wait for an
-            # operator refresh. This is not a build failure — no error reindex
-            # event is appended for it.
-            skip_recorded = record_daemon_residency_skip(config, decision)
-            if not skip_recorded:
-                print(
-                    'daecore: residency skip marker could not be recorded; '
-                    'status and doctor may not show this deferred rebuild',
-                    file=sys.stderr,
-                )
-            print(
-                f'daecore: automatic index build deferred ({decision.reason})',
-                file=sys.stderr,
-            )
-            return False
-        try:
-            with gens.generation_lease(config.index_path):
-                swapped = (
-                    self._background_rebuild_and_swap_leased()
-                    if config_override is None
-                    else self._background_rebuild_and_swap_leased(config)
-                )
-        except gens.GenerationLeaseHeldError as exc:
-            print(f'daecore: background rebuild skipped ({exc})', file=sys.stderr)
-            return False
-        except BuildCancelled:
-            # The build yielded to a manual refresh's priority fence at a durable
-            # batch boundary. Not a failure (no error reindex event), and caught
-            # HERE because BuildCancelled subclasses KeyboardInterrupt — the
-            # leased helper's `except Exception` classification deliberately
-            # lets it through, and uncaught it would kill the rebuild thread
-            # with a traceback. No retry storm follows: while the fence is up,
-            # new automatic builds are refused at quiescence admission, so the
-            # next attempt runs after the manual refresh completes.
-            print(
-                'daecore: automatic index build yielded to a manual refresh',
-                file=sys.stderr,
-            )
-            return False
-        except ResidencyEscalationRequired as exc:
-            # Backstop: the build kernel resolved `offline-required` mid-build (a
-            # residency change since the pre-lease check). A daemon never
-            # self-fences, so record the deferral and leave the index unchanged.
-            skip_recorded = record_daemon_residency_skip(config, exc.decision)
-            if not skip_recorded:
-                print(
-                    'daecore: residency skip marker could not be recorded; '
-                    'status and doctor may not show this deferred rebuild',
-                    file=sys.stderr,
-                )
-            print(
-                f'daecore: automatic index build deferred ({exc.decision.reason})',
-                file=sys.stderr,
-            )
-            return False
-        if swapped:
-            clear_daemon_residency_skip(config)
-        return swapped
-
-
-    def _background_rebuild_and_swap_leased(self, config_override=None) -> bool:
-        """Run the same resumable generation kernel used by operator refreshes."""
-        from daecore.retrieval.rebuild import rebuild_while_leased
-        from daecore.workspace.registry import load_registry
-
-        config = config_override if config_override is not None else self.config()
-        try:
-            from daecore.inference.model.registry import register_embed_model
-
-            register_embed_model(config.embedder_model)
-        except Exception:  # noqa: BLE001 - build initialization reports the failure
-            pass
-
-        t0 = time.perf_counter()
-        with self._rebuild_lock:
-            try:
-                result = rebuild_while_leased(
-                    config,
-                    load_registry(),
-                    # This is the one build the manual-priority fence exists to
-                    # displace: automatic, daemon-owned, holding the generation
-                    # lease an operator refresh is waiting for.
-                )
-            except Exception as exc:  # noqa: BLE001 - classified below for durable evidence
-                from daecore.inference.residency import ResidencyEscalationRequired
-                from daecore.retrieval.build.identity import BuildIdentityError
-                from daecore.retrieval.build.state import BuildStateIntegrityError
-                from daecore.storage.index.key import IndexKeyUnavailable
-
-                if isinstance(exc, ResidencyEscalationRequired):
-                    # Not a build failure: the caller records a residency skip and a
-                    # daemon never self-fences. Re-raise so it is NOT logged as an
-                    # error reindex event.
-                    raise
-                if isinstance(exc, IndexKeyUnavailable):
-                    category = "index key unavailable"
-                elif isinstance(exc, BuildIdentityError | BuildStateIntegrityError):
-                    category = "build identity invalid"
-                else:
-                    category = "build failed"
-                try:
-                    from daecore.server.watch_events import _append_reindex_event
-
-                    _append_reindex_event({
-                        "kind": "error",
-                        "source_path": "<automatic-index-build>",
-                        "error": f"{category}: {type(exc).__name__}",
-                        "inserted": 0,
-                        "deleted": 0,
-                        "unchanged": 0,
-                        "chunk_count": 0,
-                    })
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
-                print(
-                    f"daecore: background {category} ({exc}); existing index unchanged",
-                    file=sys.stderr,
-                )
-                return False
-            if result.get("memory_projection_degraded"):
-                error_type = str(
-                    result.get("memory_projection_error_type") or "unknown error"
-                )
-                try:
-                    from daecore.server.watch_events import _append_reindex_event
-
-                    _append_reindex_event({
-                        "kind": "error",
-                        "source_path": "<automatic-index-build>",
-                        "error": f"memory projection degraded: {error_type}",
-                        "inserted": 0,
-                        "deleted": 0,
-                        "unchanged": 0,
-                        "chunk_count": int(result.get("chunk_count", 0)),
-                    })
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
-                print(
-                    f"daecore: background rebuild published with memory projection "
-                    f"degraded ({error_type})",
-                    file=sys.stderr,
-                )
-            publication_incomplete = result.get("publication_incomplete")
-            if publication_incomplete:
-                # NOT a build failure: the generation is served. Post-flip
-                # reconciliation did not finish, so the served index is knowably
-                # behind disk until a later build settles it — durable evidence,
-                # because a daemon-driven build has no exit code an operator reads.
-                # Checked independently of the projection above: one result can
-                # carry both.
-                try:
-                    from daecore.server.watch_events import _append_reindex_event
-
-                    _append_reindex_event({
-                        "kind": "error",
-                        "source_path": "<automatic-index-build>",
-                        "error": f"publication incomplete: {publication_incomplete}",
-                        "inserted": 0,
-                        "deleted": 0,
-                        "unchanged": 0,
-                        "chunk_count": int(result.get("chunk_count", 0)),
-                    })
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
-                print(
-                    f"daecore: background rebuild published with its publication "
-                    f"incomplete ({publication_incomplete})",
-                    file=sys.stderr,
-                )
-            with self._singleton_lock:
-                if self._searcher is not None:
-                    self._searcher.close()
-                    self._searcher = None
-                    self._searcher_generation_token = None
-        print(
-            f"daecore: background rebuild + install complete in "
-            f"{time.perf_counter() - t0:.1f}s",
-            file=sys.stderr,
-        )
-        return True
+    def _retire_searcher(self) -> None:
+        """Close the served reader once a rebuild has replaced its generation."""
+        with self._singleton_lock:
+            if self._searcher is not None:
+                self._searcher.close()
+                self._searcher = None
+                self._searcher_generation_token = None
 
 
 _context: ServingContext | None = None

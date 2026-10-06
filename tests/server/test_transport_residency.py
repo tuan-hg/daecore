@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.server import lifecycle
+from daecore.server import lifecycle, model_residency
 from tests._helpers.serving_index import create_index
 
 
@@ -93,8 +93,8 @@ def test_health_distinguishes_open_resources_from_completed_recall_warmup(health
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: Embedder())
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kwargs: Embedder())
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(classifier, 'load_default', lambda **_kwargs: None)

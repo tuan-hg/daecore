@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from daecore.server import lifecycle
+from daecore.server import lifecycle, model_residency
 from daecore.storage.index import connections, pointer
 from daecore.storage.index import generations as gens
 from tests._helpers.serving_index import create_index
@@ -78,7 +78,7 @@ def test_health_keeps_the_configured_index_path_and_answers_during_model_constru
         return Model()
 
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(lifecycle, 'make_embedder', construct)
+    monkeypatch.setattr(model_residency, 'make_embedder', construct)
     read()  # Establish the fixed hardware metadata before the overlap probe.
     serving.run_background('health-model-construction', lambda: serving.embed('health overlap'))
     with ThreadPoolExecutor(1) as observers:

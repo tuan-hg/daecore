@@ -344,7 +344,7 @@ def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_rec
     from daecore.memory.records.schema import utc_now
     from daecore.retrieval.candidate_cache import RERANK_SCORES
     from daecore.retrieval.query_cache import QueryEmbeddingCache
-    from daecore.server import lifecycle
+    from daecore.server import lifecycle, model_residency
     from daecore.server.reads import service
     from tests._helpers.records import commit_test_records
 
@@ -365,8 +365,8 @@ def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_rec
     from daecore.inference.model import registry
 
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: model)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: model)
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(serving_context(), 'embed', lifecycle.ServingContext.embed.__get__(serving_context()))
     execute = service.execute_search
 

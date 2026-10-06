@@ -10,7 +10,7 @@ import pytest
 from daecore.inference import profile, providers
 from daecore.inference.model import registry
 from daecore.inference.roles import lora_reranker
-from daecore.server import lifecycle
+from daecore.server import lifecycle, model_residency, warmup
 from tests._helpers.serving_index import config_for_index, create_index
 
 
@@ -20,7 +20,7 @@ def warm_context(tmp_path, monkeypatch):
     create_index(path)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     with lifecycle.ServingContext(config_for_index(path)) as serving:
         yield serving
 
@@ -35,12 +35,12 @@ def test_stale_index_rebuild_requires_explicit_opt_in(warm_context, monkeypatch,
         else:
             monkeypatch.setenv(name, value)
     # Staleness and native model work are independent cost boundaries here.
-    monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _c: True)
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+    monkeypatch.setattr(warmup, 'index_is_stale', lambda _c: True)
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
     ))
     built = threading.Event()
-    monkeypatch.setattr(warm_context, 'rebuild', lambda: built.set())
+    monkeypatch.setattr(warm_context.index_rebuilds, 'rebuild', lambda: built.set())
     warm_context.warm()
     assert warm_context.cold_component() is None
     if expected:
@@ -68,7 +68,7 @@ def test_reranker_executes_after_embedder_execution_finishes(warm_context, monke
             prime_observations.append(embed_finished.is_set()) or [0.5] * len(passages)
         ))
 
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
@@ -80,7 +80,7 @@ def test_reranker_executes_after_embedder_execution_finishes(warm_context, monke
 def test_failed_embedder_execution_cannot_become_ready(warm_context, monkeypatch):
     def embed(*_a, **_kw):
         raise RuntimeError('provider execution failed')
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     with pytest.raises(RuntimeError, match='critical embedder warm-up failed'):
         warm_context.warm()
     assert not warm_context.is_warm()
@@ -115,7 +115,7 @@ def test_warmup_waits_for_cache_ownership_before_running_inference(warm_context,
         return [[0.0] * 768 for _ in texts]
 
     monkeypatch.setattr(registry, 'register_embed_model', register)
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     monkeypatch.setattr(cache, 'atomic_write_bytes', publish_other_lease)
     with ThreadPoolExecutor(max_workers=2) as pool:
         other = pool.submit(cache.record_runtime_lease, (), runtime_path=other_runtime)
@@ -173,7 +173,7 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
             executed.set() or [0.5] * len(passages)
         ))
 
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
     ))
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))

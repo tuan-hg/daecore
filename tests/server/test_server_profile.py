@@ -9,7 +9,8 @@ import pytest
 from daecore.inference.model import registry
 from daecore.retrieval import dense
 from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
-from daecore.server import lifecycle
+from daecore.server import lifecycle, model_residency
+from daecore.server.warmup import Warmup
 from daecore.storage.index import chunk_projection, connections, errors
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.serving_index import config_for_index, create_index
@@ -31,8 +32,8 @@ def test_warmup_records_real_stages_and_only_opt_in_enables_stderr(profile_path,
         monkeypatch.setenv('DAECORE_PROFILE_WARMUP', gate)
     monkeypatch.setenv('DAECORE_WARMUP_SKIP_REBUILD', '0')
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
     ))
     base = tmp_path / 'index.db'
@@ -56,8 +57,8 @@ def test_warmup_preloads_search_state_on_a_background_worker(profile_path, tmp_p
 
     monkeypatch.setenv('DAECORE_WARMUP_SKIP_REBUILD', '0')
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
     ))
     base = tmp_path / 'index.db'
@@ -86,8 +87,8 @@ def test_a_searcher_reopened_after_warmup_is_preloaded_again(profile_path, tmp_p
 
     monkeypatch.setenv('DAECORE_WARMUP_SKIP_REBUILD', '0')
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
     ))
     base = tmp_path / 'index.db'
@@ -127,41 +128,36 @@ def test_a_searcher_reopened_after_warmup_is_preloaded_again(profile_path, tmp_p
     assert output.count('search_preload_resident=True') == 2
 
 
+def _preload_warmup(serving=None):
+    return Warmup(serving, get_model=None, stopping=threading.Event(), skip_stale_check=None)
+
+
 def test_preload_yields_quietly_when_the_searcher_reloads(profile_path, capsys):
     from daecore.retrieval.searcher import RetrievalStateChanged
-
-    serving = lifecycle.ServingContext.__new__(lifecycle.ServingContext)
-    serving._work = SimpleNamespace(stopping=threading.Event())
 
     def reloading(**_kwargs):
         raise RetrievalStateChanged('the searcher closed or is reloading')
 
-    serving._preload_search(SimpleNamespace(preload_search_state=reloading))
+    _preload_warmup()._preload_search(SimpleNamespace(preload_search_state=reloading))
     assert 'search_preload_skipped=RetrievalStateChanged' in profile_path.read_text(encoding='utf-8')
     assert 'preload failed' not in capsys.readouterr().err
 
 
 def test_preload_thread_start_failure_does_not_refuse_a_request(profile_path, capsys, monkeypatch):
-    serving = lifecycle.ServingContext.__new__(lifecycle.ServingContext)
-
     def unavailable(*_args):
         raise RuntimeError('cannot start a new thread')
 
-    serving.run_background = unavailable
     monkeypatch.setenv('DAECORE_SEARCH_PRELOAD', '1')
-    serving._schedule_search_preload(object())
+    _preload_warmup(SimpleNamespace(run_background=unavailable))._schedule_search_preload(object())
     assert 'search_preload_skipped=RuntimeError' in profile_path.read_text(encoding='utf-8')
     assert 'could not start' in capsys.readouterr().err
 
 
 def test_preload_damage_names_explicit_refresh_without_mutating(profile_path, capsys):
-    serving = lifecycle.ServingContext.__new__(lifecycle.ServingContext)
-    serving._work = SimpleNamespace(stopping=threading.Event())
-
     def damaged(**_kwargs):
         raise errors.SchemaMismatchError('broken vector reference')
 
-    serving._preload_search(SimpleNamespace(preload_search_state=damaged))
+    _preload_warmup()._preload_search(SimpleNamespace(preload_search_state=damaged))
     assert 'search_preload_failed=SchemaMismatchError' in profile_path.read_text(encoding='utf-8')
     assert 'daecore refresh --all' in capsys.readouterr().err
 

@@ -158,7 +158,7 @@ def test_healthy_embedder_is_unchanged(recall_boundary, monkeypatch):
 
 
 def test_partial_query_batch_failure_is_an_embedder_fault_and_keeps_lexical_recall(recall_boundary, monkeypatch):
-    from daecore.server import lifecycle
+    from daecore.server import model_residency
 
     tool, seen = recall_boundary
     query = 'Why did deployment fail? How should rollback work?'
@@ -173,8 +173,8 @@ def test_partial_query_batch_failure_is_an_embedder_fault_and_keeps_lexical_reca
     from daecore.inference.model import registry
 
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: Model())
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: Model())
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     body = tool(query, ctx=None)
     assert calls == [([query, 'Why did deployment fail', 'How should rollback work'], 'query')]
     assert seen['embeddings'] == [[(query, None)]]

@@ -11,7 +11,7 @@ import pytest
 
 from daecore.inference.model import registry
 from daecore.memory import index_projection
-from daecore.server import lifecycle
+from daecore.server import lifecycle, model_residency
 from daecore.storage.index import connections
 from daecore.storage.index import generations as gens
 from daecore.time_utils import utc_now
@@ -24,8 +24,8 @@ pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 @pytest.fixture
 def serving(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kw: [[1.0] + [0.0] * 767 for _ in texts],
     ))
     with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as context:

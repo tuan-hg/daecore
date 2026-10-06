@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.server import lifecycle, tool_runtime
+from daecore.server import lifecycle, model_residency, tool_runtime
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -54,8 +54,8 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(lifecycle, 'make_embedder', construct)
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', construct)
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kwargs: Reranker())
@@ -136,7 +136,7 @@ def test_missing_bundle_refuses_direct_embedding_without_construction_or_downloa
 
     configured_server(_BASIC_TOML)
     serving = lifecycle.get_context()
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: pytest.fail('construction after refusal'))
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kwargs: pytest.fail('construction after refusal'))
     with pytest.raises(assets.ModelAssetsReadOnly):
         serving.embed('unprepared query')
     assert not serving.snapshot().embedder_resident

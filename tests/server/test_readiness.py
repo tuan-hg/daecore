@@ -627,7 +627,7 @@ def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path,
     from daecore.inference import profile, providers
     from daecore.inference.model import registry
     from daecore.inference.roles import lora_reranker
-    from daecore.server import lifecycle
+    from daecore.server import lifecycle, model_residency
     from tests._helpers.serving_index import config_for_index, create_index
 
     index = tmp_path / 'index.db'
@@ -654,8 +654,8 @@ def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path,
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off' if outcome == 'off' else 'replace')
     monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: Embedder())
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kwargs: Embedder())
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(profile, 'placement', lambda _role: types.SimpleNamespace(served=outcome != 'unserved', detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)

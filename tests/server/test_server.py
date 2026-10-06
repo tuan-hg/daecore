@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.server import application, lifecycle
+from daecore.server import application, lifecycle, model_residency
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 from tests._helpers.serving_index import config_for_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -16,8 +16,8 @@ def test_resident_model_never_reenters_model_staging(tmp_path, monkeypatch):
 
     calls = []
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: calls.append(True))
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kw: [[1.0, 0.0, 0.0] for _ in texts],
     ))
     with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:

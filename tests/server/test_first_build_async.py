@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.shared.exceptions import MCPError
 
-from daecore.server import lifecycle, readiness, tool_runtime
+from daecore.server import lifecycle, model_residency, readiness, tool_runtime
 from tests._helpers.serving_index import config_for_index, publish_index
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -35,8 +35,8 @@ def _prepared_models(monkeypatch):
     monkeypatch.setattr(execution_profile, 'active_profile', lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(registry, 'embed_bundle', lambda _model: None)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: Model())
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: Model())
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
 
 
@@ -59,7 +59,7 @@ def test_failed_build_has_no_placeholder_and_the_next_request_can_retry(monkeypa
         return True
 
     with lifecycle.ServingContext(config_for_index(base)) as serving:
-        monkeypatch.setattr(serving, 'rebuild', build)
+        monkeypatch.setattr(serving.index_rebuilds, 'rebuild', build)
         try:
             assert serving.searcher() is None
             assert entered.wait(5)
@@ -93,7 +93,7 @@ def test_initial_readiness_waits_for_publication_and_tools_report_building(monke
         return True
 
     with lifecycle.ServingContext(config_for_index(base)) as serving:
-        monkeypatch.setattr(serving, 'rebuild', build)
+        monkeypatch.setattr(serving.index_rebuilds, 'rebuild', build)
         monkeypatch.setattr(tool_runtime, 'get_context', lambda: serving)
         try:
             serving.readiness.begin()
@@ -114,7 +114,7 @@ def test_external_refresh_recovers_initial_readiness_without_restarting(monkeypa
     _prepared_models(monkeypatch)
     base = tmp_path / 'index.db'
     with lifecycle.ServingContext(config_for_index(base)) as serving:
-        monkeypatch.setattr(serving, 'rebuild', lambda: False)
+        monkeypatch.setattr(serving.index_rebuilds, 'rebuild', lambda: False)
         monkeypatch.setattr(tool_runtime, 'get_context', lambda: serving)
         serving.readiness.begin()
         failed = serving.readiness.wait(5)
@@ -140,7 +140,7 @@ def test_shutdown_wakes_warmup_but_keeps_the_running_build_owned(monkeypatch, tm
         assert release.wait(5)
         return False
 
-    monkeypatch.setattr(serving, 'rebuild', build)
+    monkeypatch.setattr(serving.index_rebuilds, 'rebuild', build)
     try:
         serving.readiness.begin()
         assert entered.wait(5)
@@ -170,7 +170,7 @@ def test_automatic_builds_respect_maintenance_admission(monkeypatch, tmp_path, m
         monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _config: True)
     calls = []
     with lifecycle.ServingContext(config_for_index(index_path)) as serving:
-        monkeypatch.setattr(serving, 'rebuild', lambda: calls.append(True))
+        monkeypatch.setattr(serving.index_rebuilds, 'rebuild', lambda: calls.append(True))
         assert (serving.searcher() is not None) is index_exists
         _settle_build(serving)
     assert calls == []
@@ -191,5 +191,5 @@ def test_running_build_yields_when_a_manual_refresh_preempts(monkeypatch, tmp_pa
 
     monkeypatch.setattr(rebuild, 'rebuild_while_leased', preempted)
     with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
-        assert serving.rebuild() is False
+        assert serving.index_rebuilds.rebuild() is False
     assert 'yielded to a manual refresh' in capsys.readouterr().err

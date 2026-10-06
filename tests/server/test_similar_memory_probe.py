@@ -13,7 +13,7 @@ from daecore.inference.model import registry
 from daecore.memory import engine
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.store import MemoryStore
-from daecore.server import lifecycle
+from daecore.server import lifecycle, model_residency
 from daecore.storage.index import chunk_projection, connections
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.records import commit_test_records, make_record
@@ -63,7 +63,7 @@ def duplicate_context(tmp_path, monkeypatch):
     monkeypatch.setattr(execution_profile, 'active_profile', lambda *_a: execution_profile.ActiveProfile(
         execution_profile.FLOOR_PROFILE, 'record', None, None,
     ))
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
     yield prepare
     for context in contexts:
@@ -89,7 +89,7 @@ def test_write_uses_raw_memory_cosine_and_keeps_degraded_paths_available(duplica
             raise RuntimeError('provider execution failed')
         return [[1.0] + [0.0] * 767 for _ in texts]
 
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     if case == 'reader-only':
         context.searcher(allow_build=False)
     elif case != 'cold':
@@ -125,7 +125,7 @@ def test_write_does_not_run_inference_during_initial_warmup(duplicate_context, m
             assert release.wait(5)
         return [[1.0] + [0.0] * 767 for _ in texts]
 
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     context.readiness.begin()
     try:
         assert started.wait(5)
@@ -154,7 +154,7 @@ def test_write_suggests_a_match_while_only_the_reranker_is_cold(duplicate_contex
         assert release.wait(5)
 
     searcher = context.searcher(allow_build=False)
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(type(searcher), 'prepare_reranker', prepare_reranker)
     monkeypatch.setattr(type(searcher), 'warm_reranker', lambda _self: None)
@@ -192,10 +192,10 @@ def handoff_context(duplicate_context, monkeypatch):
         return [vector.copy() for _ in texts]
 
     model = SimpleNamespace(embed=embed, execution_identity=('qualified-session', 0))
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: model)
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: model)
     context._get_model()
     context.searcher(allow_build=False)
-    context._model_primed = True
+    context._model_residency.mark_primed(model)
     for item in store.backend.pending_projection():
         store.backend.complete_projection(item.seq)
     drainer = OutboxDrainer(store.backend, project=context._memory_projection.project,

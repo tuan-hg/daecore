@@ -218,15 +218,14 @@
   "maintenance_quiesce: except Exception": 1,
   "maintenance_reopen: except Exception": 1
  },
+ "src/daecore/server/index_rebuilds.py": {
+  "IndexRebuilds._background_first_build: except Exception as exc": 1,
+  "IndexRebuilds._background_rebuild_and_swap_leased: except Exception": 3
+ },
  "src/daecore/server/lifecycle.py": {
-  "ServingContext._background_first_build: except Exception as exc": 1,
-  "ServingContext._background_rebuild_and_swap_leased: except Exception": 3,
   "ServingContext._close: except Exception as exc": 3,
   "ServingContext.query_searcher: except Exception as exc": 1,
-  "ServingContext.start_warm.run: except Exception as exc": 1,
-  "ServingContext.warm._track_rerank: except BaseException as e": 1,
-  "ServingContext.warm._track_rerank: except BaseException as exc": 1,
-  "ServingContext.warm: except BaseException as e": 1
+  "ServingContext.start_warm.run: except Exception as exc": 1
  },
  "src/daecore/server/memory_projection.py": {
   "MemoryProjection.remove: except Exception": 1,
@@ -271,6 +270,11 @@
  },
  "src/daecore/server/transport.py": {
   "run_stdio: except Exception as exc": 1
+ },
+ "src/daecore/server/warmup.py": {
+  "Warmup.warm._track_rerank: except BaseException as e": 1,
+  "Warmup.warm._track_rerank: except BaseException as exc": 1,
+  "Warmup.warm: except BaseException as e": 1
  },
  "src/daecore/server/watcher.py": {
   "WatcherService._accept_corpus_deletion: except Exception": 1,

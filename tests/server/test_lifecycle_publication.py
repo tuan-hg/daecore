@@ -28,7 +28,7 @@ def test_publication_outcomes_are_recorded_without_undoing_the_swap(tmp_path, mo
     monkeypatch.setattr(resource_posture, 'decide_daemon_build_residency', lambda _c: decision(ResidencyMode.SEQUENTIAL))
     monkeypatch.setattr(rebuild, 'rebuild_while_leased', lambda *_a, **_kw: result)
     with ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
-        assert serving.rebuild() is True
+        assert serving.index_rebuilds.rebuild() is True
     log = query_log.reindex_log_path()
     records = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()] if log.exists() else []
     assert [row['error'] for row in records] == errors

@@ -29,7 +29,7 @@ def correction_store(tmp_path):
 def test_an_absent_reference_never_schedules_an_index_build(correction_store, monkeypatch):
     serving, store, target = correction_store
     builds = []
-    monkeypatch.setattr(serving, 'rebuild', lambda: builds.append(True))
+    monkeypatch.setattr(serving.index_rebuilds, 'rebuild', lambda: builds.append(True))
     result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}])))
     serving.close()
     assert not builds, 'validating an exact reference started a full index build'

@@ -43,7 +43,7 @@ class BackgroundRebuildEmptySwapGuardTests:
             # tests/server/conftest.py quiesces abandoned writers as well.
             patch.object(index_generations, 'durable_replace') as publish,
         ):
-            assert not serving_context().rebuild()
+            assert not serving_context().index_rebuilds.rebuild()
             publish.assert_not_called()
 
     def test_zero_chunks_with_override_env_proceeds(self):
@@ -61,7 +61,7 @@ class BackgroundRebuildEmptySwapGuardTests:
                     return_value={'chunk_count': 0},
                 ) as build,
             ):
-                assert serving_context().rebuild()
+                assert serving_context().index_rebuilds.rebuild()
                 build.assert_called_once()
         finally:
             os.environ.pop('DAECORE_ALLOW_EMPTY_REBUILD', None)
@@ -96,7 +96,7 @@ class BackgroundRebuildKeyUnavailableTests:
                 ) as append_event,
                 contextlib.redirect_stderr(stderr),
             ):
-                result = serving_context().rebuild()
+                result = serving_context().index_rebuilds.rebuild()
 
             assert not result
             assert gen_file.exists(), 'a key-unavailable install must preserve resumable work'

@@ -21,7 +21,7 @@ _MUTATION_UNITS = {
         "package-convergence",
         "assurance-monitor",
     },
-    "src/daecore/server/lifecycle.py": {
+    "src/daecore/server/index_rebuilds.py": {
         "automatic-index-build",
     },
     "src/daecore/server/tool_runtime.py": {

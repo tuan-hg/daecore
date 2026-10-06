@@ -4,7 +4,7 @@ import threading
 import pytest
 from mcp.shared.exceptions import MCPError
 
-from daecore.server import lifecycle, tool_runtime
+from daecore.server import lifecycle, model_residency, tool_runtime
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.storage.index import chunk_projection, connections
@@ -65,8 +65,8 @@ def test_generation_replacement_warms_off_the_request_thread(monkeypatch, tmp_pa
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(registry, 'embed_bundle', lambda _model: None)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: Embedder())
-    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kwargs: Embedder())
+    monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)

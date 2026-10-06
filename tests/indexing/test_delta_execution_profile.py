@@ -178,7 +178,7 @@ class TestResidentDeltaEmbedder:
         self, monkeypatch, tmp_path,
     ):
         from daecore.inference import profile, providers
-        from daecore.server import lifecycle
+        from daecore.server import lifecycle, model_residency
         from tests._helpers.serving_index import config_for_index
 
         constructed = []
@@ -186,7 +186,7 @@ class TestResidentDeltaEmbedder:
         monkeypatch.setattr(profile, 'placement', lambda role: active[0].placement(role))
         monkeypatch.setattr(providers, 'placement', lambda role: active[0].placement(role))
         monkeypatch.setattr(
-            lifecycle, 'make_embedder',
+            model_residency, 'make_embedder',
             lambda **kw: constructed.append(kw) or _RecordingEmbedder(),
         )
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
@@ -204,7 +204,7 @@ class TestResidentDeltaEmbedder:
     ):
         import weakref
 
-        from daecore.server import lifecycle
+        from daecore.server import lifecycle, model_residency
         from tests._helpers.serving_index import config_for_index
 
         sessions = []
@@ -214,7 +214,7 @@ class TestResidentDeltaEmbedder:
             sessions.append(weakref.ref(model))
             return model
 
-        monkeypatch.setattr(lifecycle, 'make_embedder', construct)
+        monkeypatch.setattr(model_residency, 'make_embedder', construct)
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
             serving.delta_embedder.embed(['a'], batch_size=1, parallel=None)
             assert sessions[0]() is not None
@@ -230,13 +230,13 @@ class TestResidentDeltaEmbedder:
     def test_construction_failure_counts_against_the_breaker(
         self, monkeypatch, tmp_path,
     ):
-        from daecore.server import lifecycle
+        from daecore.server import lifecycle, model_residency
         from tests._helpers.serving_index import config_for_index
 
         def _boom(**_kw):
             raise RuntimeError('no provider')
 
-        monkeypatch.setattr(lifecycle, 'make_embedder', _boom)
+        monkeypatch.setattr(model_residency, 'make_embedder', _boom)
         # ResidencyRefused = "already accounted": the embed path must not
         # count this a second time.
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
@@ -253,7 +253,7 @@ class TestResidentDeltaEmbedder:
     def test_lazy_handle_resolves_the_session_only_on_embed(
         self, monkeypatch, tmp_path,
     ):
-        from daecore.server import lifecycle
+        from daecore.server import lifecycle, model_residency
         from tests._helpers.serving_index import config_for_index
 
         resolutions: list[list[str]] = []
@@ -266,7 +266,7 @@ class TestResidentDeltaEmbedder:
             resolutions.append(['resolved'])
             return _Session()
 
-        monkeypatch.setattr(lifecycle, 'make_embedder', _resolve)
+        monkeypatch.setattr(model_residency, 'make_embedder', _resolve)
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
             handle = serving.delta_embedder
             assert resolutions == []

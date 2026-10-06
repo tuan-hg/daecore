@@ -55,7 +55,7 @@ def test_rebuild_preserves_or_clears_the_durable_deferral(tmp_path, monkeypatch,
         ResidencyMode.OFFLINE_REQUIRED if mode == 'before-build' else ResidencyMode.SEQUENTIAL,
     ))
     with ServingContext(config) as serving:
-        assert serving.rebuild() is (mode == 'success')
+        assert serving.index_rebuilds.rebuild() is (mode == 'success')
     assert len(calls) == (0 if mode == 'before-build' else 1)
     record = rp.read_daemon_residency_skip(config)
     assert (record is None) is (mode == 'success')
@@ -71,5 +71,5 @@ def test_daemon_reports_when_the_durable_skip_cannot_be_written(tmp_path, monkey
     monkeypatch.setattr(rp, 'record_daemon_residency_skip', lambda *_a: False)
     monkeypatch.setattr(rebuild, 'rebuild_while_leased', lambda *_a: pytest.fail('deferred build executed'))
     with ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
-        assert serving.rebuild() is False
+        assert serving.index_rebuilds.rebuild() is False
     assert 'residency skip marker could not be recorded' in capsys.readouterr().err

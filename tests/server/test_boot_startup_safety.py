@@ -157,7 +157,7 @@ def test_boot_refuses_when_readiness_cannot_begin(monkeypatch):
 
 def test_model_open_never_retries_staging_after_read_only_refusal(monkeypatch):
     from daecore.inference.model.assets import ModelAssetsReadOnly
-    from daecore.server import lifecycle
+    from daecore.server import model_residency
 
     monkeypatch.setattr(
         serving_context(),
@@ -171,7 +171,7 @@ def test_model_open_never_retries_staging_after_read_only_refusal(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        lifecycle,
+        model_residency,
         'make_embedder',
         lambda **_kwargs: pytest.fail('read-only refusal re-entered model staging'),
     )
