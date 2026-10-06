@@ -113,7 +113,8 @@ class SqlcipherBackendTests:
             conn.execute("UPDATE records SET payload = '{' WHERE id = ?", (active.id,))
             create_hold(conn, record_id=active.id, raw_payload='{',
                         failure=PayloadFailure('payload_json_invalid', None), current_runtime_identity='test')
-            backend._enqueue_projection_core(conn, active.id, 'delete')
+            conn.commit()
+            backend.enqueue_projection(active.id, 'delete')
             conn.execute("UPDATE projection_outbox SET attempts = ?, enqueued_at = '2026-01-01T00:00:00Z' WHERE record_id = ?",
                          (MAX_PROJECTION_ATTEMPTS, active.id))
             conn.commit()

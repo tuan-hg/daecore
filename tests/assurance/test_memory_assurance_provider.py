@@ -113,11 +113,6 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
 def _connection_with_record(
     *, metadata: dict | None = None, with_annotation: bool = False,
 ):
-    from daecore.memory.canonical.backend import (
-        _EVENT_INSERT_SQL,
-        _event_row,
-        _record_row,
-    )
     from daecore.memory.canonical.store_schema import (
         CURRENT_DDL,
         RECORD_COLUMNS,
@@ -129,6 +124,11 @@ def _connection_with_record(
         MemoryEventType,
         MemoryRecord,
         TierMode,
+    )
+    from tests._helpers.memory_state import (
+        RAW_EVENT_INSERT_SQL,
+        raw_event_values,
+        raw_record_values,
     )
 
     connection = sqlite3.connect(":memory:")
@@ -162,7 +162,7 @@ def _connection_with_record(
         + ") VALUES ("
         + ", ".join("?" for _ in RECORD_COLUMNS)
         + ")",
-        _record_row(record),
+        raw_record_values(record),
     )
     event = MemoryEvent(
         record_id=record.id,
@@ -171,9 +171,9 @@ def _connection_with_record(
     )
     # Use the store's own INSERT rather than a hand-written column list: two
     # writers against one table is exactly how the ledger drifted before.
-    connection.execute(_EVENT_INSERT_SQL, _event_row(event))
+    connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(event))
     if annotation_event is not None:
-        connection.execute(_EVENT_INSERT_SQL, _event_row(annotation_event))
+        connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(annotation_event))
     return connection
 
 
@@ -283,14 +283,14 @@ def _archived_notes(count: int):
 
 
 def _connection_with_archived_notes(retained: int, total: int):
-    from daecore.memory.canonical.backend import _EVENT_INSERT_SQL, _event_row
+    from tests._helpers.memory_state import RAW_EVENT_INSERT_SQL, raw_event_values
 
     notes = _archived_notes(total)
     connection = _connection_with_record(
         metadata={'annotations_stale': [entry for entry, _event in notes[total - retained:]]},
     )
     for _entry, event in notes:
-        connection.execute(_EVENT_INSERT_SQL, _event_row(event))
+        connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(event))
     return connection
 
 
@@ -409,13 +409,13 @@ def test_memory_provider_reports_verified_lifecycle_as_pass() -> None:
 def test_memory_lifecycle_deep_validator_faults_a_tampered_archived_note() -> None:
     """An archived note is one exact version of its chain, not merely a known event id."""
     from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.canonical.backend import _EVENT_INSERT_SQL, _event_row
+    from tests._helpers.memory_state import RAW_EVENT_INSERT_SQL, raw_event_values
 
     ((entry, event),) = _archived_notes(1)
     connection = _connection_with_record(
         metadata={'annotations_stale': [{**entry, 'content': 'rewritten after archiving'}]},
     )
-    connection.execute(_EVENT_INSERT_SQL, _event_row(event))
+    connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(event))
     inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
 
     assert inspection.correction_faults == 1
@@ -426,7 +426,6 @@ def test_memory_lifecycle_deep_validator_faults_a_tampered_archived_note() -> No
 def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) -> None:
     """Replay must match the independent materialization's token and full bindings."""
     from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.canonical.backend import _EVENT_INSERT_SQL, _event_row, _record_row
     from daecore.memory.canonical.store_schema import CURRENT_DDL, RECORD_COLUMNS, records_ddl
     from daecore.memory.records.citations import (
         CitationTarget,
@@ -436,6 +435,11 @@ def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) ->
     )
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord, TierMode
+    from tests._helpers.memory_state import (
+        RAW_EVENT_INSERT_SQL,
+        raw_event_values,
+        raw_record_values,
+    )
     from tests._helpers.records import make_record
 
     connection = sqlite3.connect(':memory:')
@@ -465,10 +469,10 @@ def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) ->
         record.citations[0]['target_binding']['incarnation_id'] = 'f' * 32
     connection.execute(
         'INSERT INTO records (' + ', '.join(RECORD_COLUMNS) + ') VALUES ('
-        + ', '.join('?' for _ in RECORD_COLUMNS) + ')', _record_row(record),
+        + ', '.join('?' for _ in RECORD_COLUMNS) + ')', raw_record_values(record),
     )
     for event in (MemoryEvent(record_id=record.id, event_type=MemoryEventType.CREATED, created_at=now), changed):
-        connection.execute(_EVENT_INSERT_SQL, _event_row(event))
+        connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(event))
 
     inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
 

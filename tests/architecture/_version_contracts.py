@@ -623,9 +623,9 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/inference/roles/classifier.py:TAU_CONTRACT': 'threshold table',
     'src/daecore/inference/profile/registry.py:COMPATIBILITY_CONTRACTS':
         'compatibility registry',
-    'src/daecore/memory/canonical/backend.py:_RECORD_REVISION_KEY': 'field name',
-    'src/daecore/memory/canonical/backend.py:_ACTIVITY_REVISION_KEY': 'field name',
-    'src/daecore/memory/canonical/backend.py:_QUERY_REVISION_KEY': 'field name',
+    'src/daecore/memory/canonical/_rows.py:_RECORD_REVISION_KEY': 'field name',
+    'src/daecore/memory/canonical/_rows.py:_ACTIVITY_REVISION_KEY': 'field name',
+    'src/daecore/memory/canonical/_rows.py:_QUERY_REVISION_KEY': 'field name',
     'src/daecore/memory/as_of.py:_MAX_HISTORICAL_VERSIONS': 'query work limit',
     'src/daecore/memory/records/schema.py:REVISION_TOKEN_WIDTH': 'token width',
     'src/daecore/storage/index/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',

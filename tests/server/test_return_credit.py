@@ -236,19 +236,15 @@ def test_canonical_credit_refuses_a_busy_thread_lock_without_waiting_for_its_own
 
 
 def test_failure_rolls_back_history_and_lifecycle_together(store, monkeypatch):
-    record = store.remember(
-        "all canonical response state commits together", now=NOW - timedelta(days=1)
-    ).record
+    from tests._helpers.sql_faults import fail_after_write
+
+    record = store.remember('all canonical response state commits together', now=NOW - timedelta(days=1)).record
     before = store.backend.read_identity_snapshot()
-
-    def fail(*_args):
-        raise OSError("event write failed")
-
-    monkeypatch.setattr(store.backend, "_insert_events_core", fail)
-    with pytest.raises(OSError):
-        store.record_return(
-            response_id="resp_fail", occurrence=_occurrence(), links=_links(record), now=NOW
-        )
+    fault = fail_after_write(monkeypatch, store.backend,
+        matches=lambda sql, _args: sql.startswith('INSERT INTO events '), error=OSError('event write failed'))
+    with pytest.raises(OSError, match='event write failed'):
+        store.record_return(response_id='resp_fail', occurrence=_occurrence(), links=_links(record), now=NOW)
+    assert fault.matches == 1
     assert store.backend.read_identity_snapshot() == before
 
 

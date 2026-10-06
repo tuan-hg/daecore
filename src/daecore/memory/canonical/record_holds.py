@@ -82,9 +82,9 @@ def _insert_event(conn: Any, event: MemoryEvent) -> None:
     byte-comparable. Imported at call time because the backend reaches back
     into this module for hold decisions.
     """
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical import _rows
 
-    SqlcipherBackend._insert_event_core(conn, event)
+    _rows.insert_event(conn, event)
 
 
 def create_hold(
@@ -135,9 +135,9 @@ def create_hold(
             metadata=metadata,
         ),
     )
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical import _rows
 
-    SqlcipherBackend._advance_record_revision_core(conn)
+    _rows.advance_record_revision(conn)
     return True
 
 
@@ -220,9 +220,9 @@ def release_hold(
         ),
     )
     conn.execute("DELETE FROM record_holds WHERE record_id = ?", (record_id,))
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical import _rows
 
-    SqlcipherBackend._advance_record_revision_core(conn)
+    _rows.advance_record_revision(conn)
 
 
 __all__ = [

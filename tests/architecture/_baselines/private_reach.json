@@ -396,10 +396,7 @@
  ],
  "daecore.memory.canonical.backend": [
   "_decode_or_hold",
-  "_event_row",
-  "_open_validated",
-  "_record_row",
-  "_write_record"
+  "_open_validated"
  ],
  "daecore.memory.canonical.erasure_ledger": [
   "_resolve_master_key"

@@ -229,13 +229,15 @@ def test_a_failed_canonical_write_rolls_back_its_link_revision(world, monkeypatc
     before = store.backend.links_revision(())
     # Fail at event publication after the real record/counter writes. The
     # transaction must roll them both back; none of those writes is mocked.
-    def refuse_event(*_args):
-        raise RuntimeError('event publication failed')
+    from tests._helpers.sql_faults import fail_after_write
 
-    monkeypatch.setattr('daecore.memory.canonical.backend.write_event_activity', refuse_event)
+    fault = fail_after_write(monkeypatch, store.backend,
+        matches=lambda sql, _args: sql.startswith('INSERT INTO events '),
+        error=RuntimeError('event publication failed'))
     with pytest.raises(RuntimeError, match='event publication failed'):
         annotate_record(store, record.id, content='This note cannot commit.',
                         citations=(CitationInput(GUIDE_ID),), corpus_resolver=_resolve)
+    assert fault.matches == 1
     assert store.backend.links_revision(()) == before
     assert not (store.get(record.id).metadata or {}).get('annotations')
     assert store.backend._connection().execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 0

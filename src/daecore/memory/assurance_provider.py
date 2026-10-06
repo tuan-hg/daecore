@@ -285,17 +285,20 @@ def inspect_memory_connection(
             "WHERE r.superseded_by IS NOT NULL AND successor.id IS NULL"
         ).fetchone()[0]
     )
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.reference_cleanup import (
+        event_reference_rows,
+        record_reference_rows,
+    )
 
     expected_reference_rows = {
         ('record', record.id, owner, target_id)
         for record in records.values()
-        for owner, target_id in SqlcipherBackend._record_reference_rows(record)
+        for owner, target_id in record_reference_rows(record.to_dict())
     }
     expected_reference_rows.update({
         ('event', event.event_id, owner, target_id)
         for _rowid, event in parsed_events
-        for owner, target_id in SqlcipherBackend._event_reference_rows(event)
+        for owner, target_id in event_reference_rows(event.to_dict())
     })
     actual_reference_rows = {
         (str(row['owner_kind']), str(row['owner_id']), str(row['owner']), str(row['target_id']))

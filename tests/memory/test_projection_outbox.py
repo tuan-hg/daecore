@@ -202,8 +202,13 @@ if mode in {'commit', 'classify'}:
 elif mode == 'uncommitted':
     conn = backend._connection()
     conn.execute('BEGIN IMMEDIATE')
-    backend._upsert_record_core(conn, record)
-    backend._enqueue_projection_core(conn, record.id, 'upsert')
+    from daecore.memory.canonical.store_schema import RECORD_COLUMNS
+    from tests._helpers.memory_state import raw_record_values
+
+    conn.execute('INSERT INTO records (' + ','.join(RECORD_COLUMNS) + ') VALUES ('
+                 + ','.join('?' for _ in RECORD_COLUMNS) + ')', raw_record_values(record))
+    conn.execute("INSERT INTO projection_outbox(record_id, op, enqueued_at, attempts) VALUES (?, 'upsert', ?, 0)",
+                 (record.id, record.to_dict()['created_at']))
 else:
     raise AssertionError(mode)
 print('ACK', flush=True)
@@ -376,17 +381,17 @@ def test_abrupt_exit_cannot_publish_an_uncommitted_partial_write(tmp_path) -> No
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_commit_remember_rolls_back_everything_on_fault(tmp_path, monkeypatch) -> None:
+def test_commit_remember_rolls_back_everything_on_fault(tmp_path, monkeypatch):
+    from tests._helpers.sql_faults import fail_after_write
+
     backend = _backend(tmp_path)
     record = _record()
-
-    def fail(_conn, _record_id, _op, **_stage):
-        raise RuntimeError('fault after record/event')
-
-    monkeypatch.setattr(backend, '_enqueue_projection_core', fail)
+    fault = fail_after_write(monkeypatch, backend,
+        matches=lambda sql, _args: sql.startswith('INSERT INTO projection_outbox'),
+        error=RuntimeError('fault after record and obligation'))
     with pytest.raises(RuntimeError, match='fault after record'):
         backend.commit_remember(record, _event(record))
-
+    assert fault.matches == 1
     assert backend.get_record(record.id) is None
     assert backend.list_events() == []
     assert backend.pending_projection() == []
@@ -844,22 +849,19 @@ def test_transfer_publication_refuses_a_populated_store_before_writing(tmp_path)
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_transfer_publication_rolls_back_everything_on_fault(tmp_path, monkeypatch) -> None:
+def test_transfer_publication_rolls_back_everything_on_fault(tmp_path, monkeypatch):
+    from tests._helpers.sql_faults import fail_after_write
+
     backend = _backend(tmp_path)
     first = _record('first transferred body')
     second = _record('second transferred body')
-
-    def fail(_conn, record_id, _op):
-        if record_id == second.id:
-            raise RuntimeError('fault after the first record')
-
-    monkeypatch.setattr(backend, '_enqueue_projection_core', fail)
+    fault = fail_after_write(monkeypatch, backend,
+        matches=lambda sql, args: sql.startswith('INSERT INTO projection_outbox') and args[0] == second.id,
+        error=RuntimeError('fault after the first record'))
     with pytest.raises(RuntimeError, match='fault after the first record'):
         backend.publish_transfer(
-            [('record', first), ('record', second), ('event', _event(first))],
-            erasure_generation=0,
-        )
-
+            [('record', first), ('record', second), ('event', _event(first))], erasure_generation=0)
+    assert fault.matches == 1
     assert backend.get_record(first.id) is None
     assert backend.get_record(second.id) is None
     assert backend.list_events() == []

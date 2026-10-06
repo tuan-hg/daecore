@@ -202,7 +202,15 @@ def test_query_cannot_observe_or_roll_back_an_uncommitted_writer(native_text_sea
     writer.execute('BEGIN IMMEDIATE')
     try:
         record.invalid_at = utc_now() + timedelta(seconds=1)
-        backend._upsert_record_core(writer, record)
+        import json
+
+        from daecore.memory.canonical.query_projection import write_record_query
+
+        payload = record.to_dict()
+        writer.execute('UPDATE records SET invalid_at=?, payload=? WHERE id=?',
+                       (payload['invalid_at'], json.dumps(payload, sort_keys=True), record.id))
+        rowid = writer.execute('SELECT rowid FROM records WHERE id=?', (record.id,)).fetchone()[0]
+        write_record_query(writer, rowid, record.id, payload)
         result = native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], memory_backend=backend)
         assert [row['memory_id'] for row in result] == [record.id]
         assert writer.in_transaction

@@ -19,7 +19,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.inference.roles.classifier import FacetStamps
-from daecore.memory.canonical import backend as sqlcipher_backend
 from daecore.memory.facet_restamp import FacetRestamp, restamp_records
 from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.schema import MemoryEvent, MemoryEventType
@@ -142,89 +141,55 @@ def _changes(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    'fault_target',
-    ['_enqueue_projection_core', '_upsert_record_core'],
-)
-def test_a_fault_inside_the_restamp_transaction_leaves_no_partial_state(
-    tmp_path, monkeypatch, fault_target,
-) -> None:
-    """Records, events, and obligations roll back together.
+@pytest.mark.parametrize('fault_table', ['projection_outbox', 'records'])
+def test_a_fault_inside_the_restamp_transaction_leaves_no_partial_state(tmp_path, monkeypatch, fault_table):
+    """A failed real SQL write rolls records, events and obligations back together."""
+    from tests._helpers.sql_faults import fail_after_write
 
-    ``_enqueue_projection_core`` is the load-bearing case: it runs after the
-    records AND their events are already in the open transaction, which is
-    exactly where the old split-commit path had already made the record write
-    durable.
-    """
     with _store(tmp_path) as store:
         ids = _seed(store)
     before = _durable_state(tmp_path)
-
     with _store(tmp_path) as store:
-        original = getattr(store.backend, fault_target)
-        calls = {'n': 0}
-
-        def fault(*args, **kwargs):
-            calls['n'] += 1
-            if calls['n'] >= 2:
-                raise RuntimeError('injected transaction fault')
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(store.backend, fault_target, fault)
+        fault = fail_after_write(monkeypatch, store.backend, occurrence=2,
+            matches=lambda sql, _args: sql.startswith('INSERT INTO ' + fault_table),
+            error=RuntimeError('injected transaction fault'))
         with pytest.raises(RuntimeError, match='injected transaction fault'):
             store.apply_facet_restamps(_changes(ids), now=RESTAMP_AT)
-
+        assert fault.matches == 2
     assert _durable_state(tmp_path) == before
 
 
-def test_a_fault_between_record_and_event_rows_leaves_no_partial_state(
-    tmp_path, monkeypatch,
-) -> None:
-    """The exact old failure window: records persisted, events not yet.
+def test_a_fault_between_record_and_event_rows_leaves_no_partial_state(tmp_path, monkeypatch):
+    """A failure at the event write cannot leave the earlier record changes durable."""
+    from tests._helpers.sql_faults import fail_after_write
 
-    Injected at the module's event-row encoder so the fault lands after the
-    record upserts regardless of how the events are subsequently inserted.
-    """
     with _store(tmp_path) as store:
         ids = _seed(store)
     before = _durable_state(tmp_path)
-
-    original = sqlcipher_backend._event_row
-
-    def fault(event, *, payload=None):
-        if event.event_type is MemoryEventType.RESTAMPED:
-            raise RuntimeError('injected event write failure')
-        return original(event, payload=payload)
-
-    monkeypatch.setattr(sqlcipher_backend, '_event_row', fault)
     with _store(tmp_path) as store:
+        fault = fail_after_write(monkeypatch, store.backend,
+            matches=lambda sql, args: sql.startswith('INSERT INTO events ') and args[2] == MemoryEventType.RESTAMPED.value,
+            error=RuntimeError('injected event write failure'))
         with pytest.raises(RuntimeError, match='injected event write failure'):
             store.apply_facet_restamps(_changes(ids), now=RESTAMP_AT)
-
+        assert fault.matches == 1
     assert _durable_state(tmp_path) == before
 
 
-def test_an_interrupt_inside_the_transaction_leaves_no_partial_state(
-    tmp_path, monkeypatch,
-) -> None:
+def test_an_interrupt_inside_the_transaction_leaves_no_partial_state(tmp_path, monkeypatch):
     """Ctrl-C rolls back before the CLI can reuse the backend connection."""
+    from tests._helpers.sql_faults import fail_after_write
+
     with _store(tmp_path) as store:
         ids = _seed(store)
     before = _durable_state(tmp_path)
-
     with _store(tmp_path) as store:
-        original = store.backend._enqueue_projection_core
-
-        def interrupt(*args, **kwargs):
-            original(*args, **kwargs)
-            raise KeyboardInterrupt
-
-        monkeypatch.setattr(store.backend, '_enqueue_projection_core', interrupt)
+        fault = fail_after_write(monkeypatch, store.backend,
+            matches=lambda sql, _args: sql.startswith('INSERT INTO projection_outbox'),
+            error=KeyboardInterrupt())
         with pytest.raises(KeyboardInterrupt):
             store.apply_facet_restamps(_changes(ids), now=RESTAMP_AT)
-
-        # The command catches Ctrl-C. If this handle still owns the interrupted
-        # transaction, a later commit could persist the partial record batch.
+        assert fault.matches == 1
         assert store.backend._connection().in_transaction is False
         with store._locked():
             store.backend.commit_correction([], [MemoryEvent(
@@ -232,7 +197,6 @@ def test_an_interrupt_inside_the_transaction_leaves_no_partial_state(
                 created_at=RESTAMP_AT + timedelta(seconds=1),
                 reason='live-handle rollback probe',
             )], enqueue_projection=False)
-
     after = _durable_state(tmp_path)
     assert after['records'] == before['records']
     assert after['outbox'] == before['outbox']

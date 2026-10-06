@@ -1,0 +1,282 @@
+"""Exact-incarnation erasure and survivor-reference redaction."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+from daecore.memory.canonical import (
+    _returns,
+    _rows,
+)
+from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
+from daecore.memory.canonical.errors import (
+    MemoryStoreIntegrityError,
+)
+from daecore.memory.canonical.reference_cleanup import (
+    record_reference_rows,
+    scrub_event_fields,
+    scrub_record_fields,
+    scrub_record_references,
+)
+from daecore.memory.canonical.retry_outcome_schema import redact_invocation_results
+from daecore.memory.records.schema import (
+    MemoryEvent,
+)
+
+
+@dataclass
+class ErasureCommitCounts:
+    """What one committed erasure transaction actually removed."""
+
+    records_deleted: int = 0
+    events_deleted: int = 0
+
+
+def scrub_references(conn, erased: set[str]):
+    'Redact references to leaving identities without authoring a new memory action.'
+    redact_invocation_results(conn, erased)
+    affected_records: set[str] = set()
+    affected_events: set[str] = set()
+    ordered_erased = sorted(erased)
+    for offset in range(0, len(ordered_erased), 400):
+        batch = ordered_erased[offset:offset + 400]
+        if not batch:
+            continue
+        placeholders = ','.join('?' for _ in batch)
+        for row in conn.execute(
+            'SELECT owner_kind, owner_id FROM durable_reference_index '
+            f'WHERE target_id IN ({placeholders})',
+            batch,
+        ).fetchall():
+            if row['owner_kind'] == 'record':
+                affected_records.add(str(row['owner_id']))
+            else:
+                affected_events.add(str(row['owner_id']))
+
+    held_ids: set[str] = set()
+    ordered_affected_records = sorted(affected_records)
+    for offset in range(0, len(ordered_affected_records), 400):
+        batch = ordered_affected_records[offset:offset + 400]
+        if not batch:
+            continue
+        placeholders = ','.join('?' for _ in batch)
+        held_ids.update(
+            str(row['record_id'])
+            for row in conn.execute(
+                'SELECT record_id FROM record_holds '
+                f'WHERE record_id IN ({placeholders})',
+                batch,
+            ).fetchall()
+        )
+    from daecore.memory.canonical.record_holds import decode_record, payload_sha256
+
+    for survivor_id in sorted(affected_records - erased):
+        row = conn.execute(
+            'SELECT payload, created_at, superseded_by, pending_winner_for, invalid_at FROM records WHERE id = ?',
+            (survivor_id,),
+        ).fetchone()
+        if row is None:
+            continue
+        if survivor_id in held_ids:
+            try:
+                payload = json.loads(row['payload'])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            # Erasure must clear both copies of a structural reference,
+            # even when damaged payload fields disagree with the columns.
+            # Keep this narrow: unrelated malformed fields stay held.
+            pending_target = payload.get('pending_winner_for')
+            if not isinstance(pending_target, str) or pending_target not in erased:
+                pending_target = row['pending_winner_for'] if row['pending_winner_for'] in erased else None
+            pending_erased = pending_target is not None
+            scrub_input = payload
+            if pending_erased:
+                scrub_input = {**payload, 'created_at': row['created_at'],
+                               'pending_winner_for': pending_target}
+            rewritten, changed = scrub_record_references(scrub_input, erased)
+            if scrub_input is not payload:
+                if 'created_at' in payload:
+                    rewritten['created_at'] = payload['created_at']
+                else:
+                    rewritten.pop('created_at', None)
+            raw = json.dumps(rewritten, sort_keys=True)
+            # Held payloads may contain unrelated malformed state. Only
+            # copy a field into its typed column when this scrub changed it.
+            state = [rewritten.get(key) if rewritten.get(key) != payload.get(key) else row[key]
+                     for key in ('superseded_by', 'pending_winner_for', 'invalid_at')]
+            if row['superseded_by'] in erased:
+                state[0] = None
+            if pending_erased:
+                state[1:] = [None, row['created_at']]
+            if not changed and state == [row[key] for key in ('superseded_by', 'pending_winner_for', 'invalid_at')]:
+                continue
+            conn.execute(
+                'UPDATE records SET payload = ?, superseded_by = ?, '
+                'pending_winner_for = ?, invalid_at = ? WHERE id = ?',
+                (raw, *state, survivor_id),
+            )
+            conn.execute(
+                'UPDATE record_holds SET payload_sha256 = ? '
+                'WHERE record_id = ?',
+                (payload_sha256(raw), survivor_id),
+            )
+            _rows.replace_reference_index(
+                conn,
+                owner_kind='record',
+                owner_id=survivor_id,
+                references=record_reference_rows(rewritten),
+            )
+            conn.execute(
+                "DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=? "
+                'AND target_id IN (SELECT value FROM json_each(?))',
+                (survivor_id, json.dumps(sorted(erased))),
+            )
+            continue
+        record, failure = decode_record(survivor_id, row['payload'])
+        if failure is not None or record is None:
+            raise MemoryStoreIntegrityError(
+                f'reference-indexed survivor {survivor_id!r} cannot '
+                'be decoded for erasure convergence'
+            )
+        if scrub_record_fields(record, erased):
+            # Erasure redacts retained evidence; it does not author a new
+            # memory action or advance its recorded-action timestamp.
+            _rows.upsert_record(conn, record, force_projection=True)
+
+    for event_id in sorted(affected_events):
+        row = conn.execute(
+            'SELECT rowid, record_id, payload FROM events WHERE event_id = ?',
+            (event_id,),
+        ).fetchone()
+        if row is None or str(row['record_id']) in erased:
+            continue
+        try:
+            event = MemoryEvent.from_dict(json.loads(row['payload']))
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise MemoryStoreIntegrityError(
+                f'reference-indexed event {event_id!r} cannot be '
+                'decoded for erasure convergence'
+            ) from exc
+        if scrub_event_fields(event, erased):
+            payload = event.to_dict()
+            conn.execute('UPDATE events SET reason=?, payload=? WHERE event_id=?',
+                         (event.reason, json.dumps(payload, sort_keys=True), event_id))
+            _rows.write_event_projections(conn, event, int(row['rowid']), payload)
+
+
+def remove(conn, target_map, *, erasure_generation):
+    'Remove exact incarnations and their references inside the canonical transaction.'
+    ordered_targets = sorted(target_map)
+    counts = ErasureCommitCounts()
+    current_incarnations: dict[str, str] = {}
+    for offset in range(0, len(ordered_targets), 400):
+        batch = ordered_targets[offset:offset + 400]
+        if not batch:
+            continue
+        placeholders = ','.join('?' for _ in batch)
+        current_incarnations.update({
+            str(row['id']): str(row['incarnation_id'])
+            for row in conn.execute(
+                'SELECT id, incarnation_id FROM records '
+                f'WHERE id IN ({placeholders})',
+                batch,
+            ).fetchall()
+        })
+    # An absent row still owns stale durable references that must be
+    # scrubbed. A present row with a DIFFERENT incarnation is a later
+    # deliberate re-creation; preserve both it and its references.
+    erased = {
+        record_id
+        for record_id, incarnation_id in target_map.items()
+        if current_incarnations.get(record_id) in {None, incarnation_id}
+    }
+    present = {
+        record_id
+        for record_id in erased
+        if current_incarnations.get(record_id) == target_map[record_id]
+    }
+
+    scrub_references(conn, erased)
+    ordered_erased = sorted(erased)
+    _rows.advance_links_revision(conn, ordered_erased)
+
+    for offset in range(0, len(ordered_erased), 400):
+        batch = ordered_erased[offset:offset + 400]
+        if not batch:
+            continue
+        placeholders = ','.join('?' for _ in batch)
+        event_ids = [
+            str(row['event_id'])
+            for row in conn.execute(
+                f'SELECT event_id FROM events WHERE record_id IN ({placeholders})',
+                batch,
+            ).fetchall()
+        ]
+        for table in (
+            'events',
+            'mirror_reconcile_state',
+            'record_holds',
+            'stamp_ledger',
+        ):
+            cursor = conn.execute(
+                f'DELETE FROM "{table}" WHERE record_id IN ({placeholders})',
+                batch,
+            )
+            if table == 'events':
+                counts.events_deleted += max(0, cursor.rowcount)
+        if event_ids:
+            event_placeholders = ','.join('?' for _ in event_ids)
+            conn.execute(
+                "DELETE FROM durable_reference_index "
+                "WHERE owner_kind = 'event' "
+                f'AND owner_id IN ({event_placeholders})',
+                event_ids,
+            )
+        present_batch = [value for value in batch if value in present]
+        if present_batch:
+            present_placeholders = ','.join('?' for _ in present_batch)
+            conn.execute(
+                'DELETE FROM records '
+                f'WHERE id IN ({present_placeholders}) AND ('
+                + ' OR '.join('id = ? AND incarnation_id = ?' for _ in present_batch)
+                + ')',
+                (
+                    *present_batch,
+                    *(
+                        item
+                        for record_id in present_batch
+                        for item in (record_id, target_map[record_id])
+                    ),
+                ),
+            )
+            conn.execute(
+                "DELETE FROM durable_reference_index "
+                "WHERE owner_kind = 'record' "
+                f'AND owner_id IN ({present_placeholders})',
+                present_batch,
+            )
+        counts.records_deleted += len(present_batch)
+        for record_id in present_batch:
+            _rows.enqueue_projection(conn, record_id, 'delete')
+        conn.execute(
+            'DELETE FROM durable_reference_index '
+            f'WHERE target_id IN ({placeholders})',
+            batch,
+        )
+    _returns.remove_links(
+        conn, memory_ids=ordered_erased,
+    )
+    if erasure_generation is not None:
+        conn.execute(
+            'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
+            'ON CONFLICT(key) DO UPDATE SET value = excluded.value '
+            'WHERE CAST(excluded.value AS INTEGER) > '
+            'CAST(daecore_meta.value AS INTEGER)',
+            (ERASURE_GENERATION_FLOOR_META_KEY, str(max(0, int(erasure_generation)))),
+        )
+    if erased:
+        _rows.advance_record_revision(conn)
+    return counts
+

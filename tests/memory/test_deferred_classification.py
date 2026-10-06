@@ -601,13 +601,15 @@ def test_failed_completion_rolls_back_every_effect_and_resumes_after_reopen(stor
     (stage,) = store.backend.pending_projection()
     before = record.to_dict(), store.backend.record_revision(), len(store.list_events())
 
-    def fail_after_record_and_event(*_args):
-        raise RuntimeError('stamp journal interrupted')
+    from tests._helpers.sql_faults import fail_after_write
 
     with monkeypatch.context() as patch:
-        patch.setattr(store.backend, '_append_stamp_core', fail_after_record_and_event)
+        fault = fail_after_write(patch, store.backend,
+            matches=lambda sql, _args: sql.startswith('INSERT INTO stamp_ledger'),
+            error=RuntimeError('stamp journal interrupted'))
         with pytest.raises(RuntimeError, match='stamp journal interrupted'):
             classify_obligation(store, stage, classifier=FakeClassifier())
+        assert fault.matches == 1
     assert (store.get(record.id).to_dict(), store.backend.record_revision(), len(store.list_events())) == before
     assert store.backend.pending_projection() == [stage]
     assert store.backend.read_stamp_ledger() == []
