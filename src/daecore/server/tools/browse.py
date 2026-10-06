@@ -1,7 +1,7 @@
 """MCP tools for exact metadata browsing and statistics.
 
 ``browse`` and ``fetch_stats`` share one filter compiler and one eligible
-population owner (``daecore.server.search.browse``). They read compact
+population owner (``daecore.server.reads.browse``). They read compact
 metadata only: no relevance search, no return credit, no automatic context.
 """
 from __future__ import annotations
@@ -36,8 +36,8 @@ def _read_context(workspaces, ctx):
     import dataclasses
 
     from daecore.memory.consent import consent_state
+    from daecore.server.reads.browse import BrowseError
     from daecore.server.scoping import _load_registry_or_none
-    from daecore.server.search.browse import BrowseError
 
     cwd = extract_request_cwd(ctx)
     try:
@@ -153,7 +153,7 @@ def browse(
     the filter to fix; `response_limit` means narrow the filters. To see which
     values a population holds, use `fetch_stats` with `group_by`.
     """
-    from daecore.server.search.browse import BrowseError, browse_page, compile_filters
+    from daecore.server.reads.browse import BrowseError, browse_page, compile_filters
 
     started = time.perf_counter()
 
@@ -222,8 +222,8 @@ def fetch_stats(
     or `snapshot_changed` (retryable) means ask again. Archived source per
     workspace is counted by `health`.
     """
-    from daecore.server.search.browse import BrowseError, compile_filters, compile_group_by
-    from daecore.server.search.browse import fetch_stats as _fetch_stats
+    from daecore.server.reads.browse import BrowseError, compile_filters, compile_group_by
+    from daecore.server.reads.browse import fetch_stats as _fetch_stats
 
     started = time.perf_counter()
 

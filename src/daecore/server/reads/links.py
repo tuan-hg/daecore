@@ -15,8 +15,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.server.search.link_graph import IndexGraph, restore_position
-from daecore.server.search.link_walks import (
+from daecore.server.reads.link_graph import IndexGraph, restore_position
+from daecore.server.reads.link_walks import (
     ContinuationCache,
     Link,
     SnapshotRetired,
@@ -25,7 +25,7 @@ from daecore.server.search.link_walks import (
     read_instant,
     walk_page,
 )
-from daecore.server.search.pagination import PageError, decode_cursor, digest, encode_cursor
+from daecore.server.reads.pagination import PageError, decode_cursor, digest, encode_cursor
 
 INSPECTION_LINKS = 32
 INSPECTION_CHARS = 8_000
@@ -367,7 +367,7 @@ def recall_support(
 
     from daecore.memory.index_projection import current_memory_linkers
     from daecore.memory.records.citations import cites_document, record_citations
-    from daecore.server.search.browse_links import cited_memories
+    from daecore.server.reads.browse_links import cited_memories
     from daecore.storage.index.citation_reading import IndexCitationView
 
     memories = [reference for reference in references if reference.startswith(('mem_', 'imp_'))]

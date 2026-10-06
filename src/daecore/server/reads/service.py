@@ -12,27 +12,27 @@ from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
 from daecore.server.lifecycle import ServingWarming, get_context
-from daecore.server.scoping import _load_registry_or_none, resolve_workspace_selection
-from daecore.server.search.clamps import validate_query
-from daecore.server.search.degradation import (
+from daecore.server.reads.clamps import validate_query
+from daecore.server.reads.degradation import (
     CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
 )
-from daecore.server.search.degradation import (
+from daecore.server.reads.degradation import (
     CORPUS_INDEX_UNAVAILABLE as _CORPUS_INDEX_DEGRADATION,
 )
-from daecore.server.search.degradation import (
+from daecore.server.reads.degradation import (
     MEMORY_EMBEDDER_UNAVAILABLE as _MEMORY_EMBEDDER_DEGRADATION,
 )
-from daecore.server.search.degradation import (
+from daecore.server.reads.degradation import (
     MEMORY_INDEX_UNAVAILABLE as _MEMORY_INDEX_DEGRADATION,
 )
-from daecore.server.search.degradation import (
+from daecore.server.reads.degradation import (
     RERANK_DEGRADED as _RERANK_DEGRADED,
 )
-from daecore.server.search.degradation import (
+from daecore.server.reads.degradation import (
     embed_query_or_degrade as _embed_query_or_degrade,
 )
-from daecore.server.search.recall import search_channels
+from daecore.server.reads.recall import search_channels
+from daecore.server.scoping import _load_registry_or_none, resolve_workspace_selection
 
 CLI_RESULT_LIMIT = 10
 
@@ -101,7 +101,7 @@ def _memory_context(
     """Hydrate the fused memory rows and run live store-side eligibility."""
 
     from daecore.retrieval.context_composer import prepare_memory_context
-    from daecore.server.search.recall import MEMORY_STORE_UNAVAILABLE
+    from daecore.server.reads.recall import MEMORY_STORE_UNAVAILABLE
 
     if request.result_type == 'corpus':
         return {

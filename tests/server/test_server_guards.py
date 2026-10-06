@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-import daecore.server.search.clamps as server_search_clamps
+import daecore.server.reads.clamps as server_search_clamps
 from daecore.server.lifecycle import get_context as serving_context
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 

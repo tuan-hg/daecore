@@ -11,7 +11,7 @@ from tests.server.test_recall_support import served as served
 
 
 def test_inspect_records_the_read_and_requester(monkeypatch) -> None:
-    from daecore.server.search import service
+    from daecore.server.reads import service
     from daecore.server.tools import inspect as inspect_tools
 
     identity = mem_ref('inspection audit')
@@ -46,7 +46,7 @@ def test_inspect_records_the_read_and_requester(monkeypatch) -> None:
 
 
 def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
-    from daecore.server.search import service
+    from daecore.server.reads import service
     from daecore.server.tools import inspect as inspect_tools
 
     monkeypatch.setattr(

@@ -18,8 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.server.search.recall as server_search_corpus
-import daecore.server.search.recall as server_search_recall
+import daecore.server.reads.recall as server_search_corpus
+import daecore.server.reads.recall as server_search_recall
 import daecore.server.tools.recall as server_tools_recall
 from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
 from daecore.retrieval.selection import ChunkSelection
@@ -345,7 +345,7 @@ def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_rec
     from daecore.retrieval.candidate_cache import RERANK_SCORES
     from daecore.retrieval.query_cache import QueryEmbeddingCache
     from daecore.server import lifecycle
-    from daecore.server.search import service
+    from daecore.server.reads import service
     from tests._helpers.records import commit_test_records
 
     srv, reranker = fused_recall()
@@ -568,7 +568,7 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
     fused_recall, monkeypatch, tmp_path, scope,
 ):
     from daecore.server.attribution import request_cwd
-    from daecore.server.search import service
+    from daecore.server.reads import service
     from daecore.workspace.registry import set_workspace_disabled
 
     srv, reranker = fused_recall()
@@ -680,7 +680,7 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
 @pytest.mark.parametrize('memory_available', [False, True])
 def test_corpus_confidence_does_not_depend_on_memory_coverage(fused_recall, monkeypatch, memory_available):
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.search.service import execute_search
+    from daecore.server.reads.service import execute_search
 
     srv, reranker = fused_recall(memory=0)
     _qualify_test_reranker(srv, reranker, monkeypatch)
@@ -1137,7 +1137,7 @@ def test_historical_programming_errors_are_not_disguised_as_store_outages(fused_
 
 def test_composer_budget_refusal_is_a_typed_service_failure(fused_recall, monkeypatch):
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.search.service import execute_search
+    from daecore.server.reads.service import execute_search
 
     srv, _ = fused_recall()
     # Refuse when even one byte of evidence cannot fit the response bound.

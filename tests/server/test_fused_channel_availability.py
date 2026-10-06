@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.server.search.recall as server_search_corpus
-import daecore.server.search.recall as server_search_recall
+import daecore.server.reads.recall as server_search_corpus
+import daecore.server.reads.recall as server_search_recall
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.search_membership import membership_connection, memory_store_stub
 

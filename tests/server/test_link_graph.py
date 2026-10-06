@@ -31,8 +31,8 @@ from daecore.memory.records.citations import (
 )
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
-from daecore.server.search.link_graph import IndexGraph
-from daecore.server.search.link_walks import (
+from daecore.server.reads.link_graph import IndexGraph
+from daecore.server.reads.link_walks import (
     PAGE_LIMITS,
     ContinuationCache,
     PageLimits,

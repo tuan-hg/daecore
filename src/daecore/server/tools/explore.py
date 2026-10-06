@@ -1,6 +1,6 @@
 """MCP tool for following written links: citations and document links from one known item.
 
-The walk engine and graph live in ``daecore.server.search``; this tool binds
+The walk engine and graph live in ``daecore.server.reads``; this tool binds
 one request to the reader's access, the serving index generation and the
 daemon's continuation cache, and reports refusals with a stable code.
 """
@@ -33,7 +33,7 @@ _ROOT_ACTIONS = {
 def _lanes():
     """The serving index a walk reads, or a refusal, and the canonical store:
     None while no memory was ever written, when documents still link."""
-    from daecore.server.search.links import LinkReadError
+    from daecore.server.reads.links import LinkReadError
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
@@ -121,8 +121,8 @@ def explore_link(
     without it); also `invalid_request`, or retryable `index_busy` or
     `links_unavailable`.
     """
-    from daecore.server.search.link_walks import WalkRequest, WalkRestart, WalkRootError
-    from daecore.server.search.links import LinkReadError, explore_page, reader_access
+    from daecore.server.reads.link_walks import WalkRequest, WalkRestart, WalkRootError
+    from daecore.server.reads.links import LinkReadError, explore_page, reader_access
     from daecore.storage.database import ReadPoolUnavailable
 
     started = time.perf_counter()

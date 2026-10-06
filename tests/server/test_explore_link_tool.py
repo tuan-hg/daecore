@@ -287,7 +287,7 @@ def test_link_pages_continue_after_native_sync_bookkeeping(tool, surface):
 def test_link_access_ignores_workspace_observations_but_tracks_roots(tool):
     from dataclasses import replace
 
-    from daecore.server.search.links import link_access
+    from daecore.server.reads.links import link_access
     from daecore.workspace.registry import load_registry
 
     registry = load_registry()
@@ -390,7 +390,7 @@ def test_inspection_pages_the_links_of_a_heavily_cited_heading(tool):
 
 
 def test_inspection_keeps_an_oversized_link_and_pages_after_its_bounded_preview(tool):
-    from daecore.server.search.links import INSPECTION_CHARS
+    from daecore.server.reads.links import INSPECTION_CHARS
 
     # Quotes cost two JSON characters each; raw string length is not the budget.
     written = '[' + '"' * 9_000 + '](guide.md)'
@@ -601,10 +601,10 @@ def test_an_internal_failure_is_not_reported_as_the_callers_request(tool, monkey
     def broken(*_args, **_kwargs):
         raise ValueError('a stored binding does not parse')
 
-    monkeypatch.setattr('daecore.server.search.links.explore_page', broken)
+    monkeypatch.setattr('daecore.server.reads.links.explore_page', broken)
     packet = _packet(tool, root='docs/guide.md')
     assert (packet['ok'], packet['code']) == (False, 'links_unavailable')
-    monkeypatch.setattr('daecore.server.search.links.inspect_links', broken)
+    monkeypatch.setattr('daecore.server.reads.links.inspect_links', broken)
     inspected = _links(tool, INSTALL)
     assert (inspected['ok'], inspected['code'], inspected['outcome']) == (False, 'links_unavailable', 'unavailable')
 

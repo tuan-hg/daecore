@@ -14,7 +14,7 @@ from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.server.search.links import LINKS_HINT, SUPPORT_HINT
+from daecore.server.reads.links import LINKS_HINT, SUPPORT_HINT
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
@@ -139,7 +139,7 @@ def test_links_add_only_the_hint_and_the_flags(served, monkeypatch):
     _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
     linked = recall('installer', workspaces='all')
     assert json.loads(linked.content[0].text)['links_hint'] == LINKS_HINT + SUPPORT_HINT
-    monkeypatch.setattr('daecore.server.search.links.recall_support', lambda *_args, **_kwargs: ({}, {}))
+    monkeypatch.setattr('daecore.server.reads.links.recall_support', lambda *_args, **_kwargs: ({}, {}))
     plain = recall('installer', workspaces='all')
     assert 'links_hint' not in json.loads(plain.content[0].text)
     assert _without_links(linked) == _without_links(plain)
@@ -149,13 +149,13 @@ def test_an_unreadable_support_is_said_and_changes_nothing_else(served, monkeypa
     tools, base, store = served
     recall = tools['recall']
     _remember(store, base, 'The installer runs twice.', CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-    monkeypatch.setattr('daecore.server.search.links.recall_support', lambda *_args, **_kwargs: ({}, {}))
+    monkeypatch.setattr('daecore.server.reads.links.recall_support', lambda *_args, **_kwargs: ({}, {}))
     plain = recall('installer', workspaces='all')
 
     def unreadable(*_args, **_kwargs):
         raise RuntimeError('the index went away')
 
-    monkeypatch.setattr('daecore.server.search.links.recall_support', unreadable)
+    monkeypatch.setattr('daecore.server.reads.links.recall_support', unreadable)
     result = recall('installer', workspaces='all')
     packet, blocks = _without_links(result)
     assert [notice['code'] for notice in packet.pop('notices')] == ['link_support_unavailable']
@@ -177,7 +177,7 @@ def test_every_returned_memory_flagged_still_fits_the_response(served):
 
 
 def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
-    from daecore.server.search import links
+    from daecore.server.reads import links
 
     tools, base, store = served
     recall = tools['recall']
@@ -236,7 +236,7 @@ def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, mon
 
 
 def test_recall_checks_for_written_links_without_loading_link_text(served, monkeypatch):
-    from daecore.server.search import links
+    from daecore.server.reads import links
 
     tools, base, store = served
     recall = tools['recall']
@@ -395,7 +395,7 @@ def test_each_item_names_its_own_followable_connections(served):
 
 
 def _support(references, store):
-    from daecore.server.search.links import reader_access, recall_support
+    from daecore.server.reads.links import reader_access, recall_support
 
     access, _notices = reader_access('all', cwd=None)
     return recall_support(references, searcher=serving_context().searcher(allow_build=False),
@@ -463,7 +463,7 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
 
 def test_connection_reads_stay_batched_as_more_items_are_returned(served, monkeypatch):
     """Connections are read in a fixed number of statements, not one walk per item."""
-    from daecore.server.search import links
+    from daecore.server.reads import links
 
     _tools, base, store = served
     statements = []
@@ -492,7 +492,7 @@ def test_connection_reads_stay_batched_as_more_items_are_returned(served, monkey
 
 @pytest.mark.parametrize('file_count', [2, 20])
 def test_corpus_link_hints_use_two_reads_for_the_whole_result_set(served, monkeypatch, file_count):
-    from daecore.server.search import links
+    from daecore.server.reads import links
     from tests._helpers.chunks import make_chunk, project_chunks
 
     _tools, base, store = served

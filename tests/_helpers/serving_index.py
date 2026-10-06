@@ -31,7 +31,7 @@ def publish_index(base):
 @contextmanager
 def index_memory_snapshot(conn, store):
     """Real read-only index and canonical snapshots, including their SQL join."""
-    from daecore.server.search.links import LinkAccess, link_snapshot
+    from daecore.server.reads.links import LinkAccess, link_snapshot
 
     path = next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main')
     with closing(connections.open_db_readonly(path, allow_wal=True)) as index:

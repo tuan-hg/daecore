@@ -39,7 +39,7 @@ from daecore.memory.records.authorship import standing_correction_id
 from daecore.memory.records.citations import cites_document, record_citations
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.records.schema import MemoryRecord
-from daecore.server.search.link_walks import (
+from daecore.server.reads.link_walks import (
     Expanded,
     Link,
     Reached,

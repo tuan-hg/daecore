@@ -12,7 +12,7 @@ from daecore.memory.policy import canonical_selection_sql, memory_context_filter
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
 from daecore.retrieval.selection import ChunkSelection
-from daecore.server.search.pagination import (
+from daecore.server.reads.pagination import (
     PageError,
     access_binding,
     decode_cursor,

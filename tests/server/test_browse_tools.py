@@ -10,7 +10,7 @@ import pytest
 
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.server.search.browse import PAGE_SIZE
+from daecore.server.reads.browse import PAGE_SIZE
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
@@ -311,21 +311,21 @@ def test_stats_and_browse_agree_on_classification_completeness(population):
 
 @pytest.mark.parametrize('extra_filters', [{}, {'recorded_from': '2999-01-01'}])
 def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeypatch, extra_filters):
-    monkeypatch.setattr('daecore.server.search.browse.STATS_TIME_BUDGET_SECONDS', 0.0)
-    monkeypatch.setattr('daecore.server.search.browse.STATS_PROGRESS_OPS', 1)
+    monkeypatch.setattr('daecore.server.reads.browse.STATS_TIME_BUDGET_SECONDS', 0.0)
+    monkeypatch.setattr('daecore.server.reads.browse.STATS_PROGRESS_OPS', 1)
     packet = _call(population.tools['fetch_stats'], filters={**MEMORY_ONLY, **extra_filters}, workspaces='all')
     assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
     assert packet['reason'] == 'the aggregate exceeded its time budget'
     assert not {'totals', 'attribution', 'classification', 'citations', 'groups'} & set(packet), 'no partial numbers'
     assert packet['population']['state'] == 'current' and 'memory_revision' in packet['snapshot']
-    monkeypatch.setattr('daecore.server.search.browse.STATS_TIME_BUDGET_SECONDS', 5.0)
+    monkeypatch.setattr('daecore.server.reads.browse.STATS_TIME_BUDGET_SECONDS', 5.0)
     next_call = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
     assert next_call['ok'] and next_call['complete'] and next_call['totals']['records'] == 4
 
 
 @pytest.mark.parametrize('stop', ['record_cap', 'time_budget', 'contribution_budget'])
 def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, monkeypatch, stop):
-    from daecore.server.search import browse as metadata_reads
+    from daecore.server.reads import browse as metadata_reads
     from daecore.storage.database import DB_ERRORS
 
     retained = []
@@ -380,7 +380,7 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
 
 
 def test_stats_refuse_excessive_group_counts_without_partial_numbers(population, monkeypatch):
-    monkeypatch.setattr('daecore.server.search.browse.STATS_GROUPS_MAX', 2)
+    monkeypatch.setattr('daecore.server.reads.browse.STATS_GROUPS_MAX', 2)
     packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',
                    group_by=['creator_model'])
     assert not packet['ok'] and packet['code'] == 'group_cardinality'
@@ -674,7 +674,7 @@ def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(mon
 
     from daecore.memory.records import schema
     from daecore.memory.records.schema import TierMode
-    from daecore.server.search.browse import PAGE_SIZE
+    from daecore.server.reads.browse import PAGE_SIZE
 
     server, _ = configured_server(_BASIC_TOML)
     tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
@@ -721,7 +721,7 @@ def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_pa
 
 @pytest.mark.parametrize('name', ['browse', 'fetch_stats'])
 def test_unexpected_metadata_failures_keep_a_local_diagnosis(name, monkeypatch, caplog):
-    from daecore.server.search import browse as metadata_read
+    from daecore.server.reads import browse as metadata_read
 
     server, _ = configured_server(_BASIC_TOML)
     tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}

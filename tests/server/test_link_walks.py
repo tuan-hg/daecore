@@ -7,7 +7,7 @@ from contextlib import contextmanager, nullcontext
 
 import pytest
 
-from daecore.server.search.link_walks import (
+from daecore.server.reads.link_walks import (
     ContinuationCache,
     Expanded,
     Link,

@@ -78,7 +78,7 @@ def test_a_check_that_cannot_run_leaves_the_saved_memory_as_it_is(remember, monk
     def unreadable(*_args, **_kwargs):
         raise RuntimeError('the index went away')
 
-    monkeypatch.setattr('daecore.server.search.links.mentions_uncited_files', unreadable)
+    monkeypatch.setattr('daecore.server.reads.links.mentions_uncited_files', unreadable)
     packet = remember('The installer runs twice; see [the guide](docs/guide.md).')
     assert packet['ok'] and packet['outcome'] == 'created'
     assert 'files_mentioned_uncited' not in _codes(packet)

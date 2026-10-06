@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 import daecore.server.application as server_application
-import daecore.server.search.service as server_search_service
+import daecore.server.reads.service as server_search_service
 import daecore.server.tools.memory as server_tools_memory
 import daecore.server.tools.recall as server_tools_recall
 from daecore.observability import query_log

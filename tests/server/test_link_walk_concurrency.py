@@ -10,8 +10,8 @@ import pytest
 
 from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
-from daecore.server.search.link_graph import IndexGraph
-from daecore.server.search.link_walks import (
+from daecore.server.reads.link_graph import IndexGraph
+from daecore.server.reads.link_walks import (
     ContinuationCache,
     PageLimits,
     WalkRequest,

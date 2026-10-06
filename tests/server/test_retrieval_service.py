@@ -7,7 +7,7 @@ import pytest
 from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
 from daecore.retrieval.contracts import RetrievalRequest
 from daecore.server.lifecycle import get_context
-from daecore.server.search.service import _ranking_identity
+from daecore.server.reads.service import _ranking_identity
 from tests._helpers.evidence_ids import corp_ref
 
 
@@ -66,7 +66,7 @@ def test_ranking_identity_distinguishes_operator_off_from_model_unavailable(
 
 
 def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> None:
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     reference = corp_ref('read-only-inspection')
     monkeypatch.setattr(
@@ -111,7 +111,7 @@ def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> 
 def test_corpus_inspection_routes_relative_paths_to_their_own_workspace(
     monkeypatch, global_config, row_workspace, registered, expected,
 ):
-    from daecore.server.search import service
+    from daecore.server.reads import service
     from daecore.workspace.registry import Registry, WorkspaceEntry
 
     reference = corp_ref('workspace-source-route')
@@ -146,14 +146,14 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
     tmp_path, monkeypatch, canonical_store_authority, result_type,
 ):
     from daecore.memory.store import MemoryStore
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     store = MemoryStore(tmp_path, encryption_key=b'N' * 32)
     try:
         record = store.remember('quoralis acknowledged pending evidence').record
         monkeypatch.setattr(get_context(), 'config', _config)
         monkeypatch.setattr(get_context(), 'memory_store', lambda: store)
-        monkeypatch.setattr('daecore.server.search.service.resolve_workspace_selection',
+        monkeypatch.setattr('daecore.server.reads.service.resolve_workspace_selection',
                             lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
 
         def broken_index(*args, **kwargs):
@@ -162,7 +162,7 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
         def refuse_scan(*args, **kwargs):
             raise AssertionError('index failure must not scan all canonical memory')
 
-        monkeypatch.setattr('daecore.server.search.service.search_channels', broken_index)
+        monkeypatch.setattr('daecore.server.reads.service.search_channels', broken_index)
         monkeypatch.setattr(store, 'list_records', refuse_scan)
         monkeypatch.setattr(service, '_embed_query_or_degrade',
                             lambda query, **_kw: ([(query, [.1])], None))
@@ -187,8 +187,8 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     from daecore.retrieval.contracts import RetrievalResponse
     from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
     from daecore.server.packets import PendingToolResult, recall_packet
-    from daecore.server.search import service
-    from daecore.server.search.recall import RecallCorpusResults
+    from daecore.server.reads import service
+    from daecore.server.reads.recall import RecallCorpusResults
     from tests._helpers.evidence_ids import mem_ref
 
     text = 'Useful source words with exact spacing.\n' * 2_000
@@ -236,15 +236,15 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
 def test_corpus_search_returns_an_empty_degraded_lane_without_an_index(
     monkeypatch,
 ) -> None:
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(
-        'daecore.server.search.service.resolve_workspace_selection',
+        'daecore.server.reads.service.resolve_workspace_selection',
         lambda *_args, **_kwargs: SimpleNamespace(state='pinned', workspace_ids=('test',)),
     )
     monkeypatch.setattr(
-        'daecore.server.search.service.search_channels',
+        'daecore.server.reads.service.search_channels',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             RuntimeError('no verified generation'),
         ),
@@ -280,7 +280,7 @@ def test_memory_only_search_discloses_staging_and_keeps_pending_write(
 ):
     from daecore.inference.model.registry import ModelStagingInProgress
     from daecore.memory.store import MemoryStore
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     store = MemoryStore(tmp_path, encryption_key=b'N' * 32)
     try:
@@ -292,7 +292,7 @@ def test_memory_only_search_discloses_staging_and_keeps_pending_write(
             raise ModelStagingInProgress('staging')
 
         monkeypatch.setattr(get_context(), 'embed', staging)
-        monkeypatch.setattr('daecore.server.search.service.search_channels', lambda *_a, **_kw: ([], None, {}))
+        monkeypatch.setattr('daecore.server.reads.service.search_channels', lambda *_a, **_kw: ([], None, {}))
         response = service.execute_search(RetrievalRequest.search('query', result_type='memory')).response
         assert response.ok
         assert response.items == ()
@@ -304,8 +304,8 @@ def test_memory_only_search_discloses_staging_and_keeps_pending_write(
 
 
 def test_search_binds_ranking_to_the_generation_that_served(monkeypatch) -> None:
-    from daecore.server.search import service
-    from daecore.server.search.recall import RecallCorpusResults
+    from daecore.server.reads import service
+    from daecore.server.reads.recall import RecallCorpusResults
 
     reference = corp_ref('served-generation')
     results = RecallCorpusResults(
@@ -317,11 +317,11 @@ def test_search_binds_ranking_to_the_generation_that_served(monkeypatch) -> None
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(
-        'daecore.server.search.service.resolve_workspace_selection',
+        'daecore.server.reads.service.resolve_workspace_selection',
         lambda *_args, **_kwargs: SimpleNamespace(state='pinned', workspace_ids=('test',)),
     )
     monkeypatch.setattr(
-        'daecore.server.search.service.search_channels',
+        'daecore.server.reads.service.search_channels',
         lambda *_args, **_kwargs: (results, None, {}),
     )
     monkeypatch.setattr(
@@ -341,8 +341,8 @@ def test_search_binds_ranking_to_the_generation_that_served(monkeypatch) -> None
 
 
 def test_reranker_failure_marks_each_attempted_ranking_channel(monkeypatch) -> None:
-    from daecore.server.search import service
-    from daecore.server.search.recall import RecallCorpusResults
+    from daecore.server.reads import service
+    from daecore.server.reads.recall import RecallCorpusResults
 
     reference = corp_ref('rerank-degraded')
     results = RecallCorpusResults(
@@ -355,11 +355,11 @@ def test_reranker_failure_marks_each_attempted_ranking_channel(monkeypatch) -> N
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(
-        'daecore.server.search.service.resolve_workspace_selection',
+        'daecore.server.reads.service.resolve_workspace_selection',
         lambda *_args, **_kwargs: SimpleNamespace(state='pinned', workspace_ids=('test',)),
     )
     monkeypatch.setattr(
-        'daecore.server.search.service.search_channels',
+        'daecore.server.reads.service.search_channels',
         lambda *_args, **_kwargs: (results, [], {}),
     )
     monkeypatch.setattr(
@@ -393,8 +393,8 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
     from daecore.retrieval.contracts import RetrievalResponse
     from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
     from daecore.server.packets import recall_packet
-    from daecore.server.search import service
-    from daecore.server.search.recall import RecallCorpusResults
+    from daecore.server.reads import service
+    from daecore.server.reads.recall import RecallCorpusResults
 
     qualified, total = limit + offset, total if total is not None else limit
     binding = CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64)
@@ -434,8 +434,8 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
 def test_gpu_embedding_failure_preserves_lexical_evidence_and_its_actual_cause(monkeypatch, code):
     from daecore.inference.execution import AcceleratorError
     from daecore.server.packets import recall_packet
-    from daecore.server.search import service
-    from daecore.server.search.recall import RecallCorpusResults
+    from daecore.server.reads import service
+    from daecore.server.reads.recall import RecallCorpusResults
 
     def failed_embedding(_query):
         raise AcceleratorError(code, provider='CUDAExecutionProvider', operation='run_session')
@@ -471,7 +471,7 @@ def test_gpu_embedding_failure_preserves_lexical_evidence_and_its_actual_cause(m
 
 def test_gpu_failure_without_a_safe_search_path_is_a_typed_refusal(monkeypatch):
     from daecore.inference.execution import AcceleratorError
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     def unavailable(*args, **kwargs):
         raise AcceleratorError('gpu_queue_timeout', provider='WebGpuExecutionProvider', operation='search admission')

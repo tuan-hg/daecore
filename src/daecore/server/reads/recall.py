@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from daecore.retrieval.evidence import attach_evidence
 from daecore.server.lifecycle import get_context
+from daecore.server.reads.degradation import optional_observation
 from daecore.server.scoping import resolve_workspace_selection
-from daecore.server.search.degradation import optional_observation
 
 _RECALL_CORPUS_PIPELINE = 'hybrid_rerank'
 

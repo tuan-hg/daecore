@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.server.search.service as server_search_service
+import daecore.server.reads.service as server_search_service
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools

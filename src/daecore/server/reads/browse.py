@@ -19,7 +19,7 @@ from daecore.memory.canonical.query_projection import (
     padded_time_sql,
     records_phrase_query,
 )
-from daecore.server.search.pagination import (
+from daecore.server.reads.pagination import (
     PageError,
     access_binding,
     date_bound,
@@ -283,7 +283,7 @@ def compile_filters(raw: Any, *, resolve_workspace) -> Filters:
         values['contains'] = text
         public['contains'] = text
     if 'links' in raw:
-        from daecore.server.search.browse_links import compile_links
+        from daecore.server.reads.browse_links import compile_links
 
         try:
             values['links'] = compile_links(raw['links'])
@@ -483,7 +483,7 @@ def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
         )
         params.extend(inner_params)
     if filters.links is not None:
-        from daecore.server.search.browse_links import links_sql
+        from daecore.server.reads.browse_links import links_sql
 
         linked, linked_params = links_sql(filters.links, consent=consent, scopes=link_scopes, roots=link_roots or {})
         clauses.append(linked)
@@ -1020,7 +1020,7 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
     the population, reading the index through ``conn``; raises
     LinkCountDeadline past ``deadline``."""
     from daecore.memory.policy import consented_source_ids
-    from daecore.server.search.browse_links import citation_counts, written_link_counts
+    from daecore.server.reads.browse_links import citation_counts, written_link_counts
 
     current = [fact['id'] for fact in facts if fact['current']]
     consent = snapshot.policy['consent']
@@ -1061,7 +1061,7 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
 
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.server.search.browse_links import LinkCountDeadline
+    from daecore.server.reads.browse_links import LinkCountDeadline
     from daecore.storage.database import DB_ERRORS, ReadPoolUnavailable
 
     if searcher is None:

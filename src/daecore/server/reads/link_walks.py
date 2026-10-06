@@ -33,7 +33,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Literal, Protocol
 
-from daecore.server.search.pagination import PageError, decode_cursor, digest, encode_cursor
+from daecore.server.reads.pagination import PageError, decode_cursor, digest, encode_cursor
 
 DEPTH_MAX = 3
 CURSOR_KIND = 'explore_link'

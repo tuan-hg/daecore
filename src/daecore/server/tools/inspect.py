@@ -92,7 +92,7 @@ def inspect(
         RetrievalContractError,
         RetrievalRequest,
     )
-    from daecore.server.search.service import InspectionUnavailable, execute_inspection
+    from daecore.server.reads.service import InspectionUnavailable, execute_inspection
     t0 = time.perf_counter()
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     if links:
@@ -161,8 +161,8 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, requester, cl
     from daecore.observability.event_log import append_mcp_event
     from daecore.server.attribution import request_cwd
     from daecore.server.lifecycle import get_context
-    from daecore.server.search.link_walks import WalkRootError
-    from daecore.server.search.links import LinkReadError, inspect_links, reader_access
+    from daecore.server.reads.link_walks import WalkRootError
+    from daecore.server.reads.links import LinkReadError, inspect_links, reader_access
     from daecore.storage.database import ReadPoolUnavailable
 
     failure = None

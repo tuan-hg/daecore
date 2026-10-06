@@ -629,7 +629,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
     )
     from daecore.memory.search import MemorySearchHit, search_memory
     from daecore.retrieval.context_composer import prepare_memory_context
-    from daecore.server.search.timeline import _memory_page
+    from daecore.server.reads.timeline import _memory_page
     from daecore.time_utils import utc_now
 
     fake_home = _wire_home(monkeypatch, tmp_path)

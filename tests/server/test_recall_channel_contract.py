@@ -1,7 +1,7 @@
 """Shared-budget, dormancy, and sealed-row recall channel contracts."""
 from __future__ import annotations
 
-import daecore.server.search.recall as server_search_recall
+import daecore.server.reads.recall as server_search_recall
 from daecore.retrieval.selection import ChunkSelection
 from tests.server.test_recall_channel_fusion import (
     _source,

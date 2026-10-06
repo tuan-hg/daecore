@@ -219,14 +219,14 @@
   "ReadinessCoordinator.begin._warm: except Exception as classification_exc": 1,
   "ReadinessCoordinator.begin: except Exception as exc": 1
  },
+ "src/daecore/server/reads/recall.py": {
+  "search_channels: except Exception": 1
+ },
  "src/daecore/server/response_write.py": {
   "ResponseWrite._record: except Exception": 1
  },
  "src/daecore/server/return_credit.py": {
   "record_written: except Exception": 2
- },
- "src/daecore/server/search/recall.py": {
-  "search_channels: except Exception": 1
  },
  "src/daecore/server/tool_runtime.py": {
   "_emit_late_finish_event: except Exception": 1,

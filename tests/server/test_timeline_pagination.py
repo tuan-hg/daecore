@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.server.reads.timeline import PageError, timeline_page
 from daecore.server.scoping import CorpusWorkspaceSelection
-from daecore.server.search.timeline import PageError, timeline_page
 from tests._helpers.records import commit_test_records, make_record
 from tests.retrieval.test_unique_text_ranking import _put
 
@@ -241,7 +241,7 @@ def test_missing_index_still_serves_canonical_keyword_matches(timeline):
 
 
 def test_revoked_population_is_scanned_once_and_does_not_hide_later_matches(timeline):
-    from daecore.server.search.timeline import _memory_page
+    from daecore.server.reads.timeline import _memory_page
 
     _, backend, _, _ = timeline
     at = datetime(2026, 9, 1, tzinfo=UTC)
@@ -419,7 +419,7 @@ def test_an_unknown_match_mode_is_refused_before_any_read(timeline):
 
 def test_a_phrase_page_that_spends_its_budget_continues_where_it_looked(timeline, monkeypatch):
     """A phrase of common words examines candidates; a short page still pages on."""
-    from daecore.server.search import timeline as chronology
+    from daecore.server.reads import timeline as chronology
 
     searcher, backend, policy, _ = timeline
     monkeypatch.setattr(chronology, 'PHRASE_CANDIDATES_MAX', 4)

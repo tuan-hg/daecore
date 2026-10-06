@@ -736,7 +736,7 @@ def _corpus_item() -> dict:
 def stubbed_recall(harness, monkeypatch):
     from daecore.server.scoping import CorpusWorkspaceSelection
 
-    monkeypatch.setattr('daecore.server.search.service.resolve_workspace_selection',
+    monkeypatch.setattr('daecore.server.reads.service.resolve_workspace_selection',
                         lambda *_args, **_kwargs: CorpusWorkspaceSelection.pinned('test'))
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [0.1])])
     monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context',
@@ -747,7 +747,7 @@ def stubbed_recall(harness, monkeypatch):
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
     monkeypatch.setattr('daecore.observability.event_log.append_mcp_event', lambda *_a, **_kw: None)
     channels = {'rows': [_corpus_item()]}
-    monkeypatch.setattr('daecore.server.search.service.search_channels',
+    monkeypatch.setattr('daecore.server.reads.service.search_channels',
                         lambda *_args, **_kwargs: (list(channels['rows']), [], {}))
     return harness, channels
 
@@ -805,7 +805,7 @@ def test_empty_recall_discloses_an_ongoing_source_build(stubbed_recall, monkeypa
 def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeypatch):
     harness, _channels = stubbed_recall
     from daecore.retrieval.contracts import RetrievalResponse
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     def refused(request, **_kwargs):
         response = RetrievalResponse.failure(request, mode='search', code='retrieval_busy',
@@ -829,7 +829,7 @@ def test_empty_degraded_recall_is_reported_as_degraded(stubbed_recall, monkeypat
     def unavailable(*_args, **_kwargs):
         raise OSError('index could not be read')
 
-    monkeypatch.setattr('daecore.server.search.service.search_channels', unavailable)
+    monkeypatch.setattr('daecore.server.reads.service.search_channels', unavailable)
     packet = _checked(harness['recall'], harness['recall']('missing evidence', ctx=None), tool='recall')
     assert packet['items'] == [] and packet['outcome'] == 'degraded'
     assert packet['notices']
@@ -986,7 +986,7 @@ def test_probability_near_the_cutoff_is_not_rounded_across_it(probability):
 
 
 def test_timeline_packets_on_every_branch(harness, monkeypatch):
-    from daecore.server.search import timeline
+    from daecore.server.reads import timeline
     from daecore.server.tools import recall as recall_tools
 
     tool = recall_tools._make_timeline_recall_tool()
@@ -1029,7 +1029,7 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
 
 
 def test_recent_context_packets_on_every_branch(harness, monkeypatch):
-    from daecore.server.search import recent_context
+    from daecore.server.reads import recent_context
     from daecore.server.tools import recall as recall_tools
     from daecore.storage.database import ReadPoolUnavailable
 

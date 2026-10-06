@@ -94,7 +94,7 @@ def test_http_retrieval_refuses_an_active_integrity_breach(monkeypatch, registry
     from daecore.assurance.integrity.breach import BreachWatcher
     from daecore.paths import home
     from daecore.server.lifecycle import get_context
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     get_context().config()
     BreachWatcher(home()).record_page_integrity_failure('storage_breach_detected')
@@ -122,7 +122,7 @@ def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypat
     from daecore.inference.model import registry as model_registry
     from daecore.memory import engine
     from daecore.server.lifecycle import get_context
-    from daecore.server.search import service
+    from daecore.server.reads import service
     from tests._helpers.evidence_ids import mem_ref
 
     serving = get_context()
@@ -169,7 +169,7 @@ def test_route_runs_one_typed_request_inside_the_public_request_span(
     monkeypatch,
     registry,
 ) -> None:
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     observed = []
@@ -261,7 +261,7 @@ def test_search_errors_keep_the_search_response_mode(
         InvalidContinuation,
         StaleEvidenceReference,
     )
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     error = {
         'identity': MalformedEvidenceReference('bad reference'),
@@ -290,7 +290,7 @@ def test_route_rejects_an_oversize_declared_body_before_execution(
     monkeypatch,
     registry,
 ) -> None:
-    from daecore.server.search import service
+    from daecore.server.reads import service
 
     monkeypatch.setattr(
         service,
@@ -324,7 +324,7 @@ def test_route_stream_limit_holds_without_a_content_length(monkeypatch, registry
 
 
 def test_inspection_access_failure_is_retryable_over_http(monkeypatch, registry):
-    from daecore.server.search import service
+    from daecore.server.reads import service
     from tests._helpers.evidence_ids import corp_ref
 
     def unavailable(_request):

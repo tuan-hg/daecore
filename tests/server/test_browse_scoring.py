@@ -8,8 +8,8 @@ import pytest
 from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.retrieval.presentation import strong_facets
+from daecore.server.reads.browse import browse_page, compile_filters, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
-from daecore.server.search.browse import browse_page, compile_filters, fetch_stats
 from tests._helpers.records import commit_test_records, make_record
 from tests.retrieval.test_unique_text_ranking import _put
 

@@ -5,8 +5,8 @@ from itertools import combinations, product
 import pytest
 
 from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+from daecore.server.reads.browse import browse_page, compile_filters, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
-from daecore.server.search.browse import browse_page, compile_filters, fetch_stats
 from tests._helpers.chunks import make_chunk, project_chunks
 
 

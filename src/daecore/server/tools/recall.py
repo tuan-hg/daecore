@@ -35,8 +35,8 @@ from daecore.server.packets import (
     recall_packet,
     timeline_packet,
 )
+from daecore.server.reads.clamps import validate_query
 from daecore.server.scoping import resolve_request_workspace, resolve_workspace_selection
-from daecore.server.search.clamps import validate_query
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
 
@@ -65,7 +65,7 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
 
     from daecore.retrieval.presentation import evidence_kind, evidence_reference
     from daecore.server.notices import tool_notice
-    from daecore.server.search.links import LINKS_HINT, SUPPORT_HINT, reader_access, recall_support
+    from daecore.server.reads.links import LINKS_HINT, SUPPORT_HINT, reader_access, recall_support
 
     if not bundle['items']:
         return []
@@ -243,7 +243,7 @@ def recall(
             return _invalid_request(str(e), started=t0)
 
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.search.service import execute_search
+    from daecore.server.reads.service import execute_search
 
     try:
         request = RetrievalRequest.search(query, workspaces=workspaces, focus=resolved_focus,
@@ -523,8 +523,8 @@ def _make_timeline_recall_tool():
         import dataclasses
 
         from daecore.memory.consent import consent_state
+        from daecore.server.reads.timeline import PageError, timeline_page
         from daecore.server.scoping import _load_registry_or_none
-        from daecore.server.search.timeline import PageError, timeline_page
 
         started = time.perf_counter()
 
@@ -608,9 +608,9 @@ def _make_recent_context_tool():
         import dataclasses
 
         from daecore.memory.consent import consent_state
+        from daecore.server.reads.pagination import PageError
+        from daecore.server.reads.recent_context import ActivityChanged, recent_context_snapshot
         from daecore.server.scoping import CorpusWorkspaceSelection, _load_registry_or_none
-        from daecore.server.search.pagination import PageError
-        from daecore.server.search.recent_context import ActivityChanged, recent_context_snapshot
         from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
         from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 

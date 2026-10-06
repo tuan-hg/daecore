@@ -6,8 +6,8 @@ import pytest
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.records.schema import MemoryEvent, MemoryEventType
 from daecore.retrieval import candidate_cache
+from daecore.server.reads import recent_context as activity
 from daecore.server.scoping import CorpusWorkspaceSelection
-from daecore.server.search import recent_context as activity
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 

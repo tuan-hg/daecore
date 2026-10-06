@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from daecore.server.search.pagination import PageError, decode_cursor, encode_cursor
+from daecore.server.reads.pagination import PageError, decode_cursor, encode_cursor
 
 
 def test_cursor_scope_is_bound_to_the_read_tool():
@@ -23,7 +23,7 @@ def test_cursor_scope_is_bound_to_the_read_tool():
 def test_cursor_from_another_process_requires_a_fresh_read(monkeypatch):
     at = '2026-01-01T00:00:00.000000Z'
     token = encode_cursor('request', 'state', [at, 'memory'], kind='timeline')
-    monkeypatch.setattr('daecore.server.search.pagination._KEY', b'other process key')
+    monkeypatch.setattr('daecore.server.reads.pagination._KEY', b'other process key')
     with pytest.raises(PageError, match='restart without a cursor') as error:
         decode_cursor(token, kind='timeline')
     assert error.value.code == 'cursor_stale'

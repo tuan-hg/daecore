@@ -133,7 +133,7 @@ from daecore.server import transport, return_credit
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.relay import _RelayState, _stamp_daemon_meta, _daemon_headers, _parse_response_body
 from tests.server._auth_support import ticket_header_bytes
-from daecore.server.search import service
+from daecore.server.reads import service
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 import daecore.server as server
 from daecore.server.lifecycle import get_context, close_serving

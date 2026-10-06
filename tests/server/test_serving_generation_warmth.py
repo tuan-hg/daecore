@@ -5,8 +5,8 @@ import pytest
 from mcp.shared.exceptions import MCPError
 
 from daecore.server import lifecycle, tool_runtime
+from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import CorpusWorkspaceSelection
-from daecore.server.search.recall import search_channels
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks

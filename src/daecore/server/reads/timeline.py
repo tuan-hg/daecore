@@ -18,7 +18,7 @@ from daecore.memory.canonical.query_projection import (
     records_word_query,
 )
 from daecore.retrieval.selection import ChunkSelection
-from daecore.server.search.pagination import (
+from daecore.server.reads.pagination import (
     PageError,
     access_binding,
     date_bound,

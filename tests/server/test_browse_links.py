@@ -424,7 +424,7 @@ def test_hidden_evidence_changes_neither_the_filter_nor_the_counts(served, graph
 
 
 def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, graph, monkeypatch):
-    from daecore.server.search import browse_links
+    from daecore.server.reads import browse_links
 
     exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
 
@@ -443,7 +443,7 @@ def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, 
 
 
 def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(served, monkeypatch):
-    from daecore.server.search import browse_links
+    from daecore.server.reads import browse_links
 
     loaded = 0
 

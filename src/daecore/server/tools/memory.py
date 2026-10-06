@@ -166,7 +166,7 @@ def _uncited_files_notices(outcome) -> list[dict]:
     saved either way."""
     from daecore.memory.records.remember import RememberDisposition
     from daecore.server.notices import tool_notice
-    from daecore.server.search.links import mentions_uncited_files
+    from daecore.server.reads.links import mentions_uncited_files
 
     if outcome.disposition is not RememberDisposition.CREATED or outcome.workspace_id is None:
         return []
