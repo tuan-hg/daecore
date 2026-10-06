@@ -1,42 +1,42 @@
 """Per-client MCP rate limiter, and the guard that applies it.
 
 The limiter is a sliding window keyed by (client, tool): cap enforced,
-below-cap pass-through, minute-boundary reset, stale-bucket eviction, and the
-over-cap rate the doctor signal reads. `ServerWrapperTests` covers the other
+below-cap pass-through, minute-boundary reset and stale-bucket eviction.
+`ServerWrapperTests` covers the other
 half — the common tool guard is the one place that consults the limiter, so
 every registered public tool is capped by construction and no tool body
 carries an enforcement call of its own.
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
+from daecore.server import rate_limit as server_rate_limit
 from daecore.server.lifecycle import get_context
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.mcp.rate_limit import (  # noqa: E402
+from daecore.server.rate_limit import (
     DEFAULT_CALLS_PER_MINUTE,
     EVICTION_THRESHOLD,
+    WINDOW_SEC,
     RateLimiter,
 )
-from daecore.server import rate_limit as server_rate_limit  # noqa: E402
 
 
 class CapEnforcementTests:
+    def test_constructor_rejects_sub_one_cap(self):
+        with pytest.raises(ValueError):
+            RateLimiter(calls_per_minute=0)
+
     def test_under_cap_passes_through(self):
         limiter = RateLimiter(calls_per_minute=3)
         for i in range(3):
             d = limiter.check('client-a', 'recall_risks', now=i * 0.1)
             assert d.allowed is True
             assert d.retry_after_ms == 0
+            assert d.current_count == i + 1
 
     def test_at_cap_blocks_next_call(self):
         limiter = RateLimiter(calls_per_minute=3)
@@ -51,6 +51,12 @@ class CapEnforcementTests:
 
 
 class WindowResetTests:
+    def test_denied_call_does_not_consume_a_slot(self):
+        limiter = RateLimiter(calls_per_minute=1)
+        assert limiter.check('c', 'tool', now=0.0).allowed
+        assert not limiter.check('c', 'tool', now=1.0).allowed
+        assert limiter.check('c', 'tool', now=WINDOW_SEC + 0.1).allowed
+
     def test_calls_age_out_of_sliding_window(self):
         limiter = RateLimiter(calls_per_minute=2)
         assert limiter.check('client-a', 'recall_risks', now=0.0).allowed is True
@@ -82,36 +88,61 @@ class PerClientIsolationTests:
         assert limiter.check('alice', 'recall_risks', now=0.1).allowed is False
 
 
-class OverCapRateTests:
-    def test_over_cap_rate_zero_when_no_calls(self):
-        limiter = RateLimiter(calls_per_minute=2)
-        assert limiter.over_cap_rate(now=0.0) == 0.0
+@pytest.mark.property
+class RateLimiterPropertyTests:
+    @settings(max_examples=60, deadline=2000)
+    @given(
+        deltas=st.lists(
+            st.floats(min_value=0.0, max_value=120.0, allow_nan=False, allow_infinity=False),
+            min_size=1, max_size=40,
+        ),
+        cap=st.integers(min_value=1, max_value=8),
+    )
+    def test_no_window_ever_exceeds_cap(self, deltas, cap):
+        limiter = RateLimiter(calls_per_minute=cap)
+        now = 0.0
+        allowed = []
+        for delta in deltas:
+            now += delta
+            if limiter.check('c', 'tool', now=now).allowed:
+                allowed.append(now)
+        # Check every accepted timestamp, including bursts across a boundary.
+        for end in allowed:
+            assert len([value for value in allowed if end - WINDOW_SEC < value <= end]) <= cap
 
-    def test_over_cap_rate_rises_with_denied_calls(self):
-        limiter = RateLimiter(calls_per_minute=2)
-        for i in range(5):
-            limiter.check('client-a', 'recall_risks', now=i * 0.1)
-        rate = limiter.over_cap_rate(now=0.5)
-        assert rate == pytest.approx(0.6, abs=0.01)
-
-    def test_over_cap_rate_below_threshold_for_normal_load(self):
-        limiter = RateLimiter(calls_per_minute=200)
-        for i in range(100):
-            limiter.check('client-a', 'recall_risks', now=i * 0.01)
-        assert limiter.over_cap_rate(now=1.0) < 0.05
+    @settings(max_examples=60, deadline=2000)
+    @given(
+        deltas=st.lists(
+            st.floats(min_value=0.0, max_value=5.0, allow_nan=False, allow_infinity=False),
+            min_size=1, max_size=30,
+        ),
+        cap=st.integers(min_value=1, max_value=5),
+    )
+    def test_denials_carry_bounded_retry_hint(self, deltas, cap):
+        limiter = RateLimiter(calls_per_minute=cap)
+        now = 0.0
+        for delta in deltas:
+            now += delta
+            decision = limiter.check('c', 'tool', now=now)
+            if not decision.allowed:
+                assert 0 < decision.retry_after_ms <= int(WINDOW_SEC * 1000) + 1
 
 
 class ServerWrapperTests:
     """The common tool guard owns the cap; no tool body carries enforcement."""
 
-    def test_mcp_v2_client_info_gets_its_own_bucket(self):
+    def test_mcp_v2_client_info_gets_its_own_bucket(self, monkeypatch):
+        monkeypatch.setenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', '1')
         info = SimpleNamespace(client_info=SimpleNamespace(name='Codex CLI'))
         session = SimpleNamespace(client_params=info, _connection=SimpleNamespace(
             protocol_version='2025-06-18', state={'daecore_episode': 'session-1'},
         ))
-        ctx = SimpleNamespace(session=session)
+        limiter = server_rate_limit.MCPRateLimiter()
 
-        assert server_rate_limit._client_id(ctx) == 'codex-cli:session-1'
+        limiter.check('recall', SimpleNamespace(session=session))
+        with pytest.raises(server_rate_limit.MCPError) as refused:
+            limiter.check('recall', SimpleNamespace(session=session))
+        assert refused.value.data['client_id'] == 'codex-cli:session-1'
 
     def test_the_guard_admits_the_first_call_then_refuses_and_logs(self, monkeypatch, tmp_path):
         from daecore.server.tool_runtime import run_mcp_tool

@@ -146,7 +146,6 @@ ALLOWED: dict[str, set[str]] = {
         "config",
         "daemon",
         "inference",  # The query-embedder warmup selects the query path's execution providers.
-        "mcp",
         "memory",
         "observability",
         "retrieval",
