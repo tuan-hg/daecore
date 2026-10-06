@@ -45,7 +45,7 @@ def _run(probe: str, *, timeout: int = 120) -> subprocess.CompletedProcess:
 class RealMcpImportTests:
 
     def test_server_constructs_real_mcpserver_instance(self):
-        """daecore.server.mcp must be the real MCPServer, not the test fake."""
+        """daecore.server.application.mcp must be the real MCPServer, not the test fake."""
         probe = (
             "import daecore.server.application as srv; "
             "from mcp.server.mcpserver import MCPServer; "

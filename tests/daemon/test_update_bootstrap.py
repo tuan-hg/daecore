@@ -36,10 +36,8 @@ def test_candidate_import_is_config_pure_but_boot_requires_current_authority(tmp
 
     imported = _probe(
         'from mcp.server.mcpserver import MCPServer; '
-        'import daecore.server as server; '
         'import daecore.server.application as application; '
-        'assert isinstance(application.mcp, MCPServer); '
-        'assert server.mcp is application.mcp; print("OK")',
+        'assert isinstance(application.mcp, MCPServer); print("OK")',
         env=env,
     )
     assert imported.returncode == 0, imported.stderr

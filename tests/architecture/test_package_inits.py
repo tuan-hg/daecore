@@ -35,6 +35,7 @@ PURPOSE_ONLY = (
     'memory/records',
     'observability',
     'sentinel',
+    'server',
     'server/reads',
     'server/tools',
     'setup/merge',

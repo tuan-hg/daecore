@@ -524,11 +524,6 @@
       "owner": "storage public interface",
       "reason": "This is the approved public interface of one deep module.",
       "remove_when": "Remove if this package ceases to be a published deep-module interface."
-    },
-    "daecore.server": {
-      "owner": "server update interface",
-      "reason": "The installed updater probes candidate runtimes through daecore.server.mcp.",
-      "remove_when": "Remove when the installed updater imports daecore.server.application."
     }
   }
 }
