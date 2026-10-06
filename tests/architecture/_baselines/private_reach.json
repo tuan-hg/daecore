@@ -658,12 +658,31 @@
   "_principal_is_configured",
   "_windows_security"
  ],
+ "daecore.server.attachments": [
+  "_attach_ready_wait",
+  "_attachment_registry",
+  "_handle_attach_request"
+ ],
+ "daecore.server.boot": [
+  "_background_boot",
+  "_common_boot",
+  "_reassert_execution_profile",
+  "_run_boot_housekeeping"
+ ],
  "daecore.server.config_observer": [
   "_corpus_revision_is_applied"
  ],
- "daecore.server.lifecycle": [
-  "_profile",
-  "_profile_io"
+ "daecore.server.health": [
+  "_accelerator_info_cached",
+  "_build_health_snapshot",
+  "_execution_profile_health",
+  "_host_artifact_stamp",
+  "_host_sandboxes_cached",
+  "_load_last_index_duration_ms",
+  "_read_last_index_duration_ms"
+ ],
+ "daecore.server.http_admission": [
+  "_MaintenanceAdmissionCache"
  ],
  "daecore.server.packets": [
   "_packet_validator"
@@ -711,29 +730,14 @@
  "daecore.server.tools.memory": [
   "_remember_result"
  ],
- "daecore.server.transport": [
-  "_MaintenanceAdmissionCache",
-  "_accelerator_info_cached",
-  "_attach_ready_wait",
-  "_attachment_registry",
-  "_background_boot",
-  "_build_health_snapshot",
-  "_common_boot",
-  "_execution_profile_health",
-  "_handle_attach_request",
-  "_host_artifact_stamp",
-  "_host_sandboxes_cached",
-  "_load_last_index_duration_ms",
-  "_read_last_index_duration_ms",
-  "_reassert_execution_profile",
-  "_run_boot_housekeeping"
- ],
- "daecore.server.watcher": [
+ "daecore.server.watch_events": [
   "_append_reindex_event",
+  "_narrow_windows_notify_flags"
+ ],
+ "daecore.server.watch_routing": [
   "_automatic_corpus_config",
   "_corpus_event_route",
   "_is_corpus_event_candidate",
-  "_narrow_windows_notify_flags",
   "_refused_queue_outcome",
   "_stored_corpus_route"
  ],

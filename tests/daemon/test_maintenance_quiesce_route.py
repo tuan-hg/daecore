@@ -14,8 +14,8 @@ from daecore.daemon.quiescence import MaintenanceQuiescenceController
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.registry import policy_binding_for
-from daecore.server import transport as transport_module
-from daecore.server.transport import (
+from daecore.server import http_admission as server_http_admission
+from daecore.server.maintenance import (
     maintenance_admission_refusal,
     quiesce_for_maintenance,
     reopen_after_failed_maintenance,
@@ -408,7 +408,7 @@ def test_maintenance_admission_cache_reads_off_loop_once() -> None:
         return {"kind": "daecore.lifecycle.maintenance"}
 
     async def exercise() -> tuple[dict[str, object] | None, dict[str, object] | None]:
-        cache = transport_module._MaintenanceAdmissionCache(
+        cache = server_http_admission._MaintenanceAdmissionCache(
             reader,
             ttl_sec=60.0,
         )

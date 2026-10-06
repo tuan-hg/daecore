@@ -402,7 +402,7 @@ def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_p
         lambda: _Quiescence(),
     )
     monkeypatch.setattr(
-        'daecore.server.transport.publish_pidfile_state_draining',
+        'daecore.server.maintenance.publish_pidfile_state_draining',
         lambda: events.append('publish-draining'),
     )
     monkeypatch.setattr(
@@ -474,10 +474,10 @@ def test_final_detach_reopens_and_retries_when_durable_work_is_active(
         lambda: _Quiescence(),
     )
     monkeypatch.setattr(
-        'daecore.server.transport.publish_pidfile_state_draining', lambda: None,
+        'daecore.server.maintenance.publish_pidfile_state_draining', lambda: None,
     )
     monkeypatch.setattr(
-        'daecore.server.transport.publish_pidfile_state_running',
+        'daecore.server.maintenance.publish_pidfile_state_running',
         lambda: events.append('publish-running'),
     )
     monkeypatch.setattr(
@@ -520,10 +520,10 @@ def test_final_detach_reopens_instead_of_killing_a_forced_request(
 
     monkeypatch.setattr('daecore.daemon.drain.get_controller', lambda: _Controller())
     monkeypatch.setattr(
-        'daecore.server.transport.publish_pidfile_state_draining', lambda: None,
+        'daecore.server.maintenance.publish_pidfile_state_draining', lambda: None,
     )
     monkeypatch.setattr(
-        'daecore.server.transport.publish_pidfile_state_running',
+        'daecore.server.maintenance.publish_pidfile_state_running',
         lambda: events.append('publish-running'),
     )
     monkeypatch.setattr(

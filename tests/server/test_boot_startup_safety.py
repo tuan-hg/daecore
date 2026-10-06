@@ -7,7 +7,7 @@ import time
 import pytest
 
 from daecore.cli.daemon_commands import serve
-from daecore.server import transport
+from daecore.server import boot as server_boot
 from daecore.server.lifecycle import get_context as serving_context
 
 
@@ -34,7 +34,7 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
         'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
     )
     monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
-    monkeypatch.setattr(transport, '_reassert_execution_profile', lambda: None)
+    monkeypatch.setattr(server_boot, '_reassert_execution_profile', lambda: None)
     monkeypatch.setattr(serving_context(), 'memory_store', lambda: _Store())
     monkeypatch.setattr(
         'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
@@ -42,10 +42,10 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
     monkeypatch.setattr(
         serving_context().readiness, 'begin', lambda **_kwargs: None,
     )
-    monkeypatch.setattr(transport, '_background_boot', _blocked_background)
+    monkeypatch.setattr(server_boot, '_background_boot', _blocked_background)
 
     before = time.perf_counter()
-    transport._common_boot(start_lifecycle_services=True)
+    server_boot._common_boot(start_lifecycle_services=True)
     elapsed = time.perf_counter() - before
 
     try:
@@ -73,7 +73,7 @@ def test_common_boot_survives_noncritical_background_thread_exhaustion(
         'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
     )
     monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
-    monkeypatch.setattr(transport, '_reassert_execution_profile', lambda: None)
+    monkeypatch.setattr(server_boot, '_reassert_execution_profile', lambda: None)
     monkeypatch.setattr(serving_context(), 'memory_store', lambda: _Store())
     monkeypatch.setattr(
         'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
@@ -87,7 +87,7 @@ def test_common_boot_survives_noncritical_background_thread_exhaustion(
         lambda _thread: (_ for _ in ()).throw(RuntimeError('thread unavailable')),
     )
 
-    transport._common_boot(start_lifecycle_services=True)
+    server_boot._common_boot(start_lifecycle_services=True)
 
     assert 'background boot skipped (thread unavailable)' in capsys.readouterr().err
 
@@ -129,7 +129,7 @@ def test_boot_refuses_when_read_only_model_enforcement_cannot_arm(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match='guard unavailable'):
-        transport._common_boot(start_lifecycle_services=False)
+        server_boot._common_boot(start_lifecycle_services=False)
 
 
 def test_boot_refuses_when_readiness_cannot_begin(monkeypatch):
@@ -140,7 +140,7 @@ def test_boot_refuses_when_readiness_cannot_begin(monkeypatch):
         'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
     )
     monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
-    monkeypatch.setattr(transport, '_reassert_execution_profile', lambda: None)
+    monkeypatch.setattr(server_boot, '_reassert_execution_profile', lambda: None)
     monkeypatch.setattr(
         serving_context(), 'memory_store',
         lambda: type('_Store', (), {'list_records': lambda self, **_k: []})(),
@@ -152,7 +152,7 @@ def test_boot_refuses_when_readiness_cannot_begin(monkeypatch):
 
 
     with pytest.raises(RuntimeError, match='warm gate unavailable'):
-        transport._common_boot(start_lifecycle_services=False)
+        server_boot._common_boot(start_lifecycle_services=False)
 
 
 def test_model_open_never_retries_staging_after_read_only_refusal(monkeypatch):
@@ -199,7 +199,7 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
     if disabled:
         sentinel_path(scope='user').write_text('disabled', encoding='utf-8')
     # An actual new worker has no operation context to inherit from pytest.
-    thread = threading.Thread(target=transport._run_boot_housekeeping, args=(lambda *_args: None,))
+    thread = threading.Thread(target=server_boot._run_boot_housekeeping, args=(lambda *_args: None,))
     thread.start()
     thread.join(timeout=10)
     assert not thread.is_alive()

@@ -129,12 +129,12 @@ class TestStopped:
 
 class TestBootStage:
     def test_profile_stages_also_land_as_boot_stage_events(self, emitted, monkeypatch):
-        from daecore.server import lifecycle
+        from daecore.server import boot_profile
 
-        monkeypatch.setattr(lifecycle._profile_io, 'profile_write', lambda _line: None)
+        monkeypatch.setattr(boot_profile.profile_io, 'profile_write', lambda _line: None)
         monkeypatch.delenv('DAECORE_PROFILE_WARMUP', raising=False)
 
-        lifecycle._profile('searcher_open', 12.345)
+        boot_profile.stage('searcher_open', 12.345)
 
         (kind, level, fields), = emitted
         assert kind == 'lifecycle.boot_stage' and level == 'info'

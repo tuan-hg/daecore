@@ -21,8 +21,8 @@ from daecore.daemon.maintenance.manifest import begin_maintenance_manifest
 from daecore.daemon.quiescence import MaintenanceQuiescenceController
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.registry import policy_binding_for
-from daecore.server import transport as transport_module
-from daecore.server.transport import quiesce_for_maintenance
+from daecore.server import maintenance as server_maintenance
+from daecore.server.maintenance import quiesce_for_maintenance
 
 _OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
 
@@ -49,12 +49,12 @@ def _intent():
 def published(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     record: list[str] = []
     monkeypatch.setattr(
-        transport_module,
+        server_maintenance,
         "publish_pidfile_state_draining",
         lambda: record.append("draining"),
     )
     monkeypatch.setattr(
-        transport_module,
+        server_maintenance,
         "publish_pidfile_state_running",
         lambda: record.append("running"),
     )

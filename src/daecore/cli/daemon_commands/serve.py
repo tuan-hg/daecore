@@ -558,9 +558,9 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # Bind the actual pidfile for transport-side state transitions:
             # a `--pidfile` override must carry the draining/running states
             # too, not just the initial publication.
-            from daecore.server import transport as _transport
+            from daecore.server import maintenance as server_maintenance
 
-            _transport.set_pidfile_path(pidfile)
+            server_maintenance.set_pidfile_path(pidfile)
 
             import threading as _threading
 
@@ -1019,7 +1019,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         # did not start; that owner will either exit or restore the process.
         return False
     try:
-        from daecore.server.transport import publish_pidfile_state_draining
+        from daecore.server.maintenance import publish_pidfile_state_draining
 
         publish_pidfile_state_draining()
     except Exception:  # noqa: BLE001 - advisory state must not block shutdown
@@ -1033,7 +1033,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         reopened = controller.reopen_after_failed_maintenance()
         if reopened:
             try:
-                from daecore.server.transport import publish_pidfile_state_running
+                from daecore.server.maintenance import publish_pidfile_state_running
 
                 publish_pidfile_state_running()
             except Exception:  # noqa: BLE001 - diagnostic publication only
@@ -1076,7 +1076,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         reopened = controller.reopen_after_failed_maintenance()
         if reopened:
             try:
-                from daecore.server.transport import publish_pidfile_state_running
+                from daecore.server.maintenance import publish_pidfile_state_running
 
                 publish_pidfile_state_running()
             except Exception:  # noqa: BLE001 - diagnostic publication only
@@ -1200,7 +1200,8 @@ def _start_lifecycle_watcher(pidfile, *, listener_failed, baseline_doc=None):
     """Observe the durable user sentinel for the lifetime of the daemon."""
     import threading as _threading
 
-    from daecore.server.lifecycle import ServingClosed, get_context
+    from daecore.server.lifecycle import get_context
+    from daecore.server.work import ServingClosed
 
     serving = get_context()
     stop_event = _threading.Event()

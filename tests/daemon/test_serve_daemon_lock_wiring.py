@@ -46,10 +46,10 @@ class CmdServeLockWiringTests:
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.cli import exit_codes
         from daecore.inference.model import assets
+        from daecore.server import transport as srv_mod
 
         model_posture = []
         monkeypatch.setattr(assets, 'enforce_read_only_model_home',
@@ -79,10 +79,10 @@ class CmdServeLockWiringTests:
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.cli import exit_codes
         from daecore.config import load_authority_document, write_runtime_config_stamp
+        from daecore.server import transport as srv_mod
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
         from tests._authority_fixtures import write_authority
 
@@ -118,8 +118,8 @@ class CmdServeLockWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import daemon_lock as _lock_mod
-        from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
+        from daecore.server import transport as srv_mod
 
         acquired_paths: list[Path] = []
 
@@ -149,8 +149,8 @@ class CmdServeLockWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import daemon_lock as _lock_mod
-        from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
+        from daecore.server import transport as srv_mod
 
         @contextlib.contextmanager
         def held_acquire(p):
@@ -177,8 +177,8 @@ class CmdServeLockWiringTests:
         """The installation home is guarded before stores can open."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
+        from daecore.server import transport as srv_mod
         from daecore.storage import database
 
         config = types.SimpleNamespace(memory_root=tmp_path / 'memory', daemon=types.SimpleNamespace(keep_running=False))
@@ -220,9 +220,9 @@ class LockContractIntegrationTests:
     """
 
     def test_lost_listener_defers_exit_until_an_admitted_request_finishes(self, monkeypatch, tmp_path):
-        from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon import drain
+        from daecore.server import transport as srv_mod
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
@@ -278,9 +278,9 @@ class LockContractIntegrationTests:
         fake_target = make_runtime_target(tmp_path, 'daecore-test')
         (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')
 
-        from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon import runtime
+        from daecore.server import transport as srv_mod
 
         in_lock_window = threading.Event()
         release_signal = threading.Event()
@@ -343,8 +343,9 @@ class LockContractIntegrationTests:
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon_lock import acquire_exclusive
         from daecore.paths import home
+        from daecore.server import transport as srv_mod
 
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, __import__('daecore.server', fromlist=['_']))
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
         # Force the non-localhost SystemExit branch by passing a non-loopback host.
         args = Namespace(
             host='0.0.0.0',

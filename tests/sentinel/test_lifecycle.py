@@ -18,6 +18,8 @@ from unittest import mock
 
 import pytest
 
+from daecore.server import boot as server_boot
+
 pytestmark = pytest.mark.usefixtures("control_plane_authority")
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -266,7 +268,7 @@ class ServingPathFailClosedTests(_SentinelTestBase):
         from daecore.server import transport
 
         err = io.StringIO()
-        with mock.patch.object(transport, '_common_boot') as boot, \
+        with mock.patch.object(server_boot, '_common_boot') as boot, \
                 mock.patch('daecore.server.response_write.serve_stdio') as serve, \
                 self._unreadable(), contextlib.redirect_stderr(err):
             transport.run_stdio()
@@ -283,7 +285,7 @@ class ServingPathFailClosedTests(_SentinelTestBase):
 
         lifecycle.disable(scope='user')
         err = io.StringIO()
-        with mock.patch.object(transport, '_common_boot') as boot, \
+        with mock.patch.object(server_boot, '_common_boot') as boot, \
                 mock.patch('daecore.server.response_write.serve_stdio') as serve, \
                 mock.patch.dict(os.environ, {'CLAUDE_PROJECT_DIR': str(self._project_root)}), \
                 contextlib.redirect_stderr(err):

@@ -118,7 +118,7 @@ _CACHE_HINTS = {
 
 class _DaemonServer(MCPServer):
     def streamable_http_app(self, **kwargs):
-        from daecore.server.transport import wrap_http_app
+        from daecore.server.http import wrap_http_app
 
         return wrap_http_app(super().streamable_http_app(**kwargs))
 

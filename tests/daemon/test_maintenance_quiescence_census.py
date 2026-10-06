@@ -29,12 +29,15 @@ _MUTATION_UNITS = {
     },
     # The boot drift snapshot enters the package-convergence lane's unit: a
     # second admission site for the unit the scheduler owns, not a new lane.
-    "src/daecore/server/transport.py": {
+    "src/daecore/server/boot.py": {
         "memory-store-initialize",
         "package-convergence",
     },
     "src/daecore/server/watcher.py": {
         "live-reindex-watcher",
+        "native-memory-sync",
+    },
+    "src/daecore/server/native_sync.py": {
         "native-memory-sync",
     },
     "src/daecore/server/workspace_lifecycle.py": {
@@ -76,17 +79,17 @@ def test_erasure_entrypoints_share_the_memory_owned_quiescence_unit():
     ):
         source = (ROOT / relative_path).read_text(encoding='utf-8')
         assert 'due_forget_mutation_unit' in source
-    transport = (ROOT / 'src/daecore/server/transport.py').read_text(
+    boot = (ROOT / 'src/daecore/server/boot.py').read_text(
         encoding='utf-8'
     )
-    assert 'erasure_startup_convergence' in transport
-    assert 'get_context().memory_store()' in transport
+    assert 'erasure_startup_convergence' in boot
+    assert 'get_context().memory_store()' in boot
 
 
 def test_maintenance_quiescence_route_remains_registered():
     from starlette.applications import Starlette
 
-    from daecore.server.transport import wrap_http_app
+    from daecore.server.http import wrap_http_app
 
     base = Starlette()
     wrap_http_app(base)

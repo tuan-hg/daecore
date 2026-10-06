@@ -198,8 +198,8 @@ def handoff_context(duplicate_context, monkeypatch):
     context._model_primed = True
     for item in store.backend.pending_projection():
         store.backend.complete_projection(item.seq)
-    drainer = OutboxDrainer(store.backend, project=context._sync_record_index,
-                           remove=context._remove_record_from_index)
+    drainer = OutboxDrainer(store.backend, project=context._memory_projection.project,
+                           remove=context._memory_projection.remove)
     return context, store, existing, model, calls, vector, drainer
 
 
@@ -240,7 +240,7 @@ def test_remember_vector_is_ready_before_commit_exposes_projection(handoff_conte
     assert store.pending_projection_records(limit=1) == []
     assert context._embedding_handoff.snapshot()['entries'] == 0
     # A replay after lost acknowledgment consumes no hint twice.
-    context._sync_record_index(result.record)
+    context._memory_projection.project(result.record)
     assert calls == [((content,), 'passage')] * 2
     assert published == [vector.tobytes()] * 2
 
@@ -340,7 +340,7 @@ def test_forget_after_probe_cannot_publish_from_a_retained_vector(handoff_contex
     assert store.get(record.id) is None
     monkeypatch.setattr(index_projection, 'project_record', lambda *_a: pytest.fail('forgotten hint published'))
     with pytest.raises(ProjectionDeferred, match='canonical memory changed'):
-        context._project_record_into_index(record)
+        context._memory_projection.upsert(record)
     assert len(calls) == 1 and context._embedding_handoff.snapshot()['entries'] == 0
 
 
@@ -385,10 +385,10 @@ def test_failed_projection_retries_without_reusing_a_consumed_hint(handoff_conte
 
     monkeypatch.setattr(index_projection, 'project_record', once)
     with pytest.raises(RuntimeError, match='publication failed'):
-        context._sync_record_index(record)
+        context._memory_projection.project(record)
     assert context._embedding_handoff.snapshot()['entries'] == 0
     assert len(calls) == 1 and store.backend.pending_projection()
-    context._sync_record_index(record)
+    context._memory_projection.project(record)
     assert len(calls) == 2 and store.get(record.id).content == record.content
 
 
@@ -416,8 +416,8 @@ def test_normal_write_hands_its_vector_through_deferred_classification(handoff_c
 
     def drain_in_worker():
         with closing(store.backend.projection_worker_backend()) as worker:
-            drainer = OutboxDrainer(worker, project=context._sync_record_index,
-                                   remove=context._remove_record_from_index,
+            drainer = OutboxDrainer(worker, project=context._memory_projection.project,
+                                   remove=context._memory_projection.remove,
                                    classify=lambda item: classify_obligation(
                                        store, item, classifier=FakeClassifier(), worker_backend=worker))
             assert drainer._drain_if_pending() == 1

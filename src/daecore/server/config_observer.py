@@ -615,7 +615,7 @@ class ConfigObserver:
 
     def _run_owned_rebuilds(self) -> None:
         """Keep the complete dispatch alive through its final receipt writes."""
-        from daecore.server.lifecycle import ServingClosed
+        from daecore.server.work import ServingClosed
 
         try:
             with self._serving.request():

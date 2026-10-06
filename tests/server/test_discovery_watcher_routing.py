@@ -9,7 +9,7 @@ import pytest
 from daecore.retrieval import delta as delta_module
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.watch_specs import derive_watch_specs
-from daecore.server import watcher
+from daecore.server import watch_routing
 
 
 def _report(*, admitted=(), rejected=(), walker_excluded=()):
@@ -51,7 +51,7 @@ def test_new_supported_file_uses_discovery_in_hybrid_workspace(
         lambda _config, _path: None,
     )
 
-    assert watcher._corpus_event_route(config, document) == "discovered"
+    assert watch_routing._corpus_event_route(config, document) == "discovered"
 
 
 def test_declared_match_precedes_ignore_policy_live_route(tmp_path, monkeypatch):
@@ -70,7 +70,7 @@ def test_declared_match_precedes_ignore_policy_live_route(tmp_path, monkeypatch)
         lambda _config, _path: (SimpleNamespace(origin="declared"), "docs/private.md"),
     )
 
-    assert watcher._corpus_event_route(config, document) == "declared"
+    assert watch_routing._corpus_event_route(config, document) == "declared"
 
 
 def test_carried_ignore_policy_suppresses_discovery_live_route(tmp_path, monkeypatch):
@@ -88,7 +88,7 @@ def test_carried_ignore_policy_suppresses_discovery_live_route(tmp_path, monkeyp
         lambda _config, _path: None,
     )
 
-    assert watcher._corpus_event_route(config, document) is None
+    assert watch_routing._corpus_event_route(config, document) is None
 
 
 def test_repo_ignore_file_edit_is_inert(tmp_path, monkeypatch):
@@ -97,13 +97,13 @@ def test_repo_ignore_file_edit_is_inert(tmp_path, monkeypatch):
     policy = tmp_path / ".daecoreignore"
     policy.write_text("docs/**\n", encoding="utf-8")
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
-    monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
+    monkeypatch.setattr(watch_routing, "_stored_corpus_route", lambda *_args: None)
     monkeypatch.setattr(
         "daecore.retrieval.delta.matching_source",
         lambda _config, _path: None,
     )
 
-    assert watcher._corpus_event_route(config, policy) is None
+    assert watch_routing._corpus_event_route(config, policy) is None
 
 
 
@@ -123,7 +123,7 @@ def test_routing_never_reads_repository_ignore_files(tmp_path, monkeypatch):
     document.parent.mkdir()
     document.write_text("# Guide", encoding="utf-8")
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
-    monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
+    monkeypatch.setattr(watch_routing, "_stored_corpus_route", lambda *_args: None)
     monkeypatch.setattr(
         "daecore.retrieval.delta.matching_source",
         lambda _config, _path: None,
@@ -138,16 +138,16 @@ def test_routing_never_reads_repository_ignore_files(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, 'read_bytes', _read_bytes)
 
-    assert watcher._corpus_event_route(config, document) is None
+    assert watch_routing._corpus_event_route(config, document) is None
 
 
 def test_deleted_declared_non_admission_format_uses_sealed_report_route(
     tmp_path, monkeypatch,
 ):
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
-    monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: "declared")
+    monkeypatch.setattr(watch_routing, "_stored_corpus_route", lambda *_args: "declared")
 
-    assert watcher._corpus_event_route(config, tmp_path / "data.csv") == "declared"
+    assert watch_routing._corpus_event_route(config, tmp_path / "data.csv") == "declared"
 
 
 def test_declared_coverage_marker_does_not_transfer_deleted_path_to_discovery(
@@ -164,7 +164,7 @@ def test_declared_coverage_marker_does_not_transfer_deleted_path_to_discovery(
         )),
     )
 
-    assert watcher._corpus_event_route(
+    assert watch_routing._corpus_event_route(
         config, tmp_path / "docs" / "guide.md"
     ) is None
 
@@ -232,13 +232,13 @@ def test_discovery_delta_preserves_declared_sources(tmp_path, monkeypatch, resid
 
 @pytest.mark.parametrize("name", ["data.csv", "records.ndjson", "records.jsonl", "records.JSONL"])
 def test_watcher_keeps_supported_events(name):
-    assert watcher._is_corpus_event_candidate(Path(name)) is True
+    assert watch_routing._is_corpus_event_candidate(Path(name)) is True
 
 
 def test_repo_policy_file_is_not_a_corpus_event_candidate():
     # Repository `.daecoreignore` files are inert: the daemon's config
     # observer watches the configuration authority instead.
-    assert watcher._is_corpus_event_candidate(Path(".daecoreignore")) is False
+    assert watch_routing._is_corpus_event_candidate(Path(".daecoreignore")) is False
 
 
 @pytest.mark.parametrize('operation', ['workspace', 'all'])

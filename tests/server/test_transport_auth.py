@@ -19,7 +19,11 @@ import pytest
 from daecore import relay
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.daemon.drain import get_controller
-from daecore.server import auth_gate, transport
+from daecore.server import attachments as server_attachments
+from daecore.server import auth_gate
+from daecore.server import health as server_health
+from daecore.server import http as server_http
+from daecore.server import maintenance as server_maintenance
 from tests.server._auth_support import mint_ticket, ticket_header
 
 _SECRET = 'run-secret'
@@ -75,9 +79,9 @@ def _build_app(monkeypatch, observed: dict):
             await PlainTextResponse('served')(scope, receive, send)
 
     inner = Starlette(routes=[Route('/mcp', _Content())])
-    monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
-    monkeypatch.setattr(transport, '_build_health_snapshot', lambda **_kw: dict(_FULL_HEALTH))
-    return transport.wrap_http_app(inner)
+    monkeypatch.setattr(server_maintenance, 'maintenance_admission_refusal', lambda: None)
+    monkeypatch.setattr(server_health, '_build_health_snapshot', lambda **_kw: dict(_FULL_HEALTH))
+    return server_http.wrap_http_app(inner)
 
 
 def _registry(clock: _Clock | None = None) -> AttachmentRegistry:
@@ -130,9 +134,9 @@ def test_public_health_does_not_wait_for_private_resource_construction(monkeypat
     from daecore.server.lifecycle import get_context
 
     _registry()
-    real_snapshot = transport._build_health_snapshot
+    real_snapshot = server_health._build_health_snapshot
     app = _build_app(monkeypatch, {})
-    monkeypatch.setattr(transport, '_build_health_snapshot', real_snapshot)
+    monkeypatch.setattr(server_health, '_build_health_snapshot', real_snapshot)
     context = get_context()
     read_config = context.config
     consulted_config = Event()
@@ -172,9 +176,9 @@ def test_public_health_answers_while_mcp_reads_config_under_construction(
     monkeypatch.delenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', raising=False)
     monkeypatch.setattr(config, 'load_daemon_config', lambda: config_for_index(tmp_path / 'index.db'))
     _registry()
-    real_snapshot = transport._build_health_snapshot
+    real_snapshot = server_health._build_health_snapshot
     app = _build_app(monkeypatch, {})
-    monkeypatch.setattr(transport, '_build_health_snapshot', real_snapshot)
+    monkeypatch.setattr(server_health, '_build_health_snapshot', real_snapshot)
     context = get_context()
     context.config()
     read_config = context.config
@@ -452,7 +456,7 @@ class TestAttachRoutesTrustTheGate:
     @pytest.fixture
     def ready(self, monkeypatch):
         monkeypatch.setattr(
-            transport, '_attach_ready_wait',
+            server_attachments, '_attach_ready_wait',
             lambda _wait: {'phase': 'ready', 'posture': 'model-free'},
         )
 

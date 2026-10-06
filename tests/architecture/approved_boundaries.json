@@ -128,22 +128,6 @@
         ]
       ]
     },
-    "server": {
-      "owner": "server request handling",
-      "reason": "Tool registration, service lifetime and response accounting have separate existing groups.",
-      "remove_when": "Remove each group when its registration or lifetime owner exposes an interface without the reverse import.",
-      "groups": [
-        [
-          "daecore.server.application",
-          "daecore.server.transport"
-        ],
-        [
-          "daecore.server.lifecycle",
-          "daecore.server.watcher",
-          "daecore.server.workspace_lifecycle"
-        ]
-      ]
-    },
     "term": {
       "owner": "terminal output",
       "reason": "Current terminal helpers call the terminal entry point.",

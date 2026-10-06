@@ -23,6 +23,7 @@ from daecore.daemon.maintenance.manifest import (
 from daecore.daemon.uninstall_transaction import uninstall_journal_path
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.registry import policy_binding_for
+from daecore.server import boot as server_boot
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -508,7 +509,7 @@ def test_direct_stdio_refuses_dormant_maintenance_before_boot(
 
     active_maintenance.release()
     _publish_dormant_intent()
-    monkeypatch.setattr(transport, '_common_boot', _popen_must_not_run)
+    monkeypatch.setattr(server_boot, '_common_boot', _popen_must_not_run)
 
     transport.run_stdio()
 

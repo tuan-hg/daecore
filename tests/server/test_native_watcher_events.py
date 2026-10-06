@@ -11,7 +11,7 @@ from daecore.memory import native_import
 from daecore.memory.native_providers import SOURCE_CLAUDE
 from daecore.operations.context import current_operation_context
 from daecore.operations.contract import Authority, Effect
-from daecore.server import watcher
+from daecore.server import native_sync, watcher
 from tests._helpers.watching import wait_for
 
 
@@ -225,7 +225,7 @@ def test_daily_discovery_retries_an_incomplete_import_before_reading_its_waterma
     monkeypatch.setattr(native_import, 'discover_native_memory_sources', scan)
     monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
     monkeypatch.setattr(discovery, 'seconds_until_native_discovery', schedule)
-    monkeypatch.setattr(watcher, 'NATIVE_DISCOVERY_RETRY_SECONDS', 0.01)
+    monkeypatch.setattr(native_sync, 'NATIVE_DISCOVERY_RETRY_SECONDS', 0.01)
     harness.serving.watchers.start_native()
     assert scheduled_next.wait(5)
     assert len(scans) == 2 and schedule_reads == [1, 3]
@@ -249,7 +249,7 @@ def test_daily_discovery_defers_its_durable_write_during_foreground_observation(
 
     monkeypatch.setattr(native_import, 'discover_native_memory_sources', scan)
     monkeypatch.setattr(discovery, 'seconds_until_native_discovery', lambda: 0 if not discovery.discovery_path().exists() else 86400)
-    monkeypatch.setattr(watcher, 'NATIVE_DISCOVERY_RETRY_SECONDS', 0.01)
+    monkeypatch.setattr(native_sync, 'NATIVE_DISCOVERY_RETRY_SECONDS', 0.01)
     controller = get_quiescence_controller()
     controller.request_quiescence('foreground observation')
     try:

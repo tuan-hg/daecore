@@ -8,7 +8,9 @@ import pytest
 
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
-from daecore.server import transport
+from daecore.server import attachments as server_attachments
+from daecore.server import http as server_http
+from daecore.server import maintenance as server_maintenance
 
 _TOKEN = 'retrieval-route-token'
 
@@ -17,8 +19,8 @@ def _build_app(monkeypatch):
     from starlette.applications import Starlette
 
     inner = Starlette()
-    monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
-    return transport.wrap_http_app(inner)
+    monkeypatch.setattr(server_maintenance, 'maintenance_admission_refusal', lambda: None)
+    return server_http.wrap_http_app(inner)
 
 
 def _drive(
@@ -37,7 +39,7 @@ def _drive(
     if token is not None:
         from tests.server._auth_support import ticket_header_bytes
 
-        headers.append(ticket_header_bytes(transport._attachment_registry(), token))
+        headers.append(ticket_header_bytes(server_attachments._attachment_registry(), token))
 
     async def run():
         messages = []

@@ -195,22 +195,41 @@
  "src/daecore/server/_utils.py": {
   "_memory_health_block: except Exception as exc": 1
  },
+ "src/daecore/server/boot.py": {
+  "_background_boot: except Exception as exc": 2
+ },
  "src/daecore/server/change_queue.py": {
   "CoalescingChangeQueue._call: except Exception": 1,
   "CoalescingChangeQueue._emit_exhausted: except Exception": 1,
   "CoalescingChangeQueue.enqueue: except Exception": 1
  },
+ "src/daecore/server/health.py": {
+  "_accelerator_info_cached: except Exception": 1,
+  "_build_health_snapshot: except Exception": 4,
+  "_build_health_snapshot: except Exception as exc": 2,
+  "_host_sandboxes_cached: except Exception as exc": 1
+ },
+ "src/daecore/server/http.py": {
+  "wrap_http_app._admin_maintenance_quiesce: except Exception": 1,
+  "wrap_http_app._admin_maintenance_reopen: except Exception": 1,
+  "wrap_http_app._admin_replace: except Exception": 1
+ },
  "src/daecore/server/lifecycle.py": {
   "ServingContext._background_first_build: except Exception as exc": 1,
   "ServingContext._background_rebuild_and_swap_leased: except Exception": 3,
   "ServingContext._close: except Exception as exc": 3,
-  "ServingContext._project_record_into_index: except Exception": 1,
-  "ServingContext._remove_record_from_index: except Exception": 1,
   "ServingContext.query_searcher: except Exception as exc": 1,
   "ServingContext.start_warm.run: except Exception as exc": 1,
   "ServingContext.warm._track_rerank: except BaseException as e": 1,
   "ServingContext.warm._track_rerank: except BaseException as exc": 1,
   "ServingContext.warm: except BaseException as e": 1
+ },
+ "src/daecore/server/memory_projection.py": {
+  "MemoryProjection.remove: except Exception": 1,
+  "MemoryProjection.upsert: except Exception": 1
+ },
+ "src/daecore/server/native_sync.py": {
+  "NativeSync.sync_sources: except Exception as e": 1
  },
  "src/daecore/server/rate_limit.py": {
   "_emit_rate_limited_event: except Exception": 1
@@ -247,27 +266,18 @@
   "timeline: except Exception": 2
  },
  "src/daecore/server/transport.py": {
-  "_accelerator_info_cached: except Exception": 1,
-  "_background_boot: except Exception as exc": 2,
-  "_build_health_snapshot: except Exception": 4,
-  "_build_health_snapshot: except Exception as exc": 2,
-  "_host_sandboxes_cached: except Exception as exc": 1,
-  "run_stdio: except Exception as exc": 1,
-  "wrap_http_app._admin_maintenance_quiesce: except Exception": 1,
-  "wrap_http_app._admin_maintenance_reopen: except Exception": 1,
-  "wrap_http_app._admin_replace: except Exception": 1
+  "run_stdio: except Exception as exc": 1
  },
  "src/daecore/server/watcher.py": {
+  "WatcherService._accept_corpus_deletion: except Exception": 1,
+  "WatcherService._accept_corpus_event: except Exception": 1,
   "WatcherService._cleanup_failed_start: except Exception as exc": 1,
   "WatcherService._close_change_queues: except Exception as exc": 1,
   "WatcherService._ensure_corpus_watch_coverage: except Exception as exc": 1,
   "WatcherService._is_native_memory_event_path: except Exception": 1,
-  "WatcherService._make_watcher_handler._Handler._accept: except Exception": 1,
-  "WatcherService._make_watcher_handler._Handler._accept_deleted: except Exception": 1,
   "WatcherService._native_watcher_supervisor: except Exception": 1,
   "WatcherService._route_event: except Exception": 1,
   "WatcherService._start_native_memory_watcher: except Exception as exc": 1,
-  "WatcherService._sync_native_memory_owned: except Exception as e": 1,
   "WatcherService._watcher_supervisor: except Exception": 1,
   "WatcherService.close: except Exception as exc": 3,
   "WatcherService.start_corpus: except Exception as e": 1,

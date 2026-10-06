@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,65 +14,13 @@ from pathlib import Path
 from daecore import envconf
 from daecore.config import Config
 from daecore.inference.providers import query_path_providers
-from daecore.observability import profile_io as _profile_io
 from daecore.retrieval.embedders import make_embedder
 from daecore.retrieval.freshness import index_is_stale
 from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
-from daecore.storage.index import connections, errors
-
-# ---------------------------------------------------------------------------
-# Cold-start profiling helpers
-#
-# DAECORE_PROFILE_WARMUP=1  enables per-stage stderr emission.
-# DAECORE_DISABLE_PROFILE_FILE=1  suppresses the durable file sink.
-# Silent by default; zero hot-path cost when off (single env lookup per call
-# site, dominated by anything else in warmup).
-# ---------------------------------------------------------------------------
-
-
-def _profile(stage: str, dt_ms: float) -> None:
-    """Emit one cold-start profile line.
-
-    Format: ``daecore profile: <stage> <dt:.1f>ms``. Greppable for
-    post-trace analysis. Stderr emission is gated on
-    ``DAECORE_PROFILE_WARMUP=1``; the line is also appended to
-    ``~/.daecore/profile.log`` unconditionally (``DAECORE_DISABLE_PROFILE_FILE=1``
-    to opt out) so traces survive ``/mcp`` reconnect, where env vars set
-    after Claude Code launch do not propagate to the respawned subprocess.
-    """
-    line = f"daecore profile: {stage} {dt_ms:.1f}ms"
-    _profile_io.profile_write(line)
-    # The same stage also lands in daemon_events.jsonl as a content-free
-    # boot-lane record, so cold-start telemetry survives without the
-    # profile file and Doctor can read it beside the lifecycle events.
-    try:
-        import os as _os
-
-        from daecore.observability.event_log import append_daemon_event
-
-        append_daemon_event(
-            'lifecycle.boot_stage', 'info',
-            pid=_os.getpid(), stage=stage, duration_ms=round(dt_ms, 1),
-        )
-    except Exception:  # noqa: BLE001 - telemetry never blocks warmup
-        pass
-    if not envconf.get('DAECORE_PROFILE_WARMUP'):
-        return
-    print(line, file=sys.stderr)
-
-
-def _profile_state(**state: object) -> None:
-    """Emit a one-line state dump for trace context (first_build, stale, skip).
-
-    Same dual-sink shape as ``_profile``. State affects which warmup branch ran;
-    without it the per-stage numbers are ambiguous.
-    """
-    pairs = ' '.join(f'{k}={v}' for k, v in state.items())
-    line = f"daecore profile: state {pairs}"
-    _profile_io.profile_write(line)
-    if not envconf.get('DAECORE_PROFILE_WARMUP'):
-        return
-    print(line, file=sys.stderr)
+from daecore.server import boot_profile
+from daecore.server.memory_projection import MemoryProjection
+from daecore.server.work import ServingClosed, ServingWork
+from daecore.storage.index import errors
 
 
 def _resolve_rerank_eager() -> tuple[str, bool]:
@@ -107,10 +55,6 @@ class ResidentDeltaEmbedderHandle:
 
     def embed(self, texts, **kwargs):
         return self._serving._resident_delta_embedder().embed(texts, **kwargs)
-
-
-class ServingClosed(RuntimeError):
-    """The serving lifetime has stopped accepting work."""
 
 
 class ServingWarming(RuntimeError):
@@ -148,6 +92,10 @@ class ServingContext:
         from daecore.server._embedding_handoff import EmbeddingHandoff
 
         self._embedding_handoff = EmbeddingHandoff()
+        self._memory_projection = MemoryProjection(
+            config=self.config, model=lambda: self._get_model(),
+            store=lambda: self._memory_store, handoff=self._embedding_handoff,
+        )
         self._model_primed = False
         self._searcher: SemanticSearcher | None = None
         self._stale_check_done: bool = False
@@ -162,10 +110,7 @@ class ServingContext:
         self._outbox_drainer = None
         self._rebuild_lock: threading.Lock = threading.Lock()
         self._model_build_lock: threading.Lock = threading.Lock()
-        self._workers_condition = threading.Condition(threading.RLock())
-        self._workers: dict[str, threading.Thread] = {}
-        self._active_requests = 0
-        self._stopping = threading.Event()
+        self._work = ServingWork()
         self._closed = False
         self._close_lock = threading.Lock()
         self._pending_close: list[object] = []
@@ -181,7 +126,6 @@ class ServingContext:
         self._watchers = WatcherService(self)
         self._readiness = ReadinessCoordinator(self)
         self._delta_handle = ResidentDeltaEmbedderHandle(self)
-        self._attachment_executors = {}
         self._started_mono = time.monotonic()
         self._started_wall = time.time()
 
@@ -207,7 +151,7 @@ class ServingContext:
             Path(config.index_path) if config is not None else None,
             self._model is not None, searcher is not None,
             searcher is not None and searcher.reranker_status == 'warm',
-            self._stopping.is_set(),
+            self._work.stopping.is_set(),
         )
 
     def search_capacity(self):
@@ -234,16 +178,8 @@ class ServingContext:
     @contextmanager
     def request(self):
         """Keep resources alive until actual execution, including late work, ends."""
-        with self._workers_condition:
-            if self._stopping.is_set() or self._closed:
-                raise ServingClosed('the daemon is stopping; retry after it restarts')
-            self._active_requests += 1
-        try:
+        with self._work.request():
             yield self
-        finally:
-            with self._workers_condition:
-                self._active_requests -= 1
-                self._workers_condition.notify_all()
 
     @contextmanager
     def index_updates(self):
@@ -274,48 +210,12 @@ class ServingContext:
             owned.close()
 
     def run_background(self, name: str, operation: Callable[[], None]) -> bool:
-        """Start at most one worker per name and own it until it actually ends."""
-        def run() -> None:
-            try:
-                operation()
-            finally:
-                with self._workers_condition:
-                    self._workers.pop(name)
-                    self._workers_condition.notify_all()
-
-        worker = threading.Thread(target=run, name=name, daemon=True)
-        with self._workers_condition:
-            if self._stopping.is_set() or self._closed:
-                raise ServingClosed('the daemon is stopping; background work cannot start')
-            if name in self._workers:
-                return False
-            self._workers[name] = worker
-            try:
-                worker.start()
-            except Exception:
-                if worker.ident is None:
-                    self._workers.pop(name)
-                raise
-            return True
+        """Own one named worker until its actual execution ends."""
+        return self._work.run_background(name, operation)
 
     def submit_attachment(self, action: str, operation: Callable) -> Future:
-        """Own execution and isolate readiness waits from conversation control."""
-        def run():
-            with self.request():
-                return operation()
-
-        lane = 'ready' if action == 'ready' else 'control'
-        with self._workers_condition:
-            if self._stopping.is_set() or self._closed:
-                raise ServingClosed('the daemon is stopping')
-            executor = self._attachment_executors.get(lane)
-            if executor is None:
-                executor = ThreadPoolExecutor(
-                    max_workers=16 if lane == 'ready' else 4,
-                    thread_name_prefix=f'daecore-attach-{lane}',
-                )
-                self._attachment_executors[lane] = executor
-            return executor.submit(run)
+        """Keep readiness observers separate from attachment lifetime control."""
+        return self._work.submit_attachment(action, operation)
 
     def close(self, *, timeout: float = 10.0) -> None:
         """Stop admission and workers before closing any resource they use.
@@ -333,11 +233,9 @@ class ServingContext:
 
     def _close(self, *, timeout: float) -> None:
         deadline = time.monotonic() + max(0.0, timeout)
-        with self._workers_condition:
-            if self._closed and not self._pending_close:
-                return
-            self._stopping.set()
-            self._workers_condition.notify_all()
+        if self._closed and not self._pending_close:
+            return
+        self._work.stop_admission()
         self._readiness.stop()
         failures = []
         try:
@@ -345,25 +243,16 @@ class ServingContext:
         except Exception as exc:  # noqa: BLE001 untriaged
             failures.append(exc)
         # Readiness waits observe stopping on their next bounded slice.
-        for executor in tuple(self._attachment_executors.values()):
-            executor.shutdown(wait=False, cancel_futures=True)
-        with self._workers_condition:
-            while self._workers or self._active_requests:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    names = ', '.join(sorted(self._workers))
-                    failures.append(TimeoutError(
-                        f'serving shutdown still has {self._active_requests} request(s) and workers: {names or "none"}'
-                    ))
-                    break
-                self._workers_condition.wait(remaining)
+        self._work.cancel_attachments()
+        try:
+            self._work.wait_idle(timeout=max(0.0, deadline - time.monotonic()))
+        except TimeoutError as exc:
+            failures.append(exc)
         if failures:
             raise ExceptionGroup('serving shutdown is incomplete; resources remain owned', failures)
         # Every executing attachment held request ownership above. Queued work
         # was canceled, so only idle worker exit remains to join now.
-        for executor in self._attachment_executors.values():
-            executor.shutdown(wait=True)
-        self._attachment_executors.clear()
+        self._work.join_attachments()
         # Accepted requests and callbacks may still need projection while they
         # finish. Stop its worker only after those producers have drained.
         drainer = self._outbox_drainer
@@ -482,12 +371,12 @@ class ServingContext:
                 try:
                     self._outbox_drainer = OutboxDrainer(
                         worker_backend,
-                        project=self._sync_record_index,
-                        remove=self._remove_record_from_index,
+                        project=self._memory_projection.project,
+                        remove=self._memory_projection.remove,
                         withdrawal_journal=IndexQueryWithdrawalJournal(cfg.index_path),
                         withdraw_results=worker_backend.commit_query_result_link_removal,
                         classify=lambda item: self._classify_pending_record(item, worker_backend),
-                        project_links=self._project_record_links_into_index,
+                        project_links=self._memory_projection.links,
                     )
                 except BaseException:
                     worker_backend.close()
@@ -530,7 +419,7 @@ class ServingContext:
 
     def _probe_similar_memory(self, content: str):
         """Use warm resources; the writer turns unavailable hints into a notice."""
-        if self._stopping.is_set() or not self._model_primed:
+        if self._work.stopping.is_set() or not self._model_primed:
             raise RuntimeError('similarity resources are not ready')
         # Capture published owners without loading a model or generation here.
         # Let a concurrent retirement reach the writer's optional-probe handler.
@@ -551,138 +440,6 @@ class ServingContext:
             )
 
         return searcher.probe_memory_duplicate(content, model, on_embedding=save_vector)
-
-    def _project_record_into_index(self, record) -> None:
-        """Outbox consumer: upsert one flushed memory record's index row.
-
-        Runs on the drainer thread, never the agent's call path. Opens a short
-        per-record write connection (the searcher's read connection stays
-        untouched) and invalidates the searcher's rowid caches so the new row is
-        immediately recallable. Raising is fine — the drainer contains it; the
-        record itself is already durable and the next full reindex reconciles.
-        """
-        from daecore.memory import index_projection
-        from daecore.storage.index import generations as gens
-
-        cfg = self.config()
-        db_path = str(cfg.index_path)
-        from daecore.memory.projection_outbox import ProjectionDeferred
-
-        # Check under the same publication lease used by full builds. If no index
-        # exists yet, leave the obligation pending: a first build may already have
-        # passed its memory snapshot, so acknowledging here could lose the record
-        # when that build publishes.
-        with gens.generation_lease(cfg.index_path):
-            if not gens.index_exists(cfg.index_path):
-                raise ProjectionDeferred('no serving index exists yet')
-        # index_exists resolves the pointer: the generational layout retires the
-        # bare index.db, so a raw Path(db_path).exists() gate would always be False
-        # once a build has gone generational.
-        # parallel=None reuses the daemon-owned model route (the persistent
-        # Vulkan worker or the in-process CPU session). parallel=1 would spawn a
-        # new fastembed worker PER record (subprocess + ONNX reload each time) and,
-        # fatally for custom
-        # encoders like gte — the worker can't see the runtime add_custom_model
-        # registration, so every remember() under gte would raise "not supported".
-        model = self._get_model()
-        from daecore.inference.model.registry import get_embed_spec
-
-        identity = getattr(model, 'execution_identity', None)
-        vec = self._embedding_handoff.take(
-            record.content, identity, dimension=get_embed_spec(cfg.embedder_model).dim,
-        )
-        if vec is not None:
-            # The hint carries no publication authority. Recheck the current
-            # canonical incarnation, consent and exact text after consuming it.
-            from daecore.memory.consent import imported_record_is_eligible
-
-            store = self._memory_store
-            current = store.get(record.id) if store is not None else None
-            if (current is None or not current.is_current or not imported_record_is_eligible(current)
-                    or current.incarnation_id != record.incarnation_id or current.content != record.content):
-                raise ProjectionDeferred('canonical memory changed before vector handoff')
-            if getattr(model, 'execution_identity', None) != identity:
-                vec = None
-        if vec is None:
-            embedding = model.embed([record.content], batch_size=1, parallel=None)
-            vec = next(iter(embedding))
-        vec = vec.tolist() if hasattr(vec, 'tolist') else list(vec)
-        with gens.generation_lease(cfg.index_path):
-            if not gens.index_exists(cfg.index_path):
-                raise ProjectionDeferred('serving index disappeared before projection')
-            conn = connections.open_db(db_path)
-            try:
-                from daecore.storage.index.search_atoms import chunk_vector_relation
-
-                chunk_vector_relation(conn)
-                index_projection.project_record(conn, record, vec)
-                conn.commit()
-            finally:
-                try:
-                    conn.close()
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
-
-
-    def _project_record_links_into_index(self, record) -> None:
-        """Outbox consumer: refresh one record's links after its citations or
-        notes changed. Its text and vector did not, so no model is loaded; a
-        short write connection under the publication lease, like an upsert's."""
-        from daecore.memory import index_projection
-        from daecore.memory.projection_outbox import ProjectionDeferred
-        from daecore.storage.index import generations as gens
-
-        cfg = self.config()
-        with gens.generation_lease(cfg.index_path):
-            if not gens.index_exists(cfg.index_path):
-                raise ProjectionDeferred('no serving index exists yet')
-            conn = connections.open_db(str(cfg.index_path))
-            try:
-                index_projection.project_links(conn, record)
-                conn.commit()
-            finally:
-                conn.close()
-
-    def _remove_record_from_index(self, memory_id: str) -> None:
-        """Drop a record's index row — the active reaper for SAC supersession (and the
-        cycle-back winner on revert). Mirror of ``_project_record_into_index``: a short
-        write connection, no embedder (removal is
-        content-free). Raising is fine — the store is the source of truth and the next
-        full reindex reconciles."""
-        from daecore.memory import index_projection
-        from daecore.storage.index import generations as gens
-
-        self._embedding_handoff.discard_record(memory_id)
-        cfg = self.config()
-        db_path = str(cfg.index_path)
-        from daecore.memory.projection_outbox import ProjectionDeferred
-
-        with gens.generation_lease(cfg.index_path):
-            if not gens.index_exists(cfg.index_path):
-                raise ProjectionDeferred('no serving index exists yet')
-            conn = connections.open_db(db_path)
-            try:
-                from daecore.storage.index.search_atoms import chunk_vector_relation
-
-                chunk_vector_relation(conn)
-                index_projection.remove_record(conn, memory_id)
-                conn.commit()
-            finally:
-                try:
-                    conn.close()
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
-
-
-    def _sync_record_index(self, record) -> None:
-        """Keep current memory projected for query-time filtering."""
-
-        from daecore.memory.consent import imported_record_is_eligible
-
-        if not record.is_current or not imported_record_is_eligible(record):
-            self._remove_record_from_index(record.id)
-        else:
-            self._project_record_into_index(record)
 
 
     def _get_model(self, *, wait: bool = False):
@@ -1019,7 +776,7 @@ class ServingContext:
 
     def is_warm(self) -> bool:
         """Observe completed model execution without waiting for coordination."""
-        return not self._stopping.is_set() and self.cold_component() is None
+        return not self._work.stopping.is_set() and self.cold_component() is None
 
     def cold_component(self) -> str | None:
         """Name the cold component blocking sub-deadline recall serving, or None.
@@ -1102,7 +859,7 @@ class ServingContext:
 
         t = time.perf_counter()
         config = self.config()
-        _profile('config_load', (time.perf_counter() - t) * 1000)
+        boot_profile.stage('config_load', (time.perf_counter() - t) * 1000)
         skip = bool(envconf.get('DAECORE_WARMUP_SKIP_REBUILD'))
         t = time.perf_counter()
         from daecore.storage.index import generations as gens
@@ -1110,20 +867,20 @@ class ServingContext:
         # a raw exists-check would report is_first_build=True on every daemon start
         # and dispatch a needless full-corpus rebuild each boot.
         is_first_build = not gens.index_exists(config.index_path)
-        _profile('index_path_check', (time.perf_counter() - t) * 1000)
+        boot_profile.stage('index_path_check', (time.perf_counter() - t) * 1000)
 
         if is_first_build:
             print('daecore: building the first index in the background...', file=sys.stderr)
             t = time.perf_counter()
             self.run_background('daecore-first-build', self._background_first_build)
-            _profile('first_build_dispatch', (time.perf_counter() - t) * 1000)
+            boot_profile.stage('first_build_dispatch', (time.perf_counter() - t) * 1000)
             is_stale = False
         else:
             t = time.perf_counter()
             is_stale = index_is_stale(config)
-            _profile('stale_check', (time.perf_counter() - t) * 1000)
+            boot_profile.stage('stale_check', (time.perf_counter() - t) * 1000)
 
-        _profile_state(first_build=is_first_build, stale=is_stale, skip=skip)
+        boot_profile.state(first_build=is_first_build, stale=is_stale, skip=skip)
 
         # One envelope per process, from the operator override or the host's
         # memory: it sizes the dense cache and what the preload may keep resident.
@@ -1131,8 +888,8 @@ class ServingContext:
         from daecore.retrieval.dense import activate_search_budget
 
         budget = activate_search_budget()
-        _profile('search_budget', (time.perf_counter() - t) * 1000)
-        _profile_state(search_budget_source=budget.source, search_budget_mb=budget.limit_bytes >> 20)
+        boot_profile.stage('search_budget', (time.perf_counter() - t) * 1000)
+        boot_profile.state(search_budget_source=budget.source, search_budget_mb=budget.limit_bytes >> 20)
 
         # Suppress the lazy stale-check inside ``searcher`` — staleness is
         # owned by this function from here on out.
@@ -1141,10 +898,10 @@ class ServingContext:
 
         t = time.perf_counter()
         searcher = self.searcher(allow_build=False)
-        _profile('searcher_open', (time.perf_counter() - t) * 1000)
+        boot_profile.stage('searcher_open', (time.perf_counter() - t) * 1000)
 
         rerank_mode, rerank_eager = _resolve_rerank_eager()
-        _profile_state(
+        boot_profile.state(
             rerank_eager=rerank_eager, rerank_mode=rerank_mode or 'off',
         )
 
@@ -1222,11 +979,11 @@ class ServingContext:
                 rerank_err.append(e)
             rerank_prime_dt = (time.perf_counter() - t0) * 1000
 
-        _profile('embedder_warmup', embed_dt[0])
-        _profile('reranker_init', rerank_dt[0])
-        _profile('parallel_block', parallel_dt)
-        _profile('reranker_prime', rerank_prime_dt)
-        _profile('reranker_warmup', rerank_dt[0] + rerank_prime_dt)
+        boot_profile.stage('embedder_warmup', embed_dt[0])
+        boot_profile.stage('reranker_init', rerank_dt[0])
+        boot_profile.stage('parallel_block', parallel_dt)
+        boot_profile.stage('reranker_prime', rerank_prime_dt)
+        boot_profile.stage('reranker_warmup', rerank_dt[0] + rerank_prime_dt)
 
         if index_err:
             raise index_err[0]
@@ -1257,7 +1014,7 @@ class ServingContext:
                 )
                 t = time.perf_counter()
                 self._start_background_rebuild("warmup_stale_index_opt_in")
-                _profile('background_rebuild_dispatch', (time.perf_counter() - t) * 1000)
+                boot_profile.stage('background_rebuild_dispatch', (time.perf_counter() - t) * 1000)
             else:
                 print(
                     "daecore: WARNING — index is stale; serving as-is per "
@@ -1269,7 +1026,7 @@ class ServingContext:
         self._search_warmed = True
         self._schedule_search_preload(searcher)
 
-        _profile('total', (time.perf_counter() - t_total) * 1000)
+        boot_profile.stage('total', (time.perf_counter() - t_total) * 1000)
 
     def _schedule_search_preload(self, searcher) -> None:
         """Warm one searcher's share of the search cache on a background worker.
@@ -1285,9 +1042,9 @@ class ServingContext:
         try:
             self.run_background(f'daecore-search-preload-{id(searcher)}', lambda: self._preload_search(searcher))
         except ServingClosed:
-            _profile_state(search_preload_skipped='stopping')
+            boot_profile.state(search_preload_skipped='stopping')
         except Exception as exc:  # noqa: BLE001 - optional warming cannot refuse a healthy request
-            _profile_state(search_preload_skipped=type(exc).__name__)
+            boot_profile.state(search_preload_skipped=type(exc).__name__)
             print(f'daecore: search preload could not start ({exc})', file=sys.stderr)
 
     def _preload_search(self, searcher) -> None:
@@ -1297,36 +1054,35 @@ class ServingContext:
 
         t = time.perf_counter()
         try:
-            report = searcher.preload_search_state(should_stop=self._stopping.is_set, pace_seconds=0.002)
+            report = searcher.preload_search_state(should_stop=self._work.stopping.is_set, pace_seconds=0.002)
         except (RetrievalStateChanged, ReadPoolUnavailable) as exc:
             # The searcher reloaded or its readers were busy: ordinary daemon
             # conditions the pass is designed to yield to, not failures.
-            _profile_state(search_preload_skipped=type(exc).__name__)
+            boot_profile.state(search_preload_skipped=type(exc).__name__)
             return
         except (errors.SchemaMismatchError, errors.EmbedderMismatchError, ValueError) as exc:
             # Preload is a read: the operator's explicit refresh owns repair.
-            _profile_state(search_preload_failed=type(exc).__name__)
+            boot_profile.state(search_preload_failed=type(exc).__name__)
             print(f'daecore: search preload found an invalid index ({exc}); run `daecore refresh --all`.',
                   file=sys.stderr)
             return
         except Exception as exc:  # noqa: BLE001 — availability work; a failure never blocks serving
             print(f"daecore: search preload failed ({exc})", file=sys.stderr)
             return
-        _profile('search_preload', (time.perf_counter() - t) * 1000)
+        boot_profile.stage('search_preload', (time.perf_counter() - t) * 1000)
         if report is not None:
-            _profile_state(search_preload_code_blocks=report['code_blocks'], search_preload_row_blocks=report['row_blocks'],
+            boot_profile.state(search_preload_code_blocks=report['code_blocks'], search_preload_row_blocks=report['row_blocks'],
                            search_preload_resident=report['rows_resident'], search_preload_stopped=report['stopped'])
 
     def _start_background_rebuild(self, reason: str) -> bool:
         started = self.run_background('daecore-rebuild', self._run_automatic_index_build)
         if started:
-            _profile_state(background_rebuild_started=reason)
+            boot_profile.state(background_rebuild_started=reason)
         return started
 
     def index_build_in_progress(self) -> bool:
         """Observe the owned first build without opening an index or model."""
-        with self._workers_condition:
-            return 'daecore-first-build' in self._workers
+        return self._work.running('daecore-first-build')
 
     def _background_first_build(self) -> None:
         from daecore.storage.index import generations as gens
@@ -1350,11 +1106,8 @@ class ServingContext:
         from daecore.server.readiness import IndexUnavailable
         from daecore.storage.index import generations as gens
 
-        with self._workers_condition:
-            while 'daecore-first-build' in self._workers and not self._stopping.is_set():
-                self._workers_condition.wait()
-            if self._stopping.is_set():
-                raise ServingClosed('the daemon stopped during the first index build')
+        if not self._work.wait_for('daecore-first-build'):
+            raise ServingClosed('the daemon stopped during the first index build')
         searcher = self.searcher(allow_build=False)
         if searcher is None:
             raise IndexUnavailable(gens.generation_token(self.config().index_path))
@@ -1497,7 +1250,7 @@ class ServingContext:
                 else:
                     category = "build failed"
                 try:
-                    from daecore.server.watcher import _append_reindex_event
+                    from daecore.server.watch_events import _append_reindex_event
 
                     _append_reindex_event({
                         "kind": "error",
@@ -1520,7 +1273,7 @@ class ServingContext:
                     result.get("memory_projection_error_type") or "unknown error"
                 )
                 try:
-                    from daecore.server.watcher import _append_reindex_event
+                    from daecore.server.watch_events import _append_reindex_event
 
                     _append_reindex_event({
                         "kind": "error",
@@ -1547,7 +1300,7 @@ class ServingContext:
                 # Checked independently of the projection above: one result can
                 # carry both.
                 try:
-                    from daecore.server.watcher import _append_reindex_event
+                    from daecore.server.watch_events import _append_reindex_event
 
                     _append_reindex_event({
                         "kind": "error",

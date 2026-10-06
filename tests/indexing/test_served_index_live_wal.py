@@ -15,6 +15,7 @@ import pytest
 
 from daecore.retrieval import freshness
 from daecore.retrieval.build import global_build
+from daecore.server import health as server_health
 from daecore.storage.index import chunk_projection, connections, metadata, profiles
 
 CHECKPOINTED = 'nonce-in-the-main-file'
@@ -129,9 +130,8 @@ def test_health_reads_the_last_index_duration_from_the_served_generation(
     A refusal here is folded into `(stable_read=False, None)`, so health would
     report an unstable read on every healthy index.
     """
-    from daecore.server import transport
 
-    assert transport._load_last_index_duration_ms(served_index_with_live_wal) == (
+    assert server_health._load_last_index_duration_ms(served_index_with_live_wal) == (
         True, float(LIVE_DURATION_MS),
     )
 

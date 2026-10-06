@@ -20,6 +20,7 @@ from daecore.config import (
     write_runtime_config_stamp,
 )
 from daecore.paths import home
+from daecore.server import watch_events, watch_routing
 from daecore.server.config_observer import (
     REASON_CUSTODY,
     REASON_INVALID,
@@ -1087,7 +1088,6 @@ def test_automatic_build_refuses_new_geometry_until_daemon_restart(
 ):
     from types import SimpleNamespace
 
-    from daecore.server import watcher
 
     pinned = SimpleNamespace(authority_geometry_hash='boot-geometry')
     requested = SimpleNamespace(authority_geometry_hash='served-geometry')
@@ -1100,9 +1100,9 @@ def test_automatic_build_refuses_new_geometry_until_daemon_restart(
     )
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _cfg: False)
     events = []
-    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
+    monkeypatch.setattr(watch_events, '_append_reindex_event', events.append)
 
-    assert watcher._automatic_corpus_config(pinned, object()) is None
+    assert watch_routing._automatic_corpus_config(pinned, object()) is None
     assert events[-1]['required_action'] == 'daecore restart'
 
 

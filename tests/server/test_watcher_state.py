@@ -3,6 +3,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from daecore.server import watch_routing
+
 
 def test_corpus_pause_is_durable_idempotent_and_clearable(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -126,17 +128,16 @@ def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
 def test_refused_admission_defers_unless_positively_disabled(monkeypatch):
     """Fences and unreadable sentinels defer; only a real disable drops."""
     import daecore.enablement as lifecycle
-    from daecore.server import watcher
     from daecore.server.change_queue import QueueOutcome
 
     monkeypatch.setattr(lifecycle, 'sentinel_state', lambda scope: 'disabled')
-    assert watcher._refused_queue_outcome() is QueueOutcome.DROP
+    assert watch_routing._refused_queue_outcome() is QueueOutcome.DROP
 
     monkeypatch.setattr(lifecycle, 'sentinel_state', lambda scope: 'enabled')
-    assert watcher._refused_queue_outcome() is QueueOutcome.DEFER
+    assert watch_routing._refused_queue_outcome() is QueueOutcome.DEFER
 
     def _raise(scope):
         raise OSError('sentinel unreadable')
 
     monkeypatch.setattr(lifecycle, 'sentinel_state', _raise)
-    assert watcher._refused_queue_outcome() is QueueOutcome.DEFER
+    assert watch_routing._refused_queue_outcome() is QueueOutcome.DEFER

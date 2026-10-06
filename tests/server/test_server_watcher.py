@@ -17,7 +17,7 @@ from watchdog.events import (
 
 from daecore.retrieval import delta as delta_module
 from daecore.retrieval import freshness
-from daecore.server import watcher
+from daecore.server import watch_events, watcher
 from daecore.server.watcher_state import clear_corpus_pause, latch_corpus_pause
 from daecore.workspace.registry import set_workspace_disabled
 from tests._helpers.watching import wait_for
@@ -304,7 +304,7 @@ class NativeSyncEventShapeTests:
     """The built event must pass the reindex_events schema.
 
     The validator drops a non-conforming event silently by design, so the
-    schema fit is pinned here at the builder rather than downstream.
+    native synchronization path must publish a valid receipt.
     """
 
     @staticmethod
@@ -322,17 +322,29 @@ class NativeSyncEventShapeTests:
             unchanged_replays=1,
         )
 
-    def test_count_reports_produce_schema_valid_events(self):
-        from daecore.observability.semconv import validate_event_record
+    def test_count_reports_produce_schema_valid_events(self, monkeypatch, tmp_path):
+        import json
+        from types import SimpleNamespace
 
-        event = self.server_module()._native_sync_event(
-            self._report(), 'native-memory', 5,
+        from daecore.memory import native_import
+        from daecore.observability.query_log import reindex_log_path
+        from daecore.observability.semconv import validate_event_record
+        from daecore.server.native_sync import NativeSync
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setattr(
+            native_import, 'import_native_memory_sources',
+            lambda *args, **kwargs: self._report(),
         )
-        full = {'ts': '2026-07-29T00:00:00.000Z', **event}
+        sync = NativeSync(SimpleNamespace(memory_store=lambda: None), threading.Event())
+        assert sync.sync_sources(None, [object()])
+        event, = [json.loads(line) for line in reindex_log_path().read_text(encoding='utf-8').splitlines()]
         issues = validate_event_record(
-            'reindex_events', full, file='reindex_events.jsonl',
+            'reindex_events', event, file='reindex_events.jsonl',
         )
         assert ([issue.message for issue in issues]) == []
+        assert event['source_path'] == 'native-memory'
+        assert event['startup'] is True
         # Substage telemetry rides the same event, content-free.
         assert event['substages'] == {'compare': 2.0, 'parse': 0.5, 'read': 1.25}
         assert event['unchanged_replays'] == 1
@@ -376,21 +388,15 @@ class NativeSyncEventShapeTests:
             )
             assert ([issue.message for issue in issues]) == [], event
 
-    @staticmethod
-    def server_module():
-        from daecore.server import watcher
-        return watcher
-
 @pytest.mark.skipif(sys.platform != 'win32', reason='the notification mask is a Windows contract')
 class WindowsNotifyMaskTests:
     def test_observer_mask_reports_edits_creations_and_renames_only(self):
         from watchdog.observers import winapi
 
-        from daecore.server import watcher
 
         original = winapi.WATCHDOG_FILE_NOTIFY_FLAGS
         try:
-            watcher._narrow_windows_notify_flags()
+            watch_events._narrow_windows_notify_flags()
             mask = winapi.WATCHDOG_FILE_NOTIFY_FLAGS
             for name in (
                 'FILE_NOTIFY_CHANGE_LAST_ACCESS',

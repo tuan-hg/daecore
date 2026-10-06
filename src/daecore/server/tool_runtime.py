@@ -27,7 +27,8 @@ from daecore.server.attribution import (  # noqa: E402
     extract_agent_attribution,
     telemetry_client_id,
 )
-from daecore.server.lifecycle import ServingClosed, ServingWarming, get_context
+from daecore.server.lifecycle import ServingWarming, get_context
+from daecore.server.work import ServingClosed
 
 _T = TypeVar('_T')
 

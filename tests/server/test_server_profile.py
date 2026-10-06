@@ -131,7 +131,7 @@ def test_preload_yields_quietly_when_the_searcher_reloads(profile_path, capsys):
     from daecore.retrieval.searcher import RetrievalStateChanged
 
     serving = lifecycle.ServingContext.__new__(lifecycle.ServingContext)
-    serving._stopping = threading.Event()
+    serving._work = SimpleNamespace(stopping=threading.Event())
 
     def reloading(**_kwargs):
         raise RetrievalStateChanged('the searcher closed or is reloading')
@@ -156,7 +156,7 @@ def test_preload_thread_start_failure_does_not_refuse_a_request(profile_path, ca
 
 def test_preload_damage_names_explicit_refresh_without_mutating(profile_path, capsys):
     serving = lifecycle.ServingContext.__new__(lifecycle.ServingContext)
-    serving._stopping = threading.Event()
+    serving._work = SimpleNamespace(stopping=threading.Event())
 
     def damaged(**_kwargs):
         raise errors.SchemaMismatchError('broken vector reference')

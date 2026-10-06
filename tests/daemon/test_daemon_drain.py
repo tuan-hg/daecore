@@ -23,6 +23,9 @@ from daecore.daemon.drain import (
     get_controller,
     reset_controller_for_tests,
 )
+from daecore.server import health as server_health
+from daecore.server import http as server_http
+from daecore.server import maintenance as server_maintenance
 
 
 class DrainStateMachineTests:
@@ -187,16 +190,13 @@ class ReplaceEndpointDrainTests:
 
     def test_health_snapshot_reports_runtime_fingerprint(self, monkeypatch):
         """Launchers need this to reject same-version stale daemons after reinstall."""
-        from daecore.server import transport as server_daemon
-
         monkeypatch.setattr(
-            server_daemon,
+            server_health,
             "runtime_fingerprint",
             lambda: "runtime-current",
-            raising=False,
         )
 
-        assert server_daemon._build_health_snapshot()["runtime_fingerprint"] == "runtime-current"
+        assert server_health._build_health_snapshot()["runtime_fingerprint"] == "runtime-current"
 
 
 _DAEMON_VERSION = '1.2.3'
@@ -216,13 +216,12 @@ def _build_replace_app(monkeypatch, events: list):
     from starlette.responses import PlainTextResponse
     from starlette.routing import Route
 
-    from daecore.server import transport
 
     async def _content_route(_request):
         return PlainTextResponse('served')
 
     inner = Starlette(routes=[Route('/mcp', _content_route, methods=['POST'])])
-    monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
+    monkeypatch.setattr(server_maintenance, 'maintenance_admission_refusal', lambda: None)
     monkeypatch.setattr(daecore, '__version__', _DAEMON_VERSION)
     # The authentication gate wraps the app; every driven request presents
     # this run secret so the drain verdicts below are the ones under test.
@@ -230,11 +229,11 @@ def _build_replace_app(monkeypatch, events: list):
 
     install_registry(AttachmentRegistry()).install_attach_token('token')
     monkeypatch.setattr(
-        transport,
+        server_maintenance,
         'publish_pidfile_state_draining',
         lambda: events.append('pidfile-draining'),
     )
-    return transport.wrap_http_app(inner)
+    return server_http.wrap_http_app(inner)
 
 
 def _fresh_ticket() -> tuple[bytes, bytes]:

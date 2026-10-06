@@ -14,7 +14,8 @@ import pytest
 from daecore.inference import profile as execution_profile
 from daecore.inference.hardware import VULKAN_PLUGIN_VERSION
 from daecore.inference.profile import ModelRole
-from daecore.server import transport
+from daecore.server import boot as server_boot
+from daecore.server import health as server_health
 
 
 @pytest.fixture()
@@ -62,7 +63,7 @@ def test_boot_discovers_plugin_and_checks_its_own_version(profile_home, monkeypa
     monkeypatch.setattr('importlib.metadata.version', version)
     monkeypatch.setattr('daecore.inference.vulkan.registered_devices',
                         lambda: [SimpleNamespace(ep_name='WebGpuExecutionProvider')])
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
     record = execution_profile.load_state_strict()
     assert {'onnxruntime', 'onnxruntime-ep-webgpu'} <= set(queried)
     if plugin_version == '0.4.0':
@@ -75,7 +76,7 @@ def test_unrealized_recorded_mode_is_marked_suspect(profile_home, monkeypatch):
     _record("vulkan.r1")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
 
     record = execution_profile.load_state().record
     assert record.suspect is not None
@@ -89,7 +90,7 @@ def test_realized_mode_clears_a_stale_boot_suspect(profile_home, monkeypatch):
     execution_profile.record_suspect("profile", "stale marker from a prior boot")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
 
     assert execution_profile.load_state().record.suspect is None
 
@@ -104,7 +105,7 @@ def test_unknown_release_profile_is_reported_without_rewriting_update_metadata(p
     execution_profile.invalidate_cache()
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
 
     assert path.read_bytes() == before
     active = execution_profile.active_profile()
@@ -121,7 +122,7 @@ def test_role_scoped_suspect_survives_a_clean_boot(profile_home, monkeypatch):
     execution_profile.record_suspect(ModelRole.RERANKING, "device removed")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
 
     record = execution_profile.load_state().record
     assert record.suspect is not None
@@ -142,7 +143,7 @@ def test_cpu_profile_refuses_an_accelerated_runtime_overlay(
          "CPUExecutionProvider"],
     )
 
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
 
     marker = execution_profile.load_state().record.suspect['profile']
     assert f'realizes {provider}' in marker['reason']
@@ -163,14 +164,14 @@ def test_an_accelerated_profile_refuses_a_runtime_that_also_offers_directml(
         'importlib.metadata.version',
         lambda name: VULKAN_PLUGIN_VERSION if name == 'onnxruntime-ep-webgpu' else '1.24.4',
     )
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
     assert execution_profile.load_state().record.suspect is None
 
     monkeypatch.setattr(
         'onnxruntime.get_available_providers',
         lambda: [lead, 'DmlExecutionProvider', 'CPUExecutionProvider'],
     )
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
 
     reason = execution_profile.load_state().record.suspect['profile']['reason']
     assert reason.startswith(
@@ -205,7 +206,7 @@ def test_uninspectable_runtime_is_itself_suspect(profile_home, monkeypatch):
 
     monkeypatch.setattr("onnxruntime.get_available_providers", explode)
 
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
 
     record = execution_profile.load_state().record
     assert record.suspect is not None
@@ -220,7 +221,7 @@ def test_unconfigured_installation_boots_without_writing_state(
         ["WebGpuExecutionProvider", "CPUExecutionProvider"],
     )
 
-    transport._reassert_execution_profile()
+    server_boot._reassert_execution_profile()
 
     assert not execution_profile.state_path().exists()
 
@@ -228,7 +229,7 @@ def test_unconfigured_installation_boots_without_writing_state(
 def test_health_snapshot_renders_and_never_raises(profile_home, monkeypatch):
     _record("vulkan.r1")
 
-    snapshot = transport._execution_profile_health()
+    snapshot = server_health._execution_profile_health()
 
     assert snapshot["active_profile"] == "vulkan.r1"
     assert snapshot["roles"]["reranking"]["served"] is True
@@ -237,4 +238,4 @@ def test_health_snapshot_renders_and_never_raises(profile_home, monkeypatch):
         "daecore.inference.profile.status_snapshot",
         lambda **_kw: (_ for _ in ()).throw(RuntimeError("boom")),
     )
-    assert transport._execution_profile_health() is None
+    assert server_health._execution_profile_health() is None

@@ -49,7 +49,7 @@ def _static_string_calls(function_name: str) -> set[str]:
 
 
 def _literal_http_routes() -> set[str]:
-    path = SRC / "server" / "transport.py"
+    path = SRC / "server" / "http.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     found: set[str] = set()
     for node in ast.walk(tree):

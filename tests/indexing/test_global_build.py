@@ -162,7 +162,7 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
 ):
     from daecore import document_formats
     from daecore.admission import discovery
-    from daecore.server.watcher import _corpus_event_route
+    from daecore.server.watch_routing import _corpus_event_route
     from tests._authority_fixtures import sync_authority_with_registry
 
     repo = tmp_path / "repo"

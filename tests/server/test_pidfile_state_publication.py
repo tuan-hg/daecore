@@ -12,7 +12,7 @@ import os
 import pytest
 
 from daecore.daemon import pidfile as pidfile_mod
-from daecore.server import transport
+from daecore.server import maintenance as server_maintenance
 
 
 def _record(pid: int) -> dict:
@@ -34,7 +34,7 @@ def _record(pid: int) -> dict:
 @pytest.fixture
 def _unbound_pidfile_path(monkeypatch):
     """Isolate the module-global binding from other tests in this worker."""
-    monkeypatch.setattr(transport, '_PIDFILE_PATH', None)
+    monkeypatch.setattr(server_maintenance, '_PIDFILE_PATH', None)
 
 
 def test_draining_lands_in_the_bound_override_pidfile(
@@ -47,8 +47,8 @@ def test_draining_lands_in_the_bound_override_pidfile(
     default_home.mkdir()
     monkeypatch.setattr('daecore.paths.home', lambda: default_home)
 
-    transport.set_pidfile_path(override)
-    transport.publish_pidfile_state_draining()
+    server_maintenance.set_pidfile_path(override)
+    server_maintenance.publish_pidfile_state_draining()
 
     doc = json.loads(override.read_text())
     assert doc['state'] == 'draining'
@@ -70,7 +70,7 @@ def test_unbound_path_falls_back_to_the_default_home(
     pidfile_mod.write_pidfile(pidfile_path, _record(pid=os.getpid()))
     monkeypatch.setattr('daecore.paths.home', lambda: default_home)
 
-    transport.publish_pidfile_state_draining()
+    server_maintenance.publish_pidfile_state_draining()
 
     assert json.loads(pidfile_path.read_text())['state'] == 'draining'
 
@@ -84,7 +84,7 @@ def test_missing_pidfile_is_left_unpublished(
     default_home.mkdir()
     monkeypatch.setattr('daecore.paths.home', lambda: default_home)
 
-    transport.publish_pidfile_state_draining()
+    server_maintenance.publish_pidfile_state_draining()
 
     assert not (default_home / 'daemon.pid').exists()
 def test_releasing_the_binding_restores_default_pidfile_publication(tmp_path, monkeypatch):
@@ -93,8 +93,8 @@ def test_releasing_the_binding_restores_default_pidfile_publication(tmp_path, mo
     override = tmp_path / 'custom.pid'
     for path in (default, override):
         pidfile_mod.write_pidfile(path, _record(pid=os.getpid()))
-    transport.set_pidfile_path(override)
-    transport.set_pidfile_path(None)
-    transport.publish_pidfile_state_draining()
+    server_maintenance.set_pidfile_path(override)
+    server_maintenance.set_pidfile_path(None)
+    server_maintenance.publish_pidfile_state_draining()
     assert json.loads(default.read_text(encoding='utf-8'))['state'] == 'draining'
     assert json.loads(override.read_text(encoding='utf-8'))['state'] == 'running'

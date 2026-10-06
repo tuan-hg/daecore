@@ -9,7 +9,8 @@ import pytest
 
 from daecore.config import Config
 from daecore.server import lifecycle
-from daecore.server.lifecycle import ServingClosed, ServingContext
+from daecore.server.lifecycle import ServingContext
+from daecore.server.work import ServingClosed
 
 
 def _config(tmp_path):

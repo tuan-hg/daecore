@@ -6,6 +6,8 @@ import pytest
 import daecore.server.application as server_application
 from daecore.security import lock_state
 from daecore.security.lock_state import StoreLockedError
+from daecore.server import boot as server_boot
+from daecore.server import health as server_health
 from daecore.server import transport
 from daecore.server.lifecycle import get_context as serving_context
 
@@ -30,7 +32,7 @@ def test_locked_common_boot_runs_no_content_or_maintenance_hook(monkeypatch):
     )
     lock_state.set_locked('test key unavailable')
 
-    transport._common_boot()
+    server_boot._common_boot()
 
 
 def test_locked_mcp_resources_refuse_before_reading_content(monkeypatch):
@@ -60,5 +62,5 @@ def test_locked_health_snapshot_does_not_try_to_open_index(monkeypatch):
     )
     lock_state.set_locked('test key unavailable')
 
-    assert transport._read_last_index_duration_ms() is None
+    assert server_health._read_last_index_duration_ms() is None
     assert calls == []

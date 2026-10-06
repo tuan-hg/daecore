@@ -20,7 +20,9 @@ import types
 
 import pytest
 
-from daecore.server import auth_gate, transport
+from daecore.server import attachments as server_attachments
+from daecore.server import auth_gate
+from daecore.server import maintenance as server_maintenance
 from daecore.server.lifecycle import get_context as serving_context
 
 _TOKEN = 'attach-token-under-test'
@@ -67,7 +69,7 @@ def _call(action: str, *, payload=None, token: str | None = _TOKEN):
     )
     request = _FakeRequest({}, payload, principal)
     return asyncio.run(
-        transport._handle_attach_request(request, _capture, action=action),
+        server_attachments._handle_attach_request(request, _capture, action=action),
     )
 
 
@@ -226,7 +228,7 @@ def test_readiness_waits_cannot_starve_lease_control(registry):
 
 
 def test_attachment_workers_are_joined_on_server_shutdown():
-    from daecore.server.lifecycle import ServingClosed
+    from daecore.server.work import ServingClosed
 
     serving = serving_context()
     workers = [serving.submit_attachment(action, threading.current_thread).result(5)
@@ -502,10 +504,10 @@ class AttachReadyTests:
             'error': 'installation maintenance is active',
         }
         monkeypatch.setattr(
-            transport, 'maintenance_admission_refusal', lambda: refusal,
+            server_maintenance, 'maintenance_admission_refusal', lambda: refusal,
         )
         monkeypatch.setattr(
-            transport,
+            server_attachments,
             '_attach_ready_wait',
             lambda _wait: pytest.fail('maintenance must refuse before waiting'),
         )
@@ -523,14 +525,14 @@ class AttachReadyWaitTests:
         _pin_ready(monkeypatch)
 
         started = time.monotonic()
-        payload = transport._attach_ready_wait(30.0)
+        payload = server_attachments._attach_ready_wait(30.0)
 
         assert payload['phase'] == 'ready'
         assert time.monotonic() - started < 1.0
 
     def test_a_zero_budget_does_not_block(self):
         started = time.monotonic()
-        payload = transport._attach_ready_wait(0.0)
+        payload = server_attachments._attach_ready_wait(0.0)
 
         assert payload['phase'] == 'pending'
         assert time.monotonic() - started < 1.0
@@ -545,7 +547,7 @@ class AttachReadyWaitTests:
             lambda _timeout: pytest.fail('an unbegun coordinator never completes'),
         )
 
-        assert transport._attach_ready_wait(30.0)['phase'] == 'pending'
+        assert server_attachments._attach_ready_wait(30.0)['phase'] == 'pending'
 
     def test_the_wait_aborts_once_the_drain_gate_stops_accepting(self):
         """A readiness long-poll must not hold a replacement to force-close."""
@@ -554,7 +556,7 @@ class AttachReadyWaitTests:
         assert get_controller().request_drain()
 
         started = time.monotonic()
-        payload = transport._attach_ready_wait(30.0)
+        payload = server_attachments._attach_ready_wait(30.0)
         elapsed = time.monotonic() - started
 
         assert payload is None

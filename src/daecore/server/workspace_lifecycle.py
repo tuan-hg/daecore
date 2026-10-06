@@ -184,7 +184,7 @@ class WorkspaceLifecycle:
     def _run_actions(self) -> None:
         from daecore.daemon.quiescence import background_mutation_unit
         from daecore.retrieval.workspace_withdrawal import finish_removal
-        from daecore.server.lifecycle import ServingClosed
+        from daecore.server.work import ServingClosed
         from daecore.workspace.availability import request_removal
         from daecore.workspace.config_transaction import recover_config_transaction
         from daecore.workspace.reattach import plan_reattach, recover_reattach, run_reattach

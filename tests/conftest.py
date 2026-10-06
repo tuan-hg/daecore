@@ -421,9 +421,9 @@ def _reset_loaded_daemon_process_state():
             reset = None if module is None else getattr(module, reset_name, None)
             if reset is not None:
                 reset()
-        transport = sys.modules.get('daecore.server.transport')
-        if transport is not None:
-            transport.set_pidfile_path(None)
+        maintenance = sys.modules.get('daecore.server.maintenance')
+        if maintenance is not None:
+            maintenance.set_pidfile_path(None)
 
     _reset()
     yield

@@ -19,7 +19,9 @@ import pytest
 
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.daemon.drain import get_controller
-from daecore.server import transport
+from daecore.server import attachments as server_attachments
+from daecore.server import http as server_http
+from daecore.server import maintenance as server_maintenance
 from tests.server._auth_support import ticket_header_bytes
 
 
@@ -29,7 +31,7 @@ def _build_wrapped_app(monkeypatch, observed: dict):
     from starlette.routing import Route
 
     def _observe():
-        registry = transport._attachment_registry()
+        registry = server_attachments._attachment_registry()
         observed['active_requests'] = (
             registry.snapshot()['active_requests'] if registry else None
         )
@@ -49,8 +51,8 @@ def _build_wrapped_app(monkeypatch, observed: dict):
         Route('/mcp', _post_call, methods=['POST']),
     ])
     # Keep the maintenance admission probe off the ambient installation.
-    monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
-    return transport.wrap_http_app(inner)
+    monkeypatch.setattr(server_maintenance, 'maintenance_admission_refusal', lambda: None)
+    return server_http.wrap_http_app(inner)
 
 
 def _authenticated_registry(registry: AttachmentRegistry | None = None):
@@ -87,7 +89,7 @@ def _drive(
             # Every driven request carries one fresh ticket for the run secret;
             # the gate's own refusal matrix lives in test_auth_gate.py.
             'headers': [
-                ticket_header_bytes(transport._attachment_registry(), 'token'),
+                ticket_header_bytes(server_attachments._attachment_registry(), 'token'),
                 *(headers or []),
             ],
             'scheme': 'http',
@@ -138,7 +140,7 @@ def test_a_post_call_holds_the_full_admitted_span(monkeypatch):
     assert observed['active_requests'] == 1
     assert observed['drain_in_flight'] == 1
     # The span released once the response completed.
-    registry = transport._attachment_registry()
+    registry = server_attachments._attachment_registry()
     assert registry.snapshot()['active_requests'] == 0
     assert get_controller().active_request_count == 0
 
@@ -180,7 +182,7 @@ def test_readiness_long_poll_is_observation_not_demand_or_drain(monkeypatch):
         observed['drain_in_flight'] = get_controller().active_request_count
         return {'phase': 'ready', 'posture': 'model-free'}
 
-    monkeypatch.setattr(transport, '_attach_ready_wait', _ready)
+    monkeypatch.setattr(server_attachments, '_attach_ready_wait', _ready)
     app = _build_wrapped_app(monkeypatch, {})
     get_controller().request_drain()
     messages = _drive(

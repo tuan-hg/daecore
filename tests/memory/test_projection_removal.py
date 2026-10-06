@@ -115,9 +115,9 @@ def test_daemon_projection_checks_eligibility_before_loading_model(projection_st
 
     with ServingContext(config) as serving:
         monkeypatch.setattr(serving, '_get_model', model_boundary)
-        drainer = OutboxDrainer(store.backend, project=serving._sync_record_index,
-                               remove=serving._remove_record_from_index,
-                               project_links=serving._project_record_links_into_index)
+        drainer = OutboxDrainer(store.backend, project=serving._memory_projection.project,
+                               remove=serving._memory_projection.remove,
+                               project_links=serving._memory_projection.links)
         completed = drainer.drain_once()
         if kind == 'eligible':
             assert completed == 0
@@ -140,8 +140,8 @@ def test_unreadable_consent_keeps_projection_and_work_pending(projection_state, 
         consent_state()
     with ServingContext(config) as serving:
         monkeypatch.setattr(serving, '_get_model', lambda: pytest.fail('uncertain consent must stop before inference'))
-        drainer = OutboxDrainer(store.backend, project=serving._sync_record_index,
-                               remove=serving._remove_record_from_index)
+        drainer = OutboxDrainer(store.backend, project=serving._memory_projection.project,
+                               remove=serving._memory_projection.remove)
         assert drainer.drain_once() == 0
     pending, = store.backend.pending_projection()
     assert pending.attempts == 1 and 'unreadable' in pending.last_error
