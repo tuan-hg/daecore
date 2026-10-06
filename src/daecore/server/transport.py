@@ -13,7 +13,7 @@ from daecore.server.lifecycle import serving_lifetime
 
 
 def run_stdio() -> None:
-    """Console-script entry: `daecore-mcp`.
+    """Serve MCP over stdio in this process, for the launcher's daemon-free `off` mode.
 
     The MCP `initialize` handshake must complete within the client's
     `startup_timeout_sec` (Codex: 60s). Warmup loads ONNX models and may
