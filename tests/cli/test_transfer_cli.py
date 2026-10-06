@@ -13,7 +13,7 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli.parser.builder import build_parser
-from daecore.transfer import TransferOutcome
+from daecore.transfer.contracts import TransferOutcome
 
 
 @pytest.mark.parametrize(

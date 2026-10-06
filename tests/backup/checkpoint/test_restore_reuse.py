@@ -40,8 +40,8 @@ def test_a_failed_restore_leaves_the_checkpoint_restorable(
     rebuild deferring on a low-memory host is the measured one — would leave
     the operator holding a checkpoint that can never be restored again.
     """
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint import restore as restore_module
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     source_home = tmp_path / "source"
     destination_home = tmp_path / "destination"

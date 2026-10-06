@@ -5,8 +5,8 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 
-from daecore.documents import outline_document
 from daecore.documents.identity import document_id
+from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.records.coordinates import Origin

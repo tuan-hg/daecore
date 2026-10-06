@@ -15,7 +15,7 @@ from unittest import mock
 import pytest
 
 from daecore.config import Config, LiveReindexConfig, SourceConfig
-from daecore.documents import HeadingLocator, match_heading
+from daecore.documents.outline import HeadingLocator, match_heading
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build
 from daecore.storage.index import connections, document_writers, errors, metadata, model_policy
@@ -326,7 +326,7 @@ def test_a_renamed_heading_is_found_again_by_the_words_beneath_it(workspace) -> 
     delta.delta_update_for_file(cfg, guide)
 
     after, text = _documents(cfg)['docs/guide.md']
-    from daecore.documents import outline_document
+    from daecore.documents.outline import outline_document
 
     found = match_heading(outline_document(text, markdown=True), locator)
     assert found.rule == 'body' and found.entry.title == 'Renamed Dive'

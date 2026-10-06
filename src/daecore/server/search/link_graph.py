@@ -29,15 +29,9 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from daecore.documents import (
-    LinkSource,
-    OutlineEntry,
-    VisibleDocument,
-    locate_citation,
-    passage_span,
-    resolve_fragment,
-    resolve_link,
-)
+from daecore.documents.locators import locate_citation, passage_span
+from daecore.documents.outline import OutlineEntry
+from daecore.documents.resolution import LinkSource, VisibleDocument, resolve_fragment, resolve_link
 from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
 from daecore.memory.index_projection import current_memory_link_page, link_revisions
 from daecore.memory.policy import record_is_consented

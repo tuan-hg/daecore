@@ -30,7 +30,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.backup.checkpoint import CanonicalCheckpointEngine
+from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.doctor.guidance import action_for_reason
 from daecore.doctor.standard.contracts import (
     INSTALLATION_DISABLED,

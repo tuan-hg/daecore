@@ -131,7 +131,7 @@ def build_status_snapshot(
     """Read each bounded owner once without starting or mutating anything."""
     from daecore.daemon.scheduler import read_status as read_task_status
     from daecore.daemon.status import build_snapshot as build_daemon_snapshot
-    from daecore.sentinel.lifecycle import status as lifecycle_status
+    from daecore.enablement import status as lifecycle_status
 
     try:
         requested = Path(requested_root or Path.cwd()).resolve()

@@ -209,8 +209,8 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
     import hashlib
     import time
 
-    from daecore.documents import outline_document
     from daecore.documents.identity import document_id
+    from daecore.documents.outline import outline_document
     from daecore.memory import index_projection
     from daecore.memory.canonical.record_holds import (
         PayloadFailure,
@@ -266,8 +266,8 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
     import time
     from unittest.mock import patch
 
-    from daecore.documents import outline_document
     from daecore.documents.identity import document_id
+    from daecore.documents.outline import outline_document
     from daecore.memory import index_projection
     from daecore.memory.consent import consent_state, record_import_complete
     from daecore.memory.records.citations import CitationInput
@@ -337,8 +337,8 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
     import hashlib
     import time
 
-    from daecore.documents import outline_document
     from daecore.documents.identity import document_id
+    from daecore.documents.outline import outline_document
     from daecore.memory import index_projection
     from daecore.memory.records.citations import CitationInput
     from daecore.storage.index.document_writers import (

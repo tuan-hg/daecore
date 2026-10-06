@@ -26,7 +26,7 @@ if str(SRC) not in sys.path:
 
 from daecore.setup.cli import _print_apply_report  # noqa: E402
 from daecore.setup.execute import apply_plans  # noqa: E402
-from daecore.setup.merge import MergeAction, MergePlan  # noqa: E402
+from daecore.setup.merge.types import MergeAction, MergePlan  # noqa: E402
 
 
 @dataclass

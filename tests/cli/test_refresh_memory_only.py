@@ -69,7 +69,7 @@ def test_memory_only_refresh_gate_refuses_unowned_corpus_rows(tmp_path, populati
     if population == 'chunk':
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
     else:
-        from daecore.chunking import HybridChunkGeometry
+        from daecore.chunking.geometry import HybridChunkGeometry
 
         counter = SimpleNamespace(identity='test-character-counter', count_total=len)
         geometry = HybridChunkGeometry(counter=counter, max_total_tokens=8).project([chunk])

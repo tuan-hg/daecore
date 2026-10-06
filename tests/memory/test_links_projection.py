@@ -12,8 +12,8 @@ from contextlib import closing
 
 import pytest
 
-from daecore.documents import outline_document
 from daecore.documents.identity import document_id
+from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.projection_outbox import OutboxDrainer

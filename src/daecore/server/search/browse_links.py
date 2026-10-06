@@ -295,8 +295,8 @@ def written_link_counts(
     path) by what each resolves to for this reader: ``resolved``, or the
     reason it does not. Forms that are not links, such as unqualified prose
     paths, are not counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
-    from daecore.documents import LinkSource, resolve_link
     from daecore.documents.identity import document_id
+    from daecore.documents.resolution import LinkSource, resolve_link
     from daecore.storage.index.document_state import IndexLinkView, document_links_of
 
     view = IndexLinkView(index_conn, selected, roots=roots, imports=imports)

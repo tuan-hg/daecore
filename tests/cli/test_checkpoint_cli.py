@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.backup import BackupRestoreError
-from daecore.backup.checkpoint import CheckpointRestoreResult, CheckpointResult
+from daecore.backup.checkpoint.contracts import CheckpointRestoreResult, CheckpointResult
+from daecore.backup.core import BackupRestoreError
 from daecore.cli import backup_commands, exit_codes
 
 PLAN_LINES = ["checkpoint: <path>", "contains: stores=1, records=2"]
@@ -270,7 +270,7 @@ def test_restore_unreadable_checkpoint_refuses_before_the_prompt(
     monkeypatch, tmp_path, capsys
 ):
     """A checkpoint that cannot be read is not something to approve replacing."""
-    from daecore.backup.checkpoint import CheckpointError
+    from daecore.backup.checkpoint.contracts import CheckpointError
 
     restored: list[object] = []
     _engine_stub(
@@ -329,7 +329,8 @@ def test_an_unreadable_manifest_after_publication_is_a_designed_failure(
     Reading it back outside the failure boundary would turn that into a raw
     traceback, and on the --json path into no object at all.
     """
-    from daecore.backup.checkpoint import CheckpointError, verify
+    from daecore.backup.checkpoint import verify
+    from daecore.backup.checkpoint.contracts import CheckpointError
 
     _engine_stub(
         monkeypatch, create_explicit=lambda path_arg: _checkpoint_result(path_arg)
@@ -352,7 +353,7 @@ def test_a_meta_only_checkpoint_reports_canonical_state_captured(
     monkeypatch, tmp_path, capsys
 ):
     """Zero project stores is not zero canonical state."""
-    from daecore.backup.checkpoint import CheckpointResult
+    from daecore.backup.checkpoint.contracts import CheckpointResult
 
     meta_only = CheckpointResult(
         path=tmp_path / "backup",

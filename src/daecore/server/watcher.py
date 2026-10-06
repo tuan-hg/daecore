@@ -571,7 +571,7 @@ def _refused_queue_outcome():
     from daecore.server.change_queue import QueueOutcome
 
     try:
-        from daecore.sentinel.lifecycle import sentinel_state
+        from daecore.enablement import sentinel_state
 
         state = sentinel_state(scope='user')
     except Exception:  # noqa: BLE001 - an unreadable kill switch reads as indeterminate
@@ -2259,7 +2259,7 @@ class WatcherService:
     def _native_import_mutation_scope(self, _source, _item):
         """Wait cooperatively for one file-sized native import mutation unit."""
         from daecore.daemon.quiescence import background_mutation_unit
-        from daecore.sentinel.lifecycle import sentinel_state
+        from daecore.enablement import sentinel_state
 
         while not self._lifecycle_stopping.is_set():
             with background_mutation_unit(

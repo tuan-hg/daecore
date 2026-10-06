@@ -473,7 +473,7 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
     link or path in its body that resolves to an indexed file or heading
     there. The index is read, through ``searcher`` (None while no index can
     be read), only for a body that writes links."""
-    from daecore.documents import LinkSource, resolve_link
+    from daecore.documents.resolution import LinkSource, resolve_link
     from daecore.memory.index_projection import memory_link_owners
     from daecore.server.scoping import _load_registry_or_none
     from daecore.storage.index.document_state import IndexLinkView

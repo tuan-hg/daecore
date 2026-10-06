@@ -56,7 +56,7 @@ def owned_hosts(plans) -> frozenset[str]:
     or customized — never detection of the host's root, so a host that
     merely exists on the machine is not managed.
     """
-    from daecore.setup.merge import MergeAction
+    from daecore.setup.merge.types import MergeAction
 
     ownership_actions = {
         MergeAction.NOOP,
@@ -85,7 +85,7 @@ def managed_host_sandboxes():
 
 def inspect_host_integrations() -> HostInspection:
     """Plan every managed host target without applying any merge."""
-    from daecore.setup.merge import MergeAction
+    from daecore.setup.merge.types import MergeAction
 
     drift_actions = {
         MergeAction.CREATE,

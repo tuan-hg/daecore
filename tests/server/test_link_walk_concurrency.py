@@ -8,8 +8,8 @@ from contextlib import closing, contextmanager
 
 import pytest
 
-from daecore.documents import outline_document
 from daecore.documents.identity import document_id
+from daecore.documents.outline import outline_document
 from daecore.server.search.link_graph import IndexGraph
 from daecore.server.search.link_walks import (
     ContinuationCache,

@@ -57,7 +57,7 @@ class DocumentVisibility:
         A nested workspace's root is a folder, so it excludes whole folders:
         this answers for every document of that folder at once.
         """
-        from daecore.documents import fold_path
+        from daecore.documents.resolution import fold_path
 
         if origin != self.origin or (state == 'sealed' and not self.history):
             return False

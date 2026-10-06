@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore.chunking import HybridChunkGeometry
+from daecore.chunking.geometry import HybridChunkGeometry
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
 from daecore.retrieval.build.contract import SourceRevision

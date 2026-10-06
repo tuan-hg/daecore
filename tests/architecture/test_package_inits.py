@@ -15,8 +15,17 @@ import pytest
 from tests.architecture import _census
 
 PURPOSE_ONLY = (
+    'agent_use',
+    'assurance',
+    'backup',
+    'backup/checkpoint',
+    'chunking',
     'daemon',
     'daemon/maintenance',
+    'doctor/standard',
+    'documents',
+    'eval/counterfactual',
+    'eval/shadow_replay',
     'inference',
     'inference/model',
     'inference/roles',
@@ -24,8 +33,13 @@ PURPOSE_ONLY = (
     'memory',
     'memory/canonical',
     'memory/records',
+    'observability',
+    'sentinel',
+    'setup/merge',
     'storage',
     'storage/index',
+    'transfer',
+    'workspace',
 )
 
 

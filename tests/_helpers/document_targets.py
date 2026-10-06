@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 
-from daecore.documents import outline_document
+from daecore.documents.outline import outline_document
 
 
 def document_target(

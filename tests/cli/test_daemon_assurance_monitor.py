@@ -52,7 +52,7 @@ def test_monitor_loop_creates_first_managed_checkpoint_for_governed_state(
     canonical_store_authority,
 ) -> None:
     from daecore.assurance.events import AssuranceEventType
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.cli.daemon_commands import _start_assurance_monitor_loop
     from daecore.storage.meta_store import open_meta_store
 

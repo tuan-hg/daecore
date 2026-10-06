@@ -398,7 +398,7 @@ def test_plan_wide_preimage_failure_precedes_every_setup_mutation(wired):
 
 
 def test_noop_target_preimage_change_refuses_the_entire_plan(wired):
-    from daecore.setup.merge import MergeAction
+    from daecore.setup.merge.types import MergeAction
 
     assert cli.main(['--host', 'copilot', '--yes']) == 0
     resolved = cli.resolve_setup_plan(

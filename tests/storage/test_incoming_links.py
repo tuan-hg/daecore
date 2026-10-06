@@ -8,7 +8,9 @@ from contextlib import closing
 
 import pytest
 
-from daecore.documents import LinkSource, identity, outline_document, resolve_link
+from daecore.documents import identity
+from daecore.documents.outline import outline_document
+from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.memory import index_projection
 from daecore.storage.index import chunk_projection, connections, document_writers, model_policy
 from daecore.storage.index import document_state as documents

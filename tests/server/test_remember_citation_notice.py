@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from daecore.documents import outline_document
 from daecore.documents.identity import document_id
+from daecore.documents.outline import outline_document
 from daecore.server.attribution import CWD_META_KEY
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.index import chunk_projection, connections, model_policy

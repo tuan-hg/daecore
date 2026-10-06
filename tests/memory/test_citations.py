@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.documents import locate_citation, locator_from_binding, outline_document
+from daecore.documents.locators import locate_citation, locator_from_binding
+from daecore.documents.outline import outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.memory.canonical.reference_cleanup import scrub_event_fields, scrub_record_fields
 from daecore.memory.records import citations

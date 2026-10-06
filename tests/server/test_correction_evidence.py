@@ -96,8 +96,8 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
 def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(correction_store):
     import hashlib
 
-    from daecore.documents import locator_from_binding
     from daecore.documents.identity import document_id, heading_id
+    from daecore.documents.locators import locator_from_binding
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.storage.index.document_writers import IndexedDocument, write_document

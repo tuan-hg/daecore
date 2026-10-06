@@ -23,13 +23,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.documents import (
-    DocumentOutline,
+from daecore.documents.locators import (
     LocatorError,
     locate_citation,
     locate_records_file,
     locator_from_binding,
 )
+from daecore.documents.outline import DocumentOutline
 from daecore.evidence_identity import (
     EvidenceIdentityError,
     EvidenceKind,

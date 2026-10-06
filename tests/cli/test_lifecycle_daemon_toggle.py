@@ -39,11 +39,11 @@ def _daemon_result(status, detail="test daemon result"):
 def test_disable_user_transition_stops_daemon(tmp_path, monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
+        "daecore.enablement.is_disabled",
         lambda **_kwargs: True,
     )
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
+        "daecore.enablement.disable",
         lambda **_kwargs: [_sentinel_result(tmp_path, status="created")],
     )
     monkeypatch.setattr(
@@ -67,7 +67,7 @@ def test_disable_user_noop_reconciles_daemon(tmp_path, monkeypatch):
     # if needed repair) the daemon before reporting success.
     calls = []
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
+        "daecore.enablement.disable",
         lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
     )
     monkeypatch.setattr(
@@ -92,11 +92,11 @@ def test_disable_user_noop_daemon_reconciliation_failure_fails_command(
     # rail. Forcing `is_disabled` True pins that path; without it the test
     # would take the already-covered rail-error path instead.
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
+        "daecore.enablement.is_disabled",
         lambda **_kwargs: True,
     )
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
+        "daecore.enablement.disable",
         lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
     )
     monkeypatch.setattr(
@@ -121,7 +121,7 @@ def test_disable_project_transition_does_not_touch_singleton_daemon(
 ):
     calls = []
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
+        "daecore.enablement.disable",
         lambda **_kwargs: [
             _sentinel_result(tmp_path, status="created", scope="project")
         ],
@@ -145,7 +145,7 @@ def test_disable_project_noop_does_not_touch_daemon(tmp_path, monkeypatch):
     # 'user'/'all', not blanket "any no-op".
     calls = []
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
+        "daecore.enablement.disable",
         lambda **_kwargs: [
             _sentinel_result(tmp_path, status="noop", scope="project")
         ],
@@ -170,11 +170,11 @@ def test_enable_user_restarts_through_the_shared_restart_command(
 ):
     calls = []
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
+        "daecore.enablement.is_disabled",
         lambda **_kwargs: False,
     )
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.enable",
+        "daecore.enablement.enable",
         lambda **_kwargs: calls.append("enable") or [_sentinel_result(tmp_path, status=sentinel_status)],
     )
 
@@ -244,7 +244,7 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(daemon_commands.sys, "stdout", stream)
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
+        "daecore.enablement.is_disabled",
         lambda **_kwargs: sentinel_disabled,
     )
 
@@ -261,7 +261,7 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
         return _daemon_result(daemon_status)
 
     monkeypatch.setattr(
-        f"daecore.sentinel.lifecycle.{verb}",
+        f"daecore.enablement.{verb}",
         sentinel_transition,
     )
     if verb == "enable":
@@ -292,7 +292,7 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
 
 def test_enable_restart_failure_reports_the_enabled_state(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.enable",
+        "daecore.enablement.enable",
         lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
     )
     monkeypatch.setattr(
@@ -309,7 +309,7 @@ def test_enable_restart_failure_reports_the_enabled_state(tmp_path, monkeypatch,
 
 def test_enable_does_not_restart_when_the_disabled_state_cannot_be_removed(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.enable",
+        "daecore.enablement.enable",
         lambda **_kwargs: [_sentinel_result(tmp_path, status="error")],
     )
     monkeypatch.setattr(
@@ -323,8 +323,8 @@ def test_enable_does_not_restart_when_the_disabled_state_cannot_be_removed(tmp_p
 def test_enable_preserves_a_concurrent_disable_before_restart(
     tmp_path, monkeypatch, capsys, control_plane_authority,
 ):
+    from daecore import enablement as lifecycle
     from daecore.daemon import process_control
-    from daecore.sentinel import lifecycle
 
     lifecycle.disable(scope="user")
 
@@ -350,7 +350,7 @@ def test_enable_preserves_a_concurrent_disable_before_restart(
 
 @pytest.mark.parametrize("final_state", ["disabled", "indeterminate"])
 def test_enable_checks_the_final_state_after_restart(tmp_path, monkeypatch, capsys, final_state):
-    from daecore.sentinel import lifecycle
+    from daecore import enablement as lifecycle
 
     state = ["enabled"]
     monkeypatch.setattr(lifecycle, "sentinel_state", lambda **_kw: state[0])
@@ -372,7 +372,7 @@ def test_enable_project_transition_does_not_touch_singleton_daemon(
 ):
     calls = []
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.enable",
+        "daecore.enablement.enable",
         lambda **_kwargs: [
             _sentinel_result(tmp_path, status="removed", scope="project")
         ],
@@ -385,7 +385,7 @@ def test_enable_project_transition_does_not_touch_singleton_daemon(
 
 def test_daemon_transition_failure_makes_command_fail(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
+        "daecore.enablement.disable",
         lambda **_kwargs: [_sentinel_result(tmp_path, status="created")],
     )
     monkeypatch.setattr(
@@ -709,7 +709,7 @@ def test_running_daemon_observes_user_disable_and_exits_after_drain(
     )
     monkeypatch.setattr(drain, "get_controller", lambda: controller)
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.sentinel_state",
+        "daecore.enablement.sentinel_state",
         lambda **_kwargs: "disabled",
     )
 
@@ -841,7 +841,7 @@ def test_disable_partial_failure_states_that_the_sentinel_already_holds(
     # terminate" reads as "disable did not work" and invites a retry of
     # something already done, so the verdict has to name the half that holds.
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
+        "daecore.enablement.is_disabled",
         lambda **_kwargs: False,
     )
     monkeypatch.setattr(
@@ -868,10 +868,10 @@ def test_disable_retry_partial_failure_also_states_the_sentinel_holds(
     # the sentinel needs no change, and only the daemon leg fails again. That
     # lands on the flat renderer, not the rail.
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
+        "daecore.enablement.is_disabled",
         lambda **_kwargs: True,
     )
-    from daecore.sentinel.lifecycle import disable
+    from daecore.enablement import disable
 
     disable(scope="user")
     monkeypatch.setattr(
@@ -897,11 +897,11 @@ def test_sentinel_failure_does_not_claim_the_state_holds(
     # sentinel write itself failed, nothing is fenced and saying so would be
     # the opposite of the lie this note exists to remove.
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
+        "daecore.enablement.is_disabled",
         lambda **_kwargs: False,
     )
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
+        "daecore.enablement.disable",
         lambda **_kwargs: [_sentinel_result(tmp_path, status="error")],
     )
     monkeypatch.setattr(

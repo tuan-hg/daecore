@@ -152,7 +152,7 @@ def test_a_mirrored_memory_citation_travels_whole_but_an_unconverted_link_refuse
     text; a structural link to mirrored memory must have been converted."""
     import hashlib
 
-    from daecore.documents import outline_document
+    from daecore.documents.outline import outline_document
     from daecore.memory.records.citations import (
         CitationTarget,
         DocumentTarget,

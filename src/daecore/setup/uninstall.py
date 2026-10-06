@@ -40,16 +40,14 @@ from typing import Any
 
 from daecore.paths import home
 from daecore.setup.hosts import HOST_INTEGRATIONS
-from daecore.setup.merge import (
-    JsonPatchEngine,
-    MarkdownSectionEngine,
-    MergeAction,
-    TomlBlockEngine,
-)
 from daecore.setup.merge.json_patch import (
+    JsonPatchEngine,
     _canonical_json,
     proven_markerless_key_values,
 )
+from daecore.setup.merge.markdown_section import MarkdownSectionEngine
+from daecore.setup.merge.toml_block import TomlBlockEngine
+from daecore.setup.merge.types import MergeAction
 
 # === Orphaned memory bundle ===
 # `daecore uninstall` removes the entire system EXCEPT the orphaned memory

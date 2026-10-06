@@ -6,13 +6,8 @@ import time
 
 import pytest
 
-from daecore.documents import (
-    HeadingLocator,
-    SlugCounter,
-    github_slug,
-    match_heading,
-    outline_document,
-)
+from daecore.documents.outline import HeadingLocator, match_heading, outline_document
+from daecore.documents.slugs import SlugCounter, github_slug
 
 # Captured from github-slugger 2.0.0 itself (its own `slug` and `BananaSlug`).
 _GITHUB_SLUGS = [

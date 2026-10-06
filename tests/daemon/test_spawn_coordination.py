@@ -160,7 +160,7 @@ def test_restart_adopts_verified_startup_or_reports_peer_failure(
         _endpoint, waits = _observe_wait(monkeypatch, process, peer, action)
         if caller == 'enable':
             monkeypatch.setattr(
-                'daecore.sentinel.lifecycle.enable',
+                'daecore.enablement.enable',
                 lambda **_k: [SimpleNamespace(scope='user', status='noop')],
             )
         if caller == 'maintenance':

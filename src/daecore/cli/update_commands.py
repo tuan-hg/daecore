@@ -256,7 +256,7 @@ def _installation_fenced_for_update() -> bool:
     shared daemon after an installation update. An unreadable user sentinel
     fails closed and keeps the daemon stopped.
     """
-    from daecore.sentinel.lifecycle import sentinel_state
+    from daecore.enablement import sentinel_state
 
     return sentinel_state(scope='user') != 'enabled'
 

@@ -186,7 +186,7 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
 
     from daecore import reconcile
     from daecore.daemon import drift_state
-    from daecore.sentinel.lifecycle import sentinel_path
+    from daecore.enablement import sentinel_path
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(serving_context(), 'config', lambda: SimpleNamespace(repo_root=tmp_path, index_path=tmp_path / 'index.enc'))

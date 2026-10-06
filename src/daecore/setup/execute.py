@@ -13,8 +13,8 @@ from pathlib import Path
 
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
+from daecore.setup.merge.types import MergeAction, SetupError
 
-from .merge import MergeAction, SetupError
 from .plan import HostPlan, PlanItem
 
 

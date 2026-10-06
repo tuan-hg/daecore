@@ -230,7 +230,7 @@ def _cached_passage_counter(
     """Reuse tokenizer parses and token-count caches until staged bytes move."""
 
     del retrieval_stamp, reranker_stamp
-    from daecore.chunking import CompositeTotalTokenCounter
+    from daecore.chunking.counter import CompositeTotalTokenCounter
 
     files = {"retrieval": Path(retrieval_tokenizer)}
     if reranker_tokenizer is not None:
@@ -245,7 +245,7 @@ def passage_geometry_for_config(
 ):
     """Construct exact passage geometry for every registered consumer."""
 
-    from daecore.chunking import HybridChunkGeometry
+    from daecore.chunking.geometry import HybridChunkGeometry
     from daecore.config import effective_embedder_max_seq
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.inference.sequence_budget import (
@@ -365,9 +365,9 @@ def semantic_contract_for_build(
     passage_total_tokens: int,
 ) -> BuildSemanticContract:
     """Bind every semantic input that permits durable inference reuse."""
-    from daecore.chunking import CHUNKING_CONTRACT_VERSION
+    from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION
     from daecore.config import effective_embedder_max_seq
-    from daecore.documents import RESOLVER_CONTRACT_VERSION
+    from daecore.documents.text import RESOLVER_CONTRACT_VERSION
     from daecore.inference.model.registry import EMBEDDING_CONTRACT_VERSION
     from daecore.inference.profile import ModelRole, active_profile
     from daecore.memory.index_projection import PROJECTION_CONTRACT_VERSION

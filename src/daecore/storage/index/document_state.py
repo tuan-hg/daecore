@@ -35,21 +35,18 @@ from dataclasses import dataclass
 from itertools import groupby, islice
 from typing import Literal
 
-from daecore.documents import (
-    PROSE_PATHS_QUALIFIED,
-    DocumentOutline,
+from daecore.documents.identity import document_id
+from daecore.documents.links import PROSE_PATHS_QUALIFIED, WrittenLink
+from daecore.documents.outline import DocumentOutline, OutlineAnchor, OutlineEntry
+from daecore.documents.resolution import (
     LinkSource,
-    OutlineAnchor,
-    OutlineEntry,
     Resolution,
     VisibleDocument,
-    WrittenLink,
     fold_path,
     incoming_keys,
     link_keys,
     resolve_link,
 )
-from daecore.documents.identity import document_id
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 from daecore.sqlite_identity import sql_contract_tokens
 from daecore.storage.index.document_visibility import DocumentVisibility

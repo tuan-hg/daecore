@@ -1320,7 +1320,7 @@ class TransferHomes:
         start_sender: bool = True,
     ):
         """Run one receiver with a sender racing it. Returns (outcome, sender outcome)."""
-        from daecore.transfer import receive_continuity
+        from daecore.transfer.receiver import receive_continuity
 
         sender: dict[str, Any] = {}
 

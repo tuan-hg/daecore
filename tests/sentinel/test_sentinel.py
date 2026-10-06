@@ -6,33 +6,17 @@ newline-normalisation invariant.
 from __future__ import annotations
 
 import re
-import sys
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.sentinel import (  # noqa: E402
-    HASH_PREFIX_LEN,
-    BreachKind,
-    BreachReport,
-    OwnedBlock,
-    SentinelError,
-    SentinelKey,
-    SentinelRegistry,
-    VersionMarker,
-    compute_content_hash,
-    known_keys,
-    normalise_newlines,
-    parse_marker,
+from daecore.sentinel.hashing import HASH_PREFIX_LEN, compute_content_hash, normalise_newlines
+from daecore.sentinel.marker import VersionMarker, parse_marker, render_marker
+from daecore.sentinel.ownership import parse_ownership_line, render_ownership_line
+from daecore.sentinel.registry import SentinelRegistry, known_keys
+from daecore.sentinel.types import BreachKind, BreachReport, OwnedBlock, SentinelError, SentinelKey
+from daecore.sentinel.verify import (
     parse_owned_block,
-    parse_ownership_line,
-    render_marker,
     render_owned_block,
-    render_ownership_line,
     verify_owned_block,
     verify_owned_text,
 )
@@ -148,7 +132,7 @@ class SentinelRegistryTests(unittest.TestCase):
         sentinel_re = re.compile(
             r'(?P<key>[A-Za-z0-9_./-]+)@(?P<version>[A-Za-z0-9_.-]+)'
         )
-        template_root = ROOT / 'src' / 'daecore' / 'setup' / 'templates'
+        template_root = Path(__file__).resolve().parents[2] / 'src' / 'daecore' / 'setup' / 'templates'
         expected: set[tuple[str, str]] = set()
         for path in template_root.rglob('*'):
             if not path.is_file():

@@ -380,7 +380,7 @@ def user_disabled_spawn_refusal() -> MaintenanceDecision | None:
     I/O fault clears on retry; a durable one is an operator problem
     `daecore status` names.
     """
-    from daecore.sentinel.lifecycle import sentinel_state
+    from daecore.enablement import sentinel_state
 
     state = sentinel_state(scope='user')
     if state == 'enabled':

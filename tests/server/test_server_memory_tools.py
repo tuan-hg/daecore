@@ -7,11 +7,11 @@ import types
 import unittest
 from pathlib import Path
 
-import daecore.observability as observability
 import daecore.server.application as server_application
 import daecore.server.search.service as server_search_service
 import daecore.server.tools.memory as server_tools_memory
 import daecore.server.tools.recall as server_tools_recall
+from daecore.observability import query_log
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.evidence_ids import mem_ref, shown
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -426,7 +426,7 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(server_search_service, 'search_channels',
                           return_value=([], [], {})), \
              patch.object(serving_context(), 'memory_store', autospec=True), \
-             patch.object(observability.query_log, 'append_recall') as fake_log:
+             patch.object(query_log, 'append_recall') as fake_log:
             _text(server_tools_recall.recall('q', focus='trap', workspaces='all'))
         fake_log.assert_called_once()
         kwargs = fake_log.call_args.kwargs
@@ -462,7 +462,7 @@ class RecallSurfaceTests(unittest.TestCase):
                  patch.object(server_search_service, 'search_channels',
                               return_value=([], [], {})), \
              patch.object(serving_context(), 'memory_store', autospec=True), \
-                 patch.object(observability.query_log, 'append_recall') as fake_log:
+                 patch.object(query_log, 'append_recall') as fake_log:
                 if focus is None:
                     _text(server_tools_recall.recall('q', workspaces='all'))
                 else:

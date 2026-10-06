@@ -7,26 +7,16 @@ from __future__ import annotations
 
 import copy
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
+from daecore.setup.merge.json_patch import JsonPatchEngine
+from daecore.setup.merge.markdown_section import MarkdownSectionEngine
+from daecore.setup.merge.toml_block import TomlBlockEngine
+from daecore.setup.merge.types import MergeAction, SetupError
+from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
+
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.setup.merge import (  # noqa: E402
-    JsonPatchEngine,
-    MarkdownSectionEngine,
-    MergeAction,
-    SetupError,
-    TomlBlockEngine,
-    WholeFileSentinelEngine,
-)
 
 MD_TEMPLATE = (
     '<!-- daecore-setup:begin section=daecore-continuity -->\n'
@@ -880,7 +870,7 @@ class JsonPatchKeyOpsTests:
                 },
             },
         }, indent=2)
-        from daecore.setup.merge import SetupError as _SetupError
+        from daecore.setup.merge.types import SetupError as _SetupError
         with pytest.raises(_SetupError, match='already owned'):
             JsonPatchEngine().plan(
                 existing, MCP_KEY_PATCH, '1.0.0', template_hash='aa11bb22',

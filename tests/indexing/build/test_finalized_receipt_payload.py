@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.chunking import HybridChunkGeometry
+from daecore.chunking.geometry import HybridChunkGeometry
 from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
 from daecore.retrieval.build.contract import SourceRevision, SourceSnapshotItem
 from daecore.retrieval.build.state import (

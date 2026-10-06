@@ -41,7 +41,8 @@ MODULE_LEVEL = {
     'records': frozenset({
         'daecore.classifier_facets',
         # Citation locators use the document locator grammar.
-        'daecore.documents',
+        'daecore.documents.locators',
+        'daecore.documents.outline',
         'daecore.evidence_identity',
         'daecore.schema_versions',
         'daecore.time_utils',

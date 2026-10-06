@@ -31,8 +31,13 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.documents import CitationStatus, DocumentLocator, locator_from_binding, read_locator
 from daecore.documents.identity import document_id
+from daecore.documents.locators import (
+    CitationStatus,
+    DocumentLocator,
+    locator_from_binding,
+    read_locator,
+)
 from daecore.source_identity import is_native_source_id
 from daecore.storage.index.document_state import (
     LINKS_MEMORY,

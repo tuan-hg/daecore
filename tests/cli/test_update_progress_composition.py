@@ -104,20 +104,20 @@ def test_final_failure_names_every_unfinished_step() -> None:
 
 def test_only_the_installation_fence_keeps_the_daemon_down() -> None:
     with mock.patch(
-        'daecore.sentinel.lifecycle.sentinel_state', return_value='disabled',
+        'daecore.enablement.sentinel_state', return_value='disabled',
     ) as state:
         assert update._installation_fenced_for_update() is True
     state.assert_called_once_with(scope='user')
 
     with mock.patch(
-        'daecore.sentinel.lifecycle.sentinel_state', return_value='enabled',
+        'daecore.enablement.sentinel_state', return_value='enabled',
     ):
         assert update._installation_fenced_for_update() is False
 
 
 def test_unreadable_installation_fence_keeps_the_daemon_down() -> None:
     with mock.patch(
-        'daecore.sentinel.lifecycle.sentinel_state', return_value='indeterminate',
+        'daecore.enablement.sentinel_state', return_value='indeterminate',
     ):
         assert update._installation_fenced_for_update() is True
 

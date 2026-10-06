@@ -274,7 +274,7 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
 
     from installation_verifier import update_probe
 
-    from daecore.chunking import HybridChunkGeometry
+    from daecore.chunking.geometry import HybridChunkGeometry
     from daecore.config import load_config
     from daecore.storage.index import chunk_projection, connections, model_policy
     from tests._authority_fixtures import write_authority
@@ -357,8 +357,8 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
     from installation_verifier import update_probe
 
     from daecore.config import load_config
-    from daecore.documents import outline_document
     from daecore.documents.identity import document_id
+    from daecore.documents.outline import outline_document
     from daecore.memory.index_projection import project_record
     from daecore.memory.records.citations import (
         CitationTarget,

@@ -23,7 +23,7 @@ from daecore.assurance.provider_set import (
     build_assurance_provider_set,
     load_assurance_runtime_context,
 )
-from daecore.backup.checkpoint import CanonicalCheckpointEngine
+from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.doctor.deep.contracts import (
     DeepDoctorResult,
     DeepProviderRecord,

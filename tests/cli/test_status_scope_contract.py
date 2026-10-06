@@ -229,7 +229,7 @@ def test_status_surfaces_unreadable_disable_state_and_deferred_rebuild(
     monkeypatch.setenv("DAECORE_HOME", str(home))
     _bound_owners(monkeypatch)
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.status",
+        "daecore.enablement.status",
         lambda **_kwargs: SimpleNamespace(
             daecore_home=home,
             user_disabled=False,

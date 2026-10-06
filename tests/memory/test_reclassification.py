@@ -701,7 +701,7 @@ def test_corpus_only_reclassify_skips_phantom_store_backup(
 
 @pytest.mark.parametrize('with_passages', [False, True])
 def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(tmp_path, monkeypatch, with_passages):
-    from daecore.chunking import HybridChunkGeometry
+    from daecore.chunking.geometry import HybridChunkGeometry
     from daecore.memory import reclassification
     from daecore.storage.index import chunk_projection, connections, model_policy
     from tests._helpers.chunks import make_chunk, project_chunks

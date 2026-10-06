@@ -10,11 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from daecore.backup.checkpoint import CheckpointError, verify_checkpoint
+from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.backup.checkpoint.verify import (
     checkpoint_access,
     collect_verification_scratch,
     load_manifest,
+    verify_checkpoint,
 )
 from daecore.filesystem_walk import logical_path
 from tests._helpers.checkpoints import write_empty_managed_checkpoint
@@ -30,7 +31,7 @@ def test_checkpoint_access_preserves_errors_from_the_caller(tmp_path):
 
 def test_checkpoint_creation_reports_work_contention_through_its_error_contract(tmp_path, monkeypatch):
     from daecore._exclusive_lock import LockHeldError
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.work import WorkArea
 
     def busy(*_args, **_kwargs):
@@ -137,8 +138,10 @@ def test_verification_finishes_scratch_larger_than_a_background_cleanup_page(tmp
 @pytest.mark.skipif(os.name != 'nt', reason='Windows directory junctions')
 @pytest.mark.usefixtures('artifact_prune_authority')
 def test_managed_cleanup_refuses_a_linked_recovery_parent(tmp_path):
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
-    from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
+    from daecore.backup.checkpoint.engine import (
+        CanonicalCheckpointEngine,
+        collect_checkpoint_artifacts,
+    )
 
     home, outside = tmp_path / 'home', tmp_path / 'outside'
     home.mkdir()

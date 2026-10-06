@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from daecore.setup.execute import apply_plans
-from daecore.setup.merge import MergeAction
+from daecore.setup.merge.types import MergeAction
 from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
 
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')

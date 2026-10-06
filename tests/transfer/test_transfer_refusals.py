@@ -208,9 +208,9 @@ def test_consumed_request_cannot_be_replayed(homes, tmp_path, short_lifetime) ->
 
 
 def test_receive_file_naming_a_foreign_listener_is_refused_before_any_read(homes) -> None:
-    from daecore.transfer import send_continuity
     from daecore.transfer.contracts import Endpoint
     from daecore.transfer.request import new_receive_request, publish_receive_file
+    from daecore.transfer.sender import send_continuity
     from tests.transfer._harness import cli_operation
 
     homes.seed_source()
@@ -249,9 +249,9 @@ def test_receive_file_naming_a_foreign_listener_is_refused_before_any_read(homes
 
 
 def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> None:
-    from daecore.transfer import send_continuity
     from daecore.transfer.contracts import Endpoint
     from daecore.transfer.request import new_receive_request, publish_receive_file
+    from daecore.transfer.sender import send_continuity
     from tests.transfer._harness import cli_operation
 
     homes.seed_source()
@@ -283,7 +283,7 @@ def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> Non
 
 def test_request_close_failure_still_releases_the_receiver_lock(homes, monkeypatch):
     from daecore.held_lock import acquire_held_lock
-    from daecore.transfer import receive_continuity
+    from daecore.transfer.receiver import receive_continuity
     from daecore.transfer.request import ReceiveRequestState
     from tests.transfer._harness import cli_operation
 

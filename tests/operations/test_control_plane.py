@@ -855,7 +855,7 @@ def test_setup_merge_writer_requires_host_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.setup.merge import MarkdownSectionEngine
+    from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 
     engine = MarkdownSectionEngine()
     plan = engine.plan(
@@ -982,7 +982,7 @@ def test_scheduler_state_write_requires_control_plane_authority(
 def test_lifecycle_sentinel_mutation_requires_control_plane_authority(
     isolated_control: Path,
 ) -> None:
-    from daecore.sentinel import lifecycle
+    from daecore import enablement as lifecycle
 
     sentinel = lifecycle.sentinel_path("user")
     with pytest.raises(OperationAuthorityError, match="admitted operation context"):
@@ -1054,7 +1054,8 @@ def test_checkpoint_publication_requires_store_replacement_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / 'home'
     home.mkdir()

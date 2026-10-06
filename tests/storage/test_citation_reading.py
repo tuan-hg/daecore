@@ -7,7 +7,8 @@ from contextlib import closing
 
 import pytest
 
-from daecore.documents import locate_citation, locate_records_file, outline_document
+from daecore.documents.locators import locate_citation, locate_records_file
+from daecore.documents.outline import outline_document
 from daecore.storage.index import connections
 from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView
 from daecore.storage.index.document_state import IndexLinkView

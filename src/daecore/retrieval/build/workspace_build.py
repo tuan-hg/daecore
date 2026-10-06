@@ -739,7 +739,7 @@ def _write_workspace_index_meta(
     and authority hashes, and the chunking, passage and resolver contracts."""
     from uuid import uuid4 as _uuid4
 
-    from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+    from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
     from daecore.config import effective_embedder_max_seq
 
     metadata.set_meta(conn, 'embedder_model', effective_embedder)
@@ -785,7 +785,7 @@ def _write_workspace_index_meta(
         "passage_total_tokens",
         str(geometry.max_total_tokens),
     )
-    from daecore.documents import RESOLVER_CONTRACT_VERSION
+    from daecore.documents.text import RESOLVER_CONTRACT_VERSION
 
     metadata.set_meta(
         conn,

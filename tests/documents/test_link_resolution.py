@@ -9,7 +9,9 @@ import pathlib
 
 import pytest
 
-from daecore.documents import LinkSource, outline_document, resolve_link, written_links
+from daecore.documents.links import written_links
+from daecore.documents.outline import outline_document
+from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.storage.index import chunk_projection, connections, document_writers
 from daecore.storage.index import document_state as documents
 
@@ -303,7 +305,7 @@ def test_a_path_mention_counts_only_when_it_names_a_visible_document(index, writ
     (MEMORY, '[readme](README.md)', ('ws-a', 'README.md', None, 'exact')),
 ])
 def test_bare_code_filenames_need_a_source_folder(index, source, written, expected):
-    from daecore.documents import link_keys
+    from daecore.documents.resolution import link_keys
 
     link, = written_links(written, markdown_text=True)
     assert _where(resolve_link(link, source, _view(index, ('ws-a',)))) == expected
@@ -316,7 +318,7 @@ def test_bare_code_filenames_need_a_source_folder(index, source, written, expect
 
 
 def test_section_after_explicit_link_keeps_that_links_folder(index):
-    from daecore.documents import link_keys
+    from daecore.documents.resolution import link_keys
 
     file_link, section = written_links('[local](x.md) §1', markdown_text=True)
     assert _where(resolve_link(file_link, GUIDE, _view(index))) == ('ws-a', 'docs/x.md', None, 'exact')

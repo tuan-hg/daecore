@@ -13,6 +13,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.setup.merge.types import MergeAction
+
 from .. import term
 from .config import load_setup_config
 from .detection import detect_all
@@ -22,7 +24,6 @@ from .execute import (
     validate_plan_preimages,
 )
 from .hosts import HOST_INTEGRATIONS, HOST_KEYS
-from .merge import MergeAction
 from .plan import HostPlan, PlanItem, build_plan
 from .plan_file import SAMPLE_PLAN_YAML, load_plan_file
 from .render import build_render_params, references_stable_relay, runtime_project_location

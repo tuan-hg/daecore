@@ -256,7 +256,7 @@ def run_stdio() -> None:
         return
 
     try:
-        from daecore.sentinel.lifecycle import sentinel_state_any
+        from daecore.enablement import sentinel_state_any
         project_root = Path(os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd())
         state = sentinel_state_any(project_root=project_root)
     except Exception as exc:  # noqa: BLE001 untriaged

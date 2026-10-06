@@ -6,7 +6,8 @@ import hashlib
 
 import pytest
 
-from daecore.documents import identity, outline_document
+from daecore.documents import identity
+from daecore.documents.outline import outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import chunk_projection, connections, document_writers, errors, profiles

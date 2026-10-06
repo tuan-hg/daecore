@@ -4,17 +4,15 @@ import json
 
 import pytest
 
-from daecore.setup.merge import (
-    JsonPatchEngine,
-    MarkdownSectionEngine,
-    MergeAction,
-    WholeFileSentinelEngine,
-)
 from daecore.setup.merge.json_patch import (
     SETUP_HASH_BASIS,
     SETUP_HASH_BASIS_KEY,
+    JsonPatchEngine,
     mcp_json_patches,
 )
+from daecore.setup.merge.markdown_section import MarkdownSectionEngine
+from daecore.setup.merge.types import MergeAction
+from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
 from tests.setup.test_setup_merge import (
     JS_TEMPLATE,
     JSON_ORDERED_PATCH,
@@ -199,7 +197,7 @@ def test_mcp_patch_declarations_fail_loudly_when_template_is_missing(
     monkeypatch, tmp_path,
 ):
     import daecore.setup
-    from daecore.setup.merge import SetupError
+    from daecore.setup.merge.types import SetupError
 
     monkeypatch.setattr(daecore.setup, 'template_root', lambda: tmp_path)
 

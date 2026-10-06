@@ -262,7 +262,7 @@
         "inference",
         "observability",
         "reconcile",
-        "sentinel",
+        "enablement",
         "server",
         "workspace"
       ]
@@ -290,7 +290,7 @@
         "memory",
         "reconcile",
         "security",
-        "sentinel",
+        "enablement",
         "server",
         "setup",
         "storage"
@@ -302,6 +302,14 @@
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "storage"
+      ]
+    },
+    "enablement": {
+      "owner": "enable and disable admission",
+      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "targets": [
+        "operations"
       ]
     },
     "inference": {
@@ -393,14 +401,6 @@
         "storage"
       ]
     },
-    "sentinel": {
-      "owner": "sentinel module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
-      "targets": [
-        "operations"
-      ]
-    },
     "server": {
       "owner": "server module interfaces",
       "reason": "These existing calls run after import and participate in package-level cycles.",
@@ -411,7 +411,7 @@
         "assurance",
         "operations",
         "security",
-        "sentinel",
+        "enablement",
         "setup",
         "sync"
       ]
@@ -442,7 +442,7 @@
         "daemon",
         "inference",
         "retrieval",
-        "sentinel",
+        "enablement",
         "storage",
         "workspace"
       ]
@@ -522,31 +522,6 @@
     }
   },
   "forwarding_modules": {
-    "daecore.agent_use": {
-      "owner": "agent_use module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.assurance": {
-      "owner": "assurance module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.backup": {
-      "owner": "backup module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.backup.checkpoint": {
-      "owner": "backup.checkpoint module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.chunking": {
-      "owner": "chunking module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
     "daecore.cli.daemon_commands": {
       "owner": "cli.daemon_commands module interfaces",
       "reason": "Existing callers import this package interface.",
@@ -572,38 +547,8 @@
       "reason": "This is the approved public interface of one deep module.",
       "remove_when": "Remove if this package ceases to be a published deep-module interface."
     },
-    "daecore.doctor.standard": {
-      "owner": "doctor.standard module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.documents": {
-      "owner": "documents module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.eval.counterfactual": {
-      "owner": "eval.counterfactual module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.eval.shadow_replay": {
-      "owner": "eval.shadow_replay module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.observability": {
-      "owner": "observability module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
     "daecore.reports": {
       "owner": "reports module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.sentinel": {
-      "owner": "sentinel module interfaces",
       "reason": "Existing callers import this package interface.",
       "remove_when": "Remove when callers import the modules that own these operations directly."
     },
@@ -612,25 +557,10 @@
       "reason": "Existing callers import this package interface.",
       "remove_when": "Remove when callers import the modules that own these operations directly."
     },
-    "daecore.setup.merge": {
-      "owner": "setup.merge module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
     "daecore.storage.database": {
       "owner": "storage public interface",
       "reason": "This is the approved public interface of one deep module.",
       "remove_when": "Remove if this package ceases to be a published deep-module interface."
-    },
-    "daecore.transfer": {
-      "owner": "transfer module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.workspace": {
-      "owner": "workspace module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
     }
   }
 }

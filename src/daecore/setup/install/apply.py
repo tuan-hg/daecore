@@ -1069,7 +1069,7 @@ _HOST_NEW_SESSION_ACTIONS = {
 
 def _host_plan_changes_configuration(setup_plan: Any, host_plan: Any) -> bool:
     """Return whether successful apply changes startup-loaded host content."""
-    from daecore.setup.merge import MergeAction
+    from daecore.setup.merge.types import MergeAction
 
     changed_actions = {
         MergeAction.CREATE,

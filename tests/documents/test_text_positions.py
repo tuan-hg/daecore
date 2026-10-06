@@ -3,7 +3,7 @@ from itertools import accumulate
 
 import pytest
 
-from daecore.documents import TextPositions, fingerprint, normalize_document_text
+from daecore.documents.text import TextPositions, fingerprint, normalize_document_text
 
 
 def test_normalization_drops_only_a_byte_order_mark_and_carriage_returns() -> None:

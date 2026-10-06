@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from daecore import term
-from daecore.backup import BackupRestoreError
-from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
-from daecore.backup.core import resolve_encrypted_master_key
+from daecore.backup.checkpoint.contracts import CheckpointError
+from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+from daecore.backup.core import BackupRestoreError, resolve_encrypted_master_key
 from daecore.cli import data, exit_codes
 from daecore.cli.common import _load_config
 

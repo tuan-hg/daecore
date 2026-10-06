@@ -14,7 +14,8 @@ MASTER_KEY = b"c" * 32
 
 
 def test_publication_refuses_a_destination_that_already_exists(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     target = tmp_path / "checkpoint"
@@ -32,7 +33,8 @@ def test_publication_refuses_a_destination_that_already_exists(tmp_path) -> None
 
 def test_publication_refuses_a_destination_claimed_after_planning(tmp_path) -> None:
     """A name that appears between planning and publication still refuses."""
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     target = tmp_path / "checkpoint"
@@ -202,9 +204,9 @@ def test_competing_managed_checkpoints_publish_only_one_snapshot(tmp_path, monke
 
 
 def test_failed_private_verification_cleans_up_without_publication(tmp_path, monkeypatch):
-    from daecore.backup.checkpoint import CheckpointError
     from daecore.backup.checkpoint import engine as checkpoint_engine
     from daecore.backup.checkpoint import verify as checkpoint_verify
+    from daecore.backup.checkpoint.contracts import CheckpointError
     from daecore.storage.meta_store import open_meta_store
 
     home, target = tmp_path / 'home', tmp_path / 'checkpoint'
@@ -263,7 +265,8 @@ def test_project_identity_and_counts_use_one_snapshot_during_a_concurrent_commit
 def test_explicit_empty_genesis_binds_identity_without_provisioning_a_key_or_store(
     tmp_path,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.verify import verify_checkpoint
 
     home = tmp_path / "absent-home"
     target = tmp_path / "empty-checkpoint"
@@ -302,7 +305,8 @@ def test_explicit_empty_genesis_binds_identity_without_provisioning_a_key_or_sto
 def test_provisioned_empty_stores_remain_non_applicable_but_are_restorable(
     tmp_path,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.verify import verify_checkpoint
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.security.key_material import derive_project_key
     from daecore.storage.meta_store import open_meta_store
@@ -333,7 +337,7 @@ def test_provisioned_empty_stores_remain_non_applicable_but_are_restorable(
 def test_first_governed_state_without_memory_sets_latch_and_managed_checkpoint(
     tmp_path,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
     _seed_governed_state(home)
@@ -350,7 +354,8 @@ def test_first_governed_state_without_memory_sets_latch_and_managed_checkpoint(
 def test_checkpoint_captures_only_canonical_encrypted_state_and_key_envelopes(
     tmp_path,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.verify import verify_checkpoint
 
     home = tmp_path / "home"
     home.mkdir()
@@ -403,7 +408,7 @@ def test_checkpoint_captures_only_canonical_encrypted_state_and_key_envelopes(
 
 
 def test_recovery_applicability_latches_after_first_restorable_state(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.storage.meta_store import open_meta_store
 
     home = tmp_path / "home"
@@ -431,8 +436,8 @@ def test_latched_recovery_applicability_avoids_full_store_inspection(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup import checkpoint
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
     _seed_governed_state(home)
@@ -441,7 +446,7 @@ def test_latched_recovery_applicability_avoids_full_store_inspection(
     assert engine.refresh_applicability() is True
 
     monkeypatch.setattr(
-        checkpoint.engine,
+        checkpoint_engine,
         "_inspect_source",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("latched applicability must not rescan canonical stores")
@@ -452,7 +457,7 @@ def test_latched_recovery_applicability_avoids_full_store_inspection(
 
 
 def test_managed_checkpoint_requires_change_idle_and_six_hour_boundary(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
     _seed_governed_state(home)
@@ -476,8 +481,8 @@ def test_managed_checkpoint_requires_change_idle_and_six_hour_boundary(tmp_path)
 
 
 def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.contracts import canonical_json_bytes
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 
     home = tmp_path / "home"
@@ -523,7 +528,7 @@ def test_heartbeat_anchor_does_not_force_an_unchanged_full_checkpoint(
 ) -> None:
     from daecore.assurance import ledger as ledger_module
     from daecore.assurance.events import AssuranceEventType
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.storage.meta_store import open_meta_store
 
     home = tmp_path / "home"
@@ -577,7 +582,8 @@ def test_checkpoint_creation_survives_a_ledger_heartbeat_anchor(
 ) -> None:
     from daecore.assurance import ledger as ledger_module
     from daecore.assurance.events import AssuranceEventType
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.verify import verify_checkpoint
     from daecore.storage.meta_store import open_meta_store
 
     home = tmp_path / "home"
@@ -624,8 +630,8 @@ def test_checkpoint_creation_survives_a_ledger_heartbeat_anchor(
 
 
 def test_managed_checkpoint_identity_is_minted_exactly_once(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.contracts import parse_timestamp
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
     _seed_governed_state(home)
@@ -655,8 +661,9 @@ def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup import checkpoint
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+    from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
     _seed_governed_state(home)
@@ -671,7 +678,7 @@ def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
     backend = _seed_project(home, "memory-2")
     backend.close()
     monkeypatch.setattr(
-        checkpoint.engine,
+        checkpoint_engine,
         "backup_encrypted_store",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(CheckpointError("corrupt source")),
     )
@@ -686,7 +693,7 @@ def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
 def test_pre_mutation_checkpoint_keeps_expiry(
     tmp_path,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
     _seed_governed_state(home)
@@ -705,11 +712,9 @@ def test_pre_mutation_checkpoint_keeps_expiry(
 
 
 def test_verifier_rejects_an_undeclared_derived_file(tmp_path) -> None:
-    from daecore.backup.checkpoint import (
-        CanonicalCheckpointEngine,
-        CheckpointError,
-        verify_checkpoint,
-    )
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.verify import verify_checkpoint
 
     target = tmp_path / "checkpoint"
     CanonicalCheckpointEngine(tmp_path / "home", None).create_explicit(target)
@@ -725,7 +730,7 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
 ) -> None:
     from pathlib import Path
 
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.work import WorkArea
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
@@ -767,7 +772,7 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
 
 
 def test_managed_retention_never_adopts_an_explicit_copy(tmp_path):
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
     explicit = engine.managed_root / 'manual-copy'
@@ -784,7 +789,7 @@ def test_an_actual_verifier_blocks_retention_until_its_last_read(tmp_path):
     import subprocess
     import sys
 
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
@@ -828,7 +833,7 @@ assert verify.verify_checkpoint(sys.argv[1], master_key=None).scratch_removed
 
 
 def test_a_nested_reader_cannot_upgrade_to_checkpoint_removal(tmp_path):
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.verify import checkpoint_access
 
     now = datetime(2026, 8, 14, tzinfo=UTC)

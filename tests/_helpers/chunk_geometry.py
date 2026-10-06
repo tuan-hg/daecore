@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION, HybridChunkGeometry
-from daecore.documents import RESOLVER_CONTRACT_VERSION
+from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+from daecore.chunking.geometry import HybridChunkGeometry
+from daecore.documents.text import RESOLVER_CONTRACT_VERSION
 from daecore.storage.index import metadata
 
 CHARACTER_COUNTER_SHA256 = '9' * 64

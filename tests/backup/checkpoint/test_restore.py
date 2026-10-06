@@ -27,8 +27,8 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint import restore as restore_module
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     source_home = tmp_path / "source"
     destination_home = tmp_path / "destination"
@@ -75,8 +75,9 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
     from daecore.backup.checkpoint import restore as restore_module
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     source_home = tmp_path / "source"
     destination_home = tmp_path / "destination"
@@ -109,7 +110,7 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
 
 
 def test_empty_checkpoint_restore_needs_no_registry_or_derived_index(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     source_home = tmp_path / "source"
     destination_home = tmp_path / "destination"
@@ -135,8 +136,8 @@ def test_restore_runs_a_request_newer_than_the_checkpoint_as_a_new_action(
 ):
     from contextlib import closing
 
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint import restore as restore_module
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.retry_outcomes import MutationInvocation
     from daecore.memory.store import MemoryStore
     from daecore.security.key_material import derive_memory_key
@@ -178,7 +179,7 @@ def test_an_empty_checkpoint_declares_that_it_would_leave_nothing(tmp_path) -> N
     disclosure has to reach them before they approve, in the plan the command
     surface renders.
     """
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.cli.backup_commands import _restore_plan_lines
 
     source_home = tmp_path / "empty-source"
@@ -202,7 +203,8 @@ def test_an_empty_checkpoint_declares_that_it_would_leave_nothing(tmp_path) -> N
 def test_restore_refuses_if_the_approved_checkpoint_is_replaced(
     tmp_path,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / 'home'
     approved = tmp_path / 'approved'
@@ -225,7 +227,8 @@ def test_restore_refuses_if_the_approved_checkpoint_is_replaced(
 def test_restore_refuses_if_the_live_preimage_changes_after_approval(
     tmp_path,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / 'home'
     checkpoint = tmp_path / 'checkpoint'
@@ -246,8 +249,8 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint import restore as restore_module
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.security import key_material as km
     from daecore.security.key_material import _dpapi
@@ -369,8 +372,8 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
     """
     from datetime import UTC, datetime
 
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint import restore as restore_module
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from tests._helpers.erasure import seal_erasure
 
@@ -496,8 +499,9 @@ def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
     from daecore.backup.checkpoint import restore as restore_module
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.erasure_ledger import erasure_ledger_path
 
     destination_home = tmp_path / "destination"

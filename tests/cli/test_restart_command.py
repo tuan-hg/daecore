@@ -164,7 +164,7 @@ class RestartFlowTests:
         from daecore.cli.daemon_commands.lifecycle import cmd_enable
 
         with mock.patch(
-            'daecore.sentinel.lifecycle.enable',
+            'daecore.enablement.enable',
             return_value=[SimpleNamespace(scope='user', status='noop')],
         ):
             code, calls = self._run(

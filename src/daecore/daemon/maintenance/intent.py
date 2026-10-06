@@ -154,7 +154,7 @@ def validate_maintenance_lease(lease: LifecycleLease) -> tuple[int, str]:
 
 
 def _prior_disable_exists() -> bool:
-    from daecore.sentinel.lifecycle import sentinel_path
+    from daecore.enablement import sentinel_path
 
     path = sentinel_path("user")
     try:

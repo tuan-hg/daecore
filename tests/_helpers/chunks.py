@@ -68,7 +68,7 @@ def write_source_document(conn, *, workspace_id: str, source_path: str, text: st
 
     import hashlib
 
-    from daecore.documents import outline_document
+    from daecore.documents.outline import outline_document
     from daecore.storage.index import document_writers
 
     document_writers.write_document(conn, document_writers.IndexedDocument(

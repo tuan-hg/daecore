@@ -1105,7 +1105,7 @@ def run_candidate_pipeline(
                 "chunking_contract_version",
                 str(contract.chunking_contract_version),
             )
-            from daecore.chunking import GEOMETRY_VERSION
+            from daecore.chunking.contract import GEOMETRY_VERSION
 
             metadata.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
             metadata.set_meta(

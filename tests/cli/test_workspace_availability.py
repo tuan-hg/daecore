@@ -120,7 +120,7 @@ def test_mirror_write_failure_exits_drift_with_the_registry_flip_standing(
     def _boom(**_kw):
         raise OSError("mirror path is read-only")
 
-    monkeypatch.setattr("daecore.sentinel.lifecycle.disable", _boom)
+    monkeypatch.setattr("daecore.enablement.disable", _boom)
 
     rc = cmd_disable(_args(entry.display_name))
 
@@ -172,7 +172,7 @@ def test_bare_disable_still_reaches_the_installation_path(tmp_path, monkeypatch)
         sentinel["called"] = True
         return []
 
-    monkeypatch.setattr("daecore.sentinel.lifecycle.disable", _fake_transition)
+    monkeypatch.setattr("daecore.enablement.disable", _fake_transition)
     rc = cmd_disable(SimpleNamespace(workspace=None, reason=None))
     assert sentinel.get("called") is True
     assert rc == exit_codes.OK

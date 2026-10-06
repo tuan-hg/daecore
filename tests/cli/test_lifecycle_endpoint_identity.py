@@ -11,11 +11,11 @@ def test_disable_reports_partial_when_endpoint_is_unowned(
     tmp_path, monkeypatch, capsys,
 ):
     monkeypatch.setattr(
-        'daecore.sentinel.lifecycle.is_disabled',
+        'daecore.enablement.is_disabled',
         lambda **_kwargs: False,
     )
     monkeypatch.setattr(
-        'daecore.sentinel.lifecycle.disable',
+        'daecore.enablement.disable',
         lambda **_kwargs: [_sentinel_result(tmp_path, status='created')],
     )
     monkeypatch.setattr(
@@ -43,11 +43,11 @@ def test_repeat_disable_remains_partial_for_an_unowned_endpoint(
     tmp_path, monkeypatch, capsys,
 ):
     monkeypatch.setattr(
-        'daecore.sentinel.lifecycle.is_disabled',
+        'daecore.enablement.is_disabled',
         lambda **_kwargs: True,
     )
     monkeypatch.setattr(
-        'daecore.sentinel.lifecycle.disable',
+        'daecore.enablement.disable',
         lambda **_kwargs: [_sentinel_result(tmp_path, status='noop')],
     )
     monkeypatch.setattr(

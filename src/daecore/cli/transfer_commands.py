@@ -15,14 +15,9 @@ from pathlib import Path
 from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.cli.common import _load_config
-from daecore.transfer import (
-    ReceiveRequest,
-    TransferOutcome,
-    TransferPresentation,
-    receive_continuity,
-    render_fingerprint,
-    send_continuity,
-)
+from daecore.transfer.contracts import ReceiveRequest, TransferOutcome, render_fingerprint
+from daecore.transfer.receiver import TransferPresentation, receive_continuity
+from daecore.transfer.sender import send_continuity
 
 _INTERACTIVE_ONLY = (
     'continuity transfer confirms fingerprints with a person on each terminal; '

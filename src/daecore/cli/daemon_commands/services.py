@@ -342,10 +342,8 @@ def _start_assurance_monitor_loop(
     )
     from daecore.assurance.repair.builtin import build_builtin_repair_registry
     from daecore.assurance.repair.engine import RepairEngine
-    from daecore.backup.checkpoint import (
-        CanonicalCheckpointEngine,
-        reap_stale_checkpoint_scratch,
-    )
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.verify import reap_stale_checkpoint_scratch
     from daecore.storage.meta_store import open_meta_store
 
     resolved_home = Path(home)

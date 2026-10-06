@@ -15,7 +15,8 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
-from daecore.documents import locator_from_binding, outline_document, read_locator
+from daecore.documents.locators import locator_from_binding, read_locator
+from daecore.documents.outline import outline_document
 from daecore.documents.text import normalize_document_text
 from daecore.memory.mirrored_documents import MAX_CACHED_FILES, MirroredFile
 from daecore.memory.records.citations import CitationError, CitationTarget, quote_span

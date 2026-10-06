@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from daecore.documents import outline_document
 from daecore.documents.identity import document_id
+from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.citation_lookup import incoming_citations as _incoming_citations
 from daecore.memory.citation_lookup import reason_citation_page

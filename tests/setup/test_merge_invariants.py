@@ -22,25 +22,16 @@ from __future__ import annotations
 
 import json
 import string
-import sys
 import unittest
-from pathlib import Path
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.setup.merge import (  # noqa: E402
-    JsonPatchEngine,
-    MarkdownSectionEngine,
-    MergeAction,
-    TomlBlockEngine,
-)
+from daecore.setup.merge.json_patch import JsonPatchEngine
+from daecore.setup.merge.markdown_section import MarkdownSectionEngine
+from daecore.setup.merge.toml_block import TomlBlockEngine
+from daecore.setup.merge.types import MergeAction
 
 _PROFILE = settings(max_examples=40, deadline=2000)
 

@@ -22,8 +22,8 @@ from bisect import bisect_right
 from collections.abc import Callable
 from typing import Any
 
-from daecore.documents import WrittenLink, normalize_document_text
-from daecore.documents.links import written_links
+from daecore.documents.links import WrittenLink, written_links
+from daecore.documents.text import normalize_document_text
 from daecore.memory.records.coordinates import Origin, primary_content_type
 from daecore.memory.records.origin_rights import SOURCE_ID_KEY, mirrored_header_length
 from daecore.memory.records.schema import ANNOTATIONS_KEY, MemoryRecord, validate_content_types

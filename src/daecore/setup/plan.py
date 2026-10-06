@@ -12,6 +12,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
+from daecore.setup.merge.json_patch import JsonPatchEngine
+from daecore.setup.merge.markdown_section import MarkdownSectionEngine
+from daecore.setup.merge.toml_block import TomlBlockEngine
+from daecore.setup.merge.types import MergeEngine, MergePlan, SetupError
+from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
 
 from . import template_root
 from .hosts import (
@@ -19,15 +24,6 @@ from .hosts import (
     HOST_INTEGRATIONS,
     ArtifactSpec,
     HostIntegration,
-)
-from .merge import (
-    JsonPatchEngine,
-    MarkdownSectionEngine,
-    MergeEngine,
-    MergePlan,
-    SetupError,
-    TomlBlockEngine,
-    WholeFileSentinelEngine,
 )
 from .render import RenderParams, render
 

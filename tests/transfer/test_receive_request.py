@@ -143,7 +143,7 @@ def test_receive_file_endpoint_must_be_a_unicast_ip_literal() -> None:
 
 
 def test_expired_request_is_refused_before_the_operator_is_asked(tmp_path) -> None:
-    from daecore.transfer import send_continuity
+    from daecore.transfer.sender import send_continuity
 
     request, _key = _request(now=NOW - timedelta(days=3))
     target = tmp_path / 'receive.json'
@@ -162,8 +162,8 @@ def test_expired_request_is_refused_before_the_operator_is_asked(tmp_path) -> No
 
 
 def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_path) -> None:
-    from daecore.transfer import send_continuity
     from daecore.transfer.contracts import sha256_hex
+    from daecore.transfer.sender import send_continuity
     from daecore.transfer.snapshot import SourceSnapshot
 
     request, _key = _request(now=datetime.now(tz=UTC))
@@ -383,8 +383,9 @@ def test_only_protocol_fact_refusals_cross_the_wire_verbatim() -> None:
 
 def test_engine_state_faults_become_typed_outcomes(monkeypatch, tmp_path) -> None:
     """A private-state invariant violation still renders a --json result."""
-    from daecore.transfer import receive_continuity, send_continuity
     from daecore.transfer.contracts import TransferError, TransferRecoveryRequired
+    from daecore.transfer.receiver import receive_continuity
+    from daecore.transfer.sender import send_continuity
 
     def _broken(*_args, **_kwargs):
         raise TransferError('staged chunks are not contiguous')

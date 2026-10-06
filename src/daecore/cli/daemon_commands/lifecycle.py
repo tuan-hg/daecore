@@ -135,7 +135,7 @@ def _sentinel_transition_expected(
     target_disabled: bool,
 ) -> bool:
     """Whether at least one requested scope differs from the target state."""
-    from daecore.sentinel.lifecycle import is_disabled
+    from daecore.enablement import is_disabled
 
     scopes = ('user', 'project') if scope == 'all' else (scope,)
     return any(
@@ -149,7 +149,7 @@ def _sentinel_transition_expected(
 
 def _sentinel_held_note() -> str:
     """Observe the current fence; a concurrent toggle may supersede this call."""
-    from daecore.sentinel.lifecycle import sentinel_state
+    from daecore.enablement import sentinel_state
 
     state = sentinel_state(scope='user')
     if state == 'disabled':
@@ -505,8 +505,8 @@ def _sync_workspace_mirror(entry, *, disabled: bool, reason=None):
     with the registry, so the verb must report detected drift. Doctor's
     workspace-registry check flags the same drift durably.
     """
-    from daecore.sentinel.lifecycle import disable as sentinel_disable
-    from daecore.sentinel.lifecycle import enable as sentinel_enable
+    from daecore.enablement import disable as sentinel_disable
+    from daecore.enablement import enable as sentinel_enable
 
     root = Path(entry.root_path)
     if not root.exists():
@@ -599,7 +599,7 @@ def cmd_disable(args):
     if getattr(args, 'workspace', None):
         return _cmd_workspace_availability(args, disable=True)
     import daecore.cli.daemon_commands as _pkg
-    from daecore.sentinel.lifecycle import disable as lifecycle_disable
+    from daecore.enablement import disable as lifecycle_disable
 
     project_root = Path.cwd().resolve()
     scope = 'user'
@@ -661,7 +661,7 @@ def cmd_enable(args):
     if getattr(args, 'workspace', None):
         return _cmd_workspace_availability(args, disable=False)
     from daecore.cli.restart_commands import cmd_restart
-    from daecore.sentinel.lifecycle import enable as lifecycle_enable
+    from daecore.enablement import enable as lifecycle_enable
 
     project_root = Path.cwd().resolve()
     scope = 'user'
@@ -670,7 +670,7 @@ def cmd_enable(args):
         return lifecycle_enable(scope=scope, project_root=project_root)
 
     def _restart():
-        from daecore.sentinel.lifecycle import sentinel_state
+        from daecore.enablement import sentinel_state
 
         with term.child_flow(stream=sys.stdout) as flow:
             rc = cmd_restart(args, flow=flow)

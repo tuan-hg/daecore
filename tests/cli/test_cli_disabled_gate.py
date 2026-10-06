@@ -514,7 +514,7 @@ def test_gate_fails_closed_when_the_sentinel_probe_raises(
     def _boom(**_kwargs):
         raise OSError('sentinel probe exploded')
 
-    monkeypatch.setattr('daecore.sentinel.lifecycle.sentinel_state_any', _boom)
+    monkeypatch.setattr('daecore.enablement.sentinel_state_any', _boom)
     code = _run(
         ['daecore', 'refresh'], monkeypatch, handlers=_exploding_handlers('refresh')
     )
@@ -528,7 +528,7 @@ def test_indeterminate_state_also_fails_closed(disabled_home, monkeypatch, capsy
     # The probe reporting indeterminate (rather than raising) is the designed
     # path for a permission fault; it must refuse identically.
     monkeypatch.setattr(
-        'daecore.sentinel.lifecycle.sentinel_state_any',
+        'daecore.enablement.sentinel_state_any',
         lambda **_kwargs: 'indeterminate',
     )
     code = _run(
@@ -546,8 +546,8 @@ def test_exempt_operations_stay_reachable_on_an_unreadable_sentinel(
     def _boom(**_kwargs):
         raise OSError('sentinel probe exploded')
 
-    monkeypatch.setattr('daecore.sentinel.lifecycle.sentinel_state_any', _boom)
-    monkeypatch.setattr('daecore.sentinel.lifecycle.sentinel_state', _boom)
+    monkeypatch.setattr('daecore.enablement.sentinel_state_any', _boom)
+    monkeypatch.setattr('daecore.enablement.sentinel_state', _boom)
     for argv in (
         ['daecore', 'status'],
         ['daecore', 'enable'],
@@ -567,7 +567,7 @@ def test_indeterminate_json_refusal_carries_a_distinct_code(
     # A machine consumer must be able to tell "definitely fenced" from
     # "fence unreadable" without parsing prose.
     monkeypatch.setattr(
-        'daecore.sentinel.lifecycle.sentinel_state_any',
+        'daecore.enablement.sentinel_state_any',
         lambda **_kwargs: 'indeterminate',
     )
     code = _run(
@@ -617,7 +617,7 @@ def test_indeterminate_fence_also_suppresses_housekeeping(
     disabled_home, monkeypatch,
 ):
     monkeypatch.setattr(
-        'daecore.sentinel.lifecycle.sentinel_state_any',
+        'daecore.enablement.sentinel_state_any',
         lambda **_kwargs: 'indeterminate',
     )
     code, _drift, release_notice = _dispatch_observing_housekeeping(

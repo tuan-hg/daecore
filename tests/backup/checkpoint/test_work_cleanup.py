@@ -9,7 +9,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
+from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+from daecore.backup.checkpoint.verify import verify_checkpoint
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
 from daecore.work import WorkArea
 
@@ -26,7 +27,7 @@ def test_checkpoint_crash_cleanup_preserves_published_artifacts(tmp_path, bounda
               for p in first.rglob('*') if p.is_file()}
     child = subprocess.run(
         [sys.executable, '-c',
-         'import sys; from daecore.backup.checkpoint import CanonicalCheckpointEngine; '
+         'import sys; from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine; '
          'CanonicalCheckpointEngine(sys.argv[1], None).create_explicit(sys.argv[2])',
          str(home), str(target)],
         env={**os.environ, 'DAECORE_HOME': str(home),

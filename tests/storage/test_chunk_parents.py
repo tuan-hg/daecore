@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
 from daecore.retrieval.searcher import SemanticSearcher, embedding_compatibility_evidence
 from daecore.storage.index import (
     chunk_projection,

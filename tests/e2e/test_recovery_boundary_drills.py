@@ -68,7 +68,7 @@ _DRIVER = textwrap.dedent(
     from types import SimpleNamespace
 
     from daecore.assurance.events import AssuranceEventType
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.schema import (
         MemoryEvent, MemoryEventType, MemoryRecord, TierMode, memory_id,
@@ -218,7 +218,7 @@ _DRIVER = textwrap.dedent(
             "record_count": result.record_count,
         })
     elif ACTION == "verify-checkpoint":
-        from daecore.backup.checkpoint import verify_checkpoint
+        from daecore.backup.checkpoint.verify import verify_checkpoint
 
         try:
             verify_checkpoint(Path(ARGS[0]), master_key=KEY)

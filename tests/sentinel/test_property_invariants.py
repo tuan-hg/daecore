@@ -112,7 +112,7 @@ class LifecycleIdempotencyTests(unittest.TestCase):
     @_PROFILE
     @given(reason=st.one_of(st.none(), st.text(max_size=40)))
     def test_disable_twice_is_noop(self, reason: str | None) -> None:
-        from daecore.sentinel import lifecycle
+        from daecore import enablement as lifecycle
 
         root = Path(tempfile.mkdtemp(prefix='daecore-prop-life-'))
         try:
@@ -127,7 +127,7 @@ class LifecycleIdempotencyTests(unittest.TestCase):
     @_PROFILE
     @given(reason=st.one_of(st.none(), st.text(max_size=40)))
     def test_disable_then_enable_is_identity(self, reason: str | None) -> None:
-        from daecore.sentinel import lifecycle
+        from daecore import enablement as lifecycle
 
         root = Path(tempfile.mkdtemp(prefix='daecore-prop-life-'))
         try:

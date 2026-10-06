@@ -6,7 +6,8 @@ import hashlib
 
 import pytest
 
-from daecore.documents import locate_citation, locate_records_file, outline_document, read_locator
+from daecore.documents.locators import locate_citation, locate_records_file, read_locator
+from daecore.documents.outline import outline_document
 
 GUIDE = (
     'Opening words.\n\n'
@@ -221,7 +222,7 @@ def test_code_indentation_changes_support_even_when_its_words_still_match(quote)
 
 
 def test_normalized_line_endings_and_initial_bom_do_not_change_support():
-    from daecore.documents import normalize_document_text
+    from daecore.documents.text import normalize_document_text
 
     original = '# Policy\n\n    meaningful indentation\n'
     cited = locate_citation(outline_document(original, markdown=True), scope='ws-a', path='policy.md')

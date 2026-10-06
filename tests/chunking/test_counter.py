@@ -7,7 +7,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.processors import TemplateProcessing
 
-from daecore.chunking import CompositeTotalTokenCounter
+from daecore.chunking.counter import CompositeTotalTokenCounter
 
 
 def test_counter_counts_complete_single_passage_and_binds_tokenizer_bytes(tmp_path):

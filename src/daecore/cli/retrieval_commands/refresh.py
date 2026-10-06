@@ -63,7 +63,7 @@ def _render_refresh_preflight(
     state: RebuildPreflightState | None = None,
 ) -> RebuildPreflightState:
     """Explain what is known, unknown, reusable, and potentially expensive."""
-    from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+    from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
     from daecore.config import effective_embedder_max_seq
     from daecore.inference.accelerator import accelerator_notice
     from daecore.retrieval import embedders

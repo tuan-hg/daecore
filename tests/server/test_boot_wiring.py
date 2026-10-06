@@ -184,7 +184,7 @@ def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed):
     boot = []
     monkeypatch.setattr(transport, '_common_boot', lambda **kwargs: boot.append(kwargs))
     monkeypatch.setattr('daecore.daemon.spawn_guard.maintenance_artifact_spawn_refusal', lambda: None)
-    monkeypatch.setattr('daecore.sentinel.lifecycle.sentinel_state_any', lambda **_kwargs: 'enabled')
+    monkeypatch.setattr('daecore.enablement.sentinel_state_any', lambda **_kwargs: 'enabled')
     network_calls = []
 
     async def run(**kwargs):

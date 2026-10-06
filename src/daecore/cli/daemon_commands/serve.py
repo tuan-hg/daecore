@@ -1168,7 +1168,7 @@ def _shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
     while the state is unreadable, so the fence holds without an ``os._exit``
     that would discard buffered watcher work over a one-poll blip.
     """
-    from daecore.sentinel.lifecycle import sentinel_state
+    from daecore.enablement import sentinel_state
 
     global _lifecycle_indeterminate_warned
     try:

@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 import pytest
 
-from daecore.chunking import CompositeTotalTokenCounter, HybridChunkGeometry
-from daecore.chunking.geometry import split_structured_text_to_token_limit
+from daecore.chunking.counter import CompositeTotalTokenCounter
+from daecore.chunking.geometry import HybridChunkGeometry, split_structured_text_to_token_limit
 from daecore.chunking.structural import split_long_body
 
 

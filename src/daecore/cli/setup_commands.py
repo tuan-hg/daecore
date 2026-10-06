@@ -164,7 +164,7 @@ def _cmd_uninstall(args, *, flow):
         home_identity,
         plan_key_deletion,
     )
-    from daecore.setup.merge import SetupError
+    from daecore.setup.merge.types import SetupError
     from daecore.setup.uninstall import (
         build_uninstall_plan,
         freeze_home_safety,

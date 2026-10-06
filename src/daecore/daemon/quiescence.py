@@ -201,7 +201,7 @@ def background_mutation_unit(
     # re-check the durable kill switch at its own admission boundary.  An
     # unreadable sentinel fails closed for the same reason as CLI dispatch.
     try:
-        from daecore.sentinel.lifecycle import sentinel_state
+        from daecore.enablement import sentinel_state
 
         lifecycle_state = sentinel_state(scope='user')
     except Exception:  # noqa: BLE001 - an unreadable kill switch reads as indeterminate

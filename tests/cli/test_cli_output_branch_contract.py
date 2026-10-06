@@ -75,13 +75,13 @@ def test_lifecycle_toggle_noop_is_one_flat_timed_verdict(
         detail="already in the requested state",
     )
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
+        "daecore.enablement.is_disabled",
         lambda **_kwargs: verb == "disable",
     )
     # A disabled sentinel no-op still reconciles shutdown. Enable has no no-op:
     # it restarts the daemon even when already enabled.
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable", lambda **_kwargs: [result]
+        "daecore.enablement.disable", lambda **_kwargs: [result]
     )
     monkeypatch.setattr(
         daemon_commands,
@@ -122,11 +122,11 @@ def test_lifecycle_toggle_noop_daemon_repair_is_still_flat(
         detail="already in the requested state",
     )
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
+        "daecore.enablement.is_disabled",
         lambda **_kwargs: verb == "disable",
     )
     monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable", lambda **_kwargs: [result]
+        "daecore.enablement.disable", lambda **_kwargs: [result]
     )
     monkeypatch.setattr(
         daemon_commands,

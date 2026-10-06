@@ -3,8 +3,8 @@ import hashlib
 import json
 import os
 
-from daecore.backup.checkpoint import CanonicalCheckpointEngine
 from daecore.backup.checkpoint.contracts import canonical_json_bytes
+from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
 
 def aged_managed_checkpoint(home, created_at):

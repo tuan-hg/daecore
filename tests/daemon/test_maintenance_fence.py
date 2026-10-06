@@ -449,7 +449,7 @@ def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from daecore.sentinel.lifecycle import disable
+    from daecore.enablement import disable
 
     monkeypatch.setattr(
         fence_module,

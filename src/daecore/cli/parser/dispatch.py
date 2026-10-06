@@ -151,7 +151,7 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
     try:
         from pathlib import Path
 
-        from daecore.sentinel.lifecycle import sentinel_state, sentinel_state_any
+        from daecore.enablement import sentinel_state, sentinel_state_any
         state = (
             sentinel_state(scope='user')
             if command in _USER_SCOPE_ONLY_COMMANDS
@@ -189,7 +189,7 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
     if state == 'disabled':
         code = 'disabled'
         try:
-            from daecore.sentinel.lifecycle import sentinel_state
+            from daecore.enablement import sentinel_state
 
             user_disabled = sentinel_state(scope='user') == 'disabled'
             workspace_disabled = (

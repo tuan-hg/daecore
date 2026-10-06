@@ -20,7 +20,7 @@ def main() -> int:
     from daecore.config import load_config
     from daecore.retrieval import resource_posture
     from daecore.retrieval.build import residency as build_residency
-    from daecore.transfer import receive_continuity
+    from daecore.transfer.receiver import receive_continuity
     from tests._helpers.memory_capacity import roomy_build_memory
     from tests._helpers.model_stubs import model_free_release_stack
 

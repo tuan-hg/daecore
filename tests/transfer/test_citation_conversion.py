@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daecore.documents import outline_document
+from daecore.documents.outline import outline_document
 from daecore.memory.mirrored_documents import MirroredFile
 from daecore.memory.records.citations import (
     CitationTarget,

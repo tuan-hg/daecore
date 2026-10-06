@@ -426,7 +426,7 @@ def test_owned_hosts_is_a_marker_fact_shared_by_doctor_and_the_daemon(monkeypatc
 
     from daecore.setup import assurance_provider
     from daecore.setup.hosts import host_sandboxes
-    from daecore.setup.merge import MergeAction
+    from daecore.setup.merge.types import MergeAction
 
     def plan(host, *actions, error=None):
         return SimpleNamespace(

@@ -144,8 +144,8 @@ def test_native_store_sync_does_not_wait_for_corpus_index_work(native_events, mo
 
 @pytest.mark.parametrize('finish', ['resume', 'disable', 'shutdown'])
 def test_startup_import_honors_each_file_checkpoint_and_can_stop_while_deferred(native_events, monkeypatch, finish):
+    from daecore import enablement as lifecycle
     from daecore.daemon.quiescence import get_quiescence_controller
-    from daecore.sentinel import lifecycle
     from daecore.sync import discovery
 
     harness, sources = native_events
@@ -280,10 +280,10 @@ def test_an_off_policy_does_not_start_native_work_or_poll_the_daily_schedule(wat
 
 @pytest.mark.parametrize('disable', [True, False])
 def test_buffered_native_work_defers_for_observation_and_drops_only_on_disable(native_events, monkeypatch, disable):
+    from daecore import enablement as lifecycle
     from daecore.daemon.quiescence import get_quiescence_controller
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
-    from daecore.sentinel import lifecycle
 
     harness, sources = native_events
     path = native_file(sources[0])

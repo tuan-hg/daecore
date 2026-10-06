@@ -11,8 +11,8 @@ from typing import get_type_hints
 import pytest
 from pydantic import TypeAdapter
 
-from daecore.documents import outline_document
 from daecore.documents.identity import document_id, heading_id
+from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context

@@ -158,7 +158,7 @@ def _render_maintenance_spawn_refusal():
 
 def _lifecycle_state() -> str:
     """Composed disable-sentinel state for this launcher (user + project)."""
-    from daecore.sentinel.lifecycle import sentinel_state_any
+    from daecore.enablement import sentinel_state_any
 
     try:
         return sentinel_state_any(project_root=Path.cwd())

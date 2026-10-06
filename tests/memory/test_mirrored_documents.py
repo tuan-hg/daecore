@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.documents import normalize_document_text
+from daecore.documents.text import normalize_document_text
 from daecore.memory import index_projection
 from daecore.memory.mirrored_documents import read_mirrored_file
 from daecore.memory.native_import import (

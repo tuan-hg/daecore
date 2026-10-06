@@ -25,8 +25,8 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from daecore import enablement as lifecycle  # noqa: E402
 from daecore import paths  # noqa: E402
-from daecore.sentinel import lifecycle  # noqa: E402
 
 
 class _SentinelTestBase(unittest.TestCase):

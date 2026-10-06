@@ -12,8 +12,9 @@ from contextlib import closing
 
 import pytest
 
-from daecore.documents import locator_from_binding, normalize_document_text
 from daecore.documents.identity import document_id
+from daecore.documents.locators import locator_from_binding
+from daecore.documents.text import normalize_document_text
 from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.native_import import (
     discover_native_memory_sources,

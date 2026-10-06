@@ -125,7 +125,7 @@ def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
 
 def test_refused_admission_defers_unless_positively_disabled(monkeypatch):
     """Fences and unreadable sentinels defer; only a real disable drops."""
-    import daecore.sentinel.lifecycle as lifecycle
+    import daecore.enablement as lifecycle
     from daecore.server import watcher
     from daecore.server.change_queue import QueueOutcome
 

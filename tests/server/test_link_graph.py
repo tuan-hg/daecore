@@ -8,8 +8,8 @@ from contextlib import closing, contextmanager
 
 import pytest
 
-from daecore.documents import outline_document
 from daecore.documents.identity import document_id, heading_id
+from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.consent import consent_state
 from daecore.memory.correction import (

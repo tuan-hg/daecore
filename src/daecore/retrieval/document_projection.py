@@ -12,8 +12,9 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
-from daecore.documents import normalize_document_text, outline_document
 from daecore.documents.identity import normalize_path
+from daecore.documents.outline import outline_document
+from daecore.documents.text import normalize_document_text
 from daecore.storage.index.document_writers import IndexedDocument
 
 

@@ -40,7 +40,7 @@ from daecore.memory.records.schema import (
 from daecore.memory.store import MemoryStore
 
 if TYPE_CHECKING:
-    from daecore.documents import DocumentOutline
+    from daecore.documents.outline import DocumentOutline
     from daecore.inference.roles.classifier import FacetClassifier
     from daecore.memory.native_import import (
         NativeImportReport,
@@ -131,7 +131,8 @@ def _import_file(
         # Only notes quoting their changed passage need this parse. Share it
         # across the file, using the exact capture checked against the parser.
         from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
-        from daecore.documents import normalize_document_text, outline_document
+        from daecore.documents.outline import outline_document
+        from daecore.documents.text import normalize_document_text
 
         return outline_document(normalize_document_text(content),
                                 markdown=item.path.suffix.lower() in MARKDOWN_DOCUMENT_SUFFIXES)
@@ -712,7 +713,7 @@ def _source_passage(source_outline: Callable[[], DocumentOutline], chunk: Native
     do not become evidence for this note. An unplaceable passage provides no
     evidence for keeping a quote anchored through an edit.
     """
-    from daecore.documents import passage_span
+    from daecore.documents.locators import passage_span
 
     outline = source_outline()
     raw = outline.text.encode('utf-8')

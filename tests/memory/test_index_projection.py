@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.documents import outline_document
 from daecore.documents.identity import document_id
+from daecore.documents.outline import outline_document
 from daecore.inference.model.registry import embed_model_fingerprint
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 from daecore.memory.index_projection import converge_projection, record_to_chunk

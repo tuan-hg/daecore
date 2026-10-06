@@ -27,7 +27,7 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path, monkeypatch)
     def outline_document(*_args, **_kwargs):
         raise AssertionError('invalid content must be refused before reading source positions')
 
-    monkeypatch.setattr('daecore.documents.outline_document', outline_document)
+    monkeypatch.setattr('daecore.documents.outline.outline_document', outline_document)
 
     report = import_native_memory_sources(config, [source], classifier=None)
 

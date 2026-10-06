@@ -39,7 +39,7 @@ def test_broken_managed_installation_is_a_controlled_startup_failure(tmp_path, m
         assert stopped.value.code == 2
     else:
         monkeypatch.setattr(
-            'daecore.sentinel.lifecycle.enable',
+            'daecore.enablement.enable',
             lambda **_k: [SimpleNamespace(scope='user', status='noop')],
         )
         handler = cmd_enable if caller == 'enable' else restart_commands.cmd_restart
@@ -69,7 +69,7 @@ def test_pending_start_is_reported_once_with_its_remaining_wait(tmp_path, monkey
     monkeypatch.setattr(process_control, 'wait_for_daemon', lambda *_a, **_k: False)
     monkeypatch.setattr(process_control, 'spawn_detached', lambda *_a, **_k: pytest.fail('reserved startup spawned'))
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
-    monkeypatch.setattr('daecore.sentinel.lifecycle.enable', lambda **_k: [SimpleNamespace(scope='user', status='noop')])
+    monkeypatch.setattr('daecore.enablement.enable', lambda **_k: [SimpleNamespace(scope='user', status='noop')])
     try:
         handler = cmd_enable if caller == 'enable' else restart_commands.cmd_restart
         assert handler(Namespace()) == exit_codes.FAILED

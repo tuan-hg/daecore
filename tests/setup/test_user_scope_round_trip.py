@@ -23,8 +23,8 @@ from daecore.operations.runtime import operation_scope
 from daecore.setup import render as render_mod
 from daecore.setup.execute import apply_plans
 from daecore.setup.hosts import HOST_KEYS
-from daecore.setup.merge import MergeAction
 from daecore.setup.merge.json_patch import JsonPatchEngine
+from daecore.setup.merge.types import MergeAction
 from daecore.setup.plan import build_plan
 from daecore.setup.render import build_render_params
 from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan

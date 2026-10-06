@@ -84,7 +84,7 @@ def test_refresh_parser_refuses_the_retired_reembed_mode(capsys):
 def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
     monkeypatch, capsys,
 ):
-    from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+    from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
     from daecore.retrieval import embedders
 
     monkeypatch.setattr(

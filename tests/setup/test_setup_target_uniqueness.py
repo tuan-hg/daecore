@@ -20,7 +20,7 @@ from daecore.setup.cli import (
     _apply_setup_plan_locked,
 )
 from daecore.setup.hosts import HOST_INTEGRATIONS, HOST_KEYS
-from daecore.setup.merge import MergeAction, MergePlan
+from daecore.setup.merge.types import MergeAction, MergePlan
 from daecore.setup.plan import HostPlan, PlanItem, build_plan
 from daecore.setup.render import build_render_params
 

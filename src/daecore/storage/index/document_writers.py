@@ -10,8 +10,9 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from daecore.documents import DocumentOutline, LinkSource, fold_path, link_keys
 from daecore.documents.identity import document_id, heading_id, normalize_path
+from daecore.documents.outline import DocumentOutline
+from daecore.documents.resolution import LinkSource, fold_path, link_keys
 from daecore.storage.index.document_state import (
     DocumentOrigin,
     StoredFormat,

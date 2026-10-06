@@ -918,7 +918,7 @@ def _mcp_admission_refused_error() -> MCPError:
     sends them chasing a maintenance run that does not exist.
     """
     try:
-        from daecore.sentinel.lifecycle import sentinel_state
+        from daecore.enablement import sentinel_state
 
         disabled = sentinel_state(scope='user') == 'disabled'
     except Exception:  # noqa: BLE001 - the message probe must not mask the refusal

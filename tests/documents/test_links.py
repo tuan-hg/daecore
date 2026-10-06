@@ -4,13 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.documents import (
-    code_path,
-    heading_key,
-    link_target,
-    outline_document,
-    written_links,
-)
+from daecore.documents.links import code_path, heading_key, link_target, written_links
+from daecore.documents.outline import outline_document
 
 
 def _links(text: str):

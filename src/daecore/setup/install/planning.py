@@ -64,7 +64,7 @@ def _install_setup_unmet_postconditions(
     """Return (approved_preserves, unsafe_refusals) for selected host files."""
     if setup_plan is None:
         return (), ()
-    from daecore.setup.merge import MergeAction
+    from daecore.setup.merge.types import MergeAction
 
     preserved: list[str] = []
     refused: list[str] = []

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.documents import outline_document
 from daecore.documents.locators import (
     LocatorError,
     locate_citation,
     locator_from_binding,
     passage_span,
 )
+from daecore.documents.outline import outline_document
 
 GUIDE = (
     'Opening words before any heading.\n\n'

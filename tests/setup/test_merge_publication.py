@@ -16,15 +16,12 @@ from pathlib import Path
 import pytest
 
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
-from daecore.setup.merge import (
-    JsonPatchEngine,
-    MarkdownSectionEngine,
-    MergeAction,
-    MergePlan,
-    TomlBlockEngine,
-    WholeFileSentinelEngine,
-)
 from daecore.setup.merge._publish import publish_text
+from daecore.setup.merge.json_patch import JsonPatchEngine
+from daecore.setup.merge.markdown_section import MarkdownSectionEngine
+from daecore.setup.merge.toml_block import TomlBlockEngine
+from daecore.setup.merge.types import MergeAction, MergePlan
+from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
 
 VERSION = '9.9.9'
 
