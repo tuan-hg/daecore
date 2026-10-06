@@ -681,7 +681,7 @@
   "_load_last_index_duration_ms",
   "_read_last_index_duration_ms"
  ],
- "daecore.server.http_admission": [
+ "daecore.server.http.admission": [
   "_MaintenanceAdmissionCache"
  ],
  "daecore.server.packets": [

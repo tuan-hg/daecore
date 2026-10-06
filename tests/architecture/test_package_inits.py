@@ -36,6 +36,7 @@ PURPOSE_ONLY = (
     'observability',
     'sentinel',
     'server',
+    'server/http',
     'server/reads',
     'server/tools',
     'setup/merge',

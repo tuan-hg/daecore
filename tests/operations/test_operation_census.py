@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,32 +47,15 @@ def _static_string_calls(function_name: str) -> set[str]:
     return found
 
 
-def _literal_http_routes() -> set[str]:
-    path = SRC / "server" / "http.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not node.args:
-            continue
-        func = node.func
-        name = (
-            func.id if isinstance(func, ast.Name)
-            else func.attr if isinstance(func, ast.Attribute)
-            else None
-        )
-        first = node.args[0]
-        if name != "Route":
-            continue
-        if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            found.add(first.value)
-        elif isinstance(first, ast.Name):
-            # Routes shared with the relay are spelled as its constants.
-            from daecore import relay
+def _http_routes() -> set[str]:
+    """Paths the daemon's HTTP builder registers on a fresh application."""
+    from starlette.applications import Starlette
 
-            route = getattr(relay, first.id, None)
-            if isinstance(route, str):
-                found.add(route)
-    return found
+    from daecore.server.http.builder import wrap_http_app
+
+    app = Starlette()
+    wrap_http_app(app)
+    return {route.path for route in app.routes}
 
 
 def _live_mcp_tools() -> set[str]:
@@ -125,7 +107,7 @@ def test_no_background_operation_bypasses_maintenance() -> None:
 
 
 def test_http_lifecycle_route_census_matches_registry() -> None:
-    assert _literal_http_routes() == set(HTTP_ENTRYPOINT_OPERATION_TYPES)
+    assert _http_routes() == set(HTTP_ENTRYPOINT_OPERATION_TYPES)
 
 
 def test_every_entrypoint_variant_has_exactly_one_descriptor() -> None:

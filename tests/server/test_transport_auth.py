@@ -22,8 +22,8 @@ from daecore.daemon.drain import get_controller
 from daecore.server import attachments as server_attachments
 from daecore.server import auth_gate
 from daecore.server import health as server_health
-from daecore.server import http as server_http
 from daecore.server import maintenance as server_maintenance
+from daecore.server.http import builder as server_http
 from tests.server._auth_support import mint_ticket, ticket_header
 
 _SECRET = 'run-secret'

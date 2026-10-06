@@ -14,7 +14,7 @@ from daecore.daemon.quiescence import MaintenanceQuiescenceController
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.registry import policy_binding_for
-from daecore.server import http_admission as server_http_admission
+from daecore.server.http import admission as server_http_admission
 from daecore.server.maintenance import (
     maintenance_admission_refusal,
     quiesce_for_maintenance,

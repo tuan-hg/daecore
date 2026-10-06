@@ -9,8 +9,8 @@ import pytest
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.server import attachments as server_attachments
-from daecore.server import http as server_http
 from daecore.server import maintenance as server_maintenance
+from daecore.server.http import builder as server_http
 
 _TOKEN = 'retrieval-route-token'
 

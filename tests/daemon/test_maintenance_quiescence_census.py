@@ -89,7 +89,7 @@ def test_erasure_entrypoints_share_the_memory_owned_quiescence_unit():
 def test_maintenance_quiescence_route_remains_registered():
     from starlette.applications import Starlette
 
-    from daecore.server.http import wrap_http_app
+    from daecore.server.http.builder import wrap_http_app
 
     base = Starlette()
     wrap_http_app(base)

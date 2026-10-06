@@ -11,12 +11,12 @@ from daecore.relay import (
     ATTACH_ROUTE_RENEW,
     DRAIN_REFUSAL_ERROR,
 )
-from daecore.server import http_admission as server_http_admission
 from daecore.server import maintenance as server_maintenance
 from daecore.server.auth_gate import (
     PRINCIPAL_SCOPE_KEY,
     SCOPE_ATTACH,
 )
+from daecore.server.http import admission as server_http_admission
 from daecore.server.lifecycle import get_context
 from daecore.server.work import ServingClosed
 

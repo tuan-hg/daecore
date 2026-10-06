@@ -209,10 +209,10 @@
   "_build_health_snapshot: except Exception as exc": 2,
   "_host_sandboxes_cached: except Exception as exc": 1
  },
- "src/daecore/server/http.py": {
-  "wrap_http_app._admin_maintenance_quiesce: except Exception": 1,
-  "wrap_http_app._admin_maintenance_reopen: except Exception": 1,
-  "wrap_http_app._admin_replace: except Exception": 1
+ "src/daecore/server/http/admin.py": {
+  "admin_replace: except Exception": 1,
+  "maintenance_quiesce: except Exception": 1,
+  "maintenance_reopen: except Exception": 1
  },
  "src/daecore/server/lifecycle.py": {
   "ServingContext._background_first_build: except Exception as exc": 1,

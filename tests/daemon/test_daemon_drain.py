@@ -24,8 +24,8 @@ from daecore.daemon.drain import (
     reset_controller_for_tests,
 )
 from daecore.server import health as server_health
-from daecore.server import http as server_http
 from daecore.server import maintenance as server_maintenance
+from daecore.server.http import builder as server_http
 
 
 class DrainStateMachineTests:
