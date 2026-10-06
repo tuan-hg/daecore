@@ -149,7 +149,12 @@ def hand_off_serve_to_current(
     import subprocess
 
     from daecore.paths import home
-    from daecore.relay import SPAWN_OUTCOME_ENV, publish_spawn_outcome, select_runtime, tracked_daemon_popen
+    from daecore.relay import (
+        SPAWN_OUTCOME_ENV,
+        publish_spawn_outcome,
+        select_runtime,
+        tracked_daemon_popen,
+    )
 
     # A pointer change after the divergence observation cannot authorize the
     # old destination. A retry must make a fresh selection before dispatch.

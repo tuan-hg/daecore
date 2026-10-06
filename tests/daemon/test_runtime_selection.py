@@ -1,8 +1,8 @@
 """One fixture matrix binds the standalone stub, relay and runtime custody."""
 from __future__ import annotations
 
-import json
 import ast
+import json
 import os
 import sys
 from pathlib import Path
