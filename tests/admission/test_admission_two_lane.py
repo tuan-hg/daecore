@@ -36,6 +36,7 @@ from daecore.config import (
 )
 from tests._authority_fixtures import write_authority
 from tests._config_factory import config_section
+from tests._helpers.embedders import FakeEmbedder
 from tests.admission._support import _AbstainingStudent
 
 # Run every test in this module under the registered store+index write capability; index builds and
@@ -620,7 +621,7 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
     actually chunks and stores it for a declared workspace -- not just
     that the path is theoretically reachable.
 
-    Uses a LOCAL 768-dim fake embedder (not the module-level `_FakeEmbedder`
+    Uses the shared 768-dim fake embedder (not the module-level `_FakeEmbedder`
     / `_DIM=8` used by the embed-gating tests above, which never touch real
     storage): `build_global_index` sizes the vector table from
     `model_policy.infer_embed_dim(cfg.embedder_model)` -- the DEFAULT model here,
@@ -640,13 +641,9 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "STRAY.md", _STRAY_PROSE)
 
-    class _FakeEmbedder768:
-        def embed(self, texts, batch_size=None, parallel=None):
-            return [np.ones(768, dtype=np.float32) for _ in texts]
-
     cfg = load_config(repo_root=repo)
     with mock.patch.dict(os.environ), mock.patch.object(
-        embedders, "make_embedder", return_value=_FakeEmbedder768()
+        embedders, "make_embedder", return_value=FakeEmbedder(dim=768, value=1.0)
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         global_build.build_global_index(
@@ -703,13 +700,9 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
     _write(repo, "docs/a.md", _PROSE_A)
     _write(repo, "STRAY.md", _STRAY_PROSE)
 
-    class _FakeEmbedder768:
-        def embed(self, texts, batch_size=None, parallel=None):
-            return [np.ones(768, dtype=np.float32) for _ in texts]
-
     cfg = load_config(repo_root=repo)
     with mock.patch.dict(os.environ), mock.patch.object(
-        embedders, "make_embedder", return_value=_FakeEmbedder768()
+        embedders, "make_embedder", return_value=FakeEmbedder(dim=768, value=1.0)
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         global_build.build_global_index(

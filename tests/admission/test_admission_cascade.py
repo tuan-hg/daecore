@@ -45,6 +45,7 @@ from daecore.admission.cascade import (
 )
 from daecore.admission.ignore_policy import _compile_ignore, is_ignored
 from daecore.admission.prototypes import RELEASE_BANDS
+from tests._helpers.embedders import FakeEmbedder
 from tests.admission._support import (
     _JUNK,
     _KNOW,
@@ -931,11 +932,6 @@ _DIM = 768
 _INDEX_KEY = b"a" * 32
 
 
-class _FakeEmbedder:
-    def embed(self, texts, batch_size=None, parallel=None):
-        return [np.ones(_DIM, dtype=np.float32) for _ in texts]
-
-
 @pytest.fixture(autouse=True)
 def _home(tmp_path, monkeypatch, _daecore_env_isolation):
     # Keep Daecore's generated logs outside the workspace being classified.
@@ -956,7 +952,7 @@ def _build_global(global_config, registry):
     from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build
     with mock.patch.dict(os.environ), mock.patch.object(
-        embedders, "make_embedder", return_value=_FakeEmbedder()
+        embedders, "make_embedder", return_value=FakeEmbedder(dim=_DIM, value=1.0)
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         return global_build.build_global_index(
@@ -1140,7 +1136,7 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
 
     def _factory(*args, **kwargs):
         calls["n"] += 1
-        return _FakeEmbedder()
+        return FakeEmbedder(dim=_DIM, value=1.0)
 
 
     with (
@@ -1198,7 +1194,7 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
 
     def _factory(*args, **kwargs):
         calls["n"] += 1
-        return _FakeEmbedder()
+        return FakeEmbedder(dim=_DIM, value=1.0)
 
     with mock.patch.object(embedders, "make_embedder", side_effect=_factory):
         # Default path (embed_for_admission omitted) -- the hot-path callers.

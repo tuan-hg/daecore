@@ -35,6 +35,7 @@ def discovered_index(corpus, monkeypatch):
     from daecore.retrieval.build.global_build import build_global_index
     from daecore.storage.index import connections
     from daecore.workspace.registry import load_registry
+    from tests._helpers.embedders import FakeEmbedder
     from tests._helpers.model_stubs import model_free_release_stack
 
     authority = authority_config_path()
@@ -47,7 +48,7 @@ def discovered_index(corpus, monkeypatch):
     )
     junk_examples = {item.content.strip() for item in load_prototypes() if item.label == "junk"}
 
-    class AdmissionEmbedder:
+    class AdmissionEmbedder(FakeEmbedder):
         def embed(self, texts, **_kwargs):
             for text in texts:
                 junk = text.strip() in junk_examples or "GET /health 200" in text

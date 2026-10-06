@@ -1111,18 +1111,13 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
         "daecore.inference.accelerator.detect_accelerator_status",
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
-    import numpy as np
-
     from daecore.retrieval import embedders
-
-    class _FakeEmbedder:
-        def embed(self, texts, batch_size=None, parallel=None):
-            return [np.ones(768, dtype=np.float32) for _ in texts]
+    from tests._helpers.embedders import FakeEmbedder
 
     monkeypatch.delenv("DAECORE_CLASSIFIER_DIR", raising=False)
 
     with model_free_release_stack(monkeypatch=monkeypatch):
-        monkeypatch.setattr(embedders, "make_embedder", lambda **_kw: _FakeEmbedder())
+        monkeypatch.setattr(embedders, "make_embedder", lambda **_kw: FakeEmbedder(dim=768, value=1.0))
         assert retrieval.cmd_refresh(SimpleNamespace(incremental=False)) == exit_codes.PARTIAL
     from daecore.workspace.registry import load_registry
 
