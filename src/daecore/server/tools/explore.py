@@ -78,9 +78,9 @@ def explore_link(
 ) -> ExplorePacket:
     """Follow the links around one known item to discover further evidence.
 
-    Use when one returned memory or passage needs its evidence trail, when
-    the memories relying on a file or section matter, or when a `support`
-    flag says cited evidence changed. Start from one item; explore another
+    Use when recall's `support` flag says cited evidence changed, when one
+    returned memory or passage needs its evidence trail, or when the memories
+    relying on a file or section matter. Start from one item; explore another
     with a separate call only when it matters, never every recall result.
     Not a search: nothing is ranked, no model runs, nothing is written, and a
     link is only what an agent or a document wrote, never proof. `inspect`
