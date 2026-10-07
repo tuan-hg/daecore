@@ -399,6 +399,7 @@ def test_host_provider_keeps_customization_visible_as_attention() -> None:
     from daecore.setup.assurance_provider import (
         HostInspection,
         HostIntegrationsProvider,
+        ModelEvidenceInspection,
     )
 
     provider = HostIntegrationsProvider(
@@ -410,12 +411,61 @@ def test_host_provider_keeps_customization_visible_as_attention() -> None:
             planning_failures=0,
             identity_digest="b" * 64,
         ),
+        evidence_inspector=lambda: ModelEvidenceInspection(writes=0, without_evidence=0,
+                                                           latest_without_evidence=False),
     )
 
     result = provider.observe(_health(provider.provider_id))
 
     assert result.verdict.value == "warn"
     assert result.reason_code == "host_integration_drift"
+
+
+@pytest.mark.parametrize(("latest_without", "reason"), [
+    (True, "host_model_evidence_missing"),
+    (False, "host_integrations_verified"),
+])
+def test_host_provider_warns_when_a_host_stops_sending_the_model(latest_without, reason) -> None:
+    from daecore.setup.assurance_provider import (
+        HostInspection,
+        HostIntegrationsProvider,
+        ModelEvidenceInspection,
+    )
+
+    provider = HostIntegrationsProvider(
+        inspector=lambda: HostInspection(
+            managed_hosts=1, targets=2, drifted_targets=0, customized_targets=0,
+            planning_failures=0, identity_digest="b" * 64,
+        ),
+        evidence_inspector=lambda: ModelEvidenceInspection(
+            writes=3, without_evidence=1, latest_without_evidence=latest_without),
+    )
+
+    result = provider.observe(_health(provider.provider_id))
+
+    assert result.reason_code == reason
+    assert result.verdict.value == ("warn" if latest_without else "pass")
+    assert (result.counts["model_evidence_writes"], result.counts["writes_without_model_evidence"]) == (3, 1)
+
+
+def test_model_evidence_reads_only_writes_from_hosts_that_send_the_model(tmp_path) -> None:
+    from daecore.setup.assurance_provider import inspect_model_evidence
+
+    rows = [
+        {"kind": "write_audit", "requester": "codex-mcp-client", "attribution_source": "host_reported"},
+        {"kind": "write_audit", "requester": "claude-code", "attribution_source": "caller_declared"},
+        # A row written before writes recorded their attribution says nothing.
+        {"kind": "write_audit", "requester": "codex-mcp-client"},
+        {"kind": "read_audit", "requester": "codex-mcp-client"},
+        {"kind": "write_audit", "requester": "codex-mcp-client", "attribution_source": "caller_declared"},
+    ]
+    (tmp_path / "mcp_events.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows) + "not json\n", encoding="utf-8")
+
+    inspection = inspect_model_evidence(tmp_path)
+
+    assert (inspection.writes, inspection.without_evidence, inspection.latest_without_evidence) == (2, 1, True)
+    assert inspect_model_evidence(tmp_path / "absent").writes == 0
 
 
 def test_owned_hosts_is_a_marker_fact_shared_by_doctor_and_the_daemon(monkeypatch) -> None:

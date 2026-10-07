@@ -91,7 +91,6 @@ import os
 import sys
 import threading
 import time
-import unicodedata
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -478,11 +477,6 @@ def is_unauthenticated_refusal(payload) -> bool:
 # ``params._meta`` keys stamped on forwarded requests.
 CWD_META_KEY = "cwd"
 EPISODE_META_KEY = "daecore/episode"
-AUTHORING_META_KEY = "daecore/authoring"
-_AUTHORING_ARGUMENT = "__daecore_authoring"
-_AUTHORING_TOOLS = frozenset({
-    "remember", "annotate_memory", "supersede_memory", "merge_memories", "revert_correction", "update_citations",
-})
 
 # ``kind`` of the structured lifecycle refusals printed to stderr as JSON.
 LIFECYCLE_MAINTENANCE_KIND = "daecore.lifecycle.maintenance"
@@ -2377,149 +2371,6 @@ def _deliver_responses(
         _write_frame(out, _retry_me_error(rid))
 
 
-def _authoring_text(value: object) -> str | None:
-    if (not isinstance(value, str) or not value or value != value.strip() or len(value) > 200
-            or any(unicodedata.category(c) == "Cc" for c in value)):
-        return None
-    return value
-
-
-def _authoring_digest(tool: str, arguments: dict) -> str:
-    return hashlib.sha256(json.dumps(
-        [tool, arguments], sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
-    ).encode("utf-8")).hexdigest()
-
-
-def _claude_authoring_model(payload: dict) -> str | None:
-    """Read only this host-supplied transcript and this exact assistant tool use.
-
-    The transcript can lag the hook. Missing evidence stays unknown, without
-    polling or substituting a previous message/session's selected model.
-    """
-    raw_path = payload.get("transcript_path")
-    if not isinstance(raw_path, str) or not raw_path:
-        return None
-    path = Path(raw_path)
-    agent = payload.get("agent_id")
-    if agent is not None:
-        # Claude supplies the parent's transcript path even for child hooks.
-        # Its documented per-agent transcript is beside that exact parent.
-        if not _authoring_text(agent) or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in agent):
-            return None
-        path = path.with_suffix("") / "subagents" / f"agent-{agent}.jsonl"
-    try:
-        with path.open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            start = max(0, handle.tell() - 4 * 1024 * 1024)
-            handle.seek(start)
-            if start:
-                handle.readline()  # Never parse a partial first line.
-            lines = handle.read(4 * 1024 * 1024).splitlines()
-        models = set()
-        for line in lines:
-            try:
-                row = json.loads(line)
-            except (ValueError, UnicodeError):
-                continue
-            if not isinstance(row, dict) or row.get("type") != "assistant":
-                continue
-            if row.get("sessionId") != payload["session_id"]:
-                continue
-            if row.get("agentId") != agent:
-                continue
-            message = row.get("message")
-            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
-                continue
-            for item in message["content"]:
-                if (isinstance(item, dict) and item.get("type") == "tool_use"
-                        and item.get("id") == payload["tool_use_id"]
-                        and item.get("name") == payload["tool_name"]
-                        and item.get("input") == payload["tool_input"]):
-                    models.add(_authoring_text(message.get("model")))
-        return next(iter(models)) if len(models) == 1 else None
-    except (OSError, ValueError):
-        return None
-
-
-def _authoring_hook(payload: object, host: str) -> dict:
-    """Adapt host evidence into this call's transport envelope, without writes.
-
-    Codex's allow+updatedInput means input replacement, not permission approval
-    (0.156.0 core dispatch retains normal checks). Claude needs no permission
-    decision for replacement. Neither adapter changes the model's arguments.
-    """
-    if not isinstance(payload, dict) or payload.get("hook_event_name") != "PreToolUse":
-        return {}
-    name = payload.get("tool_name")
-    if not isinstance(name, str) or not name.startswith("mcp__daecore__"):
-        return {}
-    tool = name.removeprefix("mcp__daecore__")
-    arguments = payload.get("tool_input")
-    if tool not in _AUTHORING_TOOLS or not isinstance(arguments, dict):
-        return {}
-    session = _authoring_text(payload.get("session_id"))
-    call = _authoring_text(payload.get("tool_use_id"))
-    turn = _authoring_text(payload.get("turn_id" if host == "codex" else "prompt_id"))
-    agent = payload.get("agent_id")
-    if not session or not call or (agent is not None and not _authoring_text(agent)):
-        return {}
-    if host == "codex":
-        model, basis = _authoring_text(payload.get("model")), "execution_step"
-        if turn is None:
-            return {}
-    elif host == "claude":
-        model, basis = _claude_authoring_model(payload), "assistant_message"
-    else:
-        return {}
-    if model is None or "model" not in arguments:
-        return {}  # The explicit model argument remains mandatory.
-    arguments = {k: v for k, v in arguments.items() if k != _AUTHORING_ARGUMENT}
-    report = {"host": host, "basis": basis, "model": model, "session_id": session,
-              "turn_id": turn, "agent_id": agent, "tool_call_id": call}
-    try:
-        digest = _authoring_digest(tool, arguments)
-    except (ValueError, TypeError, UnicodeError):
-        return {}
-    updated = {**arguments, _AUTHORING_ARGUMENT: {"tool": tool, "report": report, "digest": digest}}
-    output = {"hookEventName": "PreToolUse", "updatedInput": updated}
-    if host == "codex":
-        output["permissionDecision"] = "allow"
-    return {"hookSpecificOutput": output}
-
-
-def stamp_authoring_meta(frame: dict) -> None:
-    """Move a hook's authoring evidence from an authoring tool call's arguments into its ``_meta``.
-
-    Evidence that no longer matches the call's arguments is recorded as invalid.
-    """
-    if frame.get("method") != "tools/call":
-        return
-    params = frame.get("params")
-    if (not isinstance(params, dict) or not isinstance(params.get("name"), str)
-            or params["name"] not in _AUTHORING_TOOLS
-            or not isinstance(params.get("arguments"), dict)):
-        return
-    arguments = params["arguments"]
-    if _AUTHORING_ARGUMENT not in arguments:
-        return
-    evidence = arguments.pop(_AUTHORING_ARGUMENT)
-    meta = params.get("_meta")
-    if not isinstance(meta, dict):
-        meta = params["_meta"] = {}
-    # A later hook may have rewritten the payload. Never carry its predecessor's
-    # authorship onto different arguments, and never pass the private envelope
-    # to the public tool schema.
-    valid = False
-    try:
-        valid = (isinstance(evidence, dict) and set(evidence) == {"tool", "report", "digest"}
-                 and params.get("name") in _AUTHORING_TOOLS and evidence["tool"] == params["name"]
-                 and evidence["digest"] == _authoring_digest(params["name"], arguments))
-    except (ValueError, TypeError, UnicodeError):
-        pass
-    meta[AUTHORING_META_KEY] = ({"tool": evidence["tool"], "report": evidence["report"]}
-                                if valid else {"invalid": True})
-
-
 def _stamp_transport_meta(
     frame: dict,
     cwd: str | None = _LAUNCH_CWD,
@@ -2542,7 +2393,6 @@ def _stamp_transport_meta(
     """
     if not _is_request(frame):
         return frame
-    stamp_authoring_meta(frame)
     if not cwd and not episode:
         return frame
     params = frame.get("params")
@@ -5747,17 +5597,6 @@ def force_utf8_stdio() -> None:
             pass
 
 
-def authoring_hook_main(host: str) -> None:
-    """Small optional entrypoint used by setup's rollback-safe hook bootstrap."""
-    force_utf8_stdio()
-    try:
-        payload = json.loads(sys.stdin.read(1024 * 1024))
-        output = _authoring_hook(payload, host)
-    except (ValueError, TypeError, OSError):
-        output = {}
-    print(json.dumps(output, ensure_ascii=False))
-
-
 def main() -> None:
     """Console / module entry point for the native-free relay.
 
@@ -5765,9 +5604,6 @@ def main() -> None:
     resolves + (best-effort) spawns the daemon, then runs the stdio<->HTTP pump.
     """
     force_utf8_stdio()
-    if len(sys.argv) == 3 and sys.argv[1] == "--authoring-hook":
-        authoring_hook_main(sys.argv[2])
-        return
     start_parent_watchdog()
     lifecycle = _native_lifecycle_state()
     if lifecycle != "enabled":

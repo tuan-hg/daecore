@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
@@ -216,21 +215,25 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
     assert store.get(stored(store, merged['id'])).metadata['authors'][-1]['model'] == 'reviewer'
 
 
-def _host_ctx(tool, arguments, *, model='gpt-6-astra', turn='turn-1', agent=None):
-    from tests.relay.test_authoring import forwarded
+EPISODE = '7f8c2f0e-6a6b-4c5e-9d3f-2b7a1c9e4d10'
 
-    payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'mcp__daecore__' + tool,
-               'tool_input': arguments, 'model': model, 'session_id': 'host-thread',
-               'turn_id': turn, 'tool_use_id': 'call-' + turn, 'agent_id': agent}
-    frame = forwarded(payload)
-    assert frame['params']['arguments'] == arguments
+
+def _codex_meta(*, model='gpt-6-astra', turn='turn-1'):
+    """The metadata Codex sends with every tool call (captured from Codex 0.160.1)."""
+    return {'progressToken': 0, 'callId': 'call-' + turn,
+            'x-codex-turn-metadata': {'session_id': 'host-thread', 'thread_id': 'host-thread', 'turn_id': turn,
+                                      'model': model, 'reasoning_effort': 'medium', 'codex_version': '0.160.1'}}
+
+
+def _host_ctx(*, meta=None, **report):
     ctx = _codex_ctx()
-    ctx.request_context = SimpleNamespace(meta=frame['params']['_meta'])
+    ctx.request_context = SimpleNamespace(meta={**(meta if meta is not None else _codex_meta(**report)),
+                                                'daecore/episode': EPISODE})
     return ctx
 
 
 @pytest.mark.parametrize('operation', MUTATORS)
-@pytest.mark.parametrize('host_evidence', [None, 'codex', 'custom-harness'])
+@pytest.mark.parametrize('host_evidence', [False, True])
 def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, operation, host_evidence):
     from daecore.memory.records.citations import citations_revision_for
     from daecore.memory.records.schema import MemoryEvent
@@ -253,17 +256,12 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
             target_memory_id=first.id, correction_reason='Retire then restore.', model=None))
         arguments[operation] = {'correction_id': retired['correction_id']}
     kwargs = {**arguments[operation], 'model': None}
-    ctx = _host_ctx(operation, kwargs) if host_evidence else _codex_ctx()
-    if host_evidence:
-        ctx.request_context.meta['daecore/authoring']['report']['host'] = host_evidence
-        # The real relay now supplies its episode; capture it before the write.
-        expected_episode = ctx.request_context.meta['daecore/episode']
-        assert UUID(expected_episode).version == 4
+    ctx = _host_ctx() if host_evidence else _codex_ctx()
     before = {e.event_id for e in store.list_events()}
     packet = _packet(tools[operation].fn(**kwargs, ctx=ctx))
     assert packet['ok'], packet
     codes = {notice['code'] for notice in packet.get('notices', [])}
-    assert ('authoring_model_unknown' in codes) is (host_evidence is None)
+    assert ('authoring_model_unknown' in codes) is (not host_evidence)
     events = [e for e in store.list_events() if e.event_id not in before and 'model' in e.metadata]
     assert events
     for event in events:
@@ -273,32 +271,35 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
         assert event.metadata['model'] == ('gpt-6-astra' if host_evidence else None)
         assert MemoryEvent.from_dict(event.to_dict()).to_dict() == event.to_dict()
         if host_evidence:
-            assert evidence['host_report']['host'] == host_evidence
-            assert evidence['host_report']['session_id'] == 'host-thread'
-            assert event.metadata['session'] == expected_episode
+            assert evidence['host_report'] == {
+                'host': 'codex', 'basis': 'execution_step', 'model': 'gpt-6-astra', 'session_id': 'host-thread',
+                'turn_id': 'turn-1', 'agent_id': None, 'tool_call_id': 'call-turn-1'}
+            assert event.metadata['session'] == EPISODE
 
 
 def test_switch_does_not_relabel_a_retried_write_but_next_write_uses_new_model(tools):
     store = serving_context().memory_store()
     kwargs = {'content': 'A call whose response may be lost.', 'model': None}
-    original = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx('remember', kwargs)))
+    original = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx()))
     before = [e.to_dict() for e in store.list_events()]
-    next_ctx = _host_ctx('remember', kwargs, model='gpt-6-sol', turn='turn-2', agent='child')
-    replay = _packet(tools['remember'].fn(**kwargs, ctx=next_ctx))
+    replay = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx(model='gpt-6-sol', turn='turn-2')))
     assert replay['retry']['replayed'] and replay['id'] == original['id']
     assert [e.to_dict() for e in store.list_events()] == before
     kwargs['content'] = 'A different write after the model changed.'
-    new = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx(
-        'remember', kwargs, model='gpt-6-sol', turn='turn-3', agent='child')))
+    new = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx(model='gpt-6-sol', turn='turn-3')))
     event = _events(store, new['id'], 'created')[-1]
     assert event.metadata['model'] == 'gpt-6-sol'
-    assert event.metadata['model_attribution']['host_report']['agent_id'] == 'child'
+    assert event.metadata['model_attribution']['host_report']['turn_id'] == 'turn-3'
+    # Evidence belongs to its own call: a later call without it is not relabeled.
+    kwargs['content'] = 'A write whose call carried no host metadata.'
+    bare = _packet(tools['remember'].fn(**kwargs, ctx=_codex_ctx()))
+    assert _events(store, bare['id'], 'created')[-1].metadata['model'] is None
 
 
 def test_unknown_retry_keeps_unknown_even_when_host_evidence_becomes_available(tools):
     kwargs = {'content': 'Do not rewrite the first committed attribution.', 'model': None}
     _packet(tools['remember'].fn(**kwargs, ctx=_codex_ctx()))
-    replay = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx('remember', kwargs)))
+    replay = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx()))
     assert replay['retry']['replayed']
     assert 'authoring_model_unknown' in {n['code'] for n in replay['notices']}
     event = _events(serving_context().memory_store(), replay['id'], 'created')[-1]
@@ -307,7 +308,7 @@ def test_unknown_retry_keeps_unknown_even_when_host_evidence_becomes_available(t
 
 def test_conflicting_model_evidence_is_visible_and_retains_both_values(tools):
     kwargs = {'content': 'A contribution with conflicting model labels.', 'model': 'caller-model'}
-    packet = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx('remember', kwargs)))
+    packet = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx()))
     assert packet['ok']
     assert 'authoring_model_conflict' in {n['code'] for n in packet['notices']}
     event = _events(serving_context().memory_store(), packet['id'], 'created')[-1]
@@ -319,11 +320,24 @@ def test_conflicting_model_evidence_is_visible_and_retains_both_values(tools):
     assert 'caller-model' in json.dumps(inspected) and 'host_reported' in json.dumps(inspected)
 
 
-@pytest.mark.parametrize('bad_report', [{'invalid': True}, {'tool': 'annotate_memory', 'report': {}},
-                                      {'tool': 'remember', 'report': {'host': []}}])
-def test_malformed_or_wrong_call_evidence_retains_the_declared_model(tools, bad_report):
-    ctx = _codex_ctx()
-    ctx.request_context = SimpleNamespace(meta={'daecore/authoring': bad_report})
+def _malformed(change):
+    meta = _codex_meta()
+    change(meta)
+    return meta
+
+
+@pytest.mark.parametrize('meta', [
+    _malformed(lambda meta: meta.update({'x-codex-turn-metadata': 'gpt-6-astra'})),
+    _malformed(lambda meta: meta['x-codex-turn-metadata'].pop('model')),
+    _malformed(lambda meta: meta['x-codex-turn-metadata'].update(model=7)),
+    _malformed(lambda meta: meta['x-codex-turn-metadata'].update(turn_id=None)),
+    _malformed(lambda meta: meta['x-codex-turn-metadata'].update(session_id='')),
+    _malformed(lambda meta: meta.pop('callId')),
+    _malformed(lambda meta: meta.update(callId=['call-1'])),
+], ids=['not-an-object', 'no-model', 'model-not-text', 'no-turn', 'empty-session', 'no-call-id',
+        'call-id-not-text'])
+def test_malformed_host_evidence_retains_the_declared_model(tools, meta):
+    ctx = _host_ctx(meta=meta)
     packet = _packet(tools['remember'].fn(content='Keep valid declared provenance.', model='declared', ctx=ctx))
     assert packet['ok']
     assert 'authoring_model_evidence_unavailable' in {n['code'] for n in packet['notices']}
@@ -333,6 +347,23 @@ def test_malformed_or_wrong_call_evidence_retains_the_declared_model(tools, bad_
 
 def test_host_evidence_cannot_repair_an_invalid_required_declaration(tools):
     kwargs = {'content': 'Must not write this invalid request.', 'model': ''}
-    packet = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx('remember', kwargs)))
+    packet = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx()))
     assert packet['code'] == 'invalid_model' and not packet['ok']
     assert serving_context().memory_store().get(memory_id(kwargs['content'])) is None
+
+
+def test_model_spellings_meet_in_filters_and_groups_but_stay_as_declared(tools):
+    spellings = ('Claude Opus 5.5', 'claude-opus-5.5', 'claude_opus 5.5')
+    for index, model in enumerate((*spellings, 'gpt-6.1-sol')):
+        packet = _packet(tools['remember'].fn(content=f'Settled decision number {index} for the queue.',
+                                              model=model, ctx=_codex_ctx()))
+        assert packet['ok'], packet
+    found = _packet(tools['browse'].fn(filters={'id_prefix': ['mem_'], 'created_by': {'model': 'CLAUDE-OPUS 5.5'}},
+                                       workspaces='all'))
+    assert sorted(item['created_by']['model'] for item in found['items']) == sorted(spellings)
+    stats = _packet(tools['fetch_stats'].fn(filters={'id_prefix': ['mem_']}, group_by=['creator_model'],
+                                            workspaces='all'))
+    buckets = {bucket['key']['creator_model']: bucket['records'] for bucket in stats['groups']['buckets']}
+    # One model in several spellings is one group, shown in its first-sorting
+    # spelling when no spelling is the most frequent.
+    assert buckets == {'Claude Opus 5.5': 3, 'gpt-6.1-sol': 1}

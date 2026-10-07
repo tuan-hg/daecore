@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.deep import DeepEstimate, digest_identity
@@ -142,28 +143,60 @@ def inspect_host_integrations() -> HostInspection:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ModelEvidenceInspection:
+    """Recent memory writes from hosts that send the model with each call."""
+
+    writes: int
+    without_evidence: int
+    latest_without_evidence: bool
+
+
+def inspect_model_evidence(home: Path | None = None) -> ModelEvidenceInspection:
+    """Recent writes from hosts with a per-call model adapter, from the audit log.
+
+    Such a host's write that arrived without host evidence means the host
+    stopped sending the model, or something between it and Daecore dropped
+    it; the write then fell back to the agent's declaration.
+    """
+    from daecore.paths import home as daecore_home
+    from daecore.server.attribution import recent_model_evidence
+
+    reported = recent_model_evidence(home or daecore_home())
+    return ModelEvidenceInspection(
+        writes=len(reported),
+        without_evidence=reported.count(False),
+        latest_without_evidence=bool(reported) and not reported[-1],
+    )
+
+
 class HostIntegrationsProvider:
     provider_id = "host.integrations.provider"
-    provider_version = "2"
+    provider_version = "3"
 
     def __init__(
         self,
         *,
         inspector: Callable[[], HostInspection] | None = None,
+        evidence_inspector: Callable[[], ModelEvidenceInspection] | None = None,
         clock=utc_now,
     ) -> None:
         self._inspector = inspector or inspect_host_integrations
+        self._evidence_inspector = evidence_inspector or inspect_model_evidence
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
         self._require_health(health)
         inspection = self._inspector()
+        evidence = self._evidence_inspector()
         counts = {
             "customized_targets": inspection.customized_targets,
             "drifted_targets": inspection.drifted_targets,
             "managed_hosts": inspection.managed_hosts,
             "planning_failures": inspection.planning_failures,
             "targets": inspection.targets,
+            "model_evidence_writes": evidence.writes,
+            "writes_without_model_evidence": evidence.without_evidence,
         }
         if inspection.planning_failures:
             return self._result(
@@ -181,6 +214,12 @@ class HostIntegrationsProvider:
             return self._result(
                 ObservationVerdict.WARN,
                 "host_integration_drift",
+                counts,
+            )
+        if evidence.latest_without_evidence:
+            return self._result(
+                ObservationVerdict.WARN,
+                "host_model_evidence_missing",
                 counts,
             )
         return self._result(
@@ -220,5 +259,7 @@ class HostIntegrationsProvider:
 __all__ = [
     "HostInspection",
     "HostIntegrationsProvider",
+    "ModelEvidenceInspection",
     "inspect_host_integrations",
+    "inspect_model_evidence",
 ]

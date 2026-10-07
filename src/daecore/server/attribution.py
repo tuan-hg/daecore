@@ -153,22 +153,78 @@ def declared_model(model: object) -> str | None:
         raise InvalidModelDeclaration(str(exc)) from exc
 
 
-def resolve_model_attribution(model: object, ctx, tool_name: str) -> tuple[str | None, dict, list[str]]:
+# Codex sends its turn's metadata, the model among it, with every tool call.
+CODEX_TURN_META_KEY = 'x-codex-turn-metadata'
+CODEX_CALL_META_KEY = 'callId'
+# MCP client names (as telemetry spells them) of hosts that send that evidence.
+_MODEL_EVIDENCE_CLIENT_PREFIXES = ('codex',)
+
+
+# The audit log's most recent rows; writes are a small share of tool calls.
+_EVIDENCE_TAIL_LINES = 4_096
+
+
+def sends_model_evidence(agent_runtime: object) -> bool:
+    """Whether a host's calls carry their model, so a write without it is a fault."""
+    return isinstance(agent_runtime, str) and agent_runtime.startswith(_MODEL_EVIDENCE_CLIENT_PREFIXES)
+
+
+def recent_model_evidence(home) -> list[bool]:
+    """Whether each recent write from a host that sends its model carried it, oldest first.
+
+    Read from the write audit rows in ``home``'s plaintext event log. Rows
+    written before writes recorded their attribution say nothing and are skipped.
+    """
+    import json
+
+    from daecore.observability.rotate import read_rotated_lines
+
+    try:
+        lines = read_rotated_lines(home / 'mcp_events.jsonl', tail=_EVIDENCE_TAIL_LINES, errors='replace')
+    except OSError:
+        return []
+    reported: list[bool] = []
+    for _path, _number, line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(row, dict) and row.get('kind') == 'write_audit'
+                and isinstance(row.get('attribution_source'), str)
+                and sends_model_evidence(row.get('requester'))):
+            reported.append(row['attribution_source'] == 'host_reported')
+    return reported
+
+
+def _host_report(meta: dict) -> dict | None:
+    """The per-call model evidence a host sent with this request, if any.
+
+    Raises ``ValueError`` when the evidence is present but cannot be read.
+    """
+    turn = meta.get(CODEX_TURN_META_KEY)
+    if turn is None:
+        return None
+    if not isinstance(turn, dict):
+        raise ValueError('host turn metadata must be an object')
+    return validate_host_report({
+        'host': 'codex', 'basis': 'execution_step', 'model': turn.get('model'),
+        'session_id': turn.get('session_id'), 'turn_id': turn.get('turn_id'), 'agent_id': None,
+        'tool_call_id': meta.get(CODEX_CALL_META_KEY),
+    })
+
+
+def resolve_model_attribution(model: object, ctx) -> tuple[str | None, dict, list[str]]:
     """Resolve only evidence carried by this invocation, never a session cache."""
     declared = declared_model(model)  # Host evidence never excuses an invalid declaration.
     attribution = {'source': 'unknown' if declared is None else 'caller_declared',
                    'declared_model': declared}
     notices = []
-    meta = _request_meta(ctx) or {}
-    raw = meta.get('daecore/authoring')
-    if raw is not None:
-        try:
-            if not isinstance(raw, dict) or set(raw) != {'tool', 'report'} or raw['tool'] != tool_name:
-                raise ValueError('host model report belongs to a different call')
-            report = validate_host_report(raw['report'])
-        except (ValueError, TypeError):
-            notices.append('authoring_model_evidence_unavailable')
-        else:
+    try:
+        report = _host_report(_request_meta(ctx) or {})
+    except (ValueError, TypeError):
+        notices.append('authoring_model_evidence_unavailable')
+    else:
+        if report is not None:
             attribution = {'source': 'host_reported', 'declared_model': declared, 'host_report': report}
             if declared is not None and declared != report['model']:
                 notices.append('authoring_model_conflict')

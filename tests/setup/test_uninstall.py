@@ -204,6 +204,20 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
     assert {item.target_path for item in plan} == expected
 
 
+def test_retired_hooks_leave_a_configuration_no_update_reached(fake_home):
+    """An uninstall before any update still removes the attribution hooks the
+    earlier template installed."""
+    paths = _seed_install(fake_home)
+
+    apply_uninstall(build_uninstall_plan(), dry_run=False)
+
+    config = paths['codex_config'].read_text(encoding='utf-8')
+    assert 'codex.hooks.authoring' not in config and 'owned-hook' not in config
+    assert "command = 'other'" in config
+    # Only the hook lived in the settings file, so the file goes with it.
+    assert not paths['claude_authoring'].exists()
+
+
 def test_json_removal_drops_only_the_owned_mcp_entry(fake_home):
     paths = _seed_install(fake_home)
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -383,9 +382,7 @@ class OrchestratorTests:
         # No helper scripts or automatic session hooks under ~/.claude, and
         # no project-scoped host file anywhere under the workspace root.
         assert not (fake_home / ".claude" / "hooks").exists()
-        settings = json.loads((fake_home / ".claude" / "settings.json").read_text(encoding='utf-8'))
-        assert set(settings['hooks']) == {'PreToolUse'}
-        assert settings['hooks']['PreToolUse'][0]['_daecore_owned'] == 'claude.hooks.authoring@1'
+        assert not (fake_home / ".claude" / "settings.json").exists()
         assert not (tmp_path / ".claude").exists()
         assert not (tmp_path / "CLAUDE.md").exists()
 

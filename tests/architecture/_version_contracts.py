@@ -747,7 +747,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/retrieval/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/retrieval/assurance_provider.py:default:provider_version='2'": 1,
         'src/daecore/setup/assurance.py:constructor:declaration_version=1': 1,
-        "src/daecore/setup/assurance_provider.py:default:provider_version='2'": 1,
+        "src/daecore/setup/assurance_provider.py:default:provider_version='3'": 1,
         'src/daecore/storage/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 2,
     }),

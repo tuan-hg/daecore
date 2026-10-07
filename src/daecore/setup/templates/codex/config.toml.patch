@@ -51,14 +51,3 @@ approval_mode = "{{codex_approval_mode}}"
 # _daecore_owned: codex.mcp_servers.daecore.tools.remember@1
 [mcp_servers.daecore.tools.remember]
 approval_mode = "{{codex_approval_mode}}"
-
-# _daecore_owned: codex.hooks.authoring@1
-# Stable hook dependency: {{authoring_relay_path}}
-# Keep this matcher and its command in one owned block. Codex hooks.json has
-# a strict root schema; TOML comments preserve ownership without extra keys.
-[[hooks.PreToolUse]]
-matcher = "^mcp__daecore__(remember|annotate_memory|supersede_memory|merge_memories|revert_correction|update_citations)$"
-[[hooks.PreToolUse.hooks]]
-type = "command"
-command = {{codex_authoring_command}}
-timeout = 5

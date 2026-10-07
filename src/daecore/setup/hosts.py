@@ -1,9 +1,10 @@
 """One inventory of supported host integrations.
 
 Every fact about what `daecore setup` manages lives here as data: the host
-key, its display identity, its user-scoped root and detection probe, and the
-exact artifact rows it installs. The planner renders plans from these rows,
-the uninstaller unwinds exactly the same rows in reverse, and the host
+key, its display identity, its user-scoped root and detection probe, the
+exact artifact rows it installs, and the entries earlier versions installed
+that none installs now. The planner renders plans from these rows, the
+uninstaller unwinds exactly the same rows in reverse, and the host
 drift/health surfaces read them — one declaration drives every consumer, so
 those surfaces cannot disagree about what is managed.
 
@@ -11,8 +12,7 @@ All supported integration is user-scoped: rows resolve under each host's own
 user configuration root, and no row may point into a project tree. Each host
 receives the same two capabilities where its documented contract allows —
 an installed rendering of the Continuity Constitution on the host's
-user-scoped instruction surface, and the Daecore MCP server registration —
-plus per-write model attribution where the host provides call-bound evidence.
+user-scoped instruction surface, and the Daecore MCP server registration.
 Hosts whose vendor contract cannot deliver one of the two
 simply omit that row rather than approximating it through project files.
 """
@@ -32,6 +32,16 @@ from daecore.paths import (
 
 CONSTITUTION_SECTION = 'daecore-continuity'
 """Marker-bounded section name for every markdown constitution rendering."""
+
+RETIRED_TOOL_NAMES = (
+    'brief', 'daecore_session_token_budget', 'inspect_evidence', 'inspect_memory', 'recall_constraints',
+    'recall_decisions', 'recall_history', 'recall_mechanism', 'recall_memory', 'recall_procedure',
+    'recall_risks', 'recall_timeline', 'refresh_archive', 'revive_memory', 'set_active_workspace',
+    'set_memory_tier',
+)
+"""Daecore tool names no current version serves. Codex records a per-tool
+approval table under Daecore's server when a user approves a tool for good;
+a retired name's table approves nothing."""
 
 _CONSTITUTION_TEMPLATE = 'constitution-section.md.tmpl'
 
@@ -72,6 +82,25 @@ class ArtifactSpec:
 
 
 @dataclass(frozen=True)
+class RetiredArtifact:
+    """A Daecore-owned entry an earlier version installed and none installs now.
+
+    Setup and update remove it, so drift and Doctor report it until they do;
+    uninstall removes it too, from a configuration no update has reached. An
+    entry in a file a current row also manages is removed by that row's
+    engine; any other is removed on its own.
+    """
+
+    relpath: str
+    """Path relative to the host root, POSIX-separated."""
+    removal: RemovalSpec
+    rationale: str
+    tables: tuple[str, ...] = ()
+    """Unmarked TOML tables, as dotted keys, that setup removes beside the
+    owned blocks; uninstall removes them with Daecore's server tables."""
+
+
+@dataclass(frozen=True)
 class HostSandbox:
     """A local security principal a host's own sandbox runs under.
 
@@ -105,6 +134,11 @@ class HostIntegration:
     artifacts: tuple[ArtifactSpec, ...]
     sandboxes: tuple[HostSandbox, ...] = ()
     """Principals the host's own sandbox runs under, if it has one."""
+    retired: tuple[RetiredArtifact, ...] = ()
+    """Entries earlier versions installed that setup now removes."""
+
+    def retired_path(self, retired: RetiredArtifact) -> Path:
+        return self.root().joinpath(*retired.relpath.split('/'))
 
     def artifact_path(self, artifact: ArtifactSpec) -> Path:
         if artifact.target is not None:
@@ -206,13 +240,14 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 rationale='Daecore MCP server entry in the Claude user profile',
                 target=claude_user_mcp_config_path,
             ),
-            ArtifactSpec(
-                relpath='settings.json', kind='json-patch',
-                template='claude-code/authoring.json.patch',
+        ),
+        retired=(
+            RetiredArtifact(
+                relpath='settings.json',
                 removal=RemovalSpec(kind='json-remove-by-sentinel',
                                     sentinels=('claude.hooks.authoring@1',),
                                     json_paths=('/hooks/PreToolUse',)),
-                rationale='Daecore per-call model attribution hook for Claude Code',
+                rationale='Retired Daecore model attribution hook for Claude Code',
             ),
         ),
     ),
@@ -287,9 +322,17 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 template='codex/config.toml.patch',
                 removal=RemovalSpec(
                     kind='toml-remove-blocks',
-                    sentinels=('codex.mcp_servers.daecore@1', 'codex.hooks.authoring@1'),
+                    sentinels=('codex.mcp_servers.daecore@1',),
                 ),
-                rationale='Daecore MCP and per-call model attribution blocks in Codex config.toml',
+                rationale='Daecore MCP blocks in Codex config.toml',
+            ),
+        ),
+        retired=(
+            RetiredArtifact(
+                relpath='config.toml',
+                removal=RemovalSpec(kind='toml-remove-blocks', sentinels=('codex.hooks.authoring@1',)),
+                rationale='Retired Daecore model attribution hook and retired tool approvals in Codex config.toml',
+                tables=tuple(f'mcp_servers.daecore.tools.{name}' for name in RETIRED_TOOL_NAMES),
             ),
         ),
         # Codex's Windows sandbox runs commands as the CodexSandboxOffline
@@ -370,10 +413,12 @@ __all__ = [
     'CONSTITUTION_SECTION',
     'HOST_INTEGRATIONS',
     'HOST_KEYS',
+    'RETIRED_TOOL_NAMES',
     'ArtifactSpec',
     'HostIntegration',
     'HostSandbox',
     'RemovalSpec',
+    'RetiredArtifact',
     'host_integration',
     'host_sandboxes',
 ]

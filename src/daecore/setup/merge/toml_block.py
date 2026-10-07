@@ -43,9 +43,18 @@ class SentinelBlock:
 
 
 class TomlBlockEngine:
-    """TOML engine — sentinel-comment-anchored block upsert; preserves user tables."""
+    """TOML engine — sentinel-comment-anchored block upsert; preserves user tables.
+
+    ``retired_sentinels`` name owned blocks an earlier template shipped outside
+    the namespaces this one owns, and ``retired_tables`` unmarked tables (as
+    dotted keys) that no longer configure anything; a plan removes both.
+    """
 
     name = 'toml-block'
+
+    def __init__(self, *, retired_sentinels=(), retired_tables=()) -> None:
+        self._retired_sentinels = frozenset(_sentinel_base(sentinel) for sentinel in retired_sentinels)
+        self._retired_tables = frozenset(tuple(table.split('.')) for table in retired_tables)
 
     def plan(
         self,
@@ -86,7 +95,8 @@ class TomlBlockEngine:
         existing_marker = _scan_template_marker(existing_text)
 
         new_text, spliced_block_text = _splice_blocks(
-            existing_text, template_blocks, marker_line
+            existing_text, template_blocks, marker_line,
+            retired_sentinels=self._retired_sentinels, retired_tables=self._retired_tables,
         )
         new_owned_hash = compute_content_hash(spliced_block_text)
 
@@ -133,6 +143,7 @@ class TomlBlockEngine:
                 # embedded marker is the sole input to the next run's classifier.
                 heal_text, heal_owned = _splice_blocks(
                     existing_text, template_blocks, marker_line, replace_present=False,
+                    retired_sentinels=self._retired_sentinels, retired_tables=self._retired_tables,
                 )
                 heal_rationale = (
                     'Host config unusable: Daecore MCP server(s) '
@@ -150,8 +161,12 @@ class TomlBlockEngine:
                 metadata={'installed_hash': compute_content_hash(heal_owned)},
             )
 
+        retired_present = _retired_present(
+            existing_text, existing_block_sequence, self._retired_sentinels, self._retired_tables,
+        )
         if (
-            existing_marker is not None
+            not retired_present
+            and existing_marker is not None
             and existing_marker.matches_template(template_hash)
             and existing_marker.installed_hash == new_owned_hash
             and existing_marker.installed_hash == compute_content_hash(
@@ -168,10 +183,11 @@ class TomlBlockEngine:
 
         # CUSTOMIZED detection: the recorded INSTALLED_HASH must match the
         # owned blocks on disk. The template that recorded it may have
-        # shipped blocks this one renamed or dropped, so both renderings a
-        # template can have written are tried: the blocks this template
-        # ships, in its order, and every owned-namespace block on disk in
-        # file order. A user edit matches neither.
+        # shipped blocks this one renamed or dropped, so each rendering a
+        # template can have written is tried: the blocks this template
+        # ships, in its order; every owned-namespace block on disk in file
+        # order; and those together with the retired blocks an earlier
+        # template also shipped. A user edit matches none.
         if existing_marker is not None and existing_marker.installed_hash is not None and existing_blocks:
             namespaces = _owned_namespaces(template_blocks)
             untouched = {
@@ -181,6 +197,11 @@ class TomlBlockEngine:
                 compute_content_hash(''.join(
                     block.text for block in existing_block_sequence
                     if _in_owned_namespace(block.sentinel, namespaces)
+                )),
+                compute_content_hash(''.join(
+                    block.text for block in existing_block_sequence
+                    if _in_owned_namespace(block.sentinel, namespaces)
+                    or _sentinel_base(block.sentinel) in self._retired_sentinels
                 )),
             }
             if existing_marker.installed_hash not in untouched:
@@ -418,6 +439,8 @@ def _splice_blocks(
     marker_line: str,
     *,
     replace_present: bool = True,
+    retired_sentinels: frozenset[str] = frozenset(),
+    retired_tables: frozenset[tuple[str, ...]] = frozenset(),
 ) -> tuple[str, str]:
     """Splice template blocks into `existing` by sentinel; return (new_text, owned_text).
 
@@ -446,7 +469,8 @@ def _splice_blocks(
         del lines[marker_idx:end]
 
     lines = _replace_legacy_table_collisions(lines, template_blocks)
-    lines = _prune_stale_owned_blocks(lines, template_blocks)
+    lines = _prune_stale_owned_blocks(lines, template_blocks, retired_sentinels)
+    lines = _strip_retired_tables(lines, retired_tables)
 
     # Re-scan blocks after marker deletion (indices shift).
     existing_after_marker = _scan_sentinel_blocks(''.join(lines))
@@ -740,6 +764,7 @@ def _owned_namespaces(template_blocks: list[SentinelBlock]) -> set[str]:
 def _prune_stale_owned_blocks(
     lines: list[str],
     template_blocks: list[SentinelBlock],
+    retired_sentinels: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Drop Daecore-owned sentinel blocks no longer shipped by the template.
 
@@ -750,9 +775,9 @@ def _prune_stale_owned_blocks(
     on-disk owned-hash diverge from the recorded marker in the first place.
 
     Only SENTINEL-MARKED blocks whose version-stripped sentinel lies within a
-    template-owned namespace but is not itself shipped are removed. Blocks the
-    template still ships, foreign sentinels, and unmarked user tables are all
-    left untouched.
+    template-owned namespace but is not itself shipped, or names a retired
+    block, are removed. Blocks the template still ships, foreign sentinels,
+    and unmarked user tables are all left untouched.
     """
     template_sentinels = {block.sentinel for block in template_blocks}
     namespaces = _owned_namespaces(template_blocks)
@@ -760,7 +785,10 @@ def _prune_stale_owned_blocks(
         return lines
     stale = [
         block for block in _scan_sentinel_blocks(''.join(lines))
-        if block.sentinel not in template_sentinels and _in_owned_namespace(block.sentinel, namespaces)
+        if block.sentinel not in template_sentinels and (
+            _in_owned_namespace(block.sentinel, namespaces)
+            or _sentinel_base(block.sentinel) in retired_sentinels
+        )
     ]
     if not stale:
         return lines
@@ -772,6 +800,50 @@ def _prune_stale_owned_blocks(
             end += 1
         del pruned[block.start_line:end]
     return pruned
+
+
+def _sentinel_base(sentinel: str) -> str:
+    return sentinel.rsplit('@', 1)[0]
+
+
+def _retired_table_at(line: str, retired_tables: frozenset[tuple[str, ...]]) -> bool:
+    match = TABLE_HEADER_RE.match(line.rstrip('\n'))
+    return bool(match) and match.group('array') is None and _toml_header_path(line) in retired_tables
+
+
+def _retired_present(
+    text: str,
+    blocks: list[SentinelBlock],
+    retired_sentinels: frozenset[str],
+    retired_tables: frozenset[tuple[str, ...]],
+) -> bool:
+    return (any(_sentinel_base(block.sentinel) in retired_sentinels for block in blocks)
+            or any(_retired_table_at(line, retired_tables) for line in text.splitlines()))
+
+
+def _strip_retired_tables(lines: list[str], retired_tables: frozenset[tuple[str, ...]]) -> list[str]:
+    """Drop each retired unmarked table: its header and body, up to the next
+    table header or ownership comment. Blank and comment lines that end the
+    body stay, since they preface whatever follows."""
+    if not retired_tables:
+        return lines
+    kept = list(lines)
+    index = 0
+    while index < len(kept):
+        if not _retired_table_at(kept[index], retired_tables):
+            index += 1
+            continue
+        end = index + 1
+        while end < len(kept) and not (
+            TABLE_HEADER_RE.match(kept[end].rstrip('\n')) or SENTINEL_RE.match(kept[end].rstrip('\n'))
+        ):
+            end += 1
+        while end > index + 1 and (not kept[end - 1].strip() or kept[end - 1].lstrip().startswith('#')):
+            end -= 1
+        if end < len(kept) and not kept[end].strip():
+            end += 1  # One separator blank goes with the table.
+        del kept[index:end]
+    return kept
 
 
 def _find_template_marker_line(lines: list[str]) -> int | None:

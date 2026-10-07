@@ -1,10 +1,11 @@
 """Content-free rolling windows the health snapshot summarizes.
 
-Four bounded process windows: the last 1,000 MCP calls by tool and outcome,
+Five bounded process windows: the last 1,000 MCP calls by tool and outcome,
 the last 1,000 recall calls by served state and stage timing, the last 1,000
-reranker attempts for the degradation objective, and faults from the last 24
-hours by kind. Entries carry codes, counts and durations only; no query,
-result text, identity or path enters a window.
+reranker attempts for the degradation objective, the last 1,000 memory writes
+by host runtime and where their model came from, and faults from the last 24
+hours by kind. Entries carry codes, counts, durations and host runtime names
+only; no query, result text, record identity or path enters a window.
 """
 from __future__ import annotations
 
@@ -83,11 +84,26 @@ class FaultWindow:
 MCP_CALLS = RollingWindow()
 RECALLS = RollingWindow()
 RERANK_ATTEMPTS = RollingWindow()
+WRITE_ATTRIBUTIONS = RollingWindow()
 FAULTS = FaultWindow()
 
 
 def record_mcp_call(tool: str, outcome: str, duration_ms: float) -> None:
     MCP_CALLS.record(tool=tool, outcome=outcome, duration_ms=round(duration_ms, 1))
+
+
+def record_write_attribution(client: str, source: str) -> None:
+    """One memory write: its host runtime and where its model came from."""
+    WRITE_ATTRIBUTIONS.record(client=client, source=source)
+
+
+def _attribution_window() -> dict:
+    by_client: dict[str, Counter] = {}
+    entries = WRITE_ATTRIBUTIONS.entries()
+    for entry in entries:
+        by_client.setdefault(str(entry['client']), Counter())[str(entry['source'])] += 1
+    return {'window': WRITE_ATTRIBUTIONS.capacity, 'count': len(entries),
+            'by_client': {client: dict(sorted(sources.items())) for client, sources in sorted(by_client.items())}}
 
 
 def record_recall(*, state: str, selection: str, depth: int, duration_ms: float, stages: dict | None = None) -> None:
@@ -146,9 +162,10 @@ def health_windows() -> dict:
                     'stages': _stage_percentiles(recalls)},
         'rerank_attempts': {**reranks, 'degraded': degraded,
                             'objective': {'max_degraded_per_window': 1, 'breached': degraded > 1}},
+        'write_attribution': _attribution_window(),
     }
 
 
-__all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'RERANK_BYPASS_OUTCOMES', 'FaultWindow',
-           'RollingWindow', 'health_windows', 'record_fault', 'record_mcp_call', 'record_recall',
-           'record_rerank_attempt', 'rerank_degraded_count']
+__all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'RERANK_BYPASS_OUTCOMES', 'WRITE_ATTRIBUTIONS',
+           'FaultWindow', 'RollingWindow', 'health_windows', 'record_fault', 'record_mcp_call', 'record_recall',
+           'record_rerank_attempt', 'record_write_attribution', 'rerank_degraded_count']

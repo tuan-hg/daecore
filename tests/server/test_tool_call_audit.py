@@ -109,6 +109,36 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     assert by_tool['recall'][0]['records_read'] >= 1
 
 
+def test_a_codex_write_records_the_model_its_call_carried(world):  # noqa: F811 - imported pytest fixture
+    from daecore.observability.rolling import health_windows
+
+    def reported() -> int:
+        by_client = health_windows()['write_attribution']['by_client']
+        return by_client.get('codex-mcp-client', {}).get('host_reported', 0)
+
+    before = reported()
+
+    async def session():
+        async with Client(application.mcp, read_timeout_seconds=60,
+                          client_info=Implementation(name='codex-mcp-client', version='0.160.1')) as client:
+            saved = await client.call_tool('remember', {'content': 'Codex settled the cache start time.', 'model': None},
+                                           meta={'callId': 'exec-1', 'x-codex-turn-metadata': {
+                                               'session_id': 's-1', 'thread_id': 's-1', 'turn_id': 't-1',
+                                               'model': 'gpt-6.1-sol', 'reasoning_effort': 'medium'}})
+            saved = json.loads(saved.content[0].text)
+            shown = await client.call_tool('inspect', {'id': saved['id']})
+            return saved, json.loads(shown.content[0].text)
+
+    saved, shown = asyncio.run(session())
+    assert saved['ok'], saved
+    assert not {notice['code'] for notice in saved.get('notices', [])} & {
+        'authoring_model_unknown', 'authoring_model_evidence_unavailable', 'authoring_model_conflict'}
+    assert 'gpt-6.1-sol' in json.dumps(shown) and 'host_reported' in json.dumps(shown)
+    [row] = [row for row in _rows() if row['tool'] == 'remember']
+    assert (row['requester'], row['attribution_source']) == ('codex-mcp-client', 'host_reported')
+    assert reported() == before + 1
+
+
 _RAW_SESSION = r"""
 import anyio, asyncio, json
 from daecore.relay import _RelayState, _stamp_daemon_meta

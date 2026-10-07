@@ -171,7 +171,12 @@ _MCP_EVENTS = {
         'degraded': BOOL,
         'degradation_reason': NULLABLE_STR,
     }, closed=True),
-    'write_audit': _schema(optional=_TOOL_CALL_AUDIT, closed=True),
+    'write_audit': _schema(optional={
+        **_TOOL_CALL_AUDIT,
+        # Where the write's model came from: `host_reported` (sent by the host
+        # with the call), `caller_declared`, or `unknown`.
+        'attribution_source': STR,
+    }, closed=True),
     'rate_limited': _schema(optional={
         'tool': STR,
         'client_id': STR,

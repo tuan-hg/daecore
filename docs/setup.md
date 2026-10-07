@@ -243,8 +243,9 @@ Per-host notes:
   profile's `.claude.json`; without it, the default paths are
   `~/.claude/rules/` and `~/.claude.json`. User rules load for every project at session
   start, and a wholly Daecore-named file means no user-authored instruction
-  file is section-merged. Setup makes no `settings.json` change and installs
-  no hooks.
+  file is section-merged. Setup installs no hooks and writes nothing new to
+  `settings.json`; it only removes the attribution hook an earlier version put
+  there.
 - **Cursor** documents no user-scoped instruction file, so its one
   contract-backed user-scoped model-visible channel is the `sessionStart`
   hook's `additional_context`. The owned script is static — the Constitution

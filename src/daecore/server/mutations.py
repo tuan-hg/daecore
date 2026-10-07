@@ -53,9 +53,13 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
     runtime = extract_agent_attribution(ctx)[0]
     agent = memory_producer_id(runtime)
     try:
-        effective_model, attribution, attribution_notices = resolve_model_attribution(
-            arguments.get('model'), ctx, tool_name,
-        )
+        effective_model, attribution, attribution_notices = resolve_model_attribution(arguments.get('model'), ctx)
+
+        def audited(result: PendingToolResult) -> PendingToolResult:
+            # The call's audit row records where this call's model evidence came from.
+            result.audit = {**(result.audit or {}), 'attribution_source': attribution['source']}
+            return result
+
         store = get_context().memory_store()
         with MutationInvocation(store, tool_name, arguments, agent=agent,
                                 workspace_id=_resolve_workspace(ctx), model_attribution=attribution,
@@ -78,7 +82,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                     # The reservation still binds the request, but all attempted
                     # domain writes roll back. There is no committed outcome.
                     result.validate(function)
-                    return result
+                    return audited(result)
             result.packet['retry'] = {'replayed': replayed, 'result_availability': invocation.availability}
             if attribution_notices:
                 from daecore.server.notices import tool_notices
@@ -86,7 +90,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                 result.packet.setdefault('notices', []).extend(tool_notices(attribution_notices))
             result.validate(function)
             if replayed:
-                return result
+                return audited(result)
             unexpected = result.packet.keys() - _OUTCOME_FIELDS - {'duration_ms', 'notices', 'retry'}
             if unexpected:
                 raise ValueError('mutation result has no approved replay disclosure for: ' + ', '.join(sorted(unexpected)))
@@ -113,7 +117,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
             from daecore.server.notices import tool_notices
 
             result.packet.setdefault('notices', []).extend(tool_notices(['projection_wakeup_deferred']))
-        return result
+        return audited(result)
     except InvalidModelDeclaration as exc:
         return PendingToolResult(envelope(tool_name, outcome='refused', ok=False, code='invalid_model',
                                           error=str(exc), duration_ms=0.0))

@@ -356,7 +356,7 @@ def _json_contentless(value: Any) -> bool:
 
 
 def _user_scope_targets() -> list[UninstallItem]:
-    """One removal item per host-inventory artifact row.
+    """One removal item per host-inventory artifact row and retired entry.
 
     The install and removal facts are the same declaration
     (`daecore.setup.hosts`), so this cannot drift from what setup writes.
@@ -364,17 +364,34 @@ def _user_scope_targets() -> list[UninstallItem]:
     out: list[UninstallItem] = []
     for integration in HOST_INTEGRATIONS:
         for artifact in integration.artifacts:
+            # A retired entry in the same file goes with the file's own removal,
+            # so a configuration no update has reached is still unwound.
+            same_file = [entry.removal for entry in integration.retired if entry.relpath == artifact.relpath]
             for target in integration.artifact_paths(artifact):
                 removal = artifact.removal
                 out.append(UninstallItem(
                     target_path=target,
                     kind=removal.kind,
-                    sentinels=list(removal.sentinels),
-                    json_paths=list(removal.json_paths),
+                    sentinels=[*removal.sentinels, *(s for entry in same_file for s in entry.sentinels)],
+                    json_paths=[*removal.json_paths, *(p for entry in same_file for p in entry.json_paths)],
                     md_section=removal.md_section,
                     sentinel_substring=removal.sentinel_substring,
                     rationale=artifact.rationale,
                 ))
+        current = {artifact.relpath for artifact in integration.artifacts}
+        for retired in integration.retired:
+            if retired.relpath in current:
+                continue
+            removal = retired.removal
+            out.append(UninstallItem(
+                target_path=integration.retired_path(retired),
+                kind=removal.kind,
+                sentinels=list(removal.sentinels),
+                json_paths=list(removal.json_paths),
+                md_section=removal.md_section,
+                sentinel_substring=removal.sentinel_substring,
+                rationale=retired.rationale,
+            ))
     return out
 
 

@@ -212,9 +212,10 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
         for artifact in integration.artifacts
         for target in integration.artifact_paths(artifact)
     ]
+    retired = [integration.retired_path(entry) for integration in HOST_INTEGRATIONS for entry in integration.retired]
 
-    assert len(targets) == 11
-    for target in targets:
+    assert (len(targets), len(retired)) == (10, 2)
+    for target in (*targets, *retired):
         assert target.is_relative_to(tmp_path), target
 
 

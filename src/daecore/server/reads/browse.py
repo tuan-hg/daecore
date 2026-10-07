@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,6 +20,7 @@ from daecore.memory.canonical.query_projection import (
     padded_time_sql,
     records_phrase_query,
 )
+from daecore.memory.records.authoring import model_key, model_key_sql
 from daecore.server.reads.dating import (
     RECORDED,
     STORED_BASIS_SQL,
@@ -342,6 +344,10 @@ def _attribution_sql(alias: str, predicate: dict[str, Any]) -> tuple[list[str], 
         expression = f"json_extract({alias}.payload, '$.metadata.{key}')"
         if predicate[key] is None:
             clauses.append(f'{expression} IS NULL')
+        elif key == 'model':
+            # One model declared in several spellings is one model.
+            clauses.append(f'{model_key_sql(expression)} = ?')
+            params.append(model_key(predicate[key]))
         else:
             clauses.append(f'{expression} = ?')
             params.append(predicate[key])
@@ -1157,8 +1163,28 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
     raise ValueError(dimension)
 
 
+def _spelled_models(contributions: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Contributions with each model shown in its key's most frequent spelling.
+
+    Spellings that differ only in case or separators group as one model; the
+    group shows the spelling the population used most (the first in sorted
+    order on a tie). Stored values are untouched.
+    """
+    spellings: dict[str, Counter] = {}
+    for items in contributions.values():
+        for item in items:
+            if isinstance(item.get('model'), str):
+                spellings.setdefault(model_key(item['model']), Counter())[item['model']] += 1
+    shown = {key: min(counts.items(), key=lambda pair: (-pair[1], pair[0]))[0] for key, counts in spellings.items()}
+    return {record_id: [{**item, 'model': shown[model_key(item['model'])]} if isinstance(item.get('model'), str)
+                        else item for item in items]
+            for record_id, items in contributions.items()}
+
+
 def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, Any]]],
            dimensions: tuple[str, ...], corpus: dict[str, Any] | None) -> dict[str, Any]:
+    if {'creator_model', 'contributor_model'} & set(dimensions):
+        contributions = _spelled_models(contributions)
     contributor_dims = [dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS]
     plain_dims = [dimension for dimension in dimensions if dimension not in _CONTRIBUTOR_DIMENSIONS]
     buckets: dict[tuple, set[str]] = {}

@@ -485,9 +485,9 @@ def test_unusable_host_interpreter_refuses_before_writing_configuration(wired, t
     assert not render_mod.relay_script_path().exists()
 
 
-def test_mcp_and_authoring_hook_depend_on_the_stable_relay(wired, monkeypatch):
-    """A failed relay copy blocks MCP registration and the authoring hook; the
-    constitution surface launches nothing and has no relay dependency."""
+def test_mcp_registration_depends_on_the_stable_relay(wired, monkeypatch):
+    """A failed relay copy blocks MCP registration; the constitution surface
+    launches nothing and has no relay dependency."""
     relay_source = wired.home / 'fake-relay' / 'mcp_relay.py'
     relay_source.parent.mkdir(parents=True)
     relay_source.write_text('# fake relay\n', encoding='utf-8')
@@ -497,7 +497,7 @@ def test_mcp_and_authoring_hook_depend_on_the_stable_relay(wired, monkeypatch):
 
     assert not isinstance(resolved, int)
     dependent = {item.target_path for _host_plan, item in resolved.relay_dependent_items}
-    assert dependent == {wired.claude_mcp, wired.home / '.claude' / 'settings.json'}
+    assert dependent == {wired.claude_mcp}
 
 
 def _relay_plan(source: Path, destination: Path) -> cli.ResolvedSetupPlan:

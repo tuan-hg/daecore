@@ -846,10 +846,18 @@ class RerankWindow(TypedDict):
     objective: RerankObjective
 
 
+class AttributionWindow(TypedDict):
+    window: int
+    count: int
+    # Host runtime -> where each recent write's model came from -> count.
+    by_client: dict[str, dict[str, int]]
+
+
 class HealthWindows(TypedDict):
     mcp_calls: CallWindow
     recalls: RecallWindow
     rerank_attempts: RerankWindow
+    write_attribution: AttributionWindow
 
 
 class FaultWindowSnapshot(TypedDict):

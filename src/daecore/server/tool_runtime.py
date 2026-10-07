@@ -187,18 +187,6 @@ class ToolRequestMiddleware:
         # audited, as an unregistered tool.
         tool_name = params.get('name') if isinstance(params.get('name'), str) else ''
         arguments = params.get('arguments')
-        if isinstance(arguments, Mapping) and '__daecore_authoring' in arguments:
-            from daecore.relay import stamp_authoring_meta
-
-            # A stable relay deliberately survives runtime updates. Its old
-            # process may still forward the hook envelope as an argument;
-            # normalize it here before the unchanged public schema guard.
-            frame = {'method': 'tools/call', 'params': {**params, 'arguments': dict(arguments)}}
-            stamp_authoring_meta(frame)
-            params = ctx.params = frame['params']
-            ctx.meta = params.get('_meta')
-            arguments = params['arguments']
-
         started = time.perf_counter()
         audit = _CallAudit(tool_name, arguments if isinstance(arguments, Mapping) else None)
         audit_token = _CALL_AUDIT.set(audit)
@@ -399,6 +387,10 @@ def _emit_call_audit(audit: _CallAudit, ctx: Any | None, *, result: Any, failure
         row.update(audit.facts)
         append_mcp_event('write_audit' if tool in write_audit_tools() else 'read_audit',
                          'info' if failure is None and outcome not in {'refused', 'error'} else 'warn', **row)
+        if 'attribution_source' in row:
+            from daecore.observability.rolling import record_write_attribution
+
+            record_write_attribution(row['requester'], row['attribution_source'])
     except Exception:  # noqa: BLE001 — audit failure cannot surface to the caller
         pass
 

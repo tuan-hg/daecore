@@ -42,6 +42,7 @@ _REASON_ACTIONS = {
     ),
     "event_schema_patch_required": "Update Daecore, then run `daecore doctor --deep`.",
     "host_integration_drift": "Run `daecore setup`.",
+    "host_model_evidence_missing": "Check that the host is current and that its Daecore connection is the relay.",
     "host_plan_failed": "Run `daecore setup --check`.",
     "memory_consistency_failed": "Run `daecore doctor --deep` before changing memory state.",
     "memory_projection_pending": "Run `daecore sync`.",

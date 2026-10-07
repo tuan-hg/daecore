@@ -53,6 +53,10 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("targets", "managed file", "managed files", False),
         ("managed_hosts", "host", "hosts", False),
     ),
+    "host_model_evidence_missing": (
+        ("writes_without_model_evidence", "write without its model", "writes without their model", False),
+        ("model_evidence_writes", "recent host write", "recent host writes", False),
+    ),
     "memory_consistency_failed": (
         ("consistency_faults", "consistency fault", "consistency faults", False),
         ("records", "record", "records", False),
@@ -179,6 +183,10 @@ _REASON_MESSAGES = {
     "event_schema_probe_crashed": "Event-record inspection could not complete.",
     "host_integration_drift": "Managed host files differ from the current Daecore templates.",
     "host_integration_not_installed": "No supported agent-host integration is installed.",
+    "host_model_evidence_missing": (
+        "A host that sends the model with each call sent a recent write without it, "
+        "so that write kept only the agent's declared model."
+    ),
     "host_plan_failed": "The managed host-file plan could not be resolved safely.",
     "insufficient_scratch_space": "There is not enough temporary space for the complete scan.",
     "installation_disabled": (

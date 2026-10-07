@@ -116,7 +116,7 @@ def test_health_windows_report_calls_by_tool_and_outcome(monkeypatch):
     rolling.record_mcp_call('recall', 'completed', 100.0)
     rolling.record_mcp_call('remember', 'refused:action_preflight.content_invalid', 2.0)
     windows = rolling.health_windows()
-    assert set(windows) == {'mcp_calls', 'recalls', 'rerank_attempts'}
+    assert set(windows) == {'mcp_calls', 'recalls', 'rerank_attempts', 'write_attribution'}
     assert windows['mcp_calls']['by_tool'] == {'recall': 1, 'remember': 1}
     assert windows['mcp_calls']['by_outcome'] == {'completed': 1, 'refused:action_preflight.content_invalid': 1}
     assert windows['mcp_calls']['count'] == 2
@@ -148,3 +148,14 @@ def test_temporary_gpu_pressure_remains_degraded_without_becoming_a_provider_fau
     assert rolling.FAULTS.snapshot()['count'] == 0
     rolling.record_rerank_attempt('gpu_execution_timeout', 30.)
     assert rolling.FAULTS.snapshot()['by_kind'] == {'rerank:gpu_execution_timeout': 1}
+
+
+def test_write_attributions_count_each_host_by_where_its_model_came_from(monkeypatch):
+    monkeypatch.setattr(rolling, 'WRITE_ATTRIBUTIONS', rolling.RollingWindow(capacity=3))
+    for client, source in (('claude-code', 'caller_declared'), ('codex-mcp-client', 'host_reported'),
+                           ('codex-mcp-client', 'host_reported'), ('codex-mcp-client', 'caller_declared')):
+        rolling.record_write_attribution(client, source)
+    window = rolling.health_windows()['write_attribution']
+    # The window keeps the last three writes.
+    assert window == {'window': 3, 'count': 3, 'by_client': {
+        'codex-mcp-client': {'caller_declared': 1, 'host_reported': 2}}}
