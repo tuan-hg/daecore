@@ -30,8 +30,9 @@ _EARLIER_BLOCKS = (
     '[mcp_servers.daecore.tools.recall_lessons]\napproval_mode = "approve"\n'
 )
 # Codex writes a per-tool approval table when a user approves a tool for good.
+# Setup approves no correction tool, so the update_citations table stays the user's.
 _CODEX_APPROVALS = ('[mcp_servers.daecore.tools.inspect_memory]\napproval_mode = "approve"\n\n'
-                    '[mcp_servers.daecore.tools.health]\napproval_mode = "approve"\n\n')
+                    '[mcp_servers.daecore.tools.update_citations]\napproval_mode = "approve"\n\n')
 _CODEX_USER = ('\n[[hooks.PreToolUse]]\nmatcher = "Bash"\n[[hooks.PreToolUse.hooks]]\ntype = "command"\n'
                'command = "user-guard"\n\n[profiles.work]\nmodel = "gpt-6.1-sol"\n')
 # User text that reads like setup structure when taken line by line.
@@ -108,8 +109,8 @@ def test_an_update_removes_what_an_earlier_template_shipped_and_keeps_the_users(
     document = tomllib.loads(payload)
     assert 'hooks.authoring' not in payload and 'owned-attribution-hook' not in payload
     assert [group['matcher'] for group in document['hooks']['PreToolUse']] == ['Bash']
-    assert set(document['mcp_servers']['daecore']['tools']) == {
-        'recall', 'timeline', 'recent_context', 'inspect', 'remember', 'health'}
+    shipped = tomllib.loads(_codex_template())['mcp_servers']['daecore']['tools']
+    assert set(document['mcp_servers']['daecore']['tools']) == {*shipped, 'update_citations'}
     assert document['profiles'] == {'work': {'model': 'gpt-6.1-sol'}}
 
     assert apply_plans([plan]).failed == 0
@@ -128,7 +129,7 @@ def test_tool_approvals_are_pruned_only_against_the_served_tools():
     assert untouched.action is MergeAction.NOOP
     assert pruned.action is MergeAction.STALE_REFRESH
     tools = tomllib.loads(pruned.payload)['mcp_servers']['daecore']['tools']
-    assert 'inspect_memory' not in tools and tools['health'] == {'approval_mode': 'approve'}
+    assert 'inspect_memory' not in tools and tools['update_citations'] == {'approval_mode': 'approve'}
 
 
 def test_a_host_reordering_owned_blocks_is_not_an_edit():
@@ -211,7 +212,8 @@ def test_line_separators_inside_a_string_stay_string_content(separator):
     assert tomllib.loads(removed) == {'profiles': {'work': {'note': text}}}
 
 
-@pytest.mark.parametrize('header', ['[mcp_servers."daecore".tools.health]', '[mcp_servers . daecore . tools . health]'])
+@pytest.mark.parametrize('header', ['[mcp_servers."daecore".tools.update_citations]',
+                                    '[mcp_servers . daecore . tools . update_citations]'])
 def test_uninstall_reaches_server_tables_however_their_keys_are_spelled(header):
     installed = _install(_codex_template()) + f'\n{header}\napproval_mode = "approve"\n\n[profiles.work]\nmodel = "m"\n'
 
@@ -223,7 +225,7 @@ def test_uninstall_reaches_server_tables_however_their_keys_are_spelled(header):
 def test_uninstall_keeps_a_healthy_server_beside_a_stranded_one():
     installed = ('[mcp_servers.custom]\ncommand = "custom-server"\n\n'
                  '# _daecore_owned: codex.mcp_servers.custom.env@1\n[mcp_servers.custom.env]\nLEVEL = "1"\n\n'
-                 + _install(_codex_template()) + '\n[mcp_servers.daecore.tools.health]\napproval_mode = "approve"\n')
+                 + _install(_codex_template()) + '\n[mcp_servers.daecore.tools.update_citations]\napproval_mode = "approve"\n')
 
     removed, changed = TomlBlockEngine().remove(installed, ['codex.mcp_servers.daecore@1'])
 
@@ -240,7 +242,7 @@ def test_uninstall_refuses_what_it_cannot_leave_launchable():
 
 def test_a_served_approval_right_after_an_owned_table_stays_the_hosts():
     template = _codex_template()
-    approval = '[mcp_servers.daecore.tools.health]\napproval_mode = "approve"\n'
+    approval = '[mcp_servers.daecore.tools.update_citations]\napproval_mode = "approve"\n'
     installed = _install(template)
     assert installed.count('tool_timeout_sec = 30\n') == 1
     existing = installed.replace('tool_timeout_sec = 30\n', 'tool_timeout_sec = 30\n' + approval)
@@ -252,12 +254,29 @@ def test_a_served_approval_right_after_an_owned_table_stays_the_hosts():
 
     assert same.action is MergeAction.NOOP
     assert newer.action is MergeAction.STALE_REFRESH
-    assert tomllib.loads(newer.payload)['mcp_servers']['daecore']['tools']['health'] == {'approval_mode': 'approve'}
+    tools = tomllib.loads(newer.payload)['mcp_servers']['daecore']['tools']
+    assert tools['update_citations'] == {'approval_mode': 'approve'}
+
+
+def test_a_host_approval_for_a_tool_setup_now_approves_becomes_setups_block():
+    template = _codex_template()
+    block = ('# _daecore_owned: codex.mcp_servers.daecore.tools.health@1\n'
+             '[mcp_servers.daecore.tools.health]\napproval_mode = "approve"\n\n')
+    earlier = template.replace(block, '')
+    assert earlier != template
+    existing = _install(earlier) + '\n[mcp_servers.daecore.tools.health]\napproval_mode = "approve"\n'
+
+    plan = _engine().plan(existing, template, '0.3.0', template_hash=compute_content_hash(template))
+
+    assert plan.action is MergeAction.STALE_REFRESH
+    assert plan.payload.count('[mcp_servers.daecore.tools.health]') == 1
+    assert block.rstrip('\n') in plan.payload
+    assert tomllib.loads(plan.payload)['mcp_servers']['daecore']['tools']['health'] == {'approval_mode': 'approve'}
 
 
 def test_a_renamed_server_leaves_no_table_without_a_transport():
     template = _codex_template()
-    existing = _install(template) + '\n[mcp_servers.daecore.tools.health]\napproval_mode = "approve"\n'
+    existing = _install(template) + '\n[mcp_servers.daecore.tools.update_citations]\napproval_mode = "approve"\n'
     renamed = template.replace('mcp_servers.daecore', 'mcp_servers.daecore_next')
     assert renamed != template
 

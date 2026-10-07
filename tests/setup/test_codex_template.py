@@ -44,10 +44,19 @@ def _wired_tool_names(rendered: str) -> tuple[str, ...]:
 _TOOL_BLOCKS = len(_wired_tool_names(_load_codex_template()))
 
 
-def test_codex_template_wires_exactly_the_current_public_tools():
-    """Every approval block must name a tool the server actually exposes.
+def _approved_tools() -> set[str]:
+    """Every tool that only reads, plus remember."""
+    from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES, write_audit_tools
 
-    A block for a retired tool is not inert: it persists into the operator's
+    return set(PUBLIC_MCP_TOOL_NAMES - write_audit_tools()) | {'remember'}
+
+
+def test_codex_template_approves_every_read_tool_and_remember():
+    """Setup approves each tool that only reads, and remember; the memory
+    corrections stay under Codex's own approval policy.
+
+    Every block must also name a tool the server actually exposes. A block for
+    a retired tool is not inert: it persists into the operator's
     `~/.codex/config.toml` as a Daecore-owned region, so a name that no longer
     resolves would sit there as permanent unreachable configuration.
     """
@@ -56,9 +65,7 @@ def test_codex_template_wires_exactly_the_current_public_tools():
     wired = _wired_tool_names(_load_codex_template())
 
     assert len(set(wired)) == len(wired), f'duplicate tool blocks: {wired}'
-    assert set(wired) == {
-        'recall', 'timeline', 'recent_context', 'inspect', 'remember',
-    }
+    assert set(wired) == _approved_tools()
     assert set(wired) <= set(PUBLIC_MCP_TOOL_NAMES)
 
 
@@ -101,9 +108,7 @@ def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_pa
     assert parsed['env']['DAECORE_CLI'] == daecore_cli
     assert parsed['env']['DAECORE_DAEMON_PORT'] == '7424'
     assert parsed['env']['DAECORE_MCP_RATE_LIMIT_PER_MIN'] == '180'
-    assert set(parsed['tools']) == {
-        'recall', 'timeline', 'recent_context', 'inspect', 'remember',
-    }
+    assert set(parsed['tools']) == _approved_tools()
 
 
 # === Tool `approval_mode` — Daecore-config-rendered, not hand-edited ===
@@ -119,8 +124,8 @@ def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_pa
 
 
 def test_codex_template_default_approval_mode_renders_approve():
-    """No operator override in daecore.toml -> every Daecore tool block keeps
-    Codex's own interactive-approval default. Counts every block so a
+    """No operator override in daecore.toml -> every Daecore tool block renders
+    "approve", so Codex runs the tool without asking. Counts every block so a
     substitution miss on any single line doesn't slip through as a partial
     pass, and checks for the raw placeholder so a missed `as_mapping()` key
     would fail loudly instead of shipping `{{codex_approval_mode}}` verbatim

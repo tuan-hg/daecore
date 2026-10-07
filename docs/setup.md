@@ -371,13 +371,10 @@ edit. To remove Daecore from one host by hand, delete the content between
 marker comments themselves are inert.
 
 **Known limitation — deferred MCP tools.** Claude Code currently defers MCP
-tools beyond a certain count, so `mcp__daecore__remember` and the `recall_*`
-tools may need a `ToolSearch` prep call first — for example
+tools beyond a certain count, so `mcp__daecore__remember` and the other
+Daecore tools may need a `ToolSearch` prep call first — for example
 `ToolSearch(query="select:mcp__daecore__remember")`. No host-side workaround
-exists today. Codex CLI adopters can set `[setup.codex] approval_mode = "auto"`
-in `~/.daecore/daecore.toml` (then re-run `daecore setup`) to remove the
-approval-prompt friction across every Daecore tool block — see
-[`integration/codex.md`](integration/codex.md#tool-approval).
+exists today.
 
 ## Removing Daecore
 

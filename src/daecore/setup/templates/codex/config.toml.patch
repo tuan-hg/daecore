@@ -26,11 +26,11 @@ DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 
 # Tool approval mode is rendered from Daecore config, not hand-edited here:
 # a direct edit inside this owned block is discarded the next time
-# `daecore setup` or `daecore update` re-renders it. Set
-# `[setup.codex] approval_mode = "auto"` in ~/.daecore/daecore.toml (default
-# "approve") to flip every tool below in one place — the recall and
-# inspect tools are read-only over the local corpus and remember is
-# local-only with lifecycle gating, so both are safe candidates for "auto".
+# `daecore setup` or `daecore update` re-renders it. The default "approve"
+# runs every tool below without asking: each one reads local memory, sources
+# or runtime state, and remember writes local memory under lifecycle gating.
+# Set `[setup.codex] approval_mode = "auto"` in ~/.daecore/daecore.toml to
+# leave each call to Codex's approval policy instead.
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.recall@1
 [mcp_servers.daecore.tools.recall]
@@ -46,6 +46,22 @@ approval_mode = "{{codex_approval_mode}}"
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.inspect@1
 [mcp_servers.daecore.tools.inspect]
+approval_mode = "{{codex_approval_mode}}"
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.browse@1
+[mcp_servers.daecore.tools.browse]
+approval_mode = "{{codex_approval_mode}}"
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.explore_link@1
+[mcp_servers.daecore.tools.explore_link]
+approval_mode = "{{codex_approval_mode}}"
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.fetch_stats@1
+[mcp_servers.daecore.tools.fetch_stats]
+approval_mode = "{{codex_approval_mode}}"
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.health@1
+[mcp_servers.daecore.tools.health]
 approval_mode = "{{codex_approval_mode}}"
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.remember@1

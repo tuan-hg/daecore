@@ -532,8 +532,8 @@ class Config:
 
 
 # Codex renders one `approval_mode` value into every Daecore MCP tool block
-# (`setup/templates/codex/config.toml.patch`). Closed set: Codex itself only
-# recognizes these two approval modes for an MCP tool entry.
+# (`setup/templates/codex/config.toml.patch`): `approve` runs those tools
+# without asking, and `auto` leaves each call to Codex's approval policy.
 VALID_CODEX_APPROVAL_MODES = frozenset({'approve', 'auto'})
 
 
@@ -544,8 +544,7 @@ class SetupConfig:
     daemon_port: int = 7424
     daemon_bind_host: str = '127.0.0.1'
     # `[setup.codex] approval_mode` — rendered into every Daecore tool block in
-    # the Codex config.toml template. Default 'approve' matches Codex's own
-    # interactive-approval default. This is the ONLY way to change it: the
+    # the Codex config.toml template. This is the ONLY way to change it: the
     # rendered block is Daecore-owned, and `daecore setup` / `daecore update`
     # force-converge it back to whatever this config resolves to on every run,
     # discarding any direct hand-edit inside the owned block.

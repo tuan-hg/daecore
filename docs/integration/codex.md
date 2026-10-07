@@ -74,16 +74,25 @@ backslashes are escaped accordingly.
 
 ## Tool approval
 
-Every Daecore tool block renders the same `approval_mode`, sourced from
-Daecore config rather than hand-edited in this file. A direct edit inside
-an owned block is discarded the next time `daecore setup` or `daecore update`
-re-renders it. Set the value in the installation authority at
-`~/.daecore/daecore.toml` so updates launched from any directory preserve it:
+Setup writes an approval block for every tool that reads local memory,
+sources or runtime state, and for `remember`, which writes local memory under
+lifecycle gating. The memory correction tools get no block, so Codex applies
+its own approval policy to them.
+
+Every block renders the same `approval_mode`, sourced from Daecore config
+rather than hand-edited in this file. A direct edit inside an owned block is
+discarded the next time `daecore setup` or `daecore update` re-renders it.
+Set the value in the installation authority at `~/.daecore/daecore.toml` so
+updates launched from any directory preserve it:
 
 ```toml
 [setup.codex]
-approval_mode = "auto"   # default "approve" (Codex's own interactive default)
+approval_mode = "auto"   # default "approve"
 ```
+
+The default `approve` lets Codex run these tools without asking. `auto`
+leaves each call to Codex's approval policy, which asks before running a
+Daecore tool; a non-interactive run such as `codex exec` declines the call.
 
 Repository-local configuration does not overlay this value. The installation
 authority is the only setup source.
@@ -98,14 +107,12 @@ approval_mode = "auto"
 ```
 
 The setting applies uniformly to every rendered tool block — there is no
-per-tool override. The `recall`, `timeline`, `recent_context`, and
-`inspect` tools are read-only over the local corpus; `remember` is
-local-only with lifecycle gating — all of them are safe candidates for
-`auto`.
+per-tool override.
 
 When you approve a tool for good, Codex writes its own unmarked
-`[mcp_servers.daecore.tools.<name>]` table. Setup and `daecore update` keep
-those tables for tools Daecore serves and remove them for tools it no longer
+`[mcp_servers.daecore.tools.<name>]` table. Setup and `daecore update`
+replace such a table with setup's block for a tool listed above, keep it for
+the other tools Daecore serves, and remove it for tools Daecore no longer
 serves.
 
 ## Handling an existing non-sentinel block
