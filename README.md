@@ -349,7 +349,8 @@ Hidden verbs remain callable by name.
 
 Evaluation is a source-tree development job, not an installed Daecore command.
 The repository keeps its governed harnesses and fixtures under
-[`eval/`](eval/README.md), with reusable memory scoring under `daecore.eval`.
+[`eval/`](eval/README.md), with reusable memory scoring under `daecore.eval`,
+which the published package leaves out.
 The retired assessment-derived training export and live context-bundle capture
 have no hidden replacement. There is no forgetting sweep to schedule:
 dormancy is a derived deadline read at query time. Historical coactivation

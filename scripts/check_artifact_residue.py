@@ -46,8 +46,7 @@ FORBIDDEN: list[tuple[re.Pattern[str], str]] = [
 
 # Forbidden first path segments. Member paths are normalized before matching —
 # a source archive is stripped of its generated root — so these anchor at the
-# distribution root. The runtime package's own `eval` subpackage lives under
-# `daecore/eval/` and is unaffected.
+# distribution root.
 FORBIDDEN_ROOTS: dict[str, str] = {
     "tests": "test suite (build exclusion)",
     "eval": "evaluation surface (build exclusion)",
@@ -65,6 +64,9 @@ FORBIDDEN_ROOTS: dict[str, str] = {
 # Forbidden path prefixes for surfaces nested under an otherwise shippable root.
 FORBIDDEN_PREFIXES: dict[str, str] = {
     "docs/master-design/": "private design canon",
+    # A wheel holds the package at its root; a source archive under src/.
+    "daecore/eval/": "evaluation package (build exclusion)",
+    "src/daecore/eval/": "evaluation package (build exclusion)",
 }
 
 # Forbidden anywhere in a member path.

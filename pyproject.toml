@@ -209,6 +209,8 @@ exclude = [
     "attic/**",
     # Git ignore rules alone are not a distribution boundary.
     "/docs/master-design",
+    # Evaluation code serves source-tree development; nothing installed imports it.
+    "/src/daecore/eval",
 ]
 
 [tool.hatch.build.targets.wheel]

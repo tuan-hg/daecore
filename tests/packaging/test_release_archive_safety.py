@@ -83,6 +83,11 @@ def test_validator_rejects_unsafe_member_paths(residue, name: str, expected: str
         residue.validate_member_name(name)
 
 
+@pytest.mark.parametrize('name', ['daecore/eval/memory.py', 'src/daecore/eval/memory.py'])
+def test_the_evaluation_package_is_residue_in_either_archive(residue, name: str) -> None:
+    assert residue.forbidden_path_reason(name) == 'evaluation package (build exclusion)'
+
+
 def test_validator_accepts_ordinary_member_paths(residue) -> None:
     for name in ('daecore/__init__.py', '_daecore_entry.py', 'src/daecore/setup/templates/x.tmpl'):
         assert residue.validate_member_name(name) is None

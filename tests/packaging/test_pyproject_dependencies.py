@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import tarfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 import pytest
 from hatchling.builders.sdist import SdistBuilder
+from hatchling.builders.wheel import WheelBuilder
 from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -190,6 +192,35 @@ def test_release_sdist_selects_public_roots_without_nested_namesakes(
 
     assert set(public) <= members
     assert members == set(public) | {'PKG-INFO'}
+
+
+def test_distributions_leave_out_the_evaluation_package(tmp_path: Path) -> None:
+    """Evaluation code serves source-tree development, so neither archive carries it."""
+    files = {
+        'src/daecore/__init__.py': '',
+        'src/daecore/_version.py': "__version__ = '0.2.0'\n",
+        'src/daecore/eval/__init__.py': '',
+        'src/daecore/eval/memory.py': 'SCORE = 1\n',
+        'src/_daecore_entry.py': '',
+        'pyproject.toml': (ROOT / 'pyproject.toml').read_text(encoding='utf-8'),
+        'README.md': 'Public readme',
+        'LICENSE': 'Public license',
+        'NOTICE': 'Public attributions',
+    }
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8')
+
+    wheel, = WheelBuilder(str(tmp_path)).build(directory=str(tmp_path / 'dist'))
+    sdist, = SdistBuilder(str(tmp_path)).build(directory=str(tmp_path / 'dist'))
+    with zipfile.ZipFile(wheel) as archive:
+        wheel_names = archive.namelist()
+    with tarfile.open(sdist) as archive:
+        sdist_names = [member.name.split('/', 1)[1] for member in archive.getmembers() if member.isfile()]
+
+    assert 'daecore/__init__.py' in wheel_names and 'src/daecore/__init__.py' in sdist_names
+    assert not [name for name in (*wheel_names, *sdist_names) if 'daecore/eval' in name]
 
 
 def test_readme_documents_canonical_install_and_language_limit() -> None:
