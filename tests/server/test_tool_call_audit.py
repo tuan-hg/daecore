@@ -19,6 +19,8 @@ from mcp.client import Client
 from mcp.shared.exceptions import MCPError
 from mcp.types import Implementation
 
+from daecore.memory.canonical.errors import MemoryStoreWriteError
+from daecore.memory.canonical.retry_outcomes import MutationRetryError
 from daecore.observability.semconv import validate_event_record
 from daecore.paths import home
 from daecore.server import application
@@ -137,6 +139,44 @@ def test_a_codex_write_records_the_model_its_call_carried(world):  # noqa: F811 
     [row] = [row for row in _rows() if row['tool'] == 'remember']
     assert (row['requester'], row['attribution_source']) == ('codex-mcp-client', 'host_reported')
     assert reported() == before + 1
+
+
+@pytest.mark.parametrize('failure,outcome,code', [
+    (lambda: MutationRetryError('mutation_in_progress', 'A mutation holds this slot.', retryable=True),
+     'refused', 'mutation_in_progress'),
+    (lambda: MemoryStoreWriteError('persistence unconfirmed'), 'error', 'mutation_outcome_unconfirmed'),
+])
+def test_a_write_that_fails_after_attribution_keeps_its_source(world, monkeypatch, failure, outcome, code):  # noqa: F811 - imported pytest fixture
+    from daecore.observability.rolling import health_windows
+    from daecore.server import mutations
+
+    class FailingInvocation:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            raise failure()
+
+        def __exit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr(mutations, 'MutationInvocation', FailingInvocation)
+    before = health_windows()['write_attribution']['by_client'].get('codex-mcp-client', {}).get('host_reported', 0)
+
+    async def session():
+        async with Client(application.mcp, read_timeout_seconds=60,
+                          client_info=Implementation(name='codex-mcp-client', version='0.160.1')) as client:
+            result = await client.call_tool('remember', {'content': 'A write whose outcome is lost.', 'model': None},
+                                            meta={'callId': 'exec-2', 'x-codex-turn-metadata': {
+                                                'session_id': 's-2', 'thread_id': 's-2', 'turn_id': 't-2',
+                                                'model': 'gpt-6.1-sol', 'reasoning_effort': 'medium'}})
+            return json.loads(result.content[0].text)
+
+    packet = asyncio.run(session())
+    assert (packet['outcome'], packet['code']) == (outcome, code)
+    [row] = [row for row in _rows() if row['tool'] == 'remember']
+    assert (row['outcome'], row['code'], row['attribution_source']) == (outcome, code, 'host_reported')
+    assert health_windows()['write_attribution']['by_client']['codex-mcp-client']['host_reported'] == before + 1
 
 
 _RAW_SESSION = r"""

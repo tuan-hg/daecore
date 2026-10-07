@@ -243,9 +243,8 @@ Per-host notes:
   profile's `.claude.json`; without it, the default paths are
   `~/.claude/rules/` and `~/.claude.json`. User rules load for every project at session
   start, and a wholly Daecore-named file means no user-authored instruction
-  file is section-merged. Setup installs no hooks and writes nothing new to
-  `settings.json`; it only removes the attribution hook an earlier version put
-  there.
+  file is section-merged. Setup installs no hooks and writes nothing to
+  `settings.json`.
 - **Cursor** documents no user-scoped instruction file, so its one
   contract-backed user-scoped model-visible channel is the `sessionStart`
   hook's `additional_context`. The owned script is static — the Constitution
@@ -266,7 +265,10 @@ patch for the JSON registrations, sentinel-aware TOML blocks for Codex
 `config.toml`. Adjacent user-authored content is never reordered or deleted:
 each engine upserts by an ownership sentinel (`_daecore_owned: ...`), so a
 template rename across versions cannot duplicate an entry, and foreign MCP
-servers, hooks, and instructions in the same files are left untouched.
+servers, hooks, and instructions in the same files are left untouched. In
+Codex `config.toml`, setup also removes Daecore-owned blocks the current
+template no longer ships, and approval tables under Daecore's own server for
+tools Daecore no longer serves.
 
 To hold one workspace out of Daecore without unwiring any host, use
 `daecore disable <workspace>` (no argument holds the whole installation off).

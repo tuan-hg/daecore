@@ -4,11 +4,18 @@ Ownership marker `# _daecore_owned: <sentinel>` precedes each owned
 table. Upsert keys on the sentinel rather than the table path so
 renames don't duplicate entries. The standard TOML parser validates output;
 line-based splicing preserves comments and ownership boundaries verbatim.
+
+Every owned block in a file belongs to the one artifact row that manages the
+file, so a block the current template does not ship is stale and is pruned.
+A line that continues a value (a multi-line string, or an array or inline
+table spanning lines) is never read as a table header, ownership comment or
+template marker, whatever its text.
 """
 from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,16 +52,16 @@ class SentinelBlock:
 class TomlBlockEngine:
     """TOML engine — sentinel-comment-anchored block upsert; preserves user tables.
 
-    ``retired_sentinels`` name owned blocks an earlier template shipped outside
-    the namespaces this one owns, and ``retired_tables`` unmarked tables (as
-    dotted keys) that no longer configure anything; a plan removes both.
+    ``production_tools`` names the tools Daecore's MCP server serves. A table
+    a host or user wrote under that server's ``tools`` for any other name
+    configures nothing, so a plan prunes it with the stale owned blocks;
+    ``None`` leaves such tables alone.
     """
 
     name = 'toml-block'
 
-    def __init__(self, *, retired_sentinels=(), retired_tables=()) -> None:
-        self._retired_sentinels = frozenset(_sentinel_base(sentinel) for sentinel in retired_sentinels)
-        self._retired_tables = frozenset(tuple(table.split('.')) for table in retired_tables)
+    def __init__(self, *, production_tools: Iterable[str] | None = None) -> None:
+        self._production_tools = None if production_tools is None else frozenset(production_tools)
 
     def plan(
         self,
@@ -72,13 +79,12 @@ class TomlBlockEngine:
                 'cannot derive ownership boundaries.'
             )
 
-        rendered_owned = ''.join(block.text for block in template_blocks)
-        installed_hash = compute_content_hash(rendered_owned)
+        installed_hash = _owned_hash(template_blocks)
         marker_line = self._render_marker_line(version, template_hash, installed_hash)
         owned_servers = _owned_mcp_server_names(template_blocks)
 
         if existing is None:
-            payload = marker_line + '\n\n' + rendered_owned
+            payload = marker_line + '\n\n' + ''.join(block.text for block in template_blocks)
             self._validate_toml(payload)
             self._assert_host_safe(payload, owned_servers)
             return MergePlan(
@@ -90,15 +96,12 @@ class TomlBlockEngine:
             )
 
         existing_text = normalise_newlines(existing).rstrip('\n') + '\n'
-        existing_block_sequence = _scan_sentinel_blocks(existing_text)
-        existing_blocks = {b.sentinel: b for b in existing_block_sequence}
+        existing_blocks = {b.sentinel: b for b in _scan_sentinel_blocks(existing_text)}
         existing_marker = _scan_template_marker(existing_text)
 
-        new_text, spliced_block_text = _splice_blocks(
-            existing_text, template_blocks, marker_line,
-            retired_sentinels=self._retired_sentinels, retired_tables=self._retired_tables,
+        new_text, new_owned_hash = _splice_blocks(
+            existing_text, template_blocks, marker_line, production_tools=self._production_tools,
         )
-        new_owned_hash = compute_content_hash(spliced_block_text)
 
         self._validate_toml(new_text)
         # Host-safety guard: never emit a payload that would leave a Daecore MCP
@@ -125,7 +128,7 @@ class TomlBlockEngine:
                 _base_table_present(existing_text, server) for server in existing_broken
             )
             if any_present_broken:
-                heal_text, heal_owned = new_text, spliced_block_text
+                heal_text, heal_owned_hash = new_text, new_owned_hash
                 heal_rationale = (
                     'Host config unusable: Daecore MCP server(s) '
                     f'{", ".join(existing_broken)} present but transport-less; '
@@ -141,9 +144,9 @@ class TomlBlockEngine:
                 # That marker-vs-on-disk mismatch is deliberate, not incoherence:
                 # plan.metadata['installed_hash'] is advisory and unread; the
                 # embedded marker is the sole input to the next run's classifier.
-                heal_text, heal_owned = _splice_blocks(
+                heal_text, heal_owned_hash = _splice_blocks(
                     existing_text, template_blocks, marker_line, replace_present=False,
-                    retired_sentinels=self._retired_sentinels, retired_tables=self._retired_tables,
+                    production_tools=self._production_tools,
                 )
                 heal_rationale = (
                     'Host config unusable: Daecore MCP server(s) '
@@ -158,21 +161,17 @@ class TomlBlockEngine:
                 payload=heal_text,
                 diff_preview=render_diff(existing_text, heal_text),
                 rationale=heal_rationale,
-                metadata={'installed_hash': compute_content_hash(heal_owned)},
+                metadata={'installed_hash': heal_owned_hash},
             )
 
-        retired_present = _retired_present(
-            existing_text, existing_block_sequence, self._retired_sentinels, self._retired_tables,
-        )
+        lines = existing_text.splitlines(keepends=True)
+        stale = _prune_stale(lines, template_blocks, self._production_tools) != lines
+        on_disk_hash = _owned_hash(existing_blocks.values())
         if (
-            not retired_present
+            not stale
             and existing_marker is not None
             and existing_marker.matches_template(template_hash)
-            and existing_marker.installed_hash == new_owned_hash
-            and existing_marker.installed_hash == compute_content_hash(
-                ''.join(existing_blocks[b.sentinel].text for b in template_blocks
-                        if b.sentinel in existing_blocks)
-            )
+            and existing_marker.installed_hash == new_owned_hash == on_disk_hash
         ):
             return MergePlan(
                 action=MergeAction.NOOP,
@@ -181,47 +180,36 @@ class TomlBlockEngine:
                 rationale='Codex TOML already matches the current Daecore template.',
             )
 
-        # CUSTOMIZED detection: the recorded INSTALLED_HASH must match the
-        # owned blocks on disk. The template that recorded it may have
-        # shipped blocks this one renamed or dropped, so each rendering a
-        # template can have written is tried: the blocks this template
-        # ships, in its order; every owned-namespace block on disk in file
-        # order; and those together with the retired blocks an earlier
-        # template also shipped. A user edit matches none.
-        if existing_marker is not None and existing_marker.installed_hash is not None and existing_blocks:
-            namespaces = _owned_namespaces(template_blocks)
-            untouched = {
-                compute_content_hash(''.join(
-                    existing_blocks[b.sentinel].text for b in template_blocks if b.sentinel in existing_blocks
-                )),
-                compute_content_hash(''.join(
-                    block.text for block in existing_block_sequence
-                    if _in_owned_namespace(block.sentinel, namespaces)
-                )),
-                compute_content_hash(''.join(
-                    block.text for block in existing_block_sequence
-                    if _in_owned_namespace(block.sentinel, namespaces)
-                    or _sentinel_base(block.sentinel) in self._retired_sentinels
-                )),
-            }
-            if existing_marker.installed_hash not in untouched:
-                return MergePlan(
-                    action=MergeAction.CUSTOMIZED,
-                    target_path=Path('<unbound>'),
-                    payload=new_text,
-                    diff_preview=render_diff(existing_text, new_text),
-                    rationale=(
-                        'Daecore-owned TOML blocks have been edited since install. '
-                        'Run `daecore setup --refresh-templates` to resolve (prompts first).'
-                    ),
-                )
+        # CUSTOMIZED detection: the recorded INSTALLED_HASH covers every owned
+        # block the install wrote, in sentinel order, so it still matches after
+        # the host reorders tables or a later template adds, renames or drops
+        # blocks. Only an edit inside an owned block changes it.
+        if (
+            existing_marker is not None
+            and existing_marker.installed_hash is not None
+            and existing_blocks
+            and existing_marker.installed_hash != on_disk_hash
+        ):
+            return MergePlan(
+                action=MergeAction.CUSTOMIZED,
+                target_path=Path('<unbound>'),
+                payload=new_text,
+                diff_preview=render_diff(existing_text, new_text),
+                rationale=(
+                    'Daecore-owned TOML blocks have been edited since install. '
+                    'Run `daecore setup --refresh-templates` to resolve (prompts first).'
+                ),
+            )
 
         if not existing_blocks:
             action = MergeAction.MERGE_KEYS
             rationale = 'No Daecore blocks present; inserting alongside existing tables.'
         else:
             action = MergeAction.STALE_REFRESH
-            rationale = 'Older Daecore template recorded; refreshing TOML blocks.'
+            rationale = (
+                'Removing Daecore content the current template does not ship; refreshing TOML blocks.'
+                if stale else 'Older Daecore template recorded; refreshing TOML blocks.'
+            )
 
         return MergePlan(
             action=action,
@@ -239,66 +227,39 @@ class TomlBlockEngine:
         publish_text(path, plan.payload)
 
     def remove(self, existing: str, sentinels: list[str]) -> tuple[str, bool]:
-        """Strip Daecore-owned blocks for the requested sentinels, host-safely.
+        """Strip every Daecore-owned block, host-safely.
 
         Returns `(new_text, was_removed)`. Idempotent — returns
         `(existing, False)` when there is nothing owned to strip.
 
-        HOST-SAFETY: removing a Daecore MCP *server* removes its ENTIRE owned
-        subtree, not only the requested base sentinel. The base
-        `[mcp_servers.daecore]` block carries the transport (`command`); its
-        `.env` / `.tools.*` siblings are SEPARATE owned blocks. Stripping only the
-        base would orphan the siblings transport-less, and Codex rejects the
-        WHOLE config with "invalid transport" — the exact brick an uninstall must
-        never produce. So the removal EXPANDS to every owned block in the same
-        `mcp_servers.<server>` namespace as any requested sentinel, and a final
-        structural sweep drops any non-sentinel sub-table a user hand-added under
-        a removed server. The result can never leave a targeted server present
-        but transport-less. The template-marker line is dropped once no owned
-        blocks remain.
+        Every owned block in the file belongs to the artifact being removed,
+        including any an earlier template shipped, so all of them go.
+
+        HOST-SAFETY: the base `[mcp_servers.<server>]` block carries the
+        transport (`command`). A table a host or user added under that server
+        — a Codex tool approval, a hand-added sub-table — would be left
+        transport-less, and Codex rejects the WHOLE config with "invalid
+        transport", the exact brick an uninstall must never produce. So when a
+        server that `sentinels` or a removed block names would be left present
+        but transport-less, every table under it goes too. The template-marker
+        line is dropped once no owned blocks remain.
         """
         existing_text = normalise_newlines(existing).rstrip('\n') + '\n'
-        existing_blocks = _scan_sentinel_blocks(existing_text)
-        target_sentinels = set(sentinels)
-        targeted_servers = _servers_from_sentinels(target_sentinels)
+        blocks = _scan_sentinel_blocks(existing_text)
+        servers = _servers_from_sentinels([*sentinels, *(block.sentinel for block in blocks)])
 
-        # Expand the removal to the whole owned subtree of each targeted server
-        # so a stripped base never orphans its transport-less siblings.
-        expanded = set(target_sentinels)
-        for block in existing_blocks:
-            server = _sentinel_server(block.sentinel)
-            if server is not None and server in targeted_servers:
-                expanded.add(block.sentinel)
-        to_remove = [b for b in existing_blocks if b.sentinel in expanded]
-
-        if not to_remove:
-            # No owned sentinel block to strip. A hand-added, non-sentinel
-            # sub-table under a targeted server could still dangle transport-less;
-            # sweep it structurally, else the config is untouched.
-            if targeted_servers and _mcp_servers_without_transport(
-                existing_text, targeted_servers
-            ):
-                return _finalize_removal(
-                    _strip_mcp_server_tables(existing_text, targeted_servers)
-                ), True
+        if not blocks:
+            # No owned block to strip. A hand-added, non-sentinel sub-table
+            # under a targeted server could still dangle transport-less; sweep
+            # it structurally, else the config is untouched.
+            if servers and _mcp_servers_without_transport(existing_text, servers):
+                return _finalize_removal(_strip_mcp_server_tables(existing_text, servers)), True
             return existing, False
 
         lines = existing_text.splitlines(keepends=True)
-        # Excise in reverse line order so earlier indices stay stable.
-        for block in sorted(to_remove, key=lambda b: b.start_line, reverse=True):
-            end = block.end_line
-            # Eat trailing blank line to avoid double blanks.
-            if end < len(lines) and lines[end].strip() == '':
-                end += 1
-            del lines[block.start_line:end]
-        result = ''.join(lines)
-
-        # Post-condition: no targeted server may survive present-but-transport-
-        # less. A non-sentinel orphan sub-table can outlive the sentinel strip;
-        # sweep the whole owned server subtree structurally so nothing dangles.
-        if targeted_servers and _mcp_servers_without_transport(result, targeted_servers):
-            result = _strip_mcp_server_tables(result, targeted_servers)
-
+        result = ''.join(_drop_spans(lines, [(block.start_line, block.end_line) for block in blocks]))
+        if servers and _mcp_servers_without_transport(result, servers):
+            result = _strip_mcp_server_tables(result, servers)
         return _finalize_removal(result), True
 
     @staticmethod
@@ -343,20 +304,73 @@ class TomlBlockEngine:
             )
 
 
+def _value_lines(lines: list[str]) -> frozenset[int]:
+    """Indices of lines that continue a value rather than start a statement.
+
+    Such a line begins inside a multi-line string or inside an array or
+    inline table opened on an earlier line, so it is never a table header,
+    ownership comment or template marker, whatever its text. Strings and
+    comments are skipped while counting brackets.
+    """
+    continued: set[int] = set()
+    depth = 0
+    string: str | None = None
+    for index, line in enumerate(lines):
+        if string is not None or depth:
+            continued.add(index)
+        position, size = 0, len(line)
+        while position < size:
+            if string is not None:
+                if string == '"""' and line[position] == '\\':
+                    position += 2  # An escape, including an escaped quote.
+                elif line.startswith(string, position):
+                    # Up to two quotes before the closing delimiter belong to
+                    # the string, so the whole run of quotes ends it.
+                    while position < size and line[position] == string[0]:
+                        position += 1
+                    string = None
+                else:
+                    position += 1
+                continue
+            char = line[position]
+            if char == '#':
+                break
+            if line.startswith(('"""', "'''"), position):
+                string = line[position:position + 3]
+                position += 3
+            elif char == '"':
+                position += 1
+                while position < size and line[position] not in '"\n':
+                    position += 2 if line[position] == '\\' else 1
+                position += 1
+            elif char == "'":
+                end = line.find("'", position + 1)
+                position = size if end < 0 else end + 1
+            else:
+                if char in '[{':
+                    depth += 1
+                elif char in ']}' and depth:
+                    depth -= 1
+                position += 1
+    return frozenset(continued)
+
+
 def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
-    """Return every `# _daecore_owned: ...` block in shipped order.
+    """Return every `# _daecore_owned: ...` block in file order.
 
     Ordinary table blocks end at a blank, next sentinel or non-child table;
     this preserves existing unmarked user sub-tables after a blank. An owned
     array element also owns its children across formatting blanks until the
     next sentinel or sibling/non-child table. Its trailing blank/comment
     lines stay outside ownership so a following user group keeps its preface.
+    A line that continues a value belongs to the block it is in.
     """
     lines = text.splitlines(keepends=True)
+    values = _value_lines(lines)
     blocks: list[SentinelBlock] = []
     i = 0
     while i < len(lines):
-        match = SENTINEL_RE.match(lines[i].rstrip('\n'))
+        match = None if i in values else SENTINEL_RE.match(lines[i].rstrip('\n'))
         if not match:
             i += 1
             continue
@@ -367,6 +381,9 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
         owned_array = False
         owned_array_path: tuple[str, ...] | None = None
         while j < len(lines):
+            if j in values:
+                j += 1
+                continue
             if not lines[j].strip() and not owned_array:
                 break
             if SENTINEL_RE.match(lines[j].rstrip('\n')):
@@ -389,7 +406,7 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
                     break  # next non-child table
             j += 1
         end = j
-        while owned_array and end > start + 1 and (
+        while owned_array and end > start + 1 and end - 1 not in values and (
             not lines[end - 1].strip() or lines[end - 1].lstrip().startswith('#')
         ):
             end -= 1
@@ -406,6 +423,15 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
         )
         i = j
     return blocks
+
+
+def _owned_hash(blocks: Iterable[SentinelBlock]) -> str:
+    """The installed-content hash of owned blocks, in sentinel order.
+
+    A host may reorder its tables, and a later template may add, rename or
+    drop blocks; neither changes this hash of an untouched install.
+    """
+    return compute_content_hash(''.join(block.text for block in sorted(blocks, key=lambda block: block.sentinel)))
 
 
 def _toml_header_path(line: str) -> tuple[str, ...] | None:
@@ -426,11 +452,11 @@ def _toml_header_path(line: str) -> tuple[str, ...] | None:
 
 
 def _scan_template_marker(text: str):
-    for line in text.splitlines():
-        m = TEMPLATE_MARKER_RE.match(line)
-        if m:
-            return parse_marker(m.group('body'))
-    return None
+    lines = text.splitlines(keepends=True)
+    index = _find_template_marker_line(lines)
+    if index is None:
+        return None
+    return parse_marker(TEMPLATE_MARKER_RE.match(lines[index].rstrip('\n')).group('body'))
 
 
 def _splice_blocks(
@@ -439,14 +465,13 @@ def _splice_blocks(
     marker_line: str,
     *,
     replace_present: bool = True,
-    retired_sentinels: frozenset[str] = frozenset(),
-    retired_tables: frozenset[tuple[str, ...]] = frozenset(),
+    production_tools: frozenset[str] | None = None,
 ) -> tuple[str, str]:
-    """Splice template blocks into `existing` by sentinel; return (new_text, owned_text).
+    """Splice template blocks into `existing` by sentinel; return (new_text, owned_hash).
 
-    `owned_text` is the concatenated final-state of every Daecore-owned
-    block (in shipped order, not on-disk order) — used to compute the
-    INSTALLED_HASH that the marker line records.
+    Daecore content the template does not ship is pruned first, so
+    `owned_hash` — the INSTALLED_HASH the marker line records — covers
+    exactly the template's blocks as the new text holds them.
 
     ``replace_present=False`` is the MINIMAL-HEAL mode: present owned blocks are
     left exactly as they are on disk (preserving any user edits) and only the
@@ -469,8 +494,7 @@ def _splice_blocks(
         del lines[marker_idx:end]
 
     lines = _replace_legacy_table_collisions(lines, template_blocks)
-    lines = _prune_stale_owned_blocks(lines, template_blocks, retired_sentinels)
-    lines = _strip_retired_tables(lines, retired_tables)
+    lines = _prune_stale(lines, template_blocks, production_tools)
 
     # Re-scan blocks after marker deletion (indices shift).
     existing_after_marker = _scan_sentinel_blocks(''.join(lines))
@@ -512,12 +536,8 @@ def _splice_blocks(
 
     # Prepend marker line + blank separator.
     final = marker_line + '\n\n' + spliced.lstrip('\n')
-    # Re-collect owned blocks in shipped order from the final text.
     final_index = {b.sentinel: b for b in _scan_sentinel_blocks(final)}
-    owned_text = ''.join(
-        final_index[b.sentinel].text for b in template_blocks if b.sentinel in final_index
-    )
-    return final, owned_text
+    return final, _owned_hash(final_index.values())
 
 
 def _replace_legacy_table_collisions(
@@ -543,18 +563,19 @@ def _replace_legacy_table_collisions(
         return lines
 
     text = ''.join(lines)
+    values = _value_lines(lines)
     owned_ranges = [
         range(block.start_line, block.end_line)
         for block in _scan_sentinel_blocks(text)
     ]
     replacements: list[tuple[int, int, SentinelBlock]] = []
     for idx, raw in enumerate(lines):
-        table = _table_name_from_line(raw)
+        table = None if idx in values else _table_name_from_line(raw)
         if table is None or table not in template_by_table:
             continue
         if any(idx in owned_range for owned_range in owned_ranges):
             continue
-        replacements.append((idx, _table_end(lines, idx + 1), template_by_table[table]))
+        replacements.append((*_table_span(lines, idx, values), template_by_table[table]))
 
     if not replacements:
         return lines
@@ -566,8 +587,10 @@ def _replace_legacy_table_collisions(
 
 
 def _first_table_name(text: str) -> str | None:
-    for line in text.splitlines():
-        table = _table_name_from_line(line)
+    lines = text.splitlines(keepends=True)
+    values = _value_lines(lines)
+    for index, line in enumerate(lines):
+        table = None if index in values else _table_name_from_line(line)
         if table is not None:
             return table
     return None
@@ -580,13 +603,31 @@ def _table_name_from_line(line: str) -> str | None:
     return match.group('table').strip()
 
 
-def _table_end(lines: list[str], start: int) -> int:
-    idx = start
-    while idx < len(lines):
-        if TABLE_HEADER_RE.match(lines[idx].rstrip('\n')):
-            break
-        idx += 1
-    return idx
+def _table_span(lines: list[str], start: int, values: frozenset[int]) -> tuple[int, int]:
+    """One table's header and body: up to the next table header or ownership
+    comment, less the blank and comment lines that end it, since those preface
+    whatever follows."""
+    end = start + 1
+    while end < len(lines) and (end in values or not (
+        TABLE_HEADER_RE.match(lines[end].rstrip('\n')) or SENTINEL_RE.match(lines[end].rstrip('\n'))
+    )):
+        end += 1
+    while end > start + 1 and end - 1 not in values and (
+        not lines[end - 1].strip() or lines[end - 1].lstrip().startswith('#')
+    ):
+        end -= 1
+    return start, end
+
+
+def _drop_spans(lines: list[str], spans: list[tuple[int, int]]) -> list[str]:
+    """`lines` without the given non-overlapping spans; each takes one
+    separating blank line with it so removal never leaves double blanks."""
+    kept = list(lines)
+    for start, end in sorted(spans, reverse=True):
+        if end < len(kept) and kept[end].strip() == '':
+            end += 1
+        del kept[start:end]
+    return kept
 
 
 def _owned_mcp_server_names(blocks: list[SentinelBlock]) -> set[str]:
@@ -598,8 +639,10 @@ def _owned_mcp_server_names(blocks: list[SentinelBlock]) -> set[str]:
     """
     names: set[str] = set()
     for block in blocks:
-        for line in block.text.splitlines():
-            table = _table_name_from_line(line)
+        lines = block.text.splitlines(keepends=True)
+        values = _value_lines(lines)
+        for index, line in enumerate(lines):
+            table = None if index in values else _table_name_from_line(line)
             if table and (table == 'mcp_servers' or table.startswith('mcp_servers.')):
                 parts = table.split('.')
                 if len(parts) >= 2 and parts[1]:
@@ -633,7 +676,12 @@ def _base_table_present(text: str, server: str) -> bool:
     MISSING (only orphaned ``.env`` / ``.tools`` sub-tables remain — healed by
     APPENDING the missing block)."""
     target = f'mcp_servers.{server}'
-    return any(_table_name_from_line(line) == target for line in text.splitlines())
+    lines = text.splitlines(keepends=True)
+    values = _value_lines(lines)
+    return any(
+        index not in values and _table_name_from_line(line) == target
+        for index, line in enumerate(lines)
+    )
 
 
 def _strip_mcp_server_tables(text: str, server_names: set[str]) -> str:
@@ -650,24 +698,15 @@ def _strip_mcp_server_tables(text: str, server_names: set[str]) -> str:
         return text
     targets = {f'mcp_servers.{s}' for s in server_names}
     lines = text.splitlines(keepends=True)
+    values = _value_lines(lines)
     spans: list[tuple[int, int]] = []
-    idx = 0
-    while idx < len(lines):
-        table = _table_name_from_line(lines[idx])
+    for index, line in enumerate(lines):
+        table = None if index in values else _table_name_from_line(line)
         if table is not None and (
             table in targets or any(table.startswith(t + '.') for t in targets)
         ):
-            end = _table_end(lines, idx + 1)
-            spans.append((idx, end))
-            idx = end
-        else:
-            idx += 1
-    for start, end in sorted(spans, reverse=True):
-        stop = end
-        if stop < len(lines) and lines[stop].strip() == '':
-            stop += 1
-        del lines[start:stop]
-    return ''.join(lines)
+            spans.append(_table_span(lines, index, values))
+    return ''.join(_drop_spans(lines, spans))
 
 
 def _finalize_removal(text: str) -> str:
@@ -734,120 +773,44 @@ def _mcp_servers_without_transport(text: str, names: set[str]) -> list[str]:
     return broken
 
 
-def _in_owned_namespace(sentinel: str, namespaces: set[str]) -> bool:
-    """Whether a version-stripped sentinel lies within one of the owned roots."""
-    base = sentinel.rsplit('@', 1)[0]
-    return any(base == ns or base.startswith(ns + '.') for ns in namespaces)
-
-
-def _owned_namespaces(template_blocks: list[SentinelBlock]) -> set[str]:
-    """Version-stripped sentinel roots the template owns.
-
-    For Codex this is ``{'codex.mcp_servers.daecore'}`` — every shipped block
-    (base table, ``.env``, ``.tools.*``) collapses to that server root. Used to
-    bound stale-block pruning to Daecore's OWN namespace so user tables and
-    foreign sentinels are never removed.
-    """
-    roots: set[str] = set()
-    for block in template_blocks:
-        base = block.sentinel.rsplit('@', 1)[0]
-        parts = base.split('.')
-        if 'mcp_servers' in parts:
-            idx = parts.index('mcp_servers')
-            if idx + 1 < len(parts):
-                roots.add('.'.join(parts[: idx + 2]))
-                continue
-        roots.add(base)
-    return roots
-
-
-def _prune_stale_owned_blocks(
+def _prune_stale(
     lines: list[str],
     template_blocks: list[SentinelBlock],
-    retired_sentinels: frozenset[str] = frozenset(),
+    production_tools: frozenset[str] | None,
 ) -> list[str]:
-    """Drop Daecore-owned sentinel blocks no longer shipped by the template.
+    """Drop the Daecore content the current template does not ship.
 
-    Older template versions registered per-tool tables (e.g.
-    ``[mcp_servers.daecore.tools.recall_lessons]``) that later editions dropped.
-    Upsert-by-sentinel only touches sentinels it still ships, so those retired
-    blocks accumulate as a palimpsest across updates — the drift that made the
-    on-disk owned-hash diverge from the recorded marker in the first place.
-
-    Only SENTINEL-MARKED blocks whose version-stripped sentinel lies within a
-    template-owned namespace but is not itself shipped, or names a retired
-    block, are removed. Blocks the template still ships, foreign sentinels,
-    and unmarked user tables are all left untouched.
+    That is every SENTINEL-MARKED block whose sentinel the template lacks —
+    an earlier template's per-tool table or hook, whatever its namespace —
+    and, when ``production_tools`` is given, every unmarked table under an
+    owned MCP server's ``tools`` naming a tool Daecore does not serve: Codex
+    writes such a table when a user approves a tool for good, and for a tool
+    that no longer exists it approves nothing. Shipped blocks, approvals for
+    served tools and all other user tables and comments are left untouched.
     """
-    template_sentinels = {block.sentinel for block in template_blocks}
-    namespaces = _owned_namespaces(template_blocks)
-    if not namespaces:
-        return lines
-    stale = [
-        block for block in _scan_sentinel_blocks(''.join(lines))
-        if block.sentinel not in template_sentinels and (
-            _in_owned_namespace(block.sentinel, namespaces)
-            or _sentinel_base(block.sentinel) in retired_sentinels
-        )
-    ]
-    if not stale:
-        return lines
-    pruned = list(lines)
-    for block in sorted(stale, key=lambda b: b.start_line, reverse=True):
-        end = block.end_line
-        # Eat one trailing blank line so pruning does not leave double blanks.
-        if end < len(pruned) and pruned[end].strip() == '':
-            end += 1
-        del pruned[block.start_line:end]
-    return pruned
-
-
-def _sentinel_base(sentinel: str) -> str:
-    return sentinel.rsplit('@', 1)[0]
-
-
-def _retired_table_at(line: str, retired_tables: frozenset[tuple[str, ...]]) -> bool:
-    match = TABLE_HEADER_RE.match(line.rstrip('\n'))
-    return bool(match) and match.group('array') is None and _toml_header_path(line) in retired_tables
-
-
-def _retired_present(
-    text: str,
-    blocks: list[SentinelBlock],
-    retired_sentinels: frozenset[str],
-    retired_tables: frozenset[tuple[str, ...]],
-) -> bool:
-    return (any(_sentinel_base(block.sentinel) in retired_sentinels for block in blocks)
-            or any(_retired_table_at(line, retired_tables) for line in text.splitlines()))
-
-
-def _strip_retired_tables(lines: list[str], retired_tables: frozenset[tuple[str, ...]]) -> list[str]:
-    """Drop each retired unmarked table: its header and body, up to the next
-    table header or ownership comment. Blank and comment lines that end the
-    body stay, since they preface whatever follows."""
-    if not retired_tables:
-        return lines
-    kept = list(lines)
-    index = 0
-    while index < len(kept):
-        if not _retired_table_at(kept[index], retired_tables):
-            index += 1
-            continue
-        end = index + 1
-        while end < len(kept) and not (
-            TABLE_HEADER_RE.match(kept[end].rstrip('\n')) or SENTINEL_RE.match(kept[end].rstrip('\n'))
-        ):
-            end += 1
-        while end > index + 1 and (not kept[end - 1].strip() or kept[end - 1].lstrip().startswith('#')):
-            end -= 1
-        if end < len(kept) and not kept[end].strip():
-            end += 1  # One separator blank goes with the table.
-        del kept[index:end]
-    return kept
+    blocks = _scan_sentinel_blocks(''.join(lines))
+    shipped = {block.sentinel for block in template_blocks}
+    spans = [(block.start_line, block.end_line) for block in blocks if block.sentinel not in shipped]
+    if production_tools is not None:
+        servers = _owned_mcp_server_names(template_blocks)
+        values = _value_lines(lines)
+        owned = [range(block.start_line, block.end_line) for block in blocks]
+        for index, line in enumerate(lines):
+            if index in values or any(index in block_range for block_range in owned):
+                continue
+            match = TABLE_HEADER_RE.match(line.rstrip('\n'))
+            if match is None or match.group('array') is not None:
+                continue
+            path = _toml_header_path(line)
+            if (path is not None and len(path) >= 4 and path[0] == 'mcp_servers' and path[1] in servers
+                    and path[2] == 'tools' and path[3] not in production_tools):
+                spans.append(_table_span(lines, index, values))
+    return _drop_spans(lines, spans) if spans else lines
 
 
 def _find_template_marker_line(lines: list[str]) -> int | None:
+    values = _value_lines(lines)
     for idx, raw in enumerate(lines):
-        if TEMPLATE_MARKER_RE.match(raw.rstrip('\n')):
+        if idx not in values and TEMPLATE_MARKER_RE.match(raw.rstrip('\n')):
             return idx
     return None

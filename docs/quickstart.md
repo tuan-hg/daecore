@@ -339,7 +339,7 @@ All write tools require `model` explicitly. Check available current-request or a
 
 Codex sends the model it is running with each tool call, and Daecore records it as host-reported evidence. Claude Code and Cursor do not, so their writes keep the agent's declaration. The host and model are independent. Unavailable or malformed evidence leaves the caller's declaration in place; an unknown model adds `authoring_model_unknown` without blocking the write. If the host report disagrees, the write uses that report and preserves both labels with a notice. `inspect` exposes the event's `model_attribution`. Retries preserve the first committed attribution.
 
-Setup installs no attribution hooks. Setup and `daecore update` remove the hooks earlier versions installed, along with Codex approval entries for retired Daecore tool names, and `daecore doctor` reports them until then. Doctor also warns when a Codex write arrives without its model. Host model labels do not identify hidden provider routing or weight snapshots, and attribution changes no tool permission or verified identity.
+Setup installs no attribution hooks. Setup and `daecore update` remove Daecore-owned Codex configuration the current template no longer ships, including Codex approval entries for tools Daecore no longer serves, and `daecore doctor` reports it as outdated until then. Doctor also warns when a Codex write arrives without its model. Host model labels do not identify hidden provider routing or weight snapshots, and attribution changes no tool permission or verified identity.
 
 **Result depth.** MCP recall selects up to 20 results from one relevance order;
 CLI search uses the same selector with a maximum of 10.

@@ -125,6 +125,7 @@ def test_removal_never_reaches_a_retired_host_surface(fake_home):
     file. The one pre-release installation was cleaned before the compatibility
     path was removed; current uninstall must never rediscover those names."""
     leftovers = {
+        fake_home / '.claude' / 'settings.json': '{"hooks": {}}\n',
         fake_home / '.claude' / 'CLAUDE.md': '# my rules\n',
         fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc': 'legacy\n',
         fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js': '// legacy\n',
@@ -134,16 +135,9 @@ def test_removal_never_reaches_a_retired_host_surface(fake_home):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding='utf-8')
 
-    # This file is current again for per-call attribution, but an unowned
-    # session hook inside it is still entirely the user's to keep.
-    settings = fake_home / '.claude' / 'settings.json'
-    settings_text = '{"hooks": {"SessionStart": [{"command": "user-hook"}]}}\n'
-    settings.write_text(settings_text, encoding='utf-8')
-
     planned = {item.target_path for item in build_uninstall_plan()}
     _unwire()
 
     assert planned.isdisjoint(leftovers)
-    assert settings in planned and settings.read_text(encoding='utf-8') == settings_text
     for path, body in leftovers.items():
         assert path.read_text(encoding='utf-8') == body, path

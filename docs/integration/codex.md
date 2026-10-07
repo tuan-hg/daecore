@@ -103,6 +103,11 @@ per-tool override. The `recall`, `timeline`, `recent_context`, and
 local-only with lifecycle gating — all of them are safe candidates for
 `auto`.
 
+When you approve a tool for good, Codex writes its own unmarked
+`[mcp_servers.daecore.tools.<name>]` table. Setup and `daecore update` keep
+those tables for tools Daecore serves and remove them for tools it no longer
+serves.
+
 ## Handling an existing non-sentinel block
 
 If `config.toml` already has a hand-written `[mcp_servers.daecore]`

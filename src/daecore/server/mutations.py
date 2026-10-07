@@ -54,12 +54,16 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
     agent = memory_producer_id(runtime)
     try:
         effective_model, attribution, attribution_notices = resolve_model_attribution(arguments.get('model'), ctx)
+    except InvalidModelDeclaration as exc:
+        return PendingToolResult(envelope(tool_name, outcome='refused', ok=False, code='invalid_model',
+                                          error=str(exc), duration_ms=0.0))
 
-        def audited(result: PendingToolResult) -> PendingToolResult:
-            # The call's audit row records where this call's model evidence came from.
-            result.audit = {**(result.audit or {}), 'attribution_source': attribution['source']}
-            return result
+    def audited(result: PendingToolResult) -> PendingToolResult:
+        # The call's audit row records where this call's model evidence came from.
+        result.audit = {**(result.audit or {}), 'attribution_source': attribution['source']}
+        return result
 
+    try:
         store = get_context().memory_store()
         with MutationInvocation(store, tool_name, arguments, agent=agent,
                                 workspace_id=_resolve_workspace(ctx), model_attribution=attribution,
@@ -118,15 +122,12 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
             result.packet.setdefault('notices', []).extend(tool_notices(['projection_wakeup_deferred']))
         return audited(result)
-    except InvalidModelDeclaration as exc:
-        return PendingToolResult(envelope(tool_name, outcome='refused', ok=False, code='invalid_model',
-                                          error=str(exc), duration_ms=0.0))
     except MutationRetryError as exc:
-        return PendingToolResult(envelope(tool_name, outcome='refused', ok=False, code=exc.code,
-                                          error=str(exc), retryable=exc.retryable, duration_ms=0.0))
+        return audited(PendingToolResult(envelope(tool_name, outcome='refused', ok=False, code=exc.code,
+                                                  error=str(exc), retryable=exc.retryable, duration_ms=0.0)))
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError):
-        return PendingToolResult(envelope(
+        return audited(PendingToolResult(envelope(
             tool_name, outcome='error', ok=False, code='mutation_outcome_unconfirmed', retryable=True,
             error='The write outcome could not be confirmed. Retry the identical call; '
                   'this error does not establish that the mutation failed.', duration_ms=0.0,
-        ))
+        )))

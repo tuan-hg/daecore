@@ -79,7 +79,6 @@ def _targets(home: Path) -> dict[str, Path]:
     return {
         'claude_rule': home / '.claude' / 'rules' / 'daecore-continuity.md',
         'claude_mcp': home / '.claude.json',
-        'claude_authoring': home / '.claude' / 'settings.json',
         'cursor_hook': home / '.cursor' / 'hooks' / 'daecore-continuity.js',
         'cursor_hooks': home / '.cursor' / 'hooks.json',
         'cursor_mcp': home / '.cursor' / 'mcp.json',
@@ -177,13 +176,6 @@ def _seed_install(home: Path) -> dict[str, Path]:
         _mcp_document('copilot.mcp.daecore@1'), encoding='utf-8',
     )
 
-    for host in ('claude',):
-        paths[f'{host}_authoring'].write_text(json.dumps({'hooks': {'PreToolUse': [{
-            '_daecore_owned': f'{host}.hooks.authoring@1',
-            'matcher': 'mcp__daecore__remember',
-            'hooks': [{'type': 'command', 'command': 'owned-authoring-hook'}],
-        }]}}), encoding='utf-8')
-
     # Canonical encrypted memory store — never a host-wiring target.
     store = home / '.daecore' / 'projects' / 'default' / 'store.enc'
     store.parent.mkdir(parents=True)
@@ -200,22 +192,20 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
 
     plan = build_uninstall_plan()
 
-    assert len(plan) == 10
+    assert len(plan) == 9
     assert {item.target_path for item in plan} == expected
 
 
-def test_retired_hooks_leave_a_configuration_no_update_reached(fake_home):
-    """An uninstall before any update still removes the attribution hooks the
-    earlier template installed."""
+def test_uninstall_removes_a_block_only_an_earlier_template_shipped(fake_home):
+    """Every owned block in a managed file goes, including one the current
+    template no longer ships, so an install no update reached is unwound."""
     paths = _seed_install(fake_home)
 
     apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     config = paths['codex_config'].read_text(encoding='utf-8')
-    assert 'codex.hooks.authoring' not in config and 'owned-hook' not in config
+    assert '_daecore_owned' not in config and 'owned-hook' not in config
     assert "command = 'other'" in config
-    # Only the hook lived in the settings file, so the file goes with it.
-    assert not paths['claude_authoring'].exists()
 
 
 def test_json_removal_drops_only_the_owned_mcp_entry(fake_home):

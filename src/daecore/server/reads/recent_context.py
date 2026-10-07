@@ -26,9 +26,7 @@ EXCERPT_CHARS = 800
 OUTLINE_ENTRIES = 12
 OUTLINE_TITLE_CHARS = 80
 # Only corpus pages are cached. Canonical memory and its access policy are
-# checked on every call. The searcher owns and retires all cached pages; the
-# trailing key slot names this page shape.
-_CORPUS_PAGE_SHAPE = 1
+# checked on every call. The searcher owns and retires all cached pages.
 _NOTE_KINDS = frozenset({'annotated', 'annotation_edited'})
 
 
@@ -257,7 +255,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
                 owner = searcher._query_connections.dense_owner
                 # The position belongs to the cached page's identity; the
                 # generation stays the version this entry retires with.
-                key = (owner, tuple(sorted(selection.workspace_ids)), after, index_revision, _CORPUS_PAGE_SHAPE)
+                key = (owner, tuple(sorted(selection.workspace_ids)), after, index_revision, 0)
 
                 def load():
                     return json.dumps(_corpus_activity(searcher.conn, selection.workspace_ids, after),

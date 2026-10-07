@@ -25,9 +25,8 @@ class SentinelRegistry:
 
     New Daecore-owned install surfaces are source-code changes: add a
     key here, add/update the setup template, and let the registry tests
-    prove the two stayed in sync. Retired keys leave the current registry;
-    one-time local cleanup must complete before their compatibility code is
-    removed.
+    prove the two stayed in sync. A key the templates stop shipping leaves
+    the registry.
     """
 
     def __init__(

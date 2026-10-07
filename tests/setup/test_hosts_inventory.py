@@ -212,11 +212,33 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
         for artifact in integration.artifacts
         for target in integration.artifact_paths(artifact)
     ]
-    retired = [integration.retired_path(entry) for integration in HOST_INTEGRATIONS for entry in integration.retired]
 
-    assert (len(targets), len(retired)) == (10, 2)
-    for target in (*targets, *retired):
+    assert len(targets) == 10
+    for target in targets:
         assert target.is_relative_to(tmp_path), target
+
+
+@pytest.mark.parametrize('relocated', [False, True])
+def test_each_managed_file_belongs_to_exactly_one_artifact_row(tmp_path, monkeypatch, relocated):
+    """Setup prunes, and uninstall removes, every Daecore-owned entry in a
+    managed file, so a file two rows shared would lose one row's content to
+    the other's write."""
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    for name, folder in (('CODEX_HOME', 'codex'), ('COPILOT_HOME', 'copilot'), ('CLAUDE_CONFIG_DIR', 'claude')):
+        if relocated:
+            monkeypatch.setenv(name, str(tmp_path / folder))
+        else:
+            monkeypatch.delenv(name, raising=False)
+
+    owners: dict[Path, list[str]] = {}
+    for integration in HOST_INTEGRATIONS:
+        for artifact in integration.artifacts:
+            for target in integration.artifact_paths(artifact):
+                owners.setdefault(target, []).append(f'{integration.key}:{artifact.relpath}')
+
+    assert {target: rows for target, rows in owners.items() if len(rows) > 1} == {}
 
 
 def test_host_roots_follow_their_documented_env_overrides(

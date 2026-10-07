@@ -291,11 +291,8 @@ def test_uninstall_unwinds_every_target_and_keeps_seeded_user_prose(user_env):
     with _uninstall_authority():
         reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
 
-    removed = {report.item.target_path for report in reports if report.status == 'removed'}
-    assert removed == _expected_targets(user_env)
-    # Uninstall also checks the retired attribution hook's file, which this
-    # install never wrote.
-    assert {report.item.target_path for report in reports} - removed == {user_env['claude'] / 'settings.json'}
+    assert {report.item.target_path for report in reports} == _expected_targets(user_env)
+    assert {report.status for report in reports} == {'removed'}
     agents = (codex_home / 'AGENTS.md').read_text(encoding='utf-8')
     assert '# My Codex rules' in agents
     assert 'Always run the linter.' in agents

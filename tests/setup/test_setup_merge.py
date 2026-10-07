@@ -1116,9 +1116,9 @@ class TomlBlockTests:
     def test_prunes_retired_sentinel_marked_tool_blocks_only(self):
         """A SENTINEL-MARKED per-tool table an older template shipped but the
         current one dropped is a palimpsest and is pruned on refresh. A
-        sentinel-LESS table is NOT pruned: in Codex, `.tools.*` approval is USER
-        policy about Daecore's tools (the template invites adopters to manage
-        it), so an unmarked one is left untouched rather than silently reset."""
+        sentinel-LESS table is NOT pruned here: in Codex, `.tools.*` approval is
+        USER policy about Daecore's tools, and an engine given no production tool
+        set cannot tell a served tool from a retired one, so it leaves it."""
         existing = (
             '# _daecore_owned: codex.mcp_servers.daecore@1\n'
             '[mcp_servers.daecore]\n'
@@ -1422,8 +1422,9 @@ class EngineRemoveTests:
         assert removed is False
         assert stripped == text
 
-    def test_toml_remove_strips_only_named_sentinels(self, tmp_path):
-        """Other Daecore blocks AND non-Daecore tables must survive uninstall."""
+    def test_toml_remove_strips_every_owned_block_and_keeps_user_tables(self, tmp_path):
+        """Every owned block in the file belongs to the artifact being removed,
+        whatever its namespace; tables Daecore does not own survive."""
         eng = TomlBlockEngine()
         # Install two Daecore-owned blocks plus a sibling user table.
         two_block_template = (
@@ -1448,11 +1449,12 @@ class EngineRemoveTests:
         )
         assert removed is True
         assert 'mcp_servers.daecore' not in stripped
-        assert 'lifecycle.daecore' in stripped
+        assert 'lifecycle.daecore' not in stripped
+        assert '_daecore_owned' not in stripped
         # User table survives.
         assert 'mcp_servers.user_tool' in stripped
-        # Template marker line survives because lifecycle block still owned.
-        assert 'daecore-setup-template:' in stripped
+        # No owned block remains, so the template marker goes too.
+        assert 'daecore-setup-template:' not in stripped
 
     def test_toml_remove_drops_template_marker_when_last_block_gone(self):
         eng = TomlBlockEngine()
@@ -1467,16 +1469,15 @@ class EngineRemoveTests:
         # be stripped too.
         assert 'daecore-setup-template:' not in stripped
 
-    def test_toml_remove_idempotent_when_sentinel_absent(self):
+    def test_toml_remove_is_idempotent(self):
         eng = TomlBlockEngine()
-        plan = eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        installed = plan.payload
-        stripped, removed = eng.remove(
-            installed,
-            sentinels=['codex.no.such.sentinel@1'],
-        )
-        assert removed is False
-        assert stripped == installed
+        installed = '[user.keep]\nvalue = 1\n\n' + eng.plan(
+            None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22').payload
+        stripped, removed = eng.remove(installed, sentinels=['codex.mcp_servers.daecore@1'])
+        assert removed is True
+        again, removed_again = eng.remove(stripped, sentinels=['codex.mcp_servers.daecore@1'])
+        assert removed_again is False
+        assert again == stripped
 
 
 TOML_TEMPLATE_RENAMED = (

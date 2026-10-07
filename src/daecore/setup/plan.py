@@ -3,9 +3,7 @@
 The planner is one generic walk over :data:`daecore.setup.hosts.HOST_INTEGRATIONS`:
 each host's artifact rows name the template asset, target path, and merge
 engine, so adding or changing a host integration is a data change in the
-inventory, not a new planning function. A retired entry still on disk is
-planned for removal: by its file's current engine when a current row manages
-that file, else on its own. Nothing in here writes to disk.
+inventory, not a new planning function. Nothing in here writes to disk.
 """
 from __future__ import annotations
 
@@ -14,17 +12,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
-from daecore.setup.merge._publish import publish_text, render_diff
 from daecore.setup.merge.json_patch import JsonPatchEngine
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.toml_block import TomlBlockEngine
-from daecore.setup.merge.types import (
-    MergeAction,
-    MergeEngine,
-    MergePlan,
-    SetupError,
-    require_setup_write_authority,
-)
+from daecore.setup.merge.types import MergeEngine, MergePlan, SetupError
 from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
 
 from . import template_root
@@ -33,7 +24,6 @@ from .hosts import (
     HOST_INTEGRATIONS,
     ArtifactSpec,
     HostIntegration,
-    RetiredArtifact,
 )
 from .render import RenderParams, render
 
@@ -85,18 +75,17 @@ def _read_target_snapshot(path: Path) -> _TargetSnapshot:
     )
 
 
-def _engine_for(artifact: ArtifactSpec, retired: tuple[RetiredArtifact, ...] = ()) -> MergeEngine:
+def _engine_for(artifact: ArtifactSpec) -> MergeEngine:
     if artifact.kind == 'markdown-section':
         return MarkdownSectionEngine(CONSTITUTION_SECTION)
     if artifact.kind == 'json-patch':
         return JsonPatchEngine()
     if artifact.kind == 'toml-block':
-        # Retired entries in this file go with its next write.
-        same_file = [entry for entry in retired if entry.relpath == artifact.relpath]
-        return TomlBlockEngine(
-            retired_sentinels=[sentinel for entry in same_file for sentinel in entry.removal.sentinels],
-            retired_tables=[table for entry in same_file for table in entry.tables],
-        )
+        from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+
+        # A tool table under Daecore's own MCP server configures a tool only
+        # while that tool is in production.
+        return TomlBlockEngine(production_tools=PUBLIC_MCP_TOOL_NAMES)
     if artifact.kind == 'whole-file-js':
         return WholeFileSentinelEngine('.js')
     raise SetupError(f'unknown artifact kind {artifact.kind!r}')
@@ -144,66 +133,7 @@ def _plan_host(
         for artifact in integration.artifacts
         for target in integration.artifact_paths(artifact)
     ]
-    current = {artifact.relpath for artifact in integration.artifacts}
-    for retired in integration.retired:
-        if retired.relpath not in current:
-            item = _plan_retired(integration, retired)
-            if item is not None:
-                items.append(item)
     return HostPlan(host=integration.key, enabled=True, items=items)
-
-
-class _RetiredRemoval:
-    """Applies the reviewed removal of a retired entry from a file no current
-    row manages; `_plan_retired` plans it with uninstall's removal rules."""
-
-    name = 'retired-removal'
-
-    def plan(self, existing, template, version, *, template_hash) -> MergePlan:
-        raise SetupError('a retired entry is planned from its removal, not from a template')
-
-    def apply(self, path: Path, plan: MergePlan) -> None:
-        if not plan.is_writable:
-            return
-        require_setup_write_authority()
-        if plan.payload is None:
-            path.unlink()  # Only the retired entry lived here.
-        else:
-            publish_text(path, plan.payload)
-
-
-def _plan_retired(integration: HostIntegration, retired: RetiredArtifact) -> PlanItem | None:
-    """A removal for a retired entry still on disk, or None when it is gone."""
-    from daecore.setup.uninstall import UninstallItem, resolve_uninstall_plan
-
-    target = integration.retired_path(retired)
-    removal = retired.removal
-    [resolved] = resolve_uninstall_plan([UninstallItem(
-        target_path=target, kind=removal.kind, sentinels=list(removal.sentinels),
-        json_paths=list(removal.json_paths), md_section=removal.md_section,
-        sentinel_substring=removal.sentinel_substring, rationale=retired.rationale,
-    )])
-    if resolved.planned_status == 'noop':
-        return None
-    if resolved.planned_status != 'removed':
-        raise SetupError(f'cannot plan removing {retired.rationale.lower()}: {resolved.planned_detail}')
-    existing = target.read_text(encoding='utf-8')
-    payload = resolved.payload.decode('utf-8') if resolved.payload is not None else None
-    return PlanItem(
-        target_path=target,
-        engine=_RetiredRemoval(),
-        template_text='',
-        template_hash='',
-        merge_plan=MergePlan(
-            action=MergeAction.STALE_REFRESH,
-            target_path=target,
-            payload=payload,
-            diff_preview=render_diff(existing, payload or ''),
-            rationale=f'{retired.rationale}: {resolved.planned_detail}.',
-        ),
-        expected_exists=True,
-        expected_content_hash=resolved.preimage_hash,
-    )
 
 
 def _plan_artifact(
@@ -223,7 +153,7 @@ def _plan_artifact(
         '{{host_root}}', str(integration.root()).replace('\\', '/'),
     )
     template_hash = compute_content_hash(normalise_newlines(raw_template))
-    engine = _engine_for(artifact, integration.retired)
+    engine = _engine_for(artifact)
     snapshot = _read_target_snapshot(target)
     merge_plan = engine.plan(
         snapshot.text,
