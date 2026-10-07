@@ -55,7 +55,9 @@ def owned_hosts(plans) -> frozenset[str]:
 
     Ownership is a plan fact — an installed marker that is current, stale,
     or customized — never detection of the host's root, so a host that
-    merely exists on the machine is not managed.
+    merely exists on the machine is not managed. Removing what an earlier
+    version left in a file no current row declares is cleanup, not
+    ownership. Setup's managed refresh reads this same fact.
     """
     from daecore.setup.merge.types import MergeAction
 
@@ -67,7 +69,7 @@ def owned_hosts(plans) -> frozenset[str]:
     return frozenset(
         plan.host
         for plan in plans
-        if any(item.merge_plan.action in ownership_actions for item in plan.items)
+        if any(item.retires is None and item.merge_plan.action in ownership_actions for item in plan.items)
     )
 
 
@@ -103,9 +105,11 @@ def inspect_host_integrations() -> HostInspection:
     for plan in plans:
         if plan.planning_error is not None:
             failures += 1
-        if plan.host not in owned:
-            continue
         for item in plan.items:
+            # A host Daecore does not manage still reports what an earlier
+            # version left behind there.
+            if plan.host not in owned and item.retires is None:
+                continue
             key = digest_identity(
                 {
                     "host": plan.host,
@@ -172,7 +176,7 @@ def inspect_model_evidence(home: Path | None = None) -> ModelEvidenceInspection:
 
 class HostIntegrationsProvider:
     provider_id = "host.integrations.provider"
-    provider_version = "3"
+    provider_version = "4"
 
     def __init__(
         self,
@@ -204,7 +208,7 @@ class HostIntegrationsProvider:
                 "host_plan_failed",
                 counts,
             )
-        if not inspection.managed_hosts:
+        if not inspection.managed_hosts and not inspection.targets:
             return self._result(
                 ObservationVerdict.NOT_APPLICABLE,
                 "host_integration_not_installed",

@@ -80,6 +80,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/setup/test_setup_record.py', rows={
+            'src/daecore/setup/record.py:_SCHEMA_VERSION': 'setup.target-record',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='drain-v1-pending', disposition='current',
         test_owner='tests/storage/test_janitor.py', rows={
             'src/daecore/storage/janitor.py:_AUDIT_SCHEMA_VERSION': 'storage.pending-prune-audit',
@@ -747,7 +753,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/retrieval/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/retrieval/assurance_provider.py:default:provider_version='2'": 1,
         'src/daecore/setup/assurance.py:constructor:declaration_version=1': 1,
-        "src/daecore/setup/assurance_provider.py:default:provider_version='3'": 1,
+        "src/daecore/setup/assurance_provider.py:default:provider_version='4'": 1,
         'src/daecore/storage/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 2,
     }),
@@ -764,7 +770,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/operations/rollback_snapshot.py:reader:schema_version=1': 1,
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
-        "src/daecore/setup/uninstall.py:writer:_daecore_setup_version='0'": 1,
     }),
     **_literal_group(disposition='cli-finalization', rows={
         'src/daecore/cli/parser/dispatch.py:constructor:schema_version=1': 1,

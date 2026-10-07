@@ -71,10 +71,9 @@ VALID_OPS = frozenset({
 class JsonPatchEngine:
     """Apply sentinel-aware patches to a JSON document.
 
-    The engine is conservative: any node it didn't put there it leaves
-    alone. Even within an owned array, only entries matching a known
-    sentinel are touched — peer entries (user-authored or third-party
-    plugin) survive unmodified.
+    Each managed file has one artifact owner. Non-empty string ownership
+    markers identify its entries even after their declarations retire;
+    unmarked user and third-party peers survive reconciliation.
     """
 
     name = 'json-patch'
@@ -105,27 +104,70 @@ class JsonPatchEngine:
         # The projection is template-driven and sentinel-less so a host
         # that stripped the in-band markers still reads as unmodified.
         current_owned_projection = _template_owned_projection(base, patches)
-        markerless_key_conflicts = (
-            _markerless_key_conflicts(base, patches)
-            if existing is not None and base.get(SETUP_VERSION_KEY) is None
-            else ()
-        )
-
         expected_doc: dict[str, Any] = {}
         self._apply_patches(expected_doc, patches)
         expected_owned_projection = _template_owned_projection(expected_doc, patches)
+
+        new_doc = copy.deepcopy(base)
+        retired = prune_owned_entries(new_doc, patches)
+        # Retired marked entries still participate in the original installed
+        # hash. Dropping or moving a declaration must not hide an edit or make
+        # an untouched predecessor look customized.
+        retired_keys = [
+            tuple(_unescape_pointer(part) for part in patch['path'].split('/')[1:])
+            for patch in retired if patch['op'] == 'upsert-by-key'
+        ]
+        previous_patches = [
+            patch for patch in patches
+            if not any(
+                tuple(_unescape_pointer(part) for part in patch['path'].split('/')[1:])
+                [:len(parent)] == parent
+                for parent in retired_keys
+            )
+        ]
         comparison_projection = _projection_with_repairable_nulls(
-            current_owned_projection,
+            _template_owned_projection(base, [*previous_patches, *retired]),
             base,
-            patches,
+            previous_patches,
             expected_owned_projection,
         )
         current_owned_hash = (
             compute_content_hash(_canonical_json(comparison_projection))
             if comparison_projection else None
         )
+        if retired:
+            # Older planners could leave undeclared entries outside their
+            # installed hash. A matching current-declaration hash proves
+            # that case; equality with the new template alone proves no such
+            # thing when the edits are confined to a retired entry.
+            declared_projection = _projection_with_repairable_nulls(
+                current_owned_projection, base, patches, expected_owned_projection,
+            )
+            declared_hash = (
+                compute_content_hash(_canonical_json(declared_projection))
+                if declared_projection else None
+            )
+            if _ownership_hash_matches(base, declared_hash):
+                current_owned_hash = declared_hash
 
-        new_doc = copy.deepcopy(base)
+        markerless_key_conflicts = tuple(
+            pointer for pointer in _markerless_key_conflicts(
+                base, patches, current_owned_hash=current_owned_hash,
+            )
+            if _peek_pointer_value(new_doc, pointer) is not _MISSING
+        )
+        if markerless_key_conflicts:
+            joined = ', '.join(markerless_key_conflicts)
+            return MergePlan(
+                action=MergeAction.ORPHAN_FILE_NO_MARKER,
+                target_path=Path('<unbound>'),
+                rationale=(
+                    f'Existing unowned JSON key(s) {joined} conflict with the '
+                    'Daecore template; refusing to replace them. Force applies '
+                    'only to Daecore-owned content.'
+                ),
+            )
+
         self._apply_patches(new_doc, patches)
 
         new_doc[SETUP_VERSION_KEY] = version
@@ -140,7 +182,7 @@ class JsonPatchEngine:
         # (the upsert re-adds them), but the host may have stripped them
         # from `base`. Comparing the marked forms would make every plan a
         # rewrite on such hosts — write, host strips, write again, forever.
-        if existing is not None and _canonical_json(
+        if not retired and existing is not None and _canonical_json(
             _strip_owned_sentinels(base)
         ) == _canonical_json(_strip_owned_sentinels(new_doc)):
             return MergePlan(
@@ -157,14 +199,6 @@ class JsonPatchEngine:
         if existing is None:
             action = MergeAction.CREATE
             rationale = 'No settings.json present; creating with Daecore patches.'
-        elif markerless_key_conflicts:
-            action = MergeAction.CUSTOMIZED
-            joined = ', '.join(markerless_key_conflicts)
-            rationale = (
-                f'Existing unowned JSON key(s) {joined} conflict with the '
-                'Daecore template. Setup will not replace a same-named user or '
-                'third-party entry; review the diff before approving a refresh.'
-            )
         elif base.get(SETUP_VERSION_KEY) is None:
             action = MergeAction.MERGE_KEYS
             rationale = 'Daecore patches absent; inserting alongside existing entries.'
@@ -205,7 +239,7 @@ class JsonPatchEngine:
         elif (
             stamped_content_hash != current_owned_hash
         ):
-            if current_owned_projection != expected_owned_projection:
+            if retired or current_owned_projection != expected_owned_projection:
                 action = MergeAction.CUSTOMIZED
                 rationale = (
                     'Daecore-owned entries changed after their installed '
@@ -351,12 +385,18 @@ class JsonPatchEngine:
         The leaf is a dict KEY, not an array slot. Sentinel still travels
         inside the value's `_daecore_owned` field so `_template_owned_projection`
         picks it up for drift hashing. On upsert, the leaf key is set after
-        ``plan`` has classified an unmarked collision as customized. On
+        ``plan`` has refused any unproven unmarked collision. On
         remove, the leaf key is dropped only when it carries the expected
         sentinel or exactly matches a structurally proven markerless value
         supplied by the caller — never by name alone.
         """
-        parent, leaf = _resolve_pointer(doc, pointer, create_missing=True)
+        if op == 'remove-by-key':
+            try:
+                parent, leaf = _resolve_pointer(doc, pointer, create_missing=False)
+            except SetupError:
+                return  # An absent/unreachable owned key cannot be removed.
+        else:
+            parent, leaf = _resolve_pointer(doc, pointer, create_missing=True)
         existing_value = parent.get(leaf)
         if op == 'upsert-by-key':
             value = patch.get('value')
@@ -429,6 +469,67 @@ def _unescape_pointer(token: str) -> str:
     return token.replace('~1', '/').replace('~0', '~')
 
 
+def prune_owned_entries(
+    doc: dict[str, Any],
+    patches: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Remove owned objects absent from the desired declarations, in place.
+
+    An owned object has a non-empty string marker. Key ownership is bound
+    to the exact decoded pointer; array ownership is bound to direct array
+    membership, never an index. Declared entries are opaque. Malformed
+    marker values are data, not ownership evidence or containers to scan.
+
+    Return declarations for removed objects so planning can still judge the
+    untouched preimage against its installed hash. Uninstall supplies an
+    empty desired set and needs no historical entry list.
+    """
+    keys: set[tuple[tuple[str, ...], str]] = set()
+    arrays: set[tuple[tuple[str, ...], str]] = set()
+    for patch in patches:
+        op = patch.get('op')
+        if op not in ('upsert-by-key', 'upsert-by-sentinel'):
+            continue
+        pointer = tuple(_unescape_pointer(part) for part in patch['path'].split('/')[1:])
+        declarations = keys if op == 'upsert-by-key' else arrays
+        declarations.add((pointer, patch['sentinel']))
+
+    retired: list[dict[str, Any]] = []
+
+    def visit(node: Any, position: tuple[str | int, ...]) -> bool:
+        if isinstance(node, dict):
+            marker = node.get(SENTINEL_KEY)
+            if isinstance(marker, str) and marker:
+                in_array = bool(position) and isinstance(position[-1], int)
+                pointer = position[:-1] if in_array else position
+                declarations = arrays if in_array else keys
+                if (pointer, marker) in declarations:
+                    return False
+                retired.append({
+                    'op': 'upsert-by-sentinel' if in_array else 'upsert-by-key',
+                    'path': ''.join(
+                        '/' + str(part).replace('~', '~0').replace('/', '~1')
+                        for part in pointer
+                    ),
+                    'sentinel': marker,
+                    'value': dict(node),
+                })
+                return True
+            for key, value in list(node.items()):
+                if key != SENTINEL_KEY and visit(value, (*position, key)):
+                    del node[key]
+        elif isinstance(node, list):
+            node[:] = [
+                value for index, value in enumerate(node)
+                if not visit(value, (*position, index))
+            ]
+        return False
+
+    if visit(doc, ()):
+        doc.clear()
+    return retired
+
+
 def _find_by_sentinel(array: list[Any], sentinel: str) -> int | None:
     for idx, item in enumerate(array):
         if isinstance(item, dict) and item.get(SENTINEL_KEY) == sentinel:
@@ -470,7 +571,7 @@ def _converge_owned_array_order(
             if not isinstance(item, dict):
                 continue
             sentinel = item.get(SENTINEL_KEY)
-            if sentinel in desired_set:
+            if isinstance(sentinel, str) and sentinel in desired_set:
                 owned_slots.append(idx)
                 owned_by_sentinel[sentinel] = item
 
@@ -725,15 +826,15 @@ def _projection_with_repairable_nulls(
 def _markerless_key_conflicts(
     doc: dict[str, Any],
     patches: list[dict[str, Any]],
+    *,
+    current_owned_hash: str | None,
 ) -> tuple[str, ...]:
-    """Return unstamped same-name keys setup cannot claim by omission.
+    """Return same-name keys without a marker or a proving installed hash.
 
-    A host may legitimately strip an in-band sentinel after setup, but the
-    top-level setup stamps then remain as ownership evidence. With no such
-    stamps, only an exact sentinel-less template match is adoptable; any
-    different value at the same object key belongs to the user or another
-    tool and must produce a customized, non-writing plan.
+    Partial stamps cannot claim a differing markerless value. An exact
+    sentinel-less template match remains adoptable without stamps.
     """
+    ownership_proven = _ownership_hash_matches(doc, current_owned_hash)
     conflicts: list[str] = []
     for patch in patches:
         if patch.get('op') != 'upsert-by-key':
@@ -746,7 +847,13 @@ def _markerless_key_conflicts(
         if current is _MISSING:
             continue
         if isinstance(current, dict) and SENTINEL_KEY in current:
-            continue  # `_apply_key_op` validates same-owner versus foreign-owner.
+            marker = current[SENTINEL_KEY]
+            if isinstance(marker, str) and marker:
+                continue  # Surviving desired ownership or a pruned predecessor.
+            conflicts.append(pointer)
+            continue  # A malformed marker never authorizes replacement.
+        if isinstance(current, dict) and ownership_proven:
+            continue
         if not isinstance(current, dict) or current != _without_sentinel(expected):
             conflicts.append(pointer)
     return tuple(conflicts)
@@ -820,7 +927,7 @@ def _template_owned_projection(
                 else None
             )
             if marker is not None:
-                if marker in sentinels:
+                if isinstance(marker, str) and marker in sentinels:
                     owned_entries.append(_strip_owned_sentinels(item))
                     if claim_key is not None:
                         claimed_keys.add(claim_key)
@@ -878,22 +985,13 @@ def proven_markerless_key_values(
     ``remove-by-key``. Missing, partial, stale, or foreign state returns an
     empty mapping and therefore preserves the key.
     """
-    if (
-        doc.get(SETUP_HASH_BASIS_KEY) != SETUP_HASH_BASIS
-        or not isinstance(doc.get(SETUP_VERSION_KEY), str)
-        or not isinstance(doc.get(SETUP_TEMPLATE_HASH_KEY), str)
-        or not isinstance(doc.get(SETUP_CONTENT_HASH_KEY), str)
-    ):
-        return {}
-
     patches: list[dict[str, Any]] = []
     markerless: dict[str, dict[str, Any]] = {}
     for pointer, sentinel in declarations:
         current = _peek_pointer_value(doc, pointer)
         if not isinstance(current, dict):
             continue
-        marker = current.get(SENTINEL_KEY)
-        if marker not in (None, sentinel):
+        if SENTINEL_KEY in current and current[SENTINEL_KEY] != sentinel:
             continue
         declared = copy.deepcopy(current)
         declared[SENTINEL_KEY] = sentinel
@@ -903,14 +1001,25 @@ def proven_markerless_key_values(
             'sentinel': sentinel,
             'value': declared,
         })
-        if marker is None:
+        if SENTINEL_KEY not in current:
             markerless[pointer] = declared
 
     if not markerless:
         return {}
-    if recorded_content_hash(doc, patches) != doc.get(SETUP_CONTENT_HASH_KEY):
+    if not _ownership_hash_matches(doc, recorded_content_hash(doc, patches)):
         return {}
     return markerless
+
+
+def _ownership_hash_matches(doc: dict[str, Any], content_hash: str | None) -> bool:
+    """Require complete comparable stamps before claiming markerless content."""
+    return (
+        doc.get(SETUP_HASH_BASIS_KEY) == SETUP_HASH_BASIS
+        and isinstance(doc.get(SETUP_VERSION_KEY), str)
+        and isinstance(doc.get(SETUP_TEMPLATE_HASH_KEY), str)
+        and isinstance(content_hash, str)
+        and doc.get(SETUP_CONTENT_HASH_KEY) == content_hash
+    )
 
 
 def mcp_json_patches() -> list[dict[str, Any]]:

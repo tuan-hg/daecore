@@ -22,7 +22,7 @@ from daecore.daemon.uninstall_transaction import (
     recover_uninstall_transaction,
     uninstall_journal_path,
 )
-from daecore.setup.uninstall import UninstallItem, resolve_uninstall_plan
+from daecore.setup.uninstall import UninstallItem, apply_uninstall, resolve_uninstall_plan
 from tests._helpers.processes import kill_process_tree
 
 
@@ -49,11 +49,13 @@ def _intent(
     tmp_path: Path,
     *,
     purge: bool = False,
+    items: list[UninstallItem] | None = None,
 ) -> dict:
-    item = _resolved_markdown_item(tmp_path / 'AGENTS.md')
+    if items is None:
+        items = [_resolved_markdown_item(tmp_path / 'AGENTS.md')]
     system_home = (tmp_path / 'system-home').resolve(strict=False)
     return build_uninstall_intent(
-        items=[item],
+        items=items,
         purge=purge,
         system_home=system_home,
         home_id='a' * 32,
@@ -486,6 +488,124 @@ sys.stdin.read()
     recovered = read_uninstall_transaction()
     assert recovered is not None
     assert recovered.completed_steps == (*completed_steps, 'recovery-resumed')
+
+
+@pytest.mark.parametrize(('recipe', 'owned', 'peer'), [
+    (
+        {'kind': 'json-remove-by-key', 'sentinels': ['example.mcp@1'],
+         'json_paths': ['/mcpServers/daecore']},
+        '{"mcpServers":{"daecore":{"_daecore_owned":"example.mcp@1"}}}',
+        {'user': 7},
+    ),
+    (
+        {'kind': 'json-remove-by-sentinel', 'sentinels': ['example.hook@1'],
+         'json_paths': ['/hooks/start']},
+        '{"hooks":{"start":[{"_daecore_owned":"example.hook@1"}]}}',
+        {'user': 7},
+    ),
+    (
+        {'kind': 'json-remove-by-key'},
+        '{"_daecore_setup_version":"1","_daecore_setup_template_hash":"t",'
+        '"_daecore_setup_content_hash":"h","_daecore_setup_hash_basis":2}',
+        {'user': 7},
+    ),
+    (
+        {'kind': 'markdown-remove-section', 'md_section': 'daecore-continuity'},
+        '<!-- daecore-setup:begin section=daecore-continuity -->\n'
+        'managed\n<!-- daecore-setup:end section=daecore-continuity -->\n',
+        '# User content\n',
+    ),
+    (
+        {'kind': 'toml-remove-blocks', 'sentinels': ['example.entry@1']},
+        '# _daecore_owned: example.entry@1\n[managed]\nvalue = 1\n',
+        '[user]\nvalue = 7\n\n',
+    ),
+])
+@pytest.mark.parametrize('shared', [False, True])
+def test_structured_removal_recipe_replays_both_outcomes_without_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recipe, owned, peer, shared,
+) -> None:
+    """The durable descriptor must survive loss of the setup inventory and record."""
+    if isinstance(peer, dict):
+        before = json.dumps({**json.loads(owned), **(peer if shared else {})})
+    else:
+        before = (peer if shared else '') + owned
+    target = tmp_path / 'host-config'
+    target.write_text(before, encoding='utf-8')
+    original = target.read_bytes()
+    resolved = resolve_uninstall_plan([UninstallItem(target, **recipe)])[0]
+    assert resolved.planned_status == 'removed'
+    assert resolved.kind == recipe['kind']
+    assert resolved.unlink is (not shared)
+    transaction = begin_uninstall_transaction(_intent(tmp_path, items=[resolved]))
+    commit_uninstall_transaction(transaction)
+
+    from daecore.setup import record
+
+    def consulted(*_args, **_kwargs):
+        pytest.fail('recovery must not consult the current inventory or target record')
+
+    monkeypatch.setattr(record, 'declared_targets', consulted)
+    monkeypatch.setattr(record, 'read_record', consulted)
+    assert not (tmp_path / 'system-home' / 'setup-targets.json').exists()
+    record = read_uninstall_transaction()
+    assert record is not None
+    descriptor = record.intent['host_items'][0]
+    assert descriptor['kind'] == recipe['kind']
+    assert descriptor['postimage_exists'] is shared
+    assert 'payload' not in descriptor
+
+    preimage = reconstruct_host_plan(record.intent)
+    assert preimage[0].kind == recipe['kind']
+    assert preimage[0].unlink is (not shared)
+    assert preimage[0].payload == resolved.payload
+    assert target.read_bytes() == original
+    assert apply_uninstall(preimage)[0].status == 'removed'
+    if shared:
+        remaining = target.read_text(encoding='utf-8')
+        if isinstance(peer, dict):
+            assert json.loads(remaining)['user'] == 7
+            assert '_daecore_' not in remaining
+        else:
+            assert remaining.strip() == peer.strip()
+    else:
+        assert not target.exists()
+
+    postimage = reconstruct_host_plan(record.intent)
+    assert postimage[0].planned_status == 'noop'
+    assert apply_uninstall(postimage)[0].status == 'noop'
+    target.write_bytes(original + b'\nchanged by user')
+    from daecore.daemon.uninstall_transaction import UninstallTransactionError
+
+    with pytest.raises(UninstallTransactionError, match='diverged'):
+        reconstruct_host_plan(record.intent)
+    assert target.read_bytes() == original + b'\nchanged by user'
+
+
+def test_whole_file_deletion_recipe_replays_without_inventory(tmp_path: Path) -> None:
+    target = tmp_path / 'hook.js'
+    original = b'// _daecore_owned: example.hook@1\nconsole.log(1);\n'
+    target.write_bytes(original)
+    resolved = resolve_uninstall_plan([UninstallItem(
+        target, 'delete-file', sentinel_substring='_daecore_owned: example.hook@1',
+    )])[0]
+    assert resolved.unlink
+    transaction = begin_uninstall_transaction(_intent(tmp_path, items=[resolved]))
+    commit_uninstall_transaction(transaction)
+    record = read_uninstall_transaction()
+    assert record is not None
+    preimage = reconstruct_host_plan(record.intent)
+    assert preimage[0].kind == 'delete-file'
+    assert preimage[0].unlink
+    assert apply_uninstall(preimage)[0].status == 'removed'
+    assert not target.exists()
+    assert reconstruct_host_plan(record.intent)[0].planned_status == 'noop'
+    target.write_bytes(b'// user replacement\n')
+    from daecore.daemon.uninstall_transaction import UninstallTransactionError
+
+    with pytest.raises(UninstallTransactionError, match='diverged'):
+        reconstruct_host_plan(record.intent)
+    assert target.read_bytes() == b'// user replacement\n'
 
 
 @pytest.fixture(autouse=True)

@@ -35,6 +35,12 @@ CONSTITUTION_SECTION = 'daecore-continuity'
 _CONSTITUTION_TEMPLATE = 'constitution-section.md.tmpl'
 
 
+REMOVAL_KINDS = frozenset({
+    'delete-file', 'json-remove-by-key', 'json-remove-by-sentinel', 'markdown-remove-section', 'toml-remove-blocks',
+})
+"""The removal recipes uninstall implements."""
+
+
 @dataclass(frozen=True)
 class RemovalSpec:
     """How `daecore uninstall` backs one artifact out.
@@ -361,6 +367,7 @@ __all__ = [
     'CONSTITUTION_SECTION',
     'HOST_INTEGRATIONS',
     'HOST_KEYS',
+    'REMOVAL_KINDS',
     'ArtifactSpec',
     'HostIntegration',
     'HostSandbox',

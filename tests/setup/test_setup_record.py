@@ -1,0 +1,227 @@
+"""Setup records the files it manages, so what a later version stops writing is removed.
+
+Each test builds the state an earlier version left behind (a file, or a whole
+host, that no current row declares) beside a real setup run, and checks that
+setup, check, Doctor and uninstall act on exactly what the record names.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from daecore.setup import cli, record
+from daecore.setup.hosts import RemovalSpec
+from daecore.setup.merge.types import SetupError
+from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan
+
+_HOOK = {'_daecore_owned': 'claude.hooks.authoring@1', 'matcher': 'mcp__daecore__remember',
+         'hooks': [{'type': 'command', 'command': 'owned-hook'}]}
+_USER_HOOK = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': 'user-guard'}]}
+_STAMPS = {'_daecore_setup_version': '0.2.0', '_daecore_setup_template_hash': '0a1b2c3d',
+           '_daecore_setup_content_hash': '4e5f6a7b', '_daecore_setup_hash_basis': 2}
+_HOOK_REMOVAL = RemovalSpec(kind='json-remove-by-sentinel', sentinels=('claude.hooks.authoring@1',),
+                            json_paths=('/hooks/PreToolUse',))
+
+
+@pytest.fixture(autouse=True)
+def _setup_operation():
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
+        yield
+
+
+def _settings(env):
+    return env.home / '.claude' / 'settings.json'
+
+
+def _record_settings(env, document, *, host='claude'):
+    """An earlier version's attribution hook file, and its record entry."""
+    path = _settings(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding='utf-8')
+    target = record.RecordedTarget(host, path, _HOOK_REMOVAL, 'Daecore model attribution hook')
+    record.write_record((*record.read_record(), target))
+    return target
+
+
+def _recorded_paths():
+    return {target.target_path for target in record.read_record()}
+
+
+def test_the_record_round_trips_and_an_unchanged_write_leaves_it_alone(wired):
+    targets = (*record.declared_targets(['codex']),
+               record.RecordedTarget('claude', _settings(wired), _HOOK_REMOVAL, 'hook'))
+    record.write_record(targets)
+    first = record.record_path().stat().st_mtime_ns
+
+    record.write_record(reversed(targets))
+
+    assert set(record.read_record()) == set(targets)
+    assert record.record_path().stat().st_mtime_ns == first
+
+
+@pytest.mark.parametrize('damage', [
+    b'{"schema_version": 1, "targets": [',
+    b'{"schema_version": 2, "targets": []}',
+    b'{"schema_version": 1, "targets": [], "extra": 1}',
+    b'{"schema_version": 1, "targets": [{"host": "claude", "path": "relative.json", "kind": "delete-file",'
+    b' "sentinels": [], "json_paths": [], "md_section": null, "sentinel_substring": null, "rationale": "r"}]}',
+    b'{"schema_version": 1, "targets": [{"host": "claude", "path": "C:/x.json", "kind": "erase",'
+    b' "sentinels": [], "json_paths": [], "md_section": null, "sentinel_substring": null, "rationale": "r"}]}',
+    b'{"schema_version": 1, "targets": [{"host": "claude", "path": "C:/x.json", "kind": "json-remove-by-key",'
+    b' "sentinels": ["a@1"], "json_paths": [], "md_section": null, "sentinel_substring": null, "rationale": "r"}]}',
+])
+def test_a_damaged_record_stops_setup_and_uninstall(wired, damage, capsys):
+    path = record.record_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(damage)
+
+    assert cli.main(['--host', 'codex', '--yes']) == 1
+    assert 'setup target record' in capsys.readouterr().err
+    assert not wired.codex_config.exists()
+    with pytest.raises(SetupError, match='setup target record'):
+        build_uninstall_plan()
+    assert path.read_bytes() == damage
+
+
+def test_setup_removes_what_only_the_record_names_and_keeps_the_users(wired, capsys):
+    assert cli.main(['--host', 'claude', '--yes']) == 0
+    current = _recorded_paths()
+    assert wired.claude_mcp in current and wired.claude_rule in current
+    _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK, _USER_HOOK]}, 'theme': 'dark', **_STAMPS})
+    before = record.record_path().read_bytes()
+    capsys.readouterr()
+
+    assert cli.main(['--check']) == 1
+    assert record.record_path().read_bytes() == before
+
+    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert json.loads(_settings(wired).read_text(encoding='utf-8')) == {
+        'hooks': {'PreToolUse': [_USER_HOOK]}, 'theme': 'dark'}
+    assert _recorded_paths() == current
+    capsys.readouterr()
+    assert cli.main(['--check']) == 0
+
+
+def test_cleanup_alone_never_wires_a_host(wired):
+    _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK]}, **_STAMPS})
+
+    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+
+    # Only Daecore's content lived there, and nothing new was installed.
+    assert not _settings(wired).exists()
+    assert not wired.claude_rule.exists() and not wired.claude_mcp.exists()
+    assert record.read_record() == ()
+
+
+def test_an_explicit_host_subset_reconciles_only_its_own_records(wired):
+    claude = _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK]}, **_STAMPS})
+
+    assert cli.main(['--host', 'codex', '--yes']) == 0
+
+    assert _settings(wired).exists()
+    assert claude in record.read_record()
+    assert wired.codex_config in _recorded_paths()
+
+
+def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selected(wired):
+    path = wired.home / '.retired-host' / 'mcp.json'
+    path.parent.mkdir()
+    entry = {'_daecore_owned': 'retired.mcp.daecore@1', 'command': 'retired-relay'}
+    path.write_text(json.dumps({'mcpServers': {'daecore': entry, 'other': {'command': 'keep'}}, **_STAMPS}),
+                    encoding='utf-8')
+    retired = record.RecordedTarget(
+        'retired-host', path,
+        RemovalSpec(kind='json-remove-by-key', sentinels=('retired.mcp.daecore@1',), json_paths=('/mcpServers/daecore',)),
+        'Daecore MCP entry for a retired host')
+    record.write_record((retired,))
+
+    assert cli.main(['--host', 'claude', '--yes']) == 0
+    assert 'retired-relay' in path.read_text(encoding='utf-8')
+    assert retired in record.read_record()
+
+    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert json.loads(path.read_text(encoding='utf-8')) == {'mcpServers': {'other': {'command': 'keep'}}}
+    assert retired not in record.read_record()
+
+
+def test_a_file_another_row_now_declares_is_never_removed_wholesale(wired):
+    moved = record.RecordedTarget('cursor', wired.claude_mcp, _HOOK_REMOVAL, 'an earlier Cursor row')
+    record.write_record((moved,))
+
+    assert record.retired_targets(record.read_record()) == ()
+
+
+def test_one_file_recorded_twice_with_different_rules_is_refused(wired):
+    first = record.RecordedTarget('claude', _settings(wired), _HOOK_REMOVAL, 'hook')
+    second = record.RecordedTarget('retired-host', _settings(wired),
+                                   RemovalSpec(kind='delete-file', sentinel_substring='_daecore_owned'), 'file')
+
+    with pytest.raises(SetupError, match='twice with different removal rules'):
+        record.retired_targets((first, second))
+
+
+def test_doctor_reports_a_pending_removal_on_a_machine_with_no_managed_host(wired):
+    from daecore.setup.assurance_provider import inspect_host_integrations
+
+    _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK]}, **_STAMPS})
+
+    inspection = inspect_host_integrations()
+
+    assert (inspection.managed_hosts, inspection.targets, inspection.drifted_targets) == (0, 1, 1)
+
+
+def test_uninstall_removes_what_only_the_record_names(wired):
+    _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK, _USER_HOOK]}, **_STAMPS})
+
+    reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
+
+    assert json.loads(_settings(wired).read_text(encoding='utf-8')) == {'hooks': {'PreToolUse': [_USER_HOOK]}}
+    assert any(report.item.target_path == _settings(wired) and report.status == 'removed' for report in reports)
+
+
+def test_a_record_that_cannot_be_saved_first_blocks_every_host_write(wired, monkeypatch, capsys):
+    def refuse(_targets):
+        raise OSError('disk full')
+
+    monkeypatch.setattr(record, 'write_record', refuse)
+
+    assert cli.main(['--host', 'codex', '--yes']) == 1
+    assert 'nothing was changed' in capsys.readouterr().err
+    assert not wired.codex_config.exists()
+
+
+def test_a_failed_compaction_keeps_every_target_recorded_and_fails_the_run(wired, monkeypatch):
+    retired = _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK]}, **_STAMPS})
+    publish = record.write_record
+    calls = []
+
+    def second_fails(targets):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError('disk full')
+        publish(targets)
+
+    monkeypatch.setattr(record, 'write_record', second_fails)
+    assert cli.main(['--refresh-templates', '--yes', '--force']) == 1
+    assert not _settings(wired).exists()
+    # The record written before any host write still names the removed file.
+    assert retired in record.read_record()
+
+    monkeypatch.setattr(record, 'write_record', publish)
+    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert retired not in record.read_record()
+
+
+def test_an_interrupted_apply_leaves_every_planned_target_recorded(wired, monkeypatch):
+    def interrupted(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, 'apply_plans', interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(['--host', 'codex', '--yes'])
+    assert {wired.codex_config, wired.codex_agents} <= _recorded_paths()

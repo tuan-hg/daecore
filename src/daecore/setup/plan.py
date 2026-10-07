@@ -3,7 +3,9 @@
 The planner is one generic walk over :data:`daecore.setup.hosts.HOST_INTEGRATIONS`:
 each host's artifact rows name the template asset, target path, and merge
 engine, so adding or changing a host integration is a data change in the
-inventory, not a new planning function. Nothing in here writes to disk.
+inventory, not a new planning function. A target setup recorded that no
+current row declares any longer is planned for removal with the rules it was
+recorded with (:mod:`daecore.setup.record`). Nothing in here writes to disk.
 """
 from __future__ import annotations
 
@@ -12,19 +14,28 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
+from daecore.setup.merge._publish import publish_text, render_diff
 from daecore.setup.merge.json_patch import JsonPatchEngine
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.toml_block import TomlBlockEngine
-from daecore.setup.merge.types import MergeEngine, MergePlan, SetupError
+from daecore.setup.merge.types import (
+    MergeAction,
+    MergeEngine,
+    MergePlan,
+    SetupError,
+    require_setup_write_authority,
+)
 from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
 
 from . import template_root
 from .hosts import (
     CONSTITUTION_SECTION,
     HOST_INTEGRATIONS,
+    HOST_KEYS,
     ArtifactSpec,
     HostIntegration,
 )
+from .record import RecordedTarget, read_record, retired_targets
 from .render import RenderParams, render
 
 
@@ -37,6 +48,9 @@ class HostPlan:
     items: list[PlanItem] = field(default_factory=list)
     skip_reason: str | None = None
     planning_error: str | None = None
+    evaluated: bool = False
+    """The planner read every target of this host, including its recorded
+    ones, so a later skip of the host is a decision about what it found."""
 
 
 @dataclass
@@ -51,6 +65,8 @@ class PlanItem:
     expected_exists: bool | None = None
     expected_content_hash: str | None = None
     preimage_error: str | None = None
+    retires: RecordedTarget | None = None
+    """The recorded target this item removes Daecore's content from."""
 
 
 @dataclass(frozen=True)
@@ -100,8 +116,26 @@ def build_plan(
 
     `enabled_hosts` is the post-detection user choice (or `--host` flag);
     a host that is `enabled=False` still appears in the return list so
-    the CLI can render "skipping host=cursor (not enabled)" lines.
+    the CLI can render "skipping host=cursor (not enabled)" lines. A host
+    only the record still names is planned when every current host is
+    selected, as refresh, update and Doctor select them.
     """
+    try:
+        retired = retired_targets(read_record())
+    except (SetupError, OSError, ValueError) as exc:
+        # Without the record, what earlier versions wrote cannot be told
+        # apart from nothing; no host plans against a guess.
+        detail = f'planning error: {exc}'
+        return [
+            HostPlan(host=key, enabled=False, skip_reason=detail, planning_error=detail)
+            if enabled_hosts.get(key, False)
+            else HostPlan(host=key, enabled=False, skip_reason='not selected')
+            for key in HOST_KEYS
+        ]
+    by_host: dict[str, list[RecordedTarget]] = {}
+    for target in retired:
+        by_host.setdefault(target.host, []).append(target)
+
     plans: list[HostPlan] = []
     for integration in HOST_INTEGRATIONS:
         if not enabled_hosts.get(integration.key, False):
@@ -112,7 +146,7 @@ def build_plan(
         # A single host's parser/permission error must not abort sibling
         # hosts — record the failure and continue.
         try:
-            plans.append(_plan_host(integration, render_params))
+            plans.append(_plan_host(integration, render_params, by_host.get(integration.key, ())))
         except (SetupError, OSError, ValueError) as exc:
             detail = f'planning error: {exc}'
             plans.append(HostPlan(
@@ -121,19 +155,86 @@ def build_plan(
                 skip_reason=detail,
                 planning_error=detail,
             ))
+    if all(enabled_hosts.get(key, False) for key in HOST_KEYS):
+        for host in sorted(set(by_host) - set(HOST_KEYS)):
+            try:
+                plans.append(HostPlan(host=host, enabled=True, items=_plan_retired(by_host[host]), evaluated=True))
+            except (SetupError, OSError, ValueError) as exc:
+                detail = f'planning error: {exc}'
+                plans.append(HostPlan(host=host, enabled=False, skip_reason=detail, planning_error=detail))
     return plans
 
 
 def _plan_host(
     integration: HostIntegration,
     params: RenderParams,
+    retired: list[RecordedTarget] | tuple[()] = (),
 ) -> HostPlan:
     items = [
         _plan_artifact(integration, artifact, target, params)
         for artifact in integration.artifacts
         for target in integration.artifact_paths(artifact)
     ]
-    return HostPlan(host=integration.key, enabled=True, items=items)
+    return HostPlan(host=integration.key, enabled=True, items=[*items, *_plan_retired(retired)], evaluated=True)
+
+
+class _RetiredRemoval:
+    """Applies the reviewed removal of Daecore's content from a recorded
+    target no current row declares; `_plan_retired` plans it with
+    uninstall's removal rules."""
+
+    name = 'retired-removal'
+
+    def plan(self, existing, template, version, *, template_hash) -> MergePlan:
+        raise SetupError('a retired target is planned from its recorded removal, not from a template')
+
+    def apply(self, path: Path, plan: MergePlan) -> None:
+        if not plan.is_writable:
+            return
+        require_setup_write_authority()
+        if plan.payload is None:
+            path.unlink()  # Only Daecore's content lived here.
+        else:
+            publish_text(path, plan.payload)
+
+
+def _plan_retired(targets) -> list[PlanItem]:
+    """A removal for each retired target that still holds Daecore's content."""
+    from daecore.setup.uninstall import UninstallItem, resolve_uninstall_plan
+
+    items: list[PlanItem] = []
+    for target in targets:
+        removal = target.removal
+        [resolved] = resolve_uninstall_plan([UninstallItem(
+            target_path=target.target_path, kind=removal.kind, sentinels=list(removal.sentinels),
+            json_paths=list(removal.json_paths), md_section=removal.md_section,
+            sentinel_substring=removal.sentinel_substring, rationale=target.rationale,
+        )])
+        if resolved.planned_status in ('noop', 'skip'):
+            continue  # Absent, or nothing of Daecore's left in it.
+        if resolved.planned_status != 'removed':
+            raise SetupError(f'cannot plan removing {target.rationale}: {resolved.planned_detail}')
+        if resolved.unlink == (resolved.payload is not None):
+            raise SetupError(f'removing {target.rationale} resolved to an ambiguous outcome')
+        existing = target.target_path.read_text(encoding='utf-8')
+        payload = None if resolved.unlink else resolved.payload.decode('utf-8')
+        items.append(PlanItem(
+            target_path=target.target_path,
+            engine=_RetiredRemoval(),
+            template_text='',
+            template_hash='',
+            merge_plan=MergePlan(
+                action=MergeAction.STALE_REFRESH,
+                target_path=target.target_path,
+                payload=payload,
+                diff_preview=render_diff(existing, payload or ''),
+                rationale=f'No longer installed: {target.rationale} ({resolved.planned_detail}).',
+            ),
+            expected_exists=True,
+            expected_content_hash=resolved.preimage_hash,
+            retires=target,
+        ))
+    return items
 
 
 def _plan_artifact(

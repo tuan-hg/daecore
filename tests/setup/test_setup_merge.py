@@ -860,8 +860,8 @@ class JsonPatchKeyOpsTests:
         # Daecore added.
         assert doc['mcpServers']['daecore']['command'] == 'daecore-mcp'
 
-    def test_upsert_by_key_refuses_to_overwrite_foreign_sentinel(self):
-        """A peer entry with a different `_daecore_owned` sentinel is left alone."""
+    def test_upsert_by_key_replaces_a_retired_owned_sentinel(self):
+        """Every marked entry belongs to the single artifact owner of this file."""
         existing = json.dumps({
             'mcpServers': {
                 'daecore': {
@@ -870,11 +870,13 @@ class JsonPatchKeyOpsTests:
                 },
             },
         }, indent=2)
-        from daecore.setup.merge.types import SetupError as _SetupError
-        with pytest.raises(_SetupError, match='already owned'):
-            JsonPatchEngine().plan(
-                existing, MCP_KEY_PATCH, '1.0.0', template_hash='aa11bb22',
-            )
+        plan = JsonPatchEngine().plan(
+            existing, MCP_KEY_PATCH, '1.0.0', template_hash='aa11bb22',
+        )
+        assert plan.action is MergeAction.MERGE_KEYS
+        assert json.loads(plan.payload)['mcpServers']['daecore'] == (
+            json.loads(MCP_KEY_PATCH)['patches'][0]['value']
+        )
 
     def test_remove_by_key_only_drops_owned_entry(self, tmp_path):
         """`remove-by-key` must NOT touch a peer entry that lacks the sentinel."""

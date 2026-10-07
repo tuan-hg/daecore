@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.setup.merge.types import MergeAction
+from daecore.setup.merge.types import MergeAction, SetupError
 
 from .. import term
 from .config import load_setup_config
@@ -321,10 +321,21 @@ def resolve_setup_plan(
             )
 
     if ownership_derived:
-        owned_hosts = _owned_hosts_from_plans(plans)
+        from .assurance_provider import owned_hosts as managed_hosts
+
+        # CREATE/MERGE actions prove only that an adapter *could* be installed
+        # into an absent or user-owned surface; managed refresh and update
+        # reach only hosts whose current artifacts Daecore already owns. A
+        # host that is not managed still sheds what an earlier version left.
+        owned_hosts = managed_hosts(plans)
         enabled = {host: host in owned_hosts for host in HOST_KEYS}
         for host_plan in plans:
-            if host_plan.host not in owned_hosts:
+            if host_plan.host in owned_hosts:
+                continue
+            retiring = [item for item in host_plan.items if item.retires is not None]
+            if retiring:
+                host_plan.items = retiring
+            else:
                 host_plan.enabled = False
                 host_plan.skip_reason = 'no Daecore-owned host artifact found'
 
@@ -635,6 +646,25 @@ def _apply_setup_plan_locked(
             )
         return 1
 
+    # Every target this run may write enters the record before any is
+    # written, so an interrupted run never leaves a file a later version
+    # cannot find to remove.
+    from daecore.setup.record import read_record, updated_record, write_record
+
+    record_hosts, record_current = _recorded_inputs(plans)
+    try:
+        write_record((*read_record(), *record_current))
+    except (OSError, SetupError) as exc:
+        term.step(
+            'fail',
+            'setup target record',
+            detail=f'{exc}; nothing was changed',
+            stream=sys.stderr,
+        )
+        if flow is not None:
+            flow.finish('failed', detail='setup target record could not be saved; nothing changed')
+        return 1
+
     # Approval is complete. Only this region may publish the relay or write
     # host configuration.
     if flow is not None:
@@ -738,6 +768,26 @@ def _apply_setup_plan_locked(
         render_verdict=not connected,
     )
     rc = 0 if report.all_ok and not relay_failed else 1
+    # A retired target leaves the record only once its removal was written;
+    # a declined, skipped or failed removal stays for the next run.
+    written = {id(outcome.item) for outcome in report.outcomes if outcome.status == 'written'}
+    unremoved = [
+        item.retires
+        for host_plan in plans
+        if host_plan.enabled
+        for item in host_plan.items
+        if item.retires is not None and id(item) not in written
+    ]
+    try:
+        write_record(updated_record(read_record(), record_hosts, record_current, unremoved))
+    except (OSError, SetupError) as exc:
+        term.step(
+            'fail',
+            'setup target record',
+            detail=f'{exc}; the earlier record still names every target',
+            stream=sys.stderr,
+        )
+        rc = 1
     if rc == 0:
         try:
             from daecore import __version__
@@ -979,7 +1029,8 @@ def _interactive_refresh_templates_prompt(plans: list[HostPlan]) -> None:
         if not host_plan.enabled:
             continue
         for item in host_plan.items:
-            if item.merge_plan.action == MergeAction.NOOP:
+            # A refused target writes nothing, so there is nothing to approve.
+            if item.merge_plan.action in (MergeAction.NOOP, MergeAction.ORPHAN_FILE_NO_MARKER):
                 continue
             if accept_all:
                 continue
@@ -1080,23 +1131,27 @@ def _enabled_from_flags(hosts: tuple[str, ...], signals: dict) -> dict[str, bool
     return enabled
 
 
-def _owned_hosts_from_plans(plans: list[HostPlan]) -> set[str]:
-    """Return hosts with affirmative Daecore ownership evidence on disk.
+def _recorded_inputs(plans: list[HostPlan]):
+    """The hosts an approved plan reconciles and the current targets it keeps.
 
-    CREATE/MERGE actions prove only that an adapter *could* be installed into
-    an absent or user-owned surface. Only current, stale, or customized
-    Daecore-managed regions establish ownership for managed refresh/update.
+    Every host the planner evaluated is reconciled, including one managed
+    refresh then skipped: none of its files holds Daecore content any longer,
+    so its entries need not outlive this run. A host left out of the
+    selection, or whose planning failed, keeps its entries.
     """
-    ownership_actions = {
-        MergeAction.NOOP,
-        MergeAction.STALE_REFRESH,
-        MergeAction.CUSTOMIZED,
-    }
-    return {
-        host_plan.host
+    from daecore.setup.record import declared_targets, target_key
+
+    keys = {
+        target_key(item.target_path)
         for host_plan in plans
-        if any(item.merge_plan.action in ownership_actions for item in host_plan.items)
+        if host_plan.enabled
+        for item in host_plan.items
+        if item.retires is None
     }
+    hosts = tuple(host_plan.host for host_plan in plans if host_plan.evaluated)
+    return hosts, tuple(
+        target for target in declared_targets(hosts) if target_key(target.target_path) in keys
+    )
 
 
 # Width of the fixed scope tag column, so the description column lines up.
@@ -1294,9 +1349,11 @@ def _do_check(plans: list[HostPlan]) -> int:
             continue
         for item in host_plan.items:
             action = item.merge_plan.action
+            # A refused target is unresolved too: Daecore's entry is missing
+            # until the conflicting content is resolved by hand.
             if action in (MergeAction.CREATE, MergeAction.STALE_REFRESH,
                           MergeAction.MERGE_SECTION, MergeAction.MERGE_KEYS,
-                          MergeAction.CUSTOMIZED):
+                          MergeAction.CUSTOMIZED, MergeAction.ORPHAN_FILE_NO_MARKER):
                 stale += 1
                 rows.append((
                     _CHECK_ACTION_STATUS.get(action, 'warn'),
@@ -1322,7 +1379,7 @@ def _has_writes(plans: list[HostPlan]) -> bool:
         if not hp.enabled:
             continue
         for item in hp.items:
-            if item.merge_plan.action != MergeAction.NOOP:
+            if item.merge_plan.action not in (MergeAction.NOOP, MergeAction.ORPHAN_FILE_NO_MARKER):
                 return True
     return False
 

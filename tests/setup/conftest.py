@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.setup import render as render_mod
+
 
 @pytest.fixture
 def relay_renderer(tmp_path, monkeypatch):
@@ -23,6 +25,40 @@ def relay_renderer(tmp_path, monkeypatch):
     executable.touch()
     monkeypatch.setattr(render, '_base_python_executable', lambda: str(executable))
     return executable
+
+
+@pytest.fixture
+def wired(tmp_path, monkeypatch, relay_renderer):
+    """An isolated user environment with every host root redirected.
+
+    All four hosts write under the user home or one of the two host-home
+    overrides, so redirecting those three roots is the whole isolation.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    codex = tmp_path / 'codex'
+    copilot = tmp_path / 'copilot'
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('CODEX_HOME', str(codex))
+    monkeypatch.setenv('COPILOT_HOME', str(copilot))
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'daecore-home'))
+    monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
+    monkeypatch.chdir(tmp_path)
+    # The relay fixture pins the base interpreter; public CLI hooks stay stable.
+    monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
+    monkeypatch.setattr(render_mod, '_console_script', lambda name: f'C:/bin/{name}.exe')
+    return SimpleNamespace(
+        home=home,
+        codex=codex,
+        copilot=copilot,
+        claude_rule=home / '.claude' / 'rules' / 'daecore-continuity.md',
+        claude_mcp=home / '.claude.json',
+        cursor_mcp=home / '.cursor' / 'mcp.json',
+        codex_config=codex / 'config.toml',
+        codex_agents=codex / 'AGENTS.md',
+        copilot_mcp=copilot / 'mcp-config.json',
+    )
 
 
 @pytest.fixture

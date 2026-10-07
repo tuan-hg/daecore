@@ -30,6 +30,7 @@ the CLI iterates the plan and applies each item.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import shutil
@@ -39,15 +40,19 @@ from pathlib import Path
 from typing import Any
 
 from daecore.paths import home
-from daecore.setup.hosts import HOST_INTEGRATIONS
 from daecore.setup.merge.json_patch import (
+    SETUP_CONTENT_HASH_KEY,
+    SETUP_HASH_BASIS_KEY,
+    SETUP_TEMPLATE_HASH_KEY,
+    SETUP_VERSION_KEY,
     JsonPatchEngine,
     _canonical_json,
     proven_markerless_key_values,
+    prune_owned_entries,
 )
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.toml_block import TomlBlockEngine
-from daecore.setup.merge.types import MergeAction
+from daecore.setup.merge.types import SetupError
 
 # === Orphaned memory bundle ===
 # `daecore uninstall` removes the entire system EXCEPT the orphaned memory
@@ -69,8 +74,8 @@ class UninstallItem:
 
     `kind` selects the removal strategy:
         delete-file               — unlink the whole file (sentinel-verified)
-        json-remove-by-sentinel   — JSON array entries identified by sentinel
-        json-remove-by-key        — JSON object keys identified by sentinel
+        json-remove-by-sentinel   — every marked JSON object
+        json-remove-by-key        — marked objects and stamp-proven declared keys
         markdown-remove-section   — `<!-- daecore-setup:begin/end -->` section
         toml-remove-blocks        — `# _daecore_owned: <s>` blocks
     """
@@ -78,10 +83,8 @@ class UninstallItem:
     target_path: Path
     kind: str
     sentinels: list[str] = field(default_factory=list)
-    # For JSON ops: pointer path(s) the sentinel lives at.
+    # Declared JSON pointers also permit exact stamp-proven markerless removal.
     json_paths: list[str] = field(default_factory=list)
-    # Exact current entries for hosts that strip the in-band sentinel.
-    json_values: list[dict[str, Any] | None] = field(default_factory=list)
     # For markdown: the section name in `MarkdownSectionEngine(section=...)`.
     md_section: str | None = None
     # For delete-file: the expected sentinel substring (verify before unlink).
@@ -94,9 +97,10 @@ class UninstallItem:
     planned_detail: str = ''
     preimage_exists: bool | None = None
     preimage_hash: str | None = None
-    # Exact replacement bytes. ``None`` means either no write or an approved
-    # whole-file unlink, distinguished by ``kind`` + ``planned_status``.
+    # The removal recipe above survives resolution and journal replay. Its
+    # outcome is separate: publish payload bytes or unlink the target.
     payload: bytes | None = None
+    unlink: bool = False
 
 
 @dataclass
@@ -113,7 +117,8 @@ def build_uninstall_plan() -> list[UninstallItem]:
 
     All supported host integration is user-scoped, so the host-wiring rows
     are derived from the host inventory and uninstall unwinds precisely
-    what setup installs. Reducing the installation home is the caller's
+    what setup installs, plus every target setup recorded that no current
+    row declares any longer. Reducing the installation home is the caller's
     next step, not a separate target set.
     """
     return resolve_uninstall_plan(_user_scope_targets())
@@ -129,6 +134,7 @@ def resolve_uninstall_plan(items: list[UninstallItem]) -> list[UninstallItem]:
 
 def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
     """Read one target once and freeze its removal result and preimage."""
+    item = replace(item, payload=None, unlink=False)
     try:
         existing_bytes = item.target_path.read_bytes()
     except FileNotFoundError:
@@ -169,25 +175,19 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
                 planned_detail='unlinked',
                 preimage_exists=True,
                 preimage_hash=preimage_hash,
+                unlink=True,
             )
         if item.kind in ('json-remove-by-sentinel', 'json-remove-by-key'):
             payload, removed, detail, husk = _plan_json_remove(
                 item,
                 existing,
-                op=(
-                    'upsert-by-sentinel'
-                    if item.kind == 'json-remove-by-sentinel'
-                    else 'upsert-by-key'
-                ),
             )
             if removed and husk:
-                # Nothing but empty containers would remain — the file held
-                # only Daecore's own entries, so removal deletes it instead
-                # of leaving a contentless shell. Any scalar the user set,
-                # however small, preserves the file.
+                # Only containers emptied by this removal remain. Existing
+                # empty user containers and every scalar preserve the file.
                 return replace(
                     item,
-                    kind='delete-file',
+                    unlink=True,
                     planned_status='removed',
                     planned_detail=f'{detail}; empty file removed',
                     preimage_exists=True,
@@ -205,7 +205,7 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
                 # preserves the file.
                 return replace(
                     item,
-                    kind='delete-file',
+                    unlink=True,
                     planned_status='removed',
                     planned_detail='section stripped; empty file removed',
                     preimage_exists=True,
@@ -222,7 +222,7 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
                 # leaving an empty shell behind.
                 return replace(
                     item,
-                    kind='delete-file',
+                    unlink=True,
                     planned_status='removed',
                     planned_detail='blocks stripped; empty file removed',
                     preimage_exists=True,
@@ -260,8 +260,6 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
 def _plan_json_remove(
     item: UninstallItem,
     existing: str,
-    *,
-    op: str,
 ) -> tuple[bytes | None, bool, str, bool]:
     """Resolve a JSON removal without retaining a live merge-engine callback.
 
@@ -269,59 +267,39 @@ def _plan_json_remove(
     post-removal document carries no content at all, so the caller deletes
     the file instead of writing back an empty shell.
     """
-    eng = JsonPatchEngine()
-    remove_op = (
-        'remove-by-sentinel' if op == 'upsert-by-sentinel' else 'remove-by-key'
-    )
     try:
         before_doc = json.loads(existing)
-    except ValueError:
-        return None, False, 'removal produced unreadable JSON', False
+    except ValueError as exc:
+        raise SetupError(f'Existing host file is not valid JSON: {exc}') from exc
+    if not isinstance(before_doc, dict):
+        raise SetupError('Existing host JSON must be an object at root.')
 
     markerless_values = (
         proven_markerless_key_values(
             before_doc,
             list(zip(item.json_paths, item.sentinels, strict=True)),
         )
-        if remove_op == 'remove-by-key' and isinstance(before_doc, dict)
+        if item.kind == 'json-remove-by-key'
         else {}
     )
-    patches = []
-    for index, (path, sentinel) in enumerate(zip(
-        item.json_paths, item.sentinels, strict=True,
-    )):
-        patch: dict[str, Any] = {
-            'op': remove_op,
-            'path': path,
-            'sentinel': sentinel,
+    result = copy.deepcopy(before_doc)
+    prune_owned_entries(result, [])
+    # Only exact stamp-proven markerless keys need pointer operations. The
+    # generic sweep above needs neither retired paths nor retired sentinels.
+    JsonPatchEngine()._apply_patches(result, [
+        {
+            'op': 'remove-by-key', 'path': path,
+            'sentinel': value['_daecore_owned'], 'value': value,
         }
-        if index < len(item.json_values) and item.json_values[index] is not None:
-            patch['value'] = item.json_values[index]
-        elif path in markerless_values:
-            patch['value'] = markerless_values[path]
-        patches.append(patch)
-
-    patch_doc = json.dumps({
-        '_daecore_setup_version': '0',
-        'patches': patches,
-    })
-    merge_plan = eng.plan(existing, patch_doc, '0', template_hash='uninstall')
-    if merge_plan.action == MergeAction.NOOP or merge_plan.payload is None:
-        return None, False, 'already unwound', False
-    payload_text = merge_plan.payload
-    try:
-        result = json.loads(payload_text)
-    except ValueError:
-        return None, False, 'removal produced unreadable JSON', False
+        for path, value in markerless_values.items()
+    ])
     setup_stamp_keys = {
-        '_daecore_setup_version',
-        '_daecore_setup_template_hash',
-        '_daecore_setup_content_hash',
-        '_daecore_setup_hash_basis',
+        SETUP_VERSION_KEY,
+        SETUP_TEMPLATE_HASH_KEY,
+        SETUP_CONTENT_HASH_KEY,
+        SETUP_HASH_BASIS_KEY,
     }
-    # The engine stamps every document it plans; a removal must not
-    # re-introduce Daecore ownership metadata into a file it is unwinding —
-    # leftover stamps make health probes read the file as still managed.
+    # Metadata alone is still owned residue. Do not stamp removal results.
     for key in setup_stamp_keys:
         result.pop(key, None)
     if before_doc == result:
@@ -335,43 +313,47 @@ def _plan_json_remove(
         else 'removed Daecore setup metadata'
     )
     payload = (_canonical_json(result, indent=2) + '\n').encode('utf-8')
-    return payload, True, detail, _json_contentless(result)
+    return payload, True, detail, _json_contentless(result, before_doc)
 
 
-def _json_contentless(value: Any) -> bool:
-    """True when a JSON document carries no data at all.
+def _json_contentless(value: Any, before: Any) -> bool:
+    """True when only containers emptied by removal remain.
 
-    Containers count as contentless only while every branch bottoms out in an
-    empty object or array; any scalar — even ``0`` or ``""`` — is content and
-    preserves the file.
+    A container that was already empty is foreign content. Every scalar
+    and nonempty array also preserves the file. Removal never adds keys,
+    so each surviving dictionary entry has an exact preimage counterpart.
     """
     if isinstance(value, dict):
-        return all(_json_contentless(entry) for entry in value.values())
+        return bool(before) if not value else all(
+            _json_contentless(entry, before[key]) for key, entry in value.items()
+        )
     if isinstance(value, list):
-        return not value
+        return not value and bool(before)
     return False
 
 
 def _user_scope_targets() -> list[UninstallItem]:
-    """One removal item per host-inventory artifact row.
+    """One removal item per host-inventory artifact row and per retired target.
 
     The install and removal facts are the same declaration
-    (`daecore.setup.hosts`), so this cannot drift from what setup writes.
+    (`daecore.setup.hosts`), so this cannot drift from what setup writes; a
+    target only an earlier version wrote is removed with the rules setup
+    recorded for it.
     """
+    from daecore.setup.record import declared_targets, read_record, retired_targets
+
     out: list[UninstallItem] = []
-    for integration in HOST_INTEGRATIONS:
-        for artifact in integration.artifacts:
-            for target in integration.artifact_paths(artifact):
-                removal = artifact.removal
-                out.append(UninstallItem(
-                    target_path=target,
-                    kind=removal.kind,
-                    sentinels=list(removal.sentinels),
-                    json_paths=list(removal.json_paths),
-                    md_section=removal.md_section,
-                    sentinel_substring=removal.sentinel_substring,
-                    rationale=artifact.rationale,
-                ))
+    for target in (*declared_targets(), *retired_targets(read_record())):
+        removal = target.removal
+        out.append(UninstallItem(
+            target_path=target.target_path,
+            kind=removal.kind,
+            sentinels=list(removal.sentinels),
+            json_paths=list(removal.json_paths),
+            md_section=removal.md_section,
+            sentinel_substring=removal.sentinel_substring,
+            rationale=target.rationale,
+        ))
     return out
 
 
@@ -461,7 +443,7 @@ def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
             detail=f'dry-run: would {item.planned_detail}',
         )
     try:
-        if item.kind == 'delete-file':
+        if item.unlink:
             item.target_path.unlink()
         else:
             from daecore._atomic_file import atomic_write_bytes

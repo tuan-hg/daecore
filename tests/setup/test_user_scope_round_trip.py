@@ -189,8 +189,9 @@ def test_unowned_file_at_the_hook_path_blocks_only_that_target(user_env):
     assert script.read_text(encoding='utf-8') == "// somebody else's hook\n"
 
 
-def test_unowned_same_name_mcp_entry_is_customized_and_preserved(user_env):
-    """A key named ``daecore`` is not ownership proof by itself."""
+def test_unowned_same_name_mcp_entry_is_refused_and_preserved(user_env):
+    """A key named ``daecore`` is not ownership proof by itself; even a forced
+    refresh leaves it alone."""
     target = user_env['claude'] / '.claude.json'
     target.parent.mkdir(parents=True)
     foreign = {
@@ -201,9 +202,9 @@ def test_unowned_same_name_mcp_entry_is_customized_and_preserved(user_env):
     target.write_text(json.dumps(foreign, indent=2), encoding='utf-8')
     before = target.read_bytes()
 
-    plans, report = _install()
+    plans, report = _install(skip_customized=False)
 
-    assert _actions(plans)[target] is MergeAction.CUSTOMIZED
+    assert _actions(plans)[target] is MergeAction.ORPHAN_FILE_NO_MARKER
     assert _statuses(report)[target] == 'skipped'
     assert target.read_bytes() == before
 

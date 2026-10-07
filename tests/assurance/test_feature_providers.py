@@ -421,6 +421,31 @@ def test_host_provider_keeps_customization_visible_as_attention() -> None:
     assert result.reason_code == "host_integration_drift"
 
 
+@pytest.mark.parametrize(("targets", "verdict", "reason"), [
+    (0, "not_applicable", "host_integration_not_installed"),
+    (1, "warn", "host_integration_drift"),
+])
+def test_host_provider_reports_what_an_earlier_version_left_without_a_managed_host(targets, verdict, reason) -> None:
+    from daecore.setup.assurance_provider import (
+        HostInspection,
+        HostIntegrationsProvider,
+        ModelEvidenceInspection,
+    )
+
+    provider = HostIntegrationsProvider(
+        inspector=lambda: HostInspection(
+            managed_hosts=0, targets=targets, drifted_targets=targets, customized_targets=0,
+            planning_failures=0, identity_digest="c" * 64,
+        ),
+        evidence_inspector=lambda: ModelEvidenceInspection(writes=0, without_evidence=0,
+                                                           latest_without_evidence=False),
+    )
+
+    result = provider.observe(_health(provider.provider_id))
+
+    assert (result.verdict.value, result.reason_code) == (verdict, reason)
+
+
 @pytest.mark.parametrize(("latest_without", "reason"), [
     (True, "host_model_evidence_missing"),
     (False, "host_integrations_verified"),
@@ -478,11 +503,11 @@ def test_owned_hosts_is_a_marker_fact_shared_by_doctor_and_the_daemon(monkeypatc
     from daecore.setup.hosts import host_sandboxes
     from daecore.setup.merge.types import MergeAction
 
-    def plan(host, *actions, error=None):
+    def plan(host, *actions, error=None, retires=None):
         return SimpleNamespace(
             host=host,
             planning_error=error,
-            items=[SimpleNamespace(merge_plan=SimpleNamespace(action=a)) for a in actions],
+            items=[SimpleNamespace(merge_plan=SimpleNamespace(action=a), retires=retires) for a in actions],
         )
 
     plans = [
@@ -498,6 +523,11 @@ def test_owned_hosts_is_a_marker_fact_shared_by_doctor_and_the_daemon(monkeypatc
     ) == frozenset({"codex"})
     assert assurance_provider.owned_hosts(
         [plan("codex", MergeAction.ORPHAN_FILE_NO_MARKER)],
+    ) == frozenset()
+    # Removing what an earlier version left in a file no row declares is
+    # cleanup; it does not make the host managed.
+    assert assurance_provider.owned_hosts(
+        [plan("codex", MergeAction.STALE_REFRESH, retires=object())],
     ) == frozenset()
 
     monkeypatch.setattr(assurance_provider, "_plan_host_inventory", lambda: plans)

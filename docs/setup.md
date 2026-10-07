@@ -270,6 +270,13 @@ Codex `config.toml`, setup also removes Daecore-owned blocks the current
 template no longer ships, and approval tables under Daecore's own server for
 tools Daecore no longer serves.
 
+Setup records the files it manages in `~/.daecore/setup-targets.json` before
+writing them. When a later version stops writing one of those files, or
+drops a host, `daecore setup --refresh-templates` and `daecore update` remove
+Daecore's content from it, and `daecore uninstall` does too; your own content
+in the file stays. Cleaning up a host this way never installs anything new
+there.
+
 To hold one workspace out of Daecore without unwiring any host, use
 `daecore disable <workspace>` (no argument holds the whole installation off).
 

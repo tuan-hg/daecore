@@ -320,7 +320,11 @@ def _host_descriptor(item: Any) -> dict[str, Any]:
             f'uninstall target {item.target_path} is not safely resolved',
         )
     if item.planned_status == 'removed':
-        if item.kind == 'delete-file':
+        if item.unlink:
+            if item.payload is not None:
+                raise ValueError(
+                    f'resolved uninstall target {item.target_path} has two outcomes',
+                )
             postimage_exists = False
             postimage_hash = None
         else:
