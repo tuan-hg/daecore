@@ -7,9 +7,10 @@ line-based splicing preserves comments and ownership boundaries verbatim.
 
 Every owned block in a file belongs to the one artifact row that manages the
 file, so a block the current template does not ship is stale and is pruned.
-A line that continues a value (a multi-line string, or an array or inline
-table spanning lines) is never read as a table header, ownership comment or
-template marker, whatever its text.
+Text is split into lines only at line feeds, a table header is recognized by
+parsing it, and a line that continues a value (a multi-line string, or an
+array or inline table spanning lines) is never read as a table header,
+ownership comment or template marker, whatever its text.
 """
 from __future__ import annotations
 
@@ -33,9 +34,6 @@ from .types import (
 SENTINEL_RE = re.compile(r'^\s*#\s*_daecore_owned:\s*(?P<sentinel>[A-Za-z0-9_.@-]+)\s*$')
 TEMPLATE_MARKER_RE = re.compile(
     r'^\s*#\s*daecore-setup-template:\s*(?P<body>.+?)\s*$'
-)
-TABLE_HEADER_RE = re.compile(
-    r'^\s*\[(?P<array>\[)?(?P<table>[^\]]+)\](?(array)\])\s*(?:#.*)?$'
 )
 
 
@@ -72,13 +70,7 @@ class TomlBlockEngine:
         template_hash: str,
     ) -> MergePlan:
         template = normalise_newlines(template).rstrip('\n') + '\n'
-        template_blocks = _scan_sentinel_blocks(template)
-        if not template_blocks:
-            raise SetupError(
-                'TOML template carries no `# _daecore_owned: <sentinel>` blocks; '
-                'cannot derive ownership boundaries.'
-            )
-
+        template_blocks = _template_blocks(template)
         installed_hash = _owned_hash(template_blocks)
         marker_line = self._render_marker_line(version, template_hash, installed_hash)
         owned_servers = _owned_mcp_server_names(template_blocks)
@@ -105,8 +97,9 @@ class TomlBlockEngine:
 
         self._validate_toml(new_text)
         # Host-safety guard: never emit a payload that would leave a Daecore MCP
-        # server transport-less (that state bricks the host's config parse).
-        self._assert_host_safe(new_text, owned_servers)
+        # server transport-less (that state bricks the host's config parse) —
+        # including a server only an earlier template's blocks named.
+        self._assert_host_safe(new_text, owned_servers | _servers_from_sentinels(existing_blocks))
 
         # If the CURRENT on-disk config already cannot launch the host — a
         # Daecore MCP server has sub-tables but no transport (e.g. the base
@@ -164,7 +157,7 @@ class TomlBlockEngine:
                 metadata={'installed_hash': heal_owned_hash},
             )
 
-        lines = existing_text.splitlines(keepends=True)
+        lines = _lines(existing_text)
         stale = _prune_stale(lines, template_blocks, self._production_tools) != lines
         on_disk_hash = _owned_hash(existing_blocks.values())
         if (
@@ -239,27 +232,31 @@ class TomlBlockEngine:
         transport (`command`). A table a host or user added under that server
         — a Codex tool approval, a hand-added sub-table — would be left
         transport-less, and Codex rejects the WHOLE config with "invalid
-        transport", the exact brick an uninstall must never produce. So when a
-        server that `sentinels` or a removed block names would be left present
-        but transport-less, every table under it goes too. The template-marker
+        transport", the exact brick an uninstall must never produce. So every
+        table goes from each server that `sentinels` or a removed block names
+        and that would otherwise be left present but transport-less; a healthy
+        server keeps its tables. When that still leaves a server without a
+        transport, removal refuses rather than write it. The template-marker
         line is dropped once no owned blocks remain.
         """
         existing_text = normalise_newlines(existing).rstrip('\n') + '\n'
         blocks = _scan_sentinel_blocks(existing_text)
         servers = _servers_from_sentinels([*sentinels, *(block.sentinel for block in blocks)])
 
-        if not blocks:
-            # No owned block to strip. A hand-added, non-sentinel sub-table
-            # under a targeted server could still dangle transport-less; sweep
-            # it structurally, else the config is untouched.
-            if servers and _mcp_servers_without_transport(existing_text, servers):
-                return _finalize_removal(_strip_mcp_server_tables(existing_text, servers)), True
+        result = existing_text
+        if blocks:
+            result = ''.join(_drop_spans(_lines(existing_text), [(b.start_line, b.end_line) for b in blocks]))
+        broken = _mcp_servers_without_transport(result, servers)
+        if broken:
+            result = _strip_mcp_server_tables(result, set(broken))
+            stranded = _mcp_servers_without_transport(result, servers)
+            if stranded:
+                raise SetupError(
+                    f'Removing Daecore would leave MCP server(s) {", ".join(stranded)} without a '
+                    'transport, defined outside their own table headers; nothing was changed.',
+                )
+        if not blocks and not broken:
             return existing, False
-
-        lines = existing_text.splitlines(keepends=True)
-        result = ''.join(_drop_spans(lines, [(block.start_line, block.end_line) for block in blocks]))
-        if servers and _mcp_servers_without_transport(result, servers):
-            result = _strip_mcp_server_tables(result, servers)
         return _finalize_removal(result), True
 
     @staticmethod
@@ -302,6 +299,20 @@ class TomlBlockEngine:
                 'launching. Setup aborted this host without modifying it. This '
                 'indicates a Daecore template/merge fault, not a user error.',
             )
+
+
+def _lines(text: str) -> list[str]:
+    """The physical lines of LF-normalised text, each keeping its LF.
+
+    ``str.splitlines`` also breaks at characters TOML allows inside a string
+    (U+0085, U+2028, U+2029), which would expose string content as lines.
+    """
+    lines = [line + '\n' for line in text.split('\n')]
+    if lines[-1] == '\n':
+        lines.pop()
+    else:
+        lines[-1] = lines[-1][:-1]
+    return lines
 
 
 def _value_lines(lines: list[str]) -> frozenset[int]:
@@ -355,17 +366,42 @@ def _value_lines(lines: list[str]) -> frozenset[int]:
     return frozenset(continued)
 
 
+def _header(line: str) -> tuple[tuple[str, ...], bool] | None:
+    """The key path a table header line opens, and whether it opens an array
+    table; None for any other line. Parsing the line, rather than matching
+    brackets, reads quoted keys, spacing and dots the way the host does."""
+    stripped = line.strip()
+    if not stripped.startswith('['):
+        return None
+    path = _toml_header_path(stripped)
+    return None if path is None else (path, stripped.startswith('[['))
+
+
+def _headers(text: str) -> list[tuple[int, tuple[str, ...], bool]]:
+    """Every table header in `text` as (line index, key path, is array)."""
+    lines = _lines(text)
+    values = _value_lines(lines)
+    found = []
+    for index, line in enumerate(lines):
+        header = None if index in values else _header(line)
+        if header is not None:
+            found.append((index, *header))
+    return found
+
+
 def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
     """Return every `# _daecore_owned: ...` block in file order.
 
-    Ordinary table blocks end at a blank, next sentinel or non-child table;
-    this preserves existing unmarked user sub-tables after a blank. An owned
-    array element also owns its children across formatting blanks until the
-    next sentinel or sibling/non-child table. Its trailing blank/comment
-    lines stay outside ownership so a following user group keeps its preface.
-    A line that continues a value belongs to the block it is in.
+    An ordinary block is its ownership comment, its one table and that
+    table's keys: it ends at a blank line, the next ownership comment or the
+    next table header, so a table a host or user adds right after it, child
+    or not, stays theirs. An owned array element also owns its child tables
+    across formatting blanks until the next sentinel or sibling/non-child
+    table; its trailing blank/comment lines stay outside ownership so a
+    following user group keeps its preface. A line that continues a value
+    belongs to the block it is in.
     """
-    lines = text.splitlines(keepends=True)
+    lines = _lines(text)
     values = _value_lines(lines)
     blocks: list[SentinelBlock] = []
     i = 0
@@ -377,36 +413,31 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
         sentinel = match.group('sentinel')
         start = i
         j = i + 1
-        owned_table: str | None = None
-        owned_array = False
+        owned_table = False
         owned_array_path: tuple[str, ...] | None = None
         while j < len(lines):
             if j in values:
                 j += 1
                 continue
-            if not lines[j].strip() and not owned_array:
+            if not lines[j].strip() and owned_array_path is None:
                 break
             if SENTINEL_RE.match(lines[j].rstrip('\n')):
                 break  # next sentinel
-            table_match = TABLE_HEADER_RE.match(lines[j].rstrip('\n'))
-            if owned_array_path is not None:
-                path = _toml_header_path(lines[j])
-                if path is not None and not (
-                    len(path) > len(owned_array_path) and path[:len(owned_array_path)] == owned_array_path
-                ):
-                    break
-            elif table_match:
-                table = table_match.group('table').strip()
-                if owned_table is None:
-                    owned_table = table
-                    owned_array = table_match.group('array') is not None
-                    if owned_array:
-                        owned_array_path = _toml_header_path(lines[j])
-                elif not table.startswith(owned_table + '.'):
-                    break  # next non-child table
+            header = _header(lines[j])
+            if header is not None:
+                path, is_array = header
+                if owned_array_path is not None:
+                    if not (len(path) > len(owned_array_path) and path[:len(owned_array_path)] == owned_array_path):
+                        break  # next sibling or non-child table
+                elif owned_table:
+                    break  # an ordinary block holds one table
+                else:
+                    owned_table = True
+                    if is_array:
+                        owned_array_path = path
             j += 1
         end = j
-        while owned_array and end > start + 1 and end - 1 not in values and (
+        while owned_array_path is not None and end > start + 1 and end - 1 not in values and (
             not lines[end - 1].strip() or lines[end - 1].lstrip().startswith('#')
         ):
             end -= 1
@@ -422,6 +453,29 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
             )
         )
         i = j
+    return blocks
+
+
+def _template_blocks(template: str) -> list[SentinelBlock]:
+    """The owned blocks a template ships; every table in it must be owned.
+
+    A table outside every block would be neither written nor recognized, so a
+    template that has one is refused rather than silently partly installed.
+    """
+    blocks = _scan_sentinel_blocks(template)
+    if not blocks:
+        raise SetupError(
+            'TOML template carries no `# _daecore_owned: <sentinel>` blocks; '
+            'cannot derive ownership boundaries.'
+        )
+    owned = [range(block.start_line, block.end_line) for block in blocks]
+    stray = [path for index, path, _array in _headers(template) if not any(index in block for block in owned)]
+    if stray:
+        raise SetupError(
+            'TOML template table(s) '
+            f'{", ".join(".".join(path) for path in stray)} have no ownership comment; '
+            'give each table its own `# _daecore_owned:` line.'
+        )
     return blocks
 
 
@@ -452,7 +506,7 @@ def _toml_header_path(line: str) -> tuple[str, ...] | None:
 
 
 def _scan_template_marker(text: str):
-    lines = text.splitlines(keepends=True)
+    lines = _lines(text)
     index = _find_template_marker_line(lines)
     if index is None:
         return None
@@ -480,7 +534,7 @@ def _splice_blocks(
     restoring a missing transport block never silently reverts a user's edit to
     a surviving sibling (e.g. a hand-set value in the `.env` block).
     """
-    lines = existing.splitlines(keepends=True)
+    lines = _lines(existing)
     template_by_sentinel = {b.sentinel: b for b in template_blocks}
 
     # Strip the previous template marker line and any trailing blank line
@@ -516,8 +570,7 @@ def _splice_blocks(
     if replace_present:
         for start, end, block in replacements:
             # Preserve a single newline boundary at the end of the spliced block.
-            new_block_lines = block.text.splitlines(keepends=True)
-            new_text_lines[start:end] = new_block_lines
+            new_text_lines[start:end] = _lines(block.text)
 
     # Determine which sentinels are still missing — they need to be appended.
     spliced = ''.join(new_text_lines)
@@ -552,55 +605,35 @@ def _replace_legacy_table_collisions(
     table-name collisions are replaced before the normal sentinel splice
     runs. Unrelated user tables remain untouched.
     """
-    template_by_table: dict[str, SentinelBlock] = {}
+    template_by_path: dict[tuple[str, ...], SentinelBlock] = {}
     for block in template_blocks:
-        table = _first_table_name(block.text)
-        if table is not None and (
-            table == 'mcp_servers' or table.startswith('mcp_servers.')
-        ):
-            template_by_table[table] = block
-    if not template_by_table:
+        headers = _headers(block.text)
+        if headers and headers[0][1][0] == 'mcp_servers':
+            template_by_path[headers[0][1]] = block
+    if not template_by_path:
         return lines
 
-    text = ''.join(lines)
     values = _value_lines(lines)
     owned_ranges = [
         range(block.start_line, block.end_line)
-        for block in _scan_sentinel_blocks(text)
+        for block in _scan_sentinel_blocks(''.join(lines))
     ]
     replacements: list[tuple[int, int, SentinelBlock]] = []
     for idx, raw in enumerate(lines):
-        table = None if idx in values else _table_name_from_line(raw)
-        if table is None or table not in template_by_table:
+        header = None if idx in values else _header(raw)
+        if header is None or header[1] or header[0] not in template_by_path:
             continue
         if any(idx in owned_range for owned_range in owned_ranges):
             continue
-        replacements.append((*_table_span(lines, idx, values), template_by_table[table]))
+        replacements.append((*_table_span(lines, idx, values), template_by_path[header[0]]))
 
     if not replacements:
         return lines
 
     updated = list(lines)
     for start, end, block in sorted(replacements, key=lambda item: item[0], reverse=True):
-        updated[start:end] = block.text.splitlines(keepends=True)
+        updated[start:end] = _lines(block.text)
     return updated
-
-
-def _first_table_name(text: str) -> str | None:
-    lines = text.splitlines(keepends=True)
-    values = _value_lines(lines)
-    for index, line in enumerate(lines):
-        table = None if index in values else _table_name_from_line(line)
-        if table is not None:
-            return table
-    return None
-
-
-def _table_name_from_line(line: str) -> str | None:
-    match = TABLE_HEADER_RE.match(line.rstrip('\n'))
-    if not match:
-        return None
-    return match.group('table').strip()
 
 
 def _table_span(lines: list[str], start: int, values: frozenset[int]) -> tuple[int, int]:
@@ -609,7 +642,7 @@ def _table_span(lines: list[str], start: int, values: frozenset[int]) -> tuple[i
     whatever follows."""
     end = start + 1
     while end < len(lines) and (end in values or not (
-        TABLE_HEADER_RE.match(lines[end].rstrip('\n')) or SENTINEL_RE.match(lines[end].rstrip('\n'))
+        _header(lines[end]) is not None or SENTINEL_RE.match(lines[end].rstrip('\n'))
     )):
         end += 1
     while end > start + 1 and end - 1 not in values and (
@@ -637,17 +670,12 @@ def _owned_mcp_server_names(blocks: list[SentinelBlock]) -> set[str]:
     than hard-coding a server name. Codex is the only TOML host today, so in
     practice this returns ``{'daecore'}`` — but nothing here assumes that.
     """
-    names: set[str] = set()
-    for block in blocks:
-        lines = block.text.splitlines(keepends=True)
-        values = _value_lines(lines)
-        for index, line in enumerate(lines):
-            table = None if index in values else _table_name_from_line(line)
-            if table and (table == 'mcp_servers' or table.startswith('mcp_servers.')):
-                parts = table.split('.')
-                if len(parts) >= 2 and parts[1]:
-                    names.add(parts[1])
-    return names
+    return {
+        path[1]
+        for block in blocks
+        for _index, path, _array in _headers(block.text)
+        if len(path) >= 2 and path[0] == 'mcp_servers'
+    }
 
 
 def _sentinel_server(sentinel: str) -> str | None:
@@ -675,37 +703,31 @@ def _base_table_present(text: str, server: str) -> bool:
     that rendered to ``''`` — must be REPLACED to heal) from one that is entirely
     MISSING (only orphaned ``.env`` / ``.tools`` sub-tables remain — healed by
     APPENDING the missing block)."""
-    target = f'mcp_servers.{server}'
-    lines = text.splitlines(keepends=True)
-    values = _value_lines(lines)
     return any(
-        index not in values and _table_name_from_line(line) == target
-        for index, line in enumerate(lines)
+        path == ('mcp_servers', server) and not is_array
+        for _index, path, is_array in _headers(text)
     )
 
 
 def _strip_mcp_server_tables(text: str, server_names: set[str]) -> str:
     """Structurally delete every ``[mcp_servers.<s>]`` / ``[mcp_servers.<s>.*]``
     table for each ``s`` in `server_names` — the host-safety net for
-    :meth:`TomlBlockEngine.remove`.
+    :meth:`TomlBlockEngine.remove` and for pruning a server only an earlier
+    template named.
 
-    After the owned SENTINEL blocks are stripped, a hand-added (non-sentinel)
-    sub-table under a removed server would otherwise dangle transport-less.
-    Table-header removal drops it so no targeted server survives without a
-    transport. Exact server-name match (``mcp_servers.daecore`` and
-    ``mcp_servers.daecore.*``, never ``mcp_servers.daecore_other``)."""
+    A table a host or user added under such a server would otherwise dangle
+    transport-less once its owned blocks are gone. Headers are matched by
+    their parsed key path, so ``mcp_servers."daecore"`` and spaced dots match
+    too, and ``mcp_servers.daecore_other`` never does."""
     if not server_names:
         return text
-    targets = {f'mcp_servers.{s}' for s in server_names}
-    lines = text.splitlines(keepends=True)
+    lines = _lines(text)
     values = _value_lines(lines)
-    spans: list[tuple[int, int]] = []
-    for index, line in enumerate(lines):
-        table = None if index in values else _table_name_from_line(line)
-        if table is not None and (
-            table in targets or any(table.startswith(t + '.') for t in targets)
-        ):
-            spans.append(_table_span(lines, index, values))
+    spans = [
+        _table_span(lines, index, values)
+        for index, path, _array in _headers(text)
+        if len(path) >= 2 and path[0] == 'mcp_servers' and path[1] in server_names
+    ]
     return ''.join(_drop_spans(lines, spans))
 
 
@@ -713,7 +735,7 @@ def _finalize_removal(text: str) -> str:
     """Drop the orphaned template marker (once no owned blocks remain) and
     collapse trailing blank-line drift left by excised owned blocks."""
     if not _scan_sentinel_blocks(text):
-        lines = text.splitlines(keepends=True)
+        lines = _lines(text)
         marker_idx = _find_template_marker_line(lines)
         if marker_idx is not None:
             end = marker_idx + 1
@@ -785,27 +807,30 @@ def _prune_stale(
     and, when ``production_tools`` is given, every unmarked table under an
     owned MCP server's ``tools`` naming a tool Daecore does not serve: Codex
     writes such a table when a user approves a tool for good, and for a tool
-    that no longer exists it approves nothing. Shipped blocks, approvals for
-    served tools and all other user tables and comments are left untouched.
+    that no longer exists it approves nothing. A server only an earlier
+    template named, left without a transport once its blocks go, loses the
+    tables a host wrote under it. Shipped blocks, approvals for served tools
+    and all other user tables and comments are left untouched.
     """
     blocks = _scan_sentinel_blocks(''.join(lines))
     shipped = {block.sentinel for block in template_blocks}
-    spans = [(block.start_line, block.end_line) for block in blocks if block.sentinel not in shipped]
+    stale = [block for block in blocks if block.sentinel not in shipped]
+    spans = [(block.start_line, block.end_line) for block in stale]
+    servers = _owned_mcp_server_names(template_blocks)
     if production_tools is not None:
-        servers = _owned_mcp_server_names(template_blocks)
         values = _value_lines(lines)
         owned = [range(block.start_line, block.end_line) for block in blocks]
-        for index, line in enumerate(lines):
-            if index in values or any(index in block_range for block_range in owned):
-                continue
-            match = TABLE_HEADER_RE.match(line.rstrip('\n'))
-            if match is None or match.group('array') is not None:
-                continue
-            path = _toml_header_path(line)
-            if (path is not None and len(path) >= 4 and path[0] == 'mcp_servers' and path[1] in servers
+        for index, path, is_array in _headers(''.join(lines)):
+            if (not is_array and not any(index in block_range for block_range in owned)
+                    and len(path) >= 4 and path[0] == 'mcp_servers' and path[1] in servers
                     and path[2] == 'tools' and path[3] not in production_tools):
                 spans.append(_table_span(lines, index, values))
-    return _drop_spans(lines, spans) if spans else lines
+    if not spans:
+        return lines
+    pruned = ''.join(_drop_spans(lines, spans))
+    retired = _servers_from_sentinels(block.sentinel for block in stale) - servers
+    broken = _mcp_servers_without_transport(pruned, retired)
+    return _lines(_strip_mcp_server_tables(pruned, set(broken)) if broken else pruned)
 
 
 def _find_template_marker_line(lines: list[str]) -> int | None:

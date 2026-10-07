@@ -17,7 +17,7 @@ from daecore.setup import render as rendering
 from daecore.setup import template_root
 from daecore.setup.execute import apply_plans
 from daecore.setup.merge.toml_block import TomlBlockEngine
-from daecore.setup.merge.types import MergeAction
+from daecore.setup.merge.types import MergeAction, SetupError
 from daecore.setup.plan import build_plan
 
 # Blocks an earlier template shipped: a hook outside Daecore's MCP server and
@@ -176,3 +176,101 @@ def test_text_inside_values_is_never_read_as_structure(quote):
     removed, changed = engine.remove(merged.payload, ['codex.mcp_servers.daecore@1'])
     assert changed and user in removed
     assert tomllib.loads(removed) == {'profiles': expected}
+
+
+def _engine():
+    return TomlBlockEngine(production_tools=PUBLIC_MCP_TOOL_NAMES)
+
+
+def test_a_quoted_bracket_in_a_table_name_bounds_the_pruned_table():
+    template = _codex_template()
+    user = '[projects."a]b"]\ntrust_level = "trusted"\n'
+    existing = _install(template) + '\n[mcp_servers.daecore.tools.inspect_memory]\napproval_mode = "approve"\n' + user
+
+    plan = _engine().plan(existing, template, '0.3.0', template_hash=compute_content_hash(template))
+
+    document = tomllib.loads(plan.payload)
+    assert document['projects'] == {'a]b': {'trust_level': 'trusted'}}
+    assert 'inspect_memory' not in document['mcp_servers']['daecore']['tools']
+
+
+@pytest.mark.parametrize('separator', [0x85, 0x2028, 0x2029])
+def test_line_separators_inside_a_string_stay_string_content(separator):
+    template = _codex_template()
+    template_hash = compute_content_hash(template)
+    text = chr(separator).join(['keep', '# _daecore_owned: codex.hooks.authoring@1',
+                                '[mcp_servers.daecore.tools.recall_timeline]'])
+    user = f'[profiles.work]\nnote = "{text}"\n'
+    engine = _engine()
+
+    merged = engine.plan(user, template, '0.3.0', template_hash=template_hash)
+    assert user in merged.payload and tomllib.loads(merged.payload)['profiles']['work']['note'] == text
+    assert engine.plan(merged.payload, template, '0.3.0', template_hash=template_hash).action is MergeAction.NOOP
+
+    removed, _ = engine.remove(merged.payload, ['codex.mcp_servers.daecore@1'])
+    assert tomllib.loads(removed) == {'profiles': {'work': {'note': text}}}
+
+
+@pytest.mark.parametrize('header', ['[mcp_servers."daecore".tools.health]', '[mcp_servers . daecore . tools . health]'])
+def test_uninstall_reaches_server_tables_however_their_keys_are_spelled(header):
+    installed = _install(_codex_template()) + f'\n{header}\napproval_mode = "approve"\n\n[profiles.work]\nmodel = "m"\n'
+
+    removed, changed = TomlBlockEngine().remove(installed, ['codex.mcp_servers.daecore@1'])
+
+    assert changed and tomllib.loads(removed) == {'profiles': {'work': {'model': 'm'}}}
+
+
+def test_uninstall_keeps_a_healthy_server_beside_a_stranded_one():
+    installed = ('[mcp_servers.custom]\ncommand = "custom-server"\n\n'
+                 '# _daecore_owned: codex.mcp_servers.custom.env@1\n[mcp_servers.custom.env]\nLEVEL = "1"\n\n'
+                 + _install(_codex_template()) + '\n[mcp_servers.daecore.tools.health]\napproval_mode = "approve"\n')
+
+    removed, changed = TomlBlockEngine().remove(installed, ['codex.mcp_servers.daecore@1'])
+
+    assert changed and tomllib.loads(removed) == {'mcp_servers': {'custom': {'command': 'custom-server'}}}
+
+
+def test_uninstall_refuses_what_it_cannot_leave_launchable():
+    # Dotted keys define the server outside any table header of its own.
+    stranded = '[mcp_servers]\ndaecore.tools.health.approval_mode = "approve"\n'
+
+    with pytest.raises(SetupError, match='without a transport'):
+        TomlBlockEngine().remove(stranded, ['codex.mcp_servers.daecore@1'])
+
+
+def test_a_served_approval_right_after_an_owned_table_stays_the_hosts():
+    template = _codex_template()
+    approval = '[mcp_servers.daecore.tools.health]\napproval_mode = "approve"\n'
+    installed = _install(template)
+    assert installed.count('tool_timeout_sec = 30\n') == 1
+    existing = installed.replace('tool_timeout_sec = 30\n', 'tool_timeout_sec = 30\n' + approval)
+    later = template.replace('startup_timeout_sec = 60', 'startup_timeout_sec = 90')
+    engine = _engine()
+
+    same = engine.plan(existing, template, '0.2.0', template_hash=compute_content_hash(template))
+    newer = engine.plan(existing, later, '0.3.0', template_hash=compute_content_hash(later))
+
+    assert same.action is MergeAction.NOOP
+    assert newer.action is MergeAction.STALE_REFRESH
+    assert tomllib.loads(newer.payload)['mcp_servers']['daecore']['tools']['health'] == {'approval_mode': 'approve'}
+
+
+def test_a_renamed_server_leaves_no_table_without_a_transport():
+    template = _codex_template()
+    existing = _install(template) + '\n[mcp_servers.daecore.tools.health]\napproval_mode = "approve"\n'
+    renamed = template.replace('mcp_servers.daecore', 'mcp_servers.daecore_next')
+    assert renamed != template
+
+    plan = _engine().plan(existing, renamed, '0.3.0', template_hash=compute_content_hash(renamed))
+
+    assert plan.action is MergeAction.STALE_REFRESH
+    servers = tomllib.loads(plan.payload)['mcp_servers']
+    assert set(servers) == {'daecore_next'} and servers['daecore_next']['command']
+
+
+def test_a_template_table_without_an_ownership_comment_is_refused():
+    template = ('# _daecore_owned: codex.mcp_servers.daecore@1\n[mcp_servers.daecore]\ncommand = "x"\n'
+                '[mcp_servers.daecore.env]\nLEVEL = "1"\n')
+
+    with pytest.raises(SetupError, match='mcp_servers.daecore.env'):
+        TomlBlockEngine().plan(None, template, '0.3.0', template_hash=compute_content_hash(template))
