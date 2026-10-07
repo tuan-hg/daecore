@@ -160,10 +160,9 @@ def recall(
     mechanisms, procedures or lessons, including one that arises midway, and
     before asking the user to reconstruct a past decision. Skip self-contained
     tasks and questions the evidence at hand already answers. Recall writes
-    nothing; `remember` saves a settled insight. Neighbors: `timeline` (dated
-    sequence by exact words), `recent_context` (recent activity), `browse`
-    (exact listing), `inspect` (one returned id in full), `explore_link`
-    (follow one item's links).
+    nothing; `remember` saves a settled insight. Neighbors: `timeline` (dated,
+    by exact words), `recent_context` (recent activity), `browse` (exact
+    search), `inspect` (one id in full), `explore_link` (one item's links).
 
     `items` come in rank order: a short `id` (`mem_` owned memory, `imp_`
     imported memory, `corp_` source passage), its words in `content`, and the
@@ -176,7 +175,8 @@ def recall(
     re-cite with update_citations or correct with supersede_memory), `links`
     (a memory's `cites` and `links_to`, by direction) and `file_links` (links
     written in a passage's file, not in the passage). `selection`
-    appears when relevance could not be confirmed; `pending` shows a
+    appears when relevance could not be confirmed, and `next` (then, or
+    after an empty result) names an exact `browse` search; `pending` shows a
     just-saved memory not yet searchable. An empty result does not prove
     absence.
 
@@ -313,18 +313,23 @@ def recall(
     response_channels = execution.response.channels or {}
 
     from daecore.retrieval.context_composer import CompositionBudgetExceeded
+    from daecore.server.recall_handoff import recall_next
 
     # Change awareness describes the present, so a question about an earlier
     # state carries no flags, even when its history could not be served.
     support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd) if as_of_dt is None else []
     view = ReplyView(workspace=current_workspace(
         workspaces, corpus_selection.workspace_ids if corpus_selection is not None else ()))
+    # The search's own confidence, not history's: an earlier state has no selection of its own.
+    confident = (execution.response.selection or {}).get('status') == 'confident'
+    next_step = (None if confident and bundle['items']
+                 else recall_next(query, workspaces=workspaces, result_type=resolved_type))
     try:
         packet = recall_packet(
             response=execution.response, bundle=bundle, as_of_status=as_of_status,
             index_building=not bundle['items'] and get_context().index_build_in_progress(),
             duration_ms=(time.perf_counter() - t0) * 1000, notices=support_notices,
-            historical_fallback=historical_fallback, view=view,
+            historical_fallback=historical_fallback, next_step=next_step, view=view,
         )
     except CompositionBudgetExceeded:
         return _recall_error('composition_failed', 'Required recall notices exceed the response budget.', started=t0)

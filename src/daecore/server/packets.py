@@ -206,6 +206,7 @@ class RecallPacket(ToolPacket):
     pending: NotRequired[list[PendingEvidence]]
     historical_gaps: NotRequired[list[dict[str, str]]]
     metadata_omitted: NotRequired[bool]
+    next: NotRequired[str]
     inspection_hint: NotRequired[str]
 
 
@@ -283,14 +284,16 @@ def recall_error_packet(code: str, error: str, *, retryable: bool = False, durat
 
 def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
                   duration_ms: float, index_building: bool = False, notices=(),
-                  historical_fallback: str | None = None, view: ReplyView | None = None) -> RecallPacket:
+                  historical_fallback: str | None = None, next_step: str | None = None,
+                  view: ReplyView | None = None) -> RecallPacket:
     """Only agent-useful facts; diagnostics remain with the execution/health owners.
 
     ``historical_fallback`` names why a requested earlier state was not served.
     The current evidence then carries its own outcome and one notice, so a
     failed history never reads as a successful one; ``as_of`` appears only
-    when history was applied. Both bounds are fitted to the reply ``view``
-    renders, since that is what the agent receives.
+    when history was applied. ``next_step`` is the reply's ``next`` line,
+    required metadata like a notice. Both bounds are fitted to the reply
+    ``view`` renders, since that is what the agent receives.
     """
     from daecore.retrieval.context_composer import INSPECTION_HINT
     from daecore.server.notices import tool_notice
@@ -354,6 +357,8 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
     if bundle.get('historical_gaps'):
         packet['historical_gaps'] = [{'id': gap['reference'], 'reason': gap['reason']}
                                      for gap in bundle['historical_gaps']]
+    if next_step is not None:
+        packet['next'] = next_step
     corrected = bool((bundle.get('focus_map') or {}).get('corrected'))
 
     def point_to_inspection() -> None:

@@ -596,6 +596,7 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
     response = executions[0].response
     assert response.ok
     assert response.selection['status'] == 'confident'
+    assert 'next' not in json.loads(body), 'a confident result suggests no other search'
     assert 'memory note' in body
     assert len(reranker.calls) == 1
     corpus_scored = any(text.startswith('corpus passage') for text in reranker.calls[0])

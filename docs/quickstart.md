@@ -227,6 +227,10 @@ The agent sees:
   changed cited evidence, and links to investigate with `explore_link` or link inspection. Full
   classifier scores, usage history and provenance belong to `inspect(id)`, which
   the response points to only when something was shortened, omitted or replaced.
+  When relevance cannot be confirmed or nothing returns, a `next` line names the
+  exact `browse` search for the query's identifiers, or else its longest topic
+  words when any remain, keeping the request's workspaces; a confident result
+  never carries one.
   The whole MCP response stays within 40,000 UTF-8 bytes. CLI search returns
   up to ten selected passages using the same relevance threshold, and each
   selected passage and pending memory arrives in full.

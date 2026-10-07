@@ -91,3 +91,25 @@ def test_elapsed_time_does_not_change_returned_evidence():
         assert json.loads(delivered.content[0].text)['duration_ms'] >= 30_000
         assert len(delivered.model_dump_json(by_alias=True, exclude_none=True).encode()) <= RESPONSE_BUDGET_BYTES
     assert bundle == before
+
+
+def test_a_maximal_next_line_comes_out_of_the_evidence_never_past_the_bound():
+    from daecore.server.recall_handoff import recall_next
+
+    atoms = [dict(chunk_id=corp_ref(str(i)), text=f'BEGIN_{i:02d} ' + 'unconfirmed evidence words ' * 300,
+                  source_path=f'fixture/file {i:02d}.md', section_path='Evidence', selection_confident=False)
+             for i in range(20)]
+    bundle = compose_context_bundle('query', atoms, selection={'status': 'low_confidence_best_available',
+                                                               'depth': 20})
+    line = recall_next(' '.join(f'setting_{i:02d}.limit_name' for i in range(40)),
+                       workspaces=['alpha-docs', 'beta-notes'], result_type='corpus')
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None,
+                           duration_ms=0, next_step=line)
+    result = PendingToolResult(packet)
+    result.validate(recall_packet)
+    sdk_result = result.serialize(time.perf_counter())
+
+    assert len(sdk_result.model_dump_json(by_alias=True, exclude_none=True).encode()) <= RESPONSE_BUDGET_BYTES
+    body = json.loads(sdk_result.content[0].text)
+    assert body['next'] == line and len(line) > 300
+    assert body['returned'] == len(body['items']) == 20, 'the line takes room from the excerpts, not the results'

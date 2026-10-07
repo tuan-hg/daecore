@@ -200,6 +200,11 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertNotIn('kind', json.loads(body)['items'][0])
         # The one passage arrived whole: nothing points at another call.
         self.assertNotIn('inspect(id)', body)
+        # This search serves no reranking, so its selection is not confident and
+        # the reply names the exact search for the query's words in its scope.
+        self.assertEqual(json.loads(body)['selection'], 'ranking_degraded')
+        self.assertIn('browse(filters={"contains": "regional payout fees", "match": "all"}, workspaces="all")',
+                      json.loads(body)['next'])
 
     def test_recall_zero_result_states_the_absence_it_actually_proves(self):
         from unittest.mock import patch
@@ -217,6 +222,9 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertEqual(json.loads(body)['outcome'], 'empty')
         self.assertNotIn('items', json.loads(body))
         # Empty relevance is not evidence that the underlying corpus is empty.
+        handoff = json.loads(body)['next']
+        self.assertIn('browse(filters={"contains": "topic evidence", "match": "all"}, workspaces="all")', handoff)
+        self.assertTrue(handoff.endswith('an empty result is not proof.'))
         self.assertNotIn('corpus_size_in_zone', body)
         self.assertNotIn('metadata: ', body)
         self.assertNotIn('inspect(id)', body)
