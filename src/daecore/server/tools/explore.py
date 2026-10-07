@@ -46,16 +46,6 @@ def _lanes():
     return searcher, get_context().memory_store(prepare=False)
 
 
-def _audit(*, items: int, started: float) -> None:
-    try:
-        from daecore.observability.event_log import append_mcp_event
-
-        append_mcp_event('read_audit', 'info', tool='explore_link', records_read=items,
-                         duration_ms=round((time.perf_counter() - started) * 1000, 1))
-    except Exception:  # noqa: BLE001 - telemetry cannot break a successful read
-        pass
-
-
 @mcp_tool_guard('explore_link', breach_check=True)
 def explore_link(
     root: Annotated[str, Field(description=(
@@ -153,7 +143,7 @@ def explore_link(
             'root': page.root, 'items': [dict(item.presentation) for item in page.items],
             'skipped': page.skipped, 'status': page.status, 'cursor': page.cursor,
             'links_changed': page.links_changed,
-        }, duration_ms=(time.perf_counter() - started) * 1000, notices=notices)
+        }, duration_ms=(time.perf_counter() - started) * 1000, notices=notices, first_page=cursor is None)
         if not packet['ok']:
             raise PacketRefused
 
@@ -179,9 +169,8 @@ def explore_link(
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('explore_link walk failed')
         return failed('links_unavailable', 'links could not be read; run daecore doctor')
-    _audit(items=len(page.items), started=started)
     assert packet is not None
-    return PendingToolResult(packet)
+    return PendingToolResult(packet, audit={'records_read': len(page.items)})
 
 
 __all__ = ['explore_link']

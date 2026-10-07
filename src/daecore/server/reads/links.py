@@ -329,6 +329,9 @@ def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
         value = link.detail.get(key)
         if value is not None:
             row[key] = value
+    if link.kind == 'cites' and outgoing and link.detail.get('edge'):
+        # The citation's own id, so one read prepares its repair.
+        row['edge_id'] = link.detail['edge']
     if link.kind == 'cites' and 'status' not in row:
         # A citation of what the reader may not see reads as nothing more.
         row['status'] = 'unresolved'

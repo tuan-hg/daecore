@@ -717,7 +717,6 @@
   "_assert_tool_store_unlocked",
   "_dispatch_autonomous_forget_sweep",
   "_emit_tool_timeout_hard_exit_event",
-  "_emit_write_audit",
   "_enforce_public_tool_rate_limit",
   "_hard_exit",
   "_release_slot_when_done",

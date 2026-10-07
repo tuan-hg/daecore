@@ -9,8 +9,15 @@ hits in the timeline view. Resolution order (first non-None wins) reflects
 descending author intent:
 
   1. frontmatter `date:` (or `updated:`) — explicit, authored.
-  2. an in-body supersession/update marker near the document head.
-  3. the file's last git commit instant — a filesystem-level fallback.
+  2. a design-doc `> **Date:**` header, or an in-body supersession/update
+     marker, near the document head.
+  3. the file's last commit instant, in the repository that actually contains
+     it (a nested repository, or one whose top level lies above the workspace,
+     included), and only while the file is at HEAD with no uncommitted change,
+     so the date describes the text being indexed.
+
+The first two tiers are dated in the document; the third was last committed.
+That basis travels with the date as an optional passage metadata key.
 
 `corpus_date` is temporal metadata only: it is deliberately NOT part of the
 index signature / facet reproducibility, so a git-derived date changing across
@@ -22,6 +29,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.subprocesses import no_window_kwargs
@@ -39,6 +47,12 @@ _BODY_MARKER_RE = re.compile(
     r"(?im)^\s*(?:>?\s*)?(?:\*{0,2})(?:superseded|updated)\b[^\n]*?"
     r"(\d{4}-\d{2}-\d{2})",
 )
+# The design docs' status block: `> **Date:** 2026-10-06`.
+_DATE_HEADER_RE = re.compile(r"(?im)^\s*(?:>\s*)?\*\*Date:\*\*\s*(\d{4}-\d{2}-\d{2})")
+
+# Where a document's date came from, stored beside it on every passage.
+DATED_IN_DOCUMENT = 'dated_in_document'
+LAST_COMMITTED = 'last_committed'
 
 # Git fallback timeout. A hung `git log` must never stall a rebuild; a few
 # seconds is ample for a single-file last-commit lookup on any real repo.
@@ -50,14 +64,12 @@ _GIT_TIMEOUT_SECONDS = 5.0
 # nothing but the old behavior.
 _GIT_BATCH_TIMEOUT_SECONDS = 30.0
 
-# repo_root str -> (checked_monotonic, head_sha). HEAD is revalidated at most
-# once per TTL so one ingest batch pays a single probe, while a long-lived
-# daemon that re-indexes after new commits still picks up fresh dates.
-_HEAD_CACHE: dict[str, tuple[float, str | None]] = {}
-_HEAD_TTL_SECONDS = 60.0
-
-# (repo_root str, head sha) -> {posix relpath: ISO date} or None (walk failed).
+# (repo top level str, head sha) -> {posix relpath: ISO date} or None (walk failed).
 _REPO_DATES_CACHE: dict[tuple[str, str], dict[str, str] | None] = {}
+
+# repo top level str -> (head sha, the paths at that head). Only each
+# repository's latest HEAD is kept: an ingest always reads the current one.
+_TRACKED_CACHE: dict[str, tuple[str, frozenset[str]]] = {}
 
 
 def _normalize_iso_date(raw: str | None) -> str | None:
@@ -94,44 +106,63 @@ def _date_from_frontmatter(frontmatter: dict[str, str] | None) -> str | None:
 
 
 def _date_from_body(content: str | None) -> str | None:
-    """An explicit `superseded`/`updated`-prefixed date in the document head."""
+    """A `> **Date:**` header, else an explicit `superseded`/`updated`-prefixed
+    date, in the document head."""
     if not content:
         return None
-    m = _BODY_MARKER_RE.search(content)
+    m = _DATE_HEADER_RE.search(content) or _BODY_MARKER_RE.search(content)
     return (leading_instant(content[m.start(1):]) or m.group(1)) if m else None
 
 
-def _git_head(root: Path) -> str | None:
-    """HEAD sha for `root`, TTL-cached, or None when git is unusable there.
+def _git_probe(start: Path) -> tuple[Path, str] | None:
+    """The top level and HEAD of the repository git finds from ``start``.
 
     The probe doubles as the repo-presence check: outside a work tree (or
-    without a git binary) it fails and the whole git tier degrades to None,
-    matching the historical per-file probe semantics.
+    without a git binary, or before a first commit) it fails and the git tier
+    degrades to None.
     """
-    import time
-    rkey = str(root)
-    now = time.monotonic()
-    cached = _HEAD_CACHE.get(rkey)
-    if cached and now - cached[0] < _HEAD_TTL_SECONDS:
-        return cached[1]
-    head: str | None = None
     try:
         probe = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree", "HEAD"],
-            cwd=str(root),
+            ["git", "rev-parse", "--is-inside-work-tree", "--show-toplevel", "HEAD"],
+            cwd=str(start),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_GIT_TIMEOUT_SECONDS,
             check=True,
             **no_window_kwargs(),
         )
-        lines = probe.stdout.split()
-        if lines and lines[0] == "true" and len(lines) > 1:
-            head = lines[1]
-    except Exception:  # noqa: BLE001 untriaged
-        head = None
-    _HEAD_CACHE[rkey] = (now, head)
-    return head
+    except Exception:  # noqa: BLE001 - an unreadable repository never vouches for a commit date
+        return None
+    lines = probe.stdout.splitlines()
+    if len(lines) != 3 or lines[0] != "true" or not lines[1] or not lines[2]:
+        return None
+    return Path(lines[1]), lines[2]
+
+
+def _tracked_paths(top: Path, head: str) -> frozenset[str] | None:
+    """The paths at ``head``: a file absent from it has no commit to describe it."""
+    cached = _TRACKED_CACHE.get(str(top))
+    if cached is not None and cached[0] == head:
+        return cached[1]
+    try:
+        listing = subprocess.run(
+            ["git", "ls-tree", "-r", "-z", "--name-only", head],
+            cwd=str(top),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_GIT_BATCH_TIMEOUT_SECONDS,
+            check=True,
+            **no_window_kwargs(),
+        )
+    except Exception:  # noqa: BLE001 - an unread tree never vouches for a commit date
+        return None
+    tracked = frozenset(name for name in listing.stdout.split("\x00") if name)
+    _TRACKED_CACHE[str(top)] = (head, tracked)
+    return tracked
 
 
 def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
@@ -149,7 +180,7 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
     try:
         walk = subprocess.run(
             ["git", "-c", "core.quotepath=false", "log",
-             "--format=%x01%cI", "--name-only"],
+             "--format=%x01%cI", "--name-only", head],
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -173,11 +204,11 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
     return dates
 
 
-def _git_commit_date_single(source_path: str, root: Path) -> str | None:
+def _git_commit_date_single(source_path: str, root: Path, head: str) -> str | None:
     """Per-file `git log -1` fallback — the pre-batch degrade path."""
     try:
         result = subprocess.run(
-            ["git", "log", "-1", "--format=%cI", "--", source_path],
+            ["git", "log", "-1", "--format=%cI", head, "--", source_path],
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -190,26 +221,131 @@ def _git_commit_date_single(source_path: str, root: Path) -> str | None:
     return utc_instant(result.stdout.strip())
 
 
-def _git_commit_date(source_path: str | None, repo_root: Path | str | None) -> str | None:
-    """Last git commit instant for `source_path`, in UTC, or None — never raises.
+def _repository_start(path: Path, boundary: Path) -> Path:
+    """Where to ask git about ``path``.
 
-    Served from a per-(repo, HEAD) date map built by ONE bounded history walk,
-    so a full rebuild over an undated corpus costs two subprocesses total
-    instead of two per document. Fail-soft on every failure mode: a non-git
-    repo, a missing git binary, a failed walk (degrades to the per-file
-    lookup), an untracked file (absent from the map) all map to None. This
-    tier is best-effort temporal metadata, not a correctness gate.
+    The nearest directory below ``boundary`` (the workspace root) with a
+    ``.git`` entry owns a nested repository's files, which the workspace's own
+    repository does not track. Anything else is asked from the workspace root,
+    and git finds that repository wherever it lies, above the root included.
+    """
+    directory = path.parent
+    while directory != boundary and boundary in directory.parents:
+        if (directory / ".git").exists():
+            return directory
+        directory = directory.parent
+    return boundary
+
+
+def _uncommitted_paths(root: Path) -> frozenset[str] | None:
+    """Tracked paths whose working copy differs from HEAD, or None when unknown.
+
+    Paths are relative to the repository's top level, wherever ``root`` sits
+    inside it. Content filters such as line-ending conversion are applied by
+    git itself, so a checkout with CRLF working copies still reads as clean.
+    """
+    try:
+        status = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--untracked-files=no"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_GIT_BATCH_TIMEOUT_SECONDS,
+            check=True,
+            **no_window_kwargs(),
+        )
+    except Exception:  # noqa: BLE001 - an unknown state never vouches for a commit date
+        return None
+    entries = status.stdout.split("\x00")
+    changed: set[str] = set()
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        changed.add(entry[3:])
+        if "R" in entry[:2] or "C" in entry[:2]:
+            # A rename or copy names its source in the next field.
+            if index < len(entries):
+                changed.add(entries[index])
+            index += 1
+    return frozenset(changed)
+
+
+@dataclass(frozen=True)
+class _Repository:
+    """One repository as one ingest read it."""
+
+    top: Path
+    head: str
+    tracked: frozenset[str]
+    uncommitted: frozenset[str]
+
+
+def _read_repository(start: Path) -> _Repository | None:
+    # The working tree is read before HEAD: a commit landing in between leaves
+    # the files it touched uncommitted, never vouched for by an older HEAD.
+    uncommitted = _uncommitted_paths(start)
+    probe = _git_probe(start) if uncommitted is not None else None
+    if probe is None:
+        return None
+    top, head = probe
+    tracked = _tracked_paths(top, head)
+    return _Repository(top, head, tracked, uncommitted) if tracked is not None else None
+
+
+class GitState:
+    """One ingest's reads of the repositories its files live in.
+
+    Each repository is read once per ingest, fresh: a commit date describes a
+    file only while the file still matches that commit, so no read is reused
+    across ingests.
+    """
+
+    def __init__(self) -> None:
+        self._repositories: dict[Path, _Repository | None] = {}
+
+    def repository(self, start: Path) -> _Repository | None:
+        if start not in self._repositories:
+            self._repositories[start] = _read_repository(start)
+        return self._repositories[start]
+
+
+def _git_commit_date(
+    source_path: str | None, repo_root: Path | str | None, git_state: GitState | None = None,
+) -> str | None:
+    """Last commit instant for `source_path`, in UTC, or None — never raises.
+
+    Read in the repository that contains the file, and only while the file is
+    at HEAD with no uncommitted change: otherwise no commit describes the text
+    being indexed. Served from a per-(repo, HEAD) date map built by ONE
+    bounded history walk, so a full rebuild over an undated corpus costs a
+    few subprocesses per repository instead of two per document. Fail-soft on
+    every failure mode: a non-git repo, a missing git binary, a failed walk
+    (degrades to the per-file lookup), a file absent from HEAD or an
+    unreadable working tree all map to None. This tier is best-effort temporal
+    metadata, not a correctness gate.
     """
     if not source_path or repo_root is None:
         return None
-    root = Path(repo_root)
-    head = _git_head(root)
-    if head is None:
+    boundary = Path(repo_root)
+    path = boundary / str(source_path).replace("\\", "/")
+    repository = (git_state or GitState()).repository(_repository_start(path, boundary))
+    if repository is None:
         return None
-    dates = _git_repo_dates(root, head)
+    try:
+        relative = path.relative_to(repository.top).as_posix()
+    except ValueError:
+        return None  # Reached through a link outside the repository's own tree.
+    if relative not in repository.tracked or relative in repository.uncommitted:
+        return None
+    dates = _git_repo_dates(repository.top, repository.head)
     if dates is None:
-        return _git_commit_date_single(source_path, root)
-    return dates.get(str(source_path).replace("\\", "/"))
+        return _git_commit_date_single(relative, repository.top, repository.head)
+    return dates.get(relative)
 
 
 def resolve_corpus_date(
@@ -218,16 +354,19 @@ def resolve_corpus_date(
     frontmatter: dict[str, str] | None,
     *,
     repo_root: Path | str | None = None,
-) -> str | None:
-    """Resolve a document's `corpus_date` (a day or a UTC instant), or None.
+    git_state: GitState | None = None,
+) -> tuple[str | None, str | None]:
+    """A document's `corpus_date` (a day or a UTC instant) and its basis.
 
-    First non-None of: frontmatter `date:`/`updated:` > in-body
+    First of: frontmatter `date:`/`updated:`, then a `> **Date:**` header or
     supersession/update marker (searched in `content`, expected to be the
-    document head) > last git commit instant. `content` must be the file head
-    text, not a parsed section body, so the body-marker tier sees real markers.
+    document head), both `dated_in_document`; then the last commit,
+    `last_committed`. `content` must be the file head text, not a parsed
+    section body, so the head tiers see real markers. ``(None, None)`` when no
+    tier applies.
     """
-    return (
-        _date_from_frontmatter(frontmatter)
-        or _date_from_body(content)
-        or _git_commit_date(source_path, repo_root)
-    )
+    authored = _date_from_frontmatter(frontmatter) or _date_from_body(content)
+    if authored is not None:
+        return authored, DATED_IN_DOCUMENT
+    committed = _git_commit_date(source_path, repo_root, git_state)
+    return (committed, LAST_COMMITTED) if committed is not None else (None, None)

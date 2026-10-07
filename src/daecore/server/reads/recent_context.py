@@ -1,7 +1,6 @@
 """Current source changes and canonical memory activity, without inference."""
 from __future__ import annotations
 
-import hashlib
 import json
 import sys
 from contextlib import ExitStack
@@ -22,12 +21,54 @@ from daecore.server.reads.pagination import (
 
 ACTIVITY_LIMIT = 10
 EXCERPT_CHARS = 800
+# A changed document is named by its headings, not by an excerpt of whichever
+# passage happens to come first: git shows the exact change.
+OUTLINE_ENTRIES = 12
+OUTLINE_TITLE_CHARS = 80
 # Only corpus pages are cached. Canonical memory and its access policy are
-# checked on every call. The searcher owns and retires all cached excerpts.
+# checked on every call. The searcher owns and retires all cached pages; the
+# trailing key slot names this page shape.
+_CORPUS_PAGE_SHAPE = 1
+_NOTE_KINDS = frozenset({'annotated', 'annotation_edited'})
 
 
 class ActivityChanged(RuntimeError):
     """Activity or its access policy changed before the response was ready."""
+
+
+def _outline(conn, workspace_id: str, source_path: str) -> dict:
+    """A changed document's title and bounded heading outline, from the index."""
+    from daecore.documents.identity import document_id
+
+    document = document_id(workspace_id, source_path)
+    headings = conn.execute(
+        'SELECT level, title FROM document_outline WHERE document_id=? AND level>0 AND title IS NOT NULL '
+        'ORDER BY ordinal LIMIT ?', (document, OUTLINE_ENTRIES + 1),
+    ).fetchall()
+    if not headings:
+        return {}
+    shown = {}
+    if headings[0]['level'] == 1:
+        shown['title'] = ' '.join(headings[0]['title'].split())[:OUTLINE_TITLE_CHARS]
+    shown['outline'] = ['#' * row['level'] + ' ' + ' '.join(row['title'].split())[:OUTLINE_TITLE_CHARS]
+                        for row in headings[:OUTLINE_ENTRIES]]
+    if len(headings) > OUTLINE_ENTRIES:
+        total = conn.execute(
+            'SELECT count(*) FROM document_outline WHERE document_id=? AND level>0 AND title IS NOT NULL',
+            (document,),
+        ).fetchone()[0]
+        shown['outline_omitted'] = int(total) - OUTLINE_ENTRIES
+    return shown
+
+
+def _note_text(conn, event_rowid: int) -> str | None:
+    """The note an annotation event wrote; None when its event cannot be read."""
+    row = conn.execute('SELECT payload FROM events WHERE rowid=?', (event_rowid,)).fetchone()
+    try:
+        content = json.loads(row[0])['metadata']['content'] if row is not None else None
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return None
+    return content if isinstance(content, str) else None
 
 
 def _corpus_activity(conn, workspace_ids, after):
@@ -55,21 +96,15 @@ def _corpus_activity(conn, workspace_ids, after):
             "AND prior.memory_id IS NULL AND prior.corpus_state='live' "
             'AND prior.invalid_at IS NULL) '
             'ORDER BY c.updated_at DESC, c.id DESC LIMIT ?) '
-            'SELECT c.id, c.source_uid, c.source_path, c.workspace_id, c.content_ref, page.activity_at '
+            'SELECT c.id, c.source_path, c.workspace_id, page.activity_at '
             'FROM page JOIN chunks c ON c.id=page.id',
             (*allowed.parameters, *resume_params, ACTIVITY_LIMIT + 1),
         ).fetchall())
     rows.sort(key=lambda row: (row['activity_at'], row['id']), reverse=True)
-    from daecore.storage.index.payloads import hydrate_text_rows
-
-    rows = hydrate_text_rows(conn, rows[:ACTIVITY_LIMIT + 1])
-    return [{'reference': row['id'], 'source_uid': row['source_uid'],
-             'source_path': row['source_path'], 'workspace_id': row['workspace_id'],
-             'activity_at': row['activity_at'], 'activity_kind': 'source_changed',
-             'kind': 'source_projection',
-             'excerpt': row['content'][:EXCERPT_CHARS],
-             'truncated': len(row['content']) > EXCERPT_CHARS,
-             } for row in rows]
+    return [{'reference': row['id'], 'source_path': row['source_path'], 'workspace_id': row['workspace_id'],
+             'activity_at': row['activity_at'], 'activity_kind': 'source_changed', 'kind': 'source_projection',
+             **_outline(conn, row['workspace_id'], row['source_path'])}
+            for row in rows[:ACTIVITY_LIMIT + 1]]
 
 
 def _memory_activity(reader, consent, after):
@@ -109,7 +144,7 @@ def _memory_activity(reader, consent, after):
             resume = 'AND (e.activity_at,e.activity_record_id)<(?,?) '
             resume_parameters = tuple(after)
         cursor = conn.execute(
-            "SELECT r.id, r.source_path, r.source_consent_key, r.origin, e.activity_at, "
+            "SELECT r.id, r.source_path, r.source_consent_key, r.origin, e.activity_at, e.rowid AS event_rowid, "
             "CASE WHEN e.activity_kind='created' "
             "AND r.origin='imported' THEN 'imported' ELSE e.activity_kind END AS activity_kind "
             "FROM event_activity e INDEXED BY idx_events_activity "
@@ -145,6 +180,18 @@ def _memory_activity(reader, consent, after):
                 stale = True
                 items.append(omitted)
                 continue
+            # A note's activity shows the note it wrote; a withdrawal shows
+            # only that the note was withdrawn, never the withdrawn text.
+            if row['activity_kind'] == 'annotation_withdrawn':
+                text = None
+            elif row['activity_kind'] in _NOTE_KINDS:
+                text = _note_text(conn, row['event_rowid'])
+                if text is None:
+                    unreadable = True
+                    items.append(omitted)
+                    continue
+            else:
+                text = record.content
             source_path = None
             if not record.is_owned:
                 source_path = (record.metadata or {}).get('_daecore_source_path')
@@ -154,8 +201,8 @@ def _memory_activity(reader, consent, after):
                           'workspace_id': record.workspace_id,
                           'source_path': source_path,
                           'activity_at': row['activity_at'], 'activity_kind': row['activity_kind'],
-                          'excerpt': record.content[:EXCERPT_CHARS],
-                          'truncated': len(record.content) > EXCERPT_CHARS})
+                          **({} if text is None else {'excerpt': text[:EXCERPT_CHARS],
+                                                      'truncated': len(text) > EXCERPT_CHARS})})
         return items, unreadable, stale
     finally:
         if cursor is not None:
@@ -210,7 +257,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
                 owner = searcher._query_connections.dense_owner
                 # The position belongs to the cached page's identity; the
                 # generation stays the version this entry retires with.
-                key = (owner, tuple(sorted(selection.workspace_ids)), after, index_revision, 0)
+                key = (owner, tuple(sorted(selection.workspace_ids)), after, index_revision, _CORPUS_PAGE_SHAPE)
 
                 def load():
                     return json.dumps(_corpus_activity(searcher.conn, selection.workspace_ids, after),
@@ -237,8 +284,4 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
     continuation = (encode_cursor(request, state, (positions[-1]['activity_at'], positions[-1]['reference']), kind="recent_context")
                     if len(ordered) > ACTIVITY_LIMIT else None)
     items = [item for item in positions if not item.get('_omitted')]
-    identity = json.dumps([index_state, memory_state, access_binding(policy), items, degradations],
-                          sort_keys=True, separators=(',', ':'))
-    return {'items': items, 'cursor': continuation,
-            'activity_snapshot_id': hashlib.sha256(identity.encode()).hexdigest(),
-            'degradations': degradations}
+    return {'items': items, 'cursor': continuation, 'degradations': degradations}

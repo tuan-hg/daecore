@@ -245,14 +245,20 @@ The agent sees:
 - `timeline(query, from_date?, to_date?, direction?, match?, cursor?, workspaces?)`
   matches words exactly, ignoring case and accents, and filters by inclusive metadata dates. It returns
   up to 20 chronological entries per page, with a continuation cursor. `match`
-  is `all` (default), `any`, or `phrase` for the words in that order. Data or
-  access changes invalidate the cursor. It makes no model calls.
+  is `all` (default), `any`, or `phrase` for the words in that order. Each
+  entry's `time_basis` says where its date came from (`dated_in_document`,
+  `last_committed`, `first_indexed`, `recorded` for memory, or `unknown`); a
+  passage known only by when it was first indexed comes last and falls
+  outside date bounds. Data or access changes invalidate the cursor. It makes
+  no model calls.
 - `recent_context(cursor?)` shows up to 10 current source and memory changes,
   newest first, and continues to older ones. Sources use the time Daecore
   observed their change; memory uses its
   canonical event time. A file appears once across every page, however many passages it contains.
   Unchanged rebuilds and recall credit do not make old content appear new.
-  Entries include bounded excerpts and exact ids.
+  A memory entry includes a bounded excerpt, a note entry the note itself and
+  a withdrawn note no text; a changed document shows its title and heading
+  outline. Every entry has its exact id.
 
 Returned ids are typed by owner (`mem_`, `imp_`, `corp_`, `doc_`,
 and the event/correction/edge namespaces). Human CLI output abbreviates the

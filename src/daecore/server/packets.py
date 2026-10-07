@@ -68,11 +68,15 @@ class PendingToolResult:
 
     The optional callback binds recall credit to the exact serialized response;
     only successful transport delivery can subsequently grant that credit.
+    ``audit`` holds the content-free facts only the tool body knows, such as
+    how many records it read; the request middleware writes them into the
+    call's one audit row.
     """
 
     packet: dict
     meta: dict | None = None
     on_serialized: Callable[[str], None] | None = None
+    audit: dict | None = None
 
     def validate(self, function) -> None:
         validated = _packet_validator(get_type_hints(function)['return']).validate_python(self.packet, strict=True)
@@ -276,21 +280,30 @@ def recall_error_packet(code: str, error: str, *, retryable: bool = False, durat
 
 
 def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
-                  duration_ms: float, index_building: bool = False, notices=()) -> RecallPacket:
-    """Only agent-useful facts; diagnostics remain with the execution/health owners."""
+                  duration_ms: float, index_building: bool = False, notices=(),
+                  historical_fallback: str | None = None) -> RecallPacket:
+    """Only agent-useful facts; diagnostics remain with the execution/health owners.
+
+    ``historical_fallback`` names why a requested earlier state was not served.
+    The current evidence then carries its own outcome and one notice, so a
+    failed history never reads as a successful one; ``as_of`` appears only
+    when history was applied.
+    """
     from daecore.retrieval.context_composer import INSPECTION_HINT
     from daecore.retrieval.presentation import FOCUS_PROFILES
+    from daecore.server.notices import tool_notice
 
     notices = [dict(notice) for notice in (*response.notices, *notices)]
     if index_building and not bundle['items']:
-        from daecore.server.notices import tool_notice
-
         notices.append(tool_notice('source_index_building'))
     # Unreadable support flags leave the evidence itself whole: recall served.
+    # The fallback has its own outcome, which takes precedence over degraded.
     degraded = any(notice['code'] not in {
                        'corpus_workspace_unresolved', 'recall_limit_reached', 'link_support_unavailable',
                    }
                    for notice in notices)
+    if historical_fallback is not None:
+        notices.append(tool_notice('historical_fallback', reason=historical_fallback))
     all_items = []
 
     annotated: list[tuple[dict, list[dict]]] = []
@@ -313,9 +326,10 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
     items = [metadata(atom) for atom in bundle['items']]
     notes_omitted = _admit_notes(annotated)
     selection = bundle['selection']['status']
+    outcome = ('current_fallback' if historical_fallback is not None else 'degraded' if degraded
+               else 'served' if items else 'empty')
     packet: RecallPacket = {
-        **envelope('recall', outcome='degraded' if degraded else 'served' if items else 'empty',
-                   duration_ms=duration_ms),
+        **envelope('recall', outcome=outcome, duration_ms=duration_ms),
         'returned': len(items), 'focus': bundle['focus'],
         **({'selection': selection} if selection not in {'confident', 'no_candidates', 'historical'} else {}),
         'items': items, 'notices': notices,
@@ -535,6 +549,7 @@ def _drop_one_note(annotated) -> bool:
 class BrowseItem(TypedDict, total=False):
     id: str
     recorded_at: str | None
+    time_basis: str
     current: bool
     content_types: list[str]
     excerpt: str
@@ -693,6 +708,7 @@ class ExplorePacket(ToolPacket):
     links_changed: NotRequired[bool]
     action: NotRequired[str]
     notices: NotRequired[list[Notice]]
+    note: NotRequired[str]
 
 
 # A page's items fit their own 24,000-character bound; the rest is the envelope.
@@ -700,8 +716,13 @@ EXPLORE_PACKET_BUDGET_CHARS = 28_000
 
 
 def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
-                   retryable: bool = False, action: str | None = None, notices=()) -> ExplorePacket:
-    """One walk page, or the refusal that replaced it."""
+                   retryable: bool = False, action: str | None = None, notices=(),
+                   first_page: bool = False) -> ExplorePacket:
+    """One walk page, or the refusal that replaced it.
+
+    A complete first page that reached nothing beyond its root says so in
+    words, with outcome ``empty``, instead of looking like a served walk.
+    """
     if page is None:
         packet: ExplorePacket = envelope('explore_link', outcome='error', ok=False, code=code, error=error,
                                          retryable=retryable, duration_ms=duration_ms)
@@ -713,6 +734,11 @@ def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = 
         'root': page['root'], 'items': list(page['items']), 'skipped': dict(page['skipped']),
         'status': page['status'], 'cursor': page['cursor'], 'links_changed': page['links_changed'],
     }
+    if (first_page and page['status'] == 'complete'
+            and not any(item.get('depth', 0) > 0 for item in page['items'])):
+        packet['outcome'] = 'empty'
+        packet['note'] = ('No links were followed from this item'
+                          + ('; `skipped` counts the links left out.' if page['skipped'] else '.'))
     if notices:
         packet['notices'] = [dict(notice) for notice in notices]
     if not _metadata_packet_fits(packet, EXPLORE_PACKET_BUDGET_CHARS):
@@ -1057,14 +1083,20 @@ class TimelinePacket(ToolPacket):
 
 
 class ActivityItem(TypedDict):
+    """One recent change. A memory change carries its words in ``content`` (a
+    note's activity, the note); a changed document carries its ``title`` and
+    heading ``outline`` instead; a withdrawn note carries no text."""
+
     id: str
     activity_at: str
     activity_kind: str
-    content: str
+    content: NotRequired[str]
     shortened: NotRequired[bool]
+    title: NotRequired[str]
+    outline: NotRequired[list[str]]
+    outline_omitted: NotRequired[int]
     origin: NotRequired[str | None]
     origin_subtype: NotRequired[str | None]
-    source_uid: NotRequired[str | None]
     source_path: NotRequired[str | None]
     workspace_id: NotRequired[str | None]
 
@@ -1072,12 +1104,11 @@ class ActivityItem(TypedDict):
 class ActivityPacket(ToolPacket):
     items: list[ActivityItem]
     count: int
-    activity_snapshot_id: str | None
     cursor: NotRequired[str]
     notices: NotRequired[list[Notice]]
 
 
-def _chronology_item(row: dict, item_type, text_key: str) -> dict:
+def _chronology_item(row: dict, item_type, text_key: str, *, text_optional: bool = False) -> dict:
     # Internal chronology rows can grow without expanding or breaking the MCP
     # contract. Copy only declared facts; content and shortening are computed.
     identity = row.get('reference')
@@ -1085,7 +1116,9 @@ def _chronology_item(row: dict, item_type, text_key: str) -> dict:
         raise ValueError('chronology evidence requires its record id')
     item = {'id': identity, **{key: row[key] for key in item_type.__annotations__
                                if key not in {'id', 'content', 'shortened'} and row.get(key) is not None}}
-    text = row[text_key]
+    text = row.get(text_key)
+    if text is None and text_optional:
+        return item
     if not isinstance(text, str):
         raise ValueError('chronology evidence must be text')
     item['content'] = text[:CHRONOLOGY_EXCERPT_CHARS]
@@ -1114,7 +1147,7 @@ def timeline_packet(page: dict | None, *, duration_ms: float, code: str | None =
 def activity_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
                     retryable: bool = False) -> ActivityPacket:
     page = dict(page or {})
-    items = [_chronology_item(row, ActivityItem, 'excerpt') for row in page.get('items') or ()]
+    items = [_chronology_item(row, ActivityItem, 'excerpt', text_optional=True) for row in page.get('items') or ()]
     if code is not None:
         outcome = 'error'
     else:
@@ -1122,7 +1155,7 @@ def activity_packet(page: dict | None, *, duration_ms: float, code: str | None =
     return {
         **envelope('recent_context', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
                    duration_ms=duration_ms),
-        'items': items, 'count': len(items), 'activity_snapshot_id': page.get('activity_snapshot_id'),
+        'items': items, 'count': len(items),
         **({'cursor': page['cursor']} if page.get('cursor') else {}),
         **({'notices': tool_notices(page['degradations'])} if page.get('degradations') else {}),
     }

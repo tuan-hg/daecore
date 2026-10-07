@@ -223,6 +223,30 @@ def test_children_reuse_an_already_stamped_parent(candidate, tmp_path, monkeypat
     assert {row[0] for row in candidate.execute("SELECT content_type FROM chunks")} == {"decision"}
 
 
+def test_every_stamped_row_stores_its_documents_date_with_the_dates_basis(candidate, tmp_path, monkeypatch):
+    monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 2)
+    (tmp_path / "records.jsonl").write_text("> **Date:** 2026-10-06\n", encoding="utf-8")
+    _stage(candidate, [_chunk("An overflow parent's canonical text needs exactly one date")], limit=12)
+    options = _options(tmp_path, None)
+
+    def dated():
+        return {(table, row[0]): (row[1], row[2]) for table in ("chunks", "chunk_parents")
+                for row in candidate.execute(
+                    f"SELECT id, corpus_date, json_extract(metadata, '$.corpus_date_basis') FROM {table}")}
+
+    facets.prepare_missing_facets(candidate, None, reuse_inference_artifacts=False, **options)
+    stamped = dated()
+    assert {table for table, _id in stamped} == {"chunks", "chunk_parents"}
+    assert set(stamped.values()) == {("2026-10-06", "dated_in_document")}
+
+    # Passages stamped after their parent read its stored basis with its date.
+    candidate.execute("UPDATE chunks SET content_type=NULL, "
+                      "metadata=NULLIF(json_remove(metadata, '$.corpus_date_basis'), '{}')")
+    candidate.commit()
+    facets.prepare_missing_facets(candidate, None, reuse_inference_artifacts=False, **options)
+    assert dated() == stamped
+
+
 def test_failed_batch_rolls_back_and_resumes_after_reopening(candidate, tmp_path, monkeypatch):
     monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 2)
     _stage(candidate, [_chunk(f"record {i}") for i in range(7)])

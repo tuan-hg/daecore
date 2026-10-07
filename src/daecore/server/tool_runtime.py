@@ -14,13 +14,15 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from mcp.shared.exceptions import MCPError
+from mcp_types.jsonrpc import INVALID_PARAMS
 
 from daecore import envconf  # noqa: E402
 from daecore.server.attribution import (  # noqa: E402
@@ -28,6 +30,7 @@ from daecore.server.attribution import (  # noqa: E402
     telemetry_client_id,
 )
 from daecore.server.lifecycle import ServingWarming, get_context
+from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
 from daecore.server.work import ServingClosed
 
 _T = TypeVar('_T')
@@ -66,6 +69,35 @@ _TOOL_REQUEST: ContextVar[tuple[float, float] | None] = ContextVar(
 )
 
 
+@dataclass
+class _CallAudit:
+    """What one ``tools/call`` contributes to its single audit row.
+
+    The middleware opens it; the tool guard, which runs in the request's
+    context, adds the reply's outcome and the facts only the tool body knows.
+    """
+
+    tool: str
+    arguments: Mapping | None
+    ran: bool = False
+    outcome: str | None = None
+    code: str | None = None
+    rejected: tuple[str, ...] = ()
+    facts: dict = field(default_factory=dict)
+
+    def failed(self, exc: BaseException) -> None:
+        # The SDK answers any exception but an MCP error with an error reply
+        # the middleware cannot trace back to its class.
+        self.outcome, self.code = 'error', type(exc).__name__
+
+
+_CALL_AUDIT: ContextVar[_CallAudit | None] = ContextVar('daecore_call_audit', default=None)
+# Names are recorded, never values; both stay bounded whatever a client sends.
+_AUDIT_NAME_CHARS = 64
+_AUDIT_NAMES_MAX = 32
+_ANNOTATION_OPERATIONS = frozenset({'add', 'edit', 'withdraw'})
+
+
 def _readiness_wait_budget(tool_timeout_sec: float) -> float:
     if tool_timeout_sec <= 0:
         return _UNLIMITED_DEADLINE_WARM_WAIT_SEC
@@ -95,46 +127,14 @@ async def _wait_content_path_ready_async(tool_timeout_sec: float) -> None:
         return
 
 
-def _emit_invalid_arguments(
-    tool_name: str,
-    ctx: Any | None,
-    unknown: list[str],
-    accepted: list[str],
-) -> None:
-    """Best-effort audit row; telemetry can never change a tool's result."""
-    try:
-        from mcp.server.mcpserver import Context
-
-        from daecore.observability.event_log import append_mcp_event
-
-        # Middleware receives the low-level SDK context. Preserve its metadata
-        # through the same Context interface the tool-body attribution uses.
-        attribution_ctx = Context(request_context=ctx) if ctx is not None else None
-        runtime, session = extract_agent_attribution(attribution_ctx)
-        append_mcp_event(
-            'mcp_tool_invalid_arguments',
-            'warn',
-            tool=tool_name,
-            requester=runtime,
-            client_id=telemetry_client_id(runtime, session),
-            unknown_arguments=unknown,
-            accepted_arguments=accepted,
-            action_hint='agent should re-read the tool schema before retrying',
-        )
-    except Exception:  # noqa: BLE001 — audit failure cannot surface to the caller
-        pass
-
-
-def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, ctx: Any | None) -> None:
+def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, audit: _CallAudit | None = None) -> None:
     """Refuse an unknown argument name with the set the tool does accept.
 
     Every registered model forbids unknown fields, but that rejection is
     raised inside the SDK's argument validation and converted to an error
-    result before the tool body, `mcp_tool_guard`, or any audit row is
-    reached. So the one failure that cannot be recovered from the message
-    alone — an unknown NAME, where the caller is told what is refused but
-    never what is accepted — is also the one failure the server keeps no
-    record of. Screening names here fixes both.
+    result before the tool body or `mcp_tool_guard` runs, and it never tells
+    the caller what IS accepted. Screening names here makes that one failure
+    instructive; the call's audit row records the rejected names.
 
     Only names are screened. A missing or wrong-typed field already names the
     field it is about, so the SDK's validation stays the single owner of
@@ -148,7 +148,8 @@ def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, ctx: Any | Non
     if not unknown:
         return
     accepted_list = sorted(accepted)
-    _emit_invalid_arguments(tool_name, ctx, unknown, accepted_list)
+    if audit is not None:
+        audit.rejected = tuple(unknown)
     raise MCPError(
         code=MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE,
         message=(
@@ -165,17 +166,25 @@ def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, ctx: Any | Non
 
 
 class ToolRequestMiddleware:
-    """Start every tool's clock before readiness and SDK worker scheduling."""
+    """Start every tool's clock before readiness and SDK worker scheduling,
+    and write each ``tools/call``'s one audit row once its reply exists.
+
+    Only this layer sees every call: a refusal for an unknown argument name
+    or an invalid value never reaches a tool body, and the reply's size is
+    known only after serialization.
+    """
 
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
-        params = ctx.params if isinstance(ctx.params, Mapping) else {}
-        tool_name = params.get('name') if ctx.method == 'tools/call' else None
-        if tool_name is None:
+        if ctx.method != 'tools/call':
             if ctx.method == 'resources/read':
                 with get_context().request():
                     return await call_next(ctx)
             return await call_next(ctx)
 
+        params = ctx.params if isinstance(ctx.params, Mapping) else {}
+        # A missing or malformed name is the SDK's to refuse; the call is still
+        # audited, as an unregistered tool.
+        tool_name = params.get('name') if isinstance(params.get('name'), str) else ''
         arguments = params.get('arguments')
         if isinstance(arguments, Mapping) and '__daecore_authoring' in arguments:
             from daecore.relay import stamp_authoring_meta
@@ -188,20 +197,32 @@ class ToolRequestMiddleware:
             params = ctx.params = frame['params']
             ctx.meta = params.get('_meta')
             arguments = params['arguments']
-        if isinstance(arguments, Mapping):
-            # Before the readiness wait and worker scheduling: a call that
-            # cannot validate should not first pay for a model load.
-            _refuse_unknown_arguments(tool_name, arguments, ctx)
 
         started = time.perf_counter()
-        timeout_sec = resolve_tool_timeout_seconds()
-        if tool_name in _CONTENT_READINESS_TOOLS:
-            await _wait_content_path_ready_async(timeout_sec)
-        token = _TOOL_REQUEST.set((started, timeout_sec))
+        audit = _CallAudit(tool_name, arguments if isinstance(arguments, Mapping) else None)
+        audit_token = _CALL_AUDIT.set(audit)
+        result = failure = None
         try:
-            return await call_next(ctx)
+            if isinstance(arguments, Mapping):
+                # Before the readiness wait and worker scheduling: a call that
+                # cannot validate should not first pay for a model load.
+                _refuse_unknown_arguments(tool_name, arguments, audit)
+            timeout_sec = resolve_tool_timeout_seconds()
+            if tool_name in _CONTENT_READINESS_TOOLS:
+                await _wait_content_path_ready_async(timeout_sec)
+            token = _TOOL_REQUEST.set((started, timeout_sec))
+            try:
+                result = await call_next(ctx)
+            finally:
+                _TOOL_REQUEST.reset(token)
+            return result
+        except BaseException as exc:
+            failure = exc
+            raise
         finally:
-            _TOOL_REQUEST.reset(token)
+            _CALL_AUDIT.reset(audit_token)
+            _emit_call_audit(audit, ctx, result=result, failure=failure,
+                             duration_ms=(time.perf_counter() - started) * 1000)
 
 
 def harden_registered_tool_arguments(fastmcp: Any) -> None:
@@ -246,13 +267,13 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
 def write_audit_tools() -> frozenset[str]:
     """The public tools whose operations mutate memory.
 
-    Every call to one of them leaves a content-free `write_audit` row beside
-    the `read_audit` rows the read tools write, so a session's Daecore use
-    can be counted on both sides from one plaintext log. Derived from the
-    operation registry, the one owner of which entrypoints mutate, so a new
-    mutating tool is audited without a second list to maintain; a test pins
-    the expected set. Resolved lazily and once: the registry is not needed to
-    import this module, and no guarded call walks it again.
+    A call to one of them is audited as `write_audit` and runs through the
+    memory-mutation path; every other tool's call is a `read_audit` row, so
+    a session's Daecore use can be counted on both sides from one plaintext
+    log. Derived from the operation registry, the one owner of which
+    entrypoints mutate, so a new mutating tool needs no second list; a test
+    pins the expected set. Resolved lazily and once: the registry is not
+    needed to import this module, and no guarded call walks it again.
     """
     from daecore.operations.registry import (
         MCP_ENTRYPOINT_OPERATION_TYPES,
@@ -269,26 +290,111 @@ def write_audit_tools() -> frozenset[str]:
     )
 
 
-def _emit_write_audit(
-    tool_name: str,
-    ctx: Any | None,
-    outcome: str,
-    duration_ms: float,
-) -> None:
-    """Best-effort audit row; telemetry can never change a tool's result."""
+# Runtime refusals arrive as MCP errors; the row names them, not their text.
+_MCP_ERROR_NAMES = {
+    RATE_LIMIT_ERROR_CODE: 'rate_limited',
+    MCP_TOOL_TIMEOUT_ERROR_CODE: 'timeout',
+    MCP_TOOL_BUSY_ERROR_CODE: 'busy',
+    MCP_TOOL_CONFIG_ERROR_CODE: 'configuration',
+    MCP_TOOL_STORE_LOCKED_ERROR_CODE: 'store_locked',
+    MCP_TOOL_MAINTENANCE_ERROR_CODE: 'maintenance',
+    MCP_TOOL_OPERATION_REFUSED_ERROR_CODE: 'operation_refused',
+    MCP_TOOL_WARMING_ERROR_CODE: 'warming',
+    MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE: 'invalid_arguments',
+    MCP_TOOL_ACCELERATOR_ERROR_CODE: 'accelerator',
+    INVALID_PARAMS: 'invalid_params',
+}
+# The caller's own malformed request, refused before any tool ran.
+_REFUSAL_CODES = frozenset({MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE, INVALID_PARAMS})
+
+
+def _audit_names(names: Iterable[Any]) -> list[str]:
+    return sorted(str(name)[:_AUDIT_NAME_CHARS] for name in names)[:_AUDIT_NAMES_MAX]
+
+
+def _reply_text(result: Any) -> str | None:
+    """The reply's text body. Middleware receives the SDK's wire dict; a
+    caller below the SDK hands over the result model itself."""
+    if isinstance(result, Mapping):
+        content = result.get('content')
+        first = content[0] if isinstance(content, list) and content else None
+        if isinstance(first, Mapping) and first.get('type') == 'text' and isinstance(first.get('text'), str):
+            return first['text']
+        return None
+    content = getattr(result, 'content', None)
+    if content and getattr(content[0], 'type', None) == 'text':
+        return content[0].text
+    return None
+
+
+def _is_error_reply(result: Any) -> bool:
+    if isinstance(result, Mapping):
+        return result.get('isError') is True
+    return getattr(result, 'is_error', False) is True
+
+
+def _call_outcome(audit: _CallAudit, result: Any, failure: BaseException | None) -> tuple[str, str | None]:
+    """How a call ended, as an outcome and an optional content-free code."""
+    if failure is not None:
+        if isinstance(failure, MCPError):
+            code = failure.error.code
+            return 'refused' if code in _REFUSAL_CODES else 'error', _MCP_ERROR_NAMES.get(code, str(code))
+        return 'error', type(failure).__name__
+    if audit.outcome is not None:
+        return audit.outcome, audit.code
+    if _is_error_reply(result):
+        if audit.ran:
+            return 'error', 'unrecognized_result'
+        # The SDK answered before any tool body ran: an argument value failed
+        # validation, or the tool name is not registered.
+        return 'refused', 'invalid_arguments' if _registered(audit.tool) else 'unknown_tool'
+    return 'completed', None
+
+
+def _registered(tool: str) -> bool:
+    return not _TOOL_ARGUMENT_NAMES or tool in _TOOL_ARGUMENT_NAMES
+
+
+def _emit_call_audit(audit: _CallAudit, ctx: Any | None, *, result: Any, failure: BaseException | None,
+                     duration_ms: float) -> None:
+    """Write the call's one content-free row; telemetry never changes a result."""
     try:
+        from mcp.server.mcpserver import Context
+
         from daecore.observability.event_log import append_mcp_event
 
-        runtime, session = extract_agent_attribution(ctx)
-        append_mcp_event(
-            'write_audit',
-            'info',
-            tool=tool_name,
-            requester=runtime,
-            client_id=telemetry_client_id(runtime, session),
-            outcome=outcome,
-            duration_ms=round(duration_ms, 1),
-        )
+        registered = _registered(audit.tool)
+        tool = audit.tool if registered else 'unregistered'
+        # Middleware receives the low-level SDK context. Preserve its metadata
+        # through the same Context interface the tool-body attribution uses.
+        runtime, session = extract_agent_attribution(Context(request_context=ctx) if ctx is not None else None)
+        outcome, code = _call_outcome(audit, result, failure)
+        row: dict[str, Any] = {
+            'tool': tool, 'requester': runtime or 'unknown', 'client_id': telemetry_client_id(runtime, session),
+            'outcome': outcome, 'duration_ms': round(duration_ms, 1),
+        }
+        if code is not None:
+            row['code'] = str(code)[:_AUDIT_NAME_CHARS]
+        reply = _reply_text(result)
+        if reply is not None:
+            row['response_bytes'] = len(reply.encode('utf-8'))
+        if registered and audit.arguments is not None:
+            row['arguments'] = _audit_names(name for name in audit.arguments if name not in audit.rejected)
+            if audit.rejected:
+                row['rejected_arguments'] = _audit_names(audit.rejected)
+            filters = audit.arguments.get('filters')
+            if isinstance(filters, Mapping):
+                row['filter_keys'] = _audit_names(filters)
+            if tool == 'recall':
+                as_of = audit.arguments.get('as_of')
+                row['as_of'] = isinstance(as_of, str) and bool(as_of.strip())
+            elif tool == 'annotate_memory':
+                operation = audit.arguments.get('operation', 'add')
+                row['operation'] = (operation if isinstance(operation, str) and operation in _ANNOTATION_OPERATIONS
+                                    else 'invalid')
+        row.update(audit.facts)
+        append_mcp_event('write_audit' if tool in write_audit_tools() else 'read_audit',
+                         'info' if failure is None and outcome not in {'refused', 'error'} else 'warn', **row)
     except Exception:  # noqa: BLE001 — audit failure cannot surface to the caller
         pass
 
@@ -316,12 +422,15 @@ def mcp_tool_guard(
 
             request = _TOOL_REQUEST.get()
             started = request[0] if request is not None else time.perf_counter()
+            audit = _CALL_AUDIT.get()
+            if audit is not None:
+                audit.ran = True
             ctx = _extract_ctx(args, kwargs)
-            audited = tool_name in write_audit_tools()
+            mutating = tool_name in write_audit_tools()
             outcome = 'completed'
             try:
                 def execute():
-                    if audited:
+                    if mutating:
                         from daecore.server.mutations import run_memory_mutation
 
                         return run_memory_mutation(fn, args, kwargs, tool_name=tool_name, ctx=ctx)
@@ -347,6 +456,8 @@ def mcp_tool_guard(
                 outcome = f'error:{type(exc).__name__}' + (
                     f':{code}' if code is not None else ''
                 )
+                if audit is not None:
+                    audit.failed(exc)
                 raise
             finally:
                 elapsed_ms = (time.perf_counter() - started) * 1000
@@ -356,14 +467,20 @@ def mcp_tool_guard(
                     record_mcp_call(tool_name, outcome, elapsed_ms)
                 except Exception:  # noqa: BLE001 - a counter never breaks a tool
                     pass
-                if audited:
-                    _emit_write_audit(
-                        tool_name,
-                        ctx,
-                        outcome,
-                        elapsed_ms,
-                    )
-            return result.serialize(started) if isinstance(result, PendingToolResult) else result
+            if not isinstance(result, PendingToolResult):
+                return result
+            try:
+                reply = result.serialize(started)
+            except BaseException as exc:
+                if audit is not None:
+                    audit.failed(exc)
+                raise
+            if audit is not None:
+                # Only a reply that exists reports its packet's outcome.
+                audit.outcome = result.packet['outcome']
+                audit.code = None if result.packet['ok'] else result.packet.get('code')
+                audit.facts.update(result.audit or {})
+            return reply
 
         # Census marker: the public-tool guard test proves every registered
         # tool passes through this one guard (and so through its rate limiter)

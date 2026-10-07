@@ -9,6 +9,7 @@ import re
 import secrets
 from datetime import UTC, date, datetime, time
 
+from daecore.server.reads.dating import UNDATED_POSITIONS
 from daecore.time_utils import sortable_time
 
 _KEY = secrets.token_bytes(32)
@@ -66,11 +67,14 @@ def encode_cursor(request, state, after, *, kind: str, now: str | None = None) -
     return base64.urlsafe_b64encode(hmac.digest(_KEY, body, 'sha256') + body).decode().rstrip('=')
 
 
-def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False) -> dict | None:
+def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False,
+                  undated: bool = False) -> dict | None:
     """Validate one tool's cursor, including its position and optional read instant.
 
     A frozen-time population may include records without recorded dates; those
-    cursors use the caller's string sentinel instead of a dated position.
+    cursors use the caller's string sentinel instead of a dated position. A
+    population that sorts undated passages after every date (``undated``) can
+    stop on their position.
     """
     if cursor is None:
         return None
@@ -100,7 +104,7 @@ def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False) -
             now = payload['now']
             if not isinstance(now, str) or now != sortable_time(now):
                 raise ValueError('invalid cursor read instant')
-        elif sortable_time(after[0]) != after[0]:
+        elif not (undated and after[0] in UNDATED_POSITIONS) and sortable_time(after[0]) != after[0]:
             raise ValueError('invalid cursor time')
         return payload
     except PageError:

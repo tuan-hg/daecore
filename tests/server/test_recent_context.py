@@ -58,6 +58,58 @@ def _record(text, at, **kwargs):
     return make_record(text, created_at=at, updated_at=at, **kwargs)
 
 
+def test_a_changed_document_shows_its_title_and_bounded_outline_not_a_passage(recent, monkeypatch):
+    import hashlib
+
+    from daecore.documents.outline import outline_document
+    from daecore.storage.index.document_writers import IndexedDocument, write_document
+
+    searcher, _, _, snapshot = recent
+    monkeypatch.setattr(activity, 'OUTLINE_ENTRIES', 3)
+    guide = '# Cache guide\n\nIntro.\n\n## Rebuilds\n\nNightly.\n\n## Restores\n\nHourly.\n\n### Checks\n\nx\n\n## Limits\n\ny\n'
+    write_document(searcher.conn, IndexedDocument(
+        workspace_id='a', source_path='docs/cache.md', corpus_state='live',
+        input_sha256=hashlib.sha256(guide.encode()).hexdigest(), outline=outline_document(guide, markdown=True),
+    ))
+    _source(searcher, 'docs/cache.md', 'Nightly rebuild passage text.', BASE)
+    _source(searcher, 'notes.txt', 'A plain text file has no headings.', BASE - timedelta(hours=1))
+    items = snapshot()['items']
+    document, plain = items
+    assert document['source_path'] == 'docs/cache.md' and document['activity_kind'] == 'source_changed'
+    assert document['title'] == 'Cache guide'
+    assert document['outline'] == ['# Cache guide', '## Rebuilds', '## Restores']
+    assert document['outline_omitted'] == 2
+    assert not {'excerpt', 'truncated', 'source_uid'} & (document.keys() | plain.keys())
+    assert plain['source_path'] == 'notes.txt' and not {'title', 'outline'} & plain.keys()
+
+
+def test_a_note_shows_its_own_text_and_a_withdrawal_shows_none(recent):
+    from daecore.memory.records.schema import annotation_revision, memory_event_id
+    from tests._helpers.annotations import note_and_event
+
+    _, backend, _, snapshot = recent
+    record = _record('The memory body stays out of note activity.', BASE)
+    commit_test_records(backend, [record])
+    note = 'A later confirmation of the claim.'
+    entry, added = note_and_event(record.id, note, at='2026-09-01T01:00:00Z')
+    record.annotations = [entry]
+    backend.commit_correction([record], [added], enqueue_projection=False)
+    page = snapshot()['items']
+    assert (page[0]['activity_kind'], page[0]['excerpt']) == ('annotated', note)
+    withdrawal_id = memory_event_id()
+    withdrawn = MemoryEvent(event_type=MemoryEventType.ANNOTATION_WITHDRAWN, record_id=record.id,
+                            created_at=BASE + timedelta(hours=2), event_id=withdrawal_id,
+                            metadata={'annotation_event_id': entry['event_id'],
+                                      'previous_revision': entry['revision'],
+                                      'revision': annotation_revision(withdrawal_id), 'client': 'test',
+                                      'model': None, 'session': None})
+    record.annotations = []
+    backend.commit_correction([record], [withdrawn], enqueue_projection=False)
+    (latest, *_rest) = snapshot()['items']
+    assert latest['activity_kind'] == 'annotation_withdrawn'
+    assert 'excerpt' not in latest and note not in str(latest)
+
+
 def test_observed_source_changes_collapse_and_merge_with_global_memory(recent):
     searcher, backend, _, snapshot = recent
     for i in range(12):
@@ -205,7 +257,6 @@ def test_ineligible_imports_do_not_starve_the_bounded_read(recent, disconnected)
     assert imported_record_is_eligible(imported[0], policy['consent'])
     enabled = snapshot()
     assert len(enabled['items']) == 10
-    assert enabled['activity_snapshot_id'] != result['activity_snapshot_id']
 
 
 def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear(recent):
@@ -227,7 +278,7 @@ def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear
     searcher.conn.commit()
     after = snapshot()
     assert after['items'] == []
-    assert after['activity_snapshot_id'] != result['activity_snapshot_id']
+    assert set(after) == {'items', 'cursor', 'degradations'}, 'no internal snapshot id leaves the read'
 
 
 def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent, monkeypatch):

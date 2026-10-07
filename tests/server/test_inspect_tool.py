@@ -10,7 +10,7 @@ from tests._helpers.evidence_ids import mem_ref, shown
 from tests.server.test_recall_support import served as served
 
 
-def test_inspect_records_the_read_and_requester(monkeypatch) -> None:
+def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
     from daecore.server.reads import service
     from daecore.server.tools import inspect as inspect_tools
 
@@ -32,17 +32,18 @@ def test_inspect_records_the_read_and_requester(monkeypatch) -> None:
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
 
-    result = inspect_tools.inspect.__wrapped__(identity, ctx=ctx).serialize(time.perf_counter())
+    pending = inspect_tools.inspect.__wrapped__(identity, ctx=ctx)
+    result = pending.serialize(time.perf_counter())
 
     packet = json.loads(result.content[0].text)
     # The served record carries its own id; the envelope does not repeat it.
     assert packet['ok'] is True and 'requested_id' not in packet and 'id' not in packet
     assert packet['inspection'] == {'record': {'id': shown(identity)}}
     assert len(result.content) == 1 and result.structured_content is None
-    assert events[0][0] == ('read_audit', 'info')
-    assert events[0][1]['tool'] == 'inspect'
-    assert events[0][1]['records_read'] == 1
-    assert events[0][1]['requester'] == 'codex'
+    # The request middleware writes the call's one row; the body only reports
+    # what it read.
+    assert pending.audit == {'records_read': 1}
+    assert events == []
 
 
 def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:

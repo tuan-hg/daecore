@@ -20,8 +20,10 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
     # mutation tests exercise the durable coordinator itself.
     monkeypatch.setattr('daecore.server.mutations.run_memory_mutation',
                         lambda function, args, kwargs, **_context: function(*args, **kwargs))
-    monkeypatch.setattr(tool_runtime, '_emit_write_audit', lambda *args: clock.__setitem__(0, clock[0] + 2))
-    monkeypatch.setattr('daecore.observability.rolling.record_mcp_call', lambda *args: None)
+    # Bookkeeping before serialization counts; the audit row, written once the
+    # reply exists, cannot.
+    monkeypatch.setattr('daecore.observability.rolling.record_mcp_call',
+                        lambda *args: clock.__setitem__(0, clock[0] + 2))
 
     async def wait(_timeout):
         clock[0] += 7
@@ -41,7 +43,7 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
     result = asyncio.run(tool_runtime.ToolRequestMiddleware()(
         SimpleNamespace(method='tools/call', params={'name': name}), invoke,
     ))
-    expected = (7 if readiness else 0) + 5 + 3 + (2 if name == 'remember' else 0)
+    expected = (7 if readiness else 0) + 5 + 3 + 2
     assert json.loads(result.content[0].text)['duration_ms'] == expected * 1000
 
 

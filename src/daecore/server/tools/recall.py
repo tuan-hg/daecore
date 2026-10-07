@@ -8,7 +8,7 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 # mcp is bound before tools is imported
-from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
+from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
@@ -132,10 +132,10 @@ def recall(
     focus: Annotated[str | None, Field(description=(
         'Presentation only: changes neither the ranking nor source wording, so do not repeat a '
         'query under other focuses. Omit for `general`, or one of `decision`, `constraint`, `mechanism`, '
-        '`procedure`, `trap`. A focus adds `guide` and `focus_map`, listing result ranks under the '
-        "classifier's labels for that reading, plus `possible` (only its broader label names the focus), "
-        '`unlabeled` (no current classifier label: unknown, not absent) and `corrected` (memories that replaced others). '
-        'A label marks what a passage does, not that it is true or complete.'
+        "`procedure`, `trap`. Every reply carries a `guide` for the chosen reading and `focus_map`, listing "
+        "result ranks under the classifier's labels and `corrected` (memories that replaced others); a focus "
+        'also lists `possible` (only its broader label names the focus) and `unlabeled` (no current classifier '
+        'label: unknown, not absent). A label marks what a passage does, not that it is true or complete.'
     ))] = None,
     workspaces: Workspaces = 'current',
     result_type: Annotated[str | None, Field(description=(
@@ -245,6 +245,7 @@ def recall(
     if bundle is None:
         raise RuntimeError('recall execution produced no composed packet')
     as_of_status = None
+    historical_fallback = None
     if as_of_dt is not None:
         from daecore.memory.as_of import (
             HistoricalContextTooLarge,
@@ -293,14 +294,13 @@ def recall(
                 bundle = execution.bundle
                 if bundle is None:
                     raise RuntimeError('current recall retry produced no composed packet') from exc
-                reason = 'historical_changed'
+                historical_fallback = 'changed'
             elif isinstance(exc, ReadPoolUnavailable):
-                reason = 'historical_busy'
+                historical_fallback = 'busy'
             elif isinstance(exc, HistoricalContextTooLarge | CompositionBudgetExceeded):
-                reason = 'historical_too_large'
+                historical_fallback = 'too_large'
             else:
-                reason = 'historical_unavailable'
-            as_of_status = {'requested': as_of, 'applied': False, 'reason': reason}
+                historical_fallback = 'unavailable'
 
     corpus_selection = execution.corpus_selection
     corpus_results = execution.corpus_results or []
@@ -317,6 +317,7 @@ def recall(
             response=execution.response, bundle=bundle, as_of_status=as_of_status,
             index_building=not bundle['items'] and get_context().index_build_in_progress(),
             duration_ms=(time.perf_counter() - t0) * 1000, notices=support_notices,
+            historical_fallback=historical_fallback,
         )
     except CompositionBudgetExceeded:
         return _recall_error('composition_failed', 'Required recall notices exceed the response budget.', started=t0)
@@ -428,35 +429,20 @@ def recall(
             },
         },
     )
-    try:
-        from daecore.observability.event_log import append_mcp_event
-        append_mcp_event(
-            'read_audit',
-            'info',
-            tool='recall',
-            records_read=hits,
-            scores=[
-                item.get('score') for item in delivered[:5]
-                if item.get('score') is not None
-            ],
-            scope={
-                # A memory-only recall resolves no source scope.
-                'corpus_state': corpus_selection.state if corpus_selection is not None else 'not_requested',
-                'workspace_ids': list(corpus_selection.workspace_ids) if corpus_selection is not None else [],
-                'memory_membership': 'installation_global',
-                'recall_focus': resolved_focus,
-            },
-            requester=agent_runtime or 'unknown',
-            client_id=telemetry_client_id(agent_runtime, agent_session),
-            degraded=bool(memory_channel_state.get('degraded')),
-            degradation_reason=(
-                str(memory_channel_state.get('reason'))
-                if memory_channel_state.get('reason') else None
-            ),
-            duration_ms=round(elapsed_ms, 1),
-        )
-    except Exception:  # noqa: BLE001 — audit must never break recall
-        pass
+    audit = {
+        'records_read': hits,
+        'scores': [item.get('score') for item in delivered[:5] if item.get('score') is not None],
+        'scope': {
+            # A memory-only recall resolves no source scope.
+            'corpus_state': corpus_selection.state if corpus_selection is not None else 'not_requested',
+            'workspace_ids': list(corpus_selection.workspace_ids) if corpus_selection is not None else [],
+            'memory_membership': 'installation_global',
+            'recall_focus': resolved_focus,
+        },
+        'degraded': bool(memory_channel_state.get('degraded')),
+        'degradation_reason': (str(memory_channel_state.get('reason'))
+                               if memory_channel_state.get('reason') else None),
+    }
     from daecore.observability.rolling import record_recall
     from daecore.server.response_write import prepare_return
 
@@ -469,7 +455,7 @@ def recall(
     except Exception:  # noqa: BLE001 - a counter never breaks recall
         pass
     request_context = getattr(ctx, 'request_context', None)
-    result = PendingToolResult(packet)
+    result = PendingToolResult(packet, audit=audit)
     prepare_return(
         result, bundle=bundle,
         request=getattr(request_context, 'request', None),
@@ -503,7 +489,7 @@ def timeline(
     workspaces: Workspaces = 'current',
     ctx: Context | None = None,
 ) -> TimelinePacket:
-    'List dated entries matching exact words, in time order, from source documents and memory.\n\n    Use when dates and sequence answer the question: when a topic first\n    appeared, how a decision changed. Not relevance: `recall` finds the best\n    explanation and `recent_context` shows recent activity without a topic.\n    Words match exactly, ignoring case and accents; nothing is ranked, scored\n    or read by a model.\n\n    Each item has a short `id` (inspect reads it whole), `content` (at most\n    800 characters; `shortened` when cut), and `timeline_at` with its\n    `time_basis` and `time_precision`: the metadata date that orders it, which\n    a date written in the text need not match. Where known it also carries\n    `source_path`, `section_path` and `workspace_id`, and a retained memory\n    revision its `invalid_at` and `superseded_by`.\n\n    A page holds up to 20 entries. A `cursor` means more may remain, even\n    after a short or empty page; continue only while the question needs more.\n    `cursor_stale` (retryable: sources, memory or workspace access changed)\n    or `invalid_cursor` means start again without the cursor.\n    `invalid_request` names the argument to fix; `timeline_unavailable` means\n    storage could not be read. Read-only; returned memory earns no lifecycle\n    credit.\n    '
+    'List dated entries matching exact words, in time order, from source documents and memory.\n\n    Use when dates and sequence answer the question: when a topic first\n    appeared, how a decision changed. Not relevance: `recall` finds the best\n    explanation and `recent_context` shows recent activity without a topic.\n    Words match exactly, ignoring case and accents; nothing is ranked, scored\n    or read by a model.\n\n    Each item has a short `id` (inspect reads it whole), `content` (at most\n    800 characters; `shortened` when cut), and `timeline_at` with its\n    `time_basis` and `time_precision`: the metadata date that orders it, which\n    a date written in the text need not match. `time_basis` is `recorded`\n    for memory, and for a passage `dated_in_document`, `last_committed`,\n    `unknown` or `first_indexed`; a passage known only by when it was first\n    indexed comes last and falls outside date bounds. Where known it also carries\n    `source_path`, `section_path` and `workspace_id`, and a retained memory\n    revision its `invalid_at` and `superseded_by`.\n\n    A page holds up to 20 entries. A `cursor` means more may remain, even\n    after a short or empty page; continue only while the question needs more.\n    `cursor_stale` (retryable: sources, memory or workspace access changed)\n    or `invalid_cursor` means start again without the cursor.\n    `invalid_request` names the argument to fix; `timeline_unavailable` means\n    storage could not be read. Read-only; returned memory earns no lifecycle\n    credit.\n    '
     import dataclasses
 
     from daecore.memory.consent import consent_state
@@ -542,16 +528,9 @@ def timeline(
         # Do not mislabel unavailable/corrupt storage as an empty timeline
         # or as a transient cursor race. Doctor owns storage diagnostics.
         return failed('timeline_unavailable', 'timeline storage could not be read; run daecore doctor')
-    try:
-        from daecore.observability.event_log import append_mcp_event
-
-        append_mcp_event('read_audit', 'info', tool='timeline',
-                         records_read=len(page['items']),
-                         duration_ms=round((time.perf_counter() - started) * 1000, 1))
-    except Exception:  # noqa: BLE001 untriaged - telemetry cannot break a successful read
-        pass
     # Chronological delivery has no relevance probability or memory credit.
-    return PendingToolResult(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
+    return PendingToolResult(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
+                             audit={'records_read': len(page['items'])})
 
 
 @mcp_tool_guard('recent_context', breach_check=True)
@@ -561,7 +540,7 @@ def recent_context(
     ))] = None,
     ctx: Context | None = None,
 ) -> ActivityPacket:
-    'Show the latest changes to source documents and memory, newest first.\n\n    Use when what changed recently is a real gap in the task, such as "what\n    changed since we last worked on this?". Do not call it routinely at\n    session start or after every message. For older dated material by topic\n    use `timeline`; for relevance, `recall`; for one entry in full, `inspect`.\n\n    A page holds up to 10 changes: source documents of the request\'s own\n    workspace, and owned or imported memory, which is installation-global.\n    Each document or imported file appears once however much of it changed.\n    Unchanged rebuilds and recall activity move nothing here; deleted,\n    retired, held or disabled material is left out. Each item has a short\n    `id`, `activity_at`, `activity_kind` (such as `source_changed`, `created`,\n    `imported`, `annotated`, `corrected`, `merged`), a bounded `content`\n    excerpt (`shortened` when cut) and, where known, `source_path`,\n    `workspace_id` and `origin`.\n\n    Continue with `cursor` only when the dates shown do not reach back far\n    enough; a short or empty page can still carry one, and an unreadable entry\n    advances the page with a notice. `activity_changed` or `cursor_stale`\n    (retryable: sources, memory activity or workspace access changed) or\n    `invalid_cursor` means start again without the cursor; `retrieval_busy`\n    means retry shortly. An unresolved workspace returns memory only, with a\n    `corpus_workspace_unresolved` notice. Read-only: no model runs and\n    nothing earns lifecycle credit.\n    '
+    'Show the latest changes to source documents and memory, newest first.\n\n    Use when what changed recently is a real gap in the task, such as "what\n    changed since we last worked on this?". Do not call it routinely at\n    session start or after every message. For older dated material by topic\n    use `timeline`; for relevance, `recall`; for one entry in full, `inspect`.\n\n    A page holds up to 10 changes: source documents of the request\'s own\n    workspace, and owned or imported memory, which is installation-global.\n    Each document or imported file appears once however much of it changed.\n    Unchanged rebuilds and recall activity move nothing here; deleted,\n    retired, held or disabled material is left out. Each item has a short\n    `id`, `activity_at`, `activity_kind` (such as `source_changed`, `created`,\n    `imported`, `annotated`, `corrected`, `merged`) and, where known,\n    `source_path`, `workspace_id` and `origin`. A memory change carries a\n    bounded `content` excerpt (`shortened` when cut), a note change the note\n    itself, and a withdrawn note no text. A changed document carries its\n    `title` and heading `outline` instead; git shows the exact change.\n\n    Continue with `cursor` only when the dates shown do not reach back far\n    enough; a short or empty page can still carry one, and an unreadable entry\n    advances the page with a notice. `activity_changed` or `cursor_stale`\n    (retryable: sources, memory activity or workspace access changed) or\n    `invalid_cursor` means start again without the cursor; `retrieval_busy`\n    means retry shortly. An unresolved workspace returns memory only, with a\n    `corpus_workspace_unresolved` notice. Read-only: no model runs and\n    nothing earns lifecycle credit.\n    '
     import dataclasses
 
     from daecore.memory.consent import consent_state
@@ -612,12 +591,5 @@ def recent_context(
         return failed('retrieval_busy', str(exc))
     except Exception:  # noqa: BLE001 untriaged
         return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
-    try:
-        from daecore.observability.event_log import append_mcp_event
-
-        append_mcp_event('read_audit', 'info', tool='recent_context',
-                         records_read=len(page['items']),
-                         duration_ms=round((time.perf_counter() - started) * 1000, 1))
-    except Exception:  # noqa: BLE001 untriaged - telemetry cannot break a successful read
-        pass
-    return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
+    return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
+                             audit={'records_read': len(page['items'])})

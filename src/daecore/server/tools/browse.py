@@ -81,16 +81,6 @@ def _lanes(filters, *, links: bool):
     return store, searcher
 
 
-def _audit(tool: str, *, records_read: int, started: float) -> None:
-    try:
-        from daecore.observability.event_log import append_mcp_event
-
-        append_mcp_event('read_audit', 'info', tool=tool, records_read=records_read,
-                         duration_ms=round((time.perf_counter() - started) * 1000, 1))
-    except Exception:  # noqa: BLE001 - telemetry cannot break a successful read
-        pass
-
-
 @mcp_tool_guard('browse', breach_check=True)
 def browse(
     filters: Annotated[dict | None, Field(description=(
@@ -101,7 +91,8 @@ def browse(
         '`to` dates, all matching one and the same retained event. `source_provider`: an exact provider string '
         'such as `codex`, for imported memory. `recorded_from` / '
         "`recorded_to`: inclusive YYYY-MM-DD dates; for memory the day it was recorded, for a source passage its "
-        "document's own date (undated passages sort last). `facet`: trap, decision, constraint, mechanism, "
+        "document's own date (undated passages sort last and fall outside these bounds). `facet`: trap, "
+        "decision, constraint, mechanism, "
         "procedure or observation, with `strict` (default true: the current classifier's contract cut over "
         'stored scores, which only '
         'records it scored can pass; false: the broader stored labels). `scored`: true for records the current '
@@ -136,7 +127,9 @@ def browse(
     `population` names the lanes actually read; a filter only memory can
     carry leaves passages out. Each item has a short `id`, `recorded_at`
     (when memory was written, or a passage's own document date, so both order
-    together), `current`, `content_types`, a bounded `excerpt` (`shortened`
+    together) with its `time_basis` (`recorded`, `dated_in_document`,
+    `last_committed`, `first_indexed` or `unknown`), `current`,
+    `content_types`, a bounded `excerpt` (`shortened`
     when cut), `workspace_id` and `created_by` (client and model, null when
     unknown). Where they apply: `source_path` and `section_path` for a
     passage, `source_provider` for imported memory, and for owned memory its
@@ -172,8 +165,8 @@ def browse(
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('browse metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    _audit('browse', records_read=len(page['items']), started=started)
-    return PendingToolResult(browse_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
+    return PendingToolResult(browse_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
+                             audit={'records_read': len(page['items'])})
 
 
 @mcp_tool_guard('fetch_stats', breach_check=True)
@@ -242,8 +235,8 @@ def fetch_stats(
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('fetch_stats metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    _audit('fetch_stats', records_read=int((result.get('totals') or {}).get('records', 0)), started=started)
-    return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000))
+    return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000),
+                             audit={'records_read': int((result.get('totals') or {}).get('records', 0))})
 
 
 __all__ = ['browse', 'fetch_stats']

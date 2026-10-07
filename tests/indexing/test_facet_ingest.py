@@ -213,7 +213,7 @@ def test_corpus_date_is_resolved_once_per_multisection_document(tmp_path, monkey
 
     from daecore.retrieval import corpus_date
 
-    def _counting_git_date(source_path, repo_root):
+    def _counting_git_date(source_path, repo_root, git_state=None):
         nonlocal calls
         calls += 1
         return None
@@ -223,6 +223,29 @@ def test_corpus_date_is_resolved_once_per_multisection_document(tmp_path, monkey
 
     assert calls == 1
     assert all(chunk["corpus_date"] is None for chunk in chunks)
+    assert all("corpus_date_basis" not in (chunk.get("metadata") or {}) for chunk in chunks)
+
+
+def test_a_document_date_is_stored_with_its_basis(tmp_path) -> None:
+    from contextlib import closing
+
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    path = tmp_path / "docs" / "plan.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# Plan\n\n> **Status:** Active\n> **Date:** 2026-10-06\n\nThe plan body.\n", encoding="utf-8")
+    (chunk,) = project_chunks([make_chunk("The plan body.", source="docs", source_path="docs/plan.md",
+                                          metadata={"parser_trace": {"shape": "x"}})], source_name="docs")
+
+    facets.classify_and_stamp_facets(_config(tmp_path), [chunk])
+
+    with closing(connections.open_db(tmp_path / "index.db")) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
+        rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+        corpus_date, metadata = conn.execute(
+            "SELECT corpus_date, metadata FROM chunks WHERE rowid=?", (rowid,)).fetchone()
+    assert corpus_date == "2026-10-06"
+    assert json.loads(metadata) == {"parser_trace": {"shape": "x"}, "corpus_date_basis": "dated_in_document"}
 
 
 def _declared_file(root: Path, relative: str, declared: str | None) -> None:
@@ -375,14 +398,16 @@ def test_a_stored_declaration_is_kept_beside_the_stamp_and_shown_by_inspection(t
         # A restamp that does not name a declaration keeps the recorded one.
         chunk_projection.update_chunk_classifier_stamp(
             conn, stored_id, content_type="trap", content_types=["trap"], facet_confidence=None,
-            corpus_date=None, facet_posteriors=_stamps("trap").posteriors, classifier_version="classifier-current",
+            corpus_date=None, corpus_date_basis=None, facet_posteriors=_stamps("trap").posteriors,
+            classifier_version="classifier-current",
             tau_version="tau-current", now_epoch=1,
         )
         assert (occurrence()["content_types"], occurrence()["declared_types"]) == (["trap"], ["decision"])
         # A build stamp records what the source declares now, and removes a withdrawn one.
         chunk_projection.update_chunk_classifier_stamp(
             conn, stored_id, content_type="trap", content_types=["trap"], facet_confidence=None,
-            corpus_date=None, facet_posteriors=_stamps("trap").posteriors, classifier_version="classifier-current",
+            corpus_date=None, corpus_date_basis=None, facet_posteriors=_stamps("trap").posteriors,
+            classifier_version="classifier-current",
             tau_version="tau-current", now_epoch=2, declaration=(None, None),
         )
         assert (occurrence()["declared_types"], occurrence()["declared_by"]) == (None, None)

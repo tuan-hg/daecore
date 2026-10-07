@@ -12,8 +12,6 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-# mcp is bound before tools is imported
-from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
 from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.tool_runtime import mcp_tool_guard
 
@@ -70,7 +68,9 @@ def inspect(
     the item cites and what cites it, the links it writes and receives, each
     with its direction, the item at the other end, a citation's status and
     probable move, and why a link is not followed (stale, not available
-    here, ambiguous, a web address, or pending). `explore_link` follows them.
+    here, ambiguous, a web address, or pending). An owned memory's view
+    adds each citation's `edge_id` and its `citations_revision`, all that
+    update_citations needs. `explore_link` follows them.
 
     `stale_id` means the id is no longer served: recall again for a current
     one, since similar content is never substituted. `ambiguous_id` lists
@@ -84,18 +84,14 @@ def inspect(
         InvalidContinuation,
         StaleEvidenceReference,
     )
-    from daecore.observability.event_log import append_mcp_event
     from daecore.retrieval.contracts import (
         RetrievalContractError,
         RetrievalRequest,
     )
     from daecore.server.reads.service import InspectionUnavailable, execute_inspection
     t0 = time.perf_counter()
-    agent_runtime, agent_session = extract_agent_attribution(ctx)
     if links:
-        return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0,
-                              requester=agent_runtime, client_id=telemetry_client_id(agent_runtime, agent_session))
-    stale = False
+        return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0)
     failure = None
     retryable = False
 
@@ -117,7 +113,6 @@ def inspect(
         failure = ('ambiguous', str(exc), _AMBIGUOUS_ACTION)
         hits = 0
     except (EvidenceIdentityError, StaleEvidenceReference) as exc:
-        stale = True
         failure = ('stale', str(exc), 'run recall again for a current id')
         hits = 0
     except RetrievalContractError as exc:
@@ -134,28 +129,14 @@ def inspect(
                                          'unavailable': 'inspection_unavailable'}.get(outcome, outcome),
                                    error=error, action=action, duration_ms=elapsed_ms,
                                    requested_id=str(id), retryable=retryable)
-    try:
-        append_mcp_event(
-            'read_audit',
-            'info',
-            tool='inspect',
-            records_read=hits,
-            scores=[],
-            scope={'stale_id': stale},
-            requester=agent_runtime or 'unknown',
-            client_id=telemetry_client_id(agent_runtime, agent_session),
-            duration_ms=round(elapsed_ms, 1),
-        )
-    except Exception:  # noqa: BLE001 - audit failure cannot hide evidence
-        pass
+    result.audit = {'records_read': hits}
     return result
 
 
-def _inspect_links(reference, *, cursor, workspaces, ctx, started, requester, client_id):
+def _inspect_links(reference, *, cursor, workspaces, ctx, started):
     """One page of the links around one item, or the refusal naming why not."""
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
     from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
-    from daecore.observability.event_log import append_mcp_event
     from daecore.server.attribution import request_cwd
     from daecore.server.lifecycle import get_context
     from daecore.server.reads.link_walks import WalkRootError
@@ -198,17 +179,13 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, requester, cl
             failure = ('unavailable', 'links_unavailable', 'links could not be read; run daecore doctor',
                        'retry shortly')
     elapsed_ms = (time.perf_counter() - started) * 1000
-    try:
-        append_mcp_event('read_audit', 'info', tool='inspect', records_read=len(page['items']) if page else 0,
-                         scores=[], scope={'links': True}, requester=requester or 'unknown', client_id=client_id,
-                         duration_ms=round(elapsed_ms, 1))
-    except Exception:  # noqa: BLE001 - audit failure cannot hide evidence
-        pass
     if failure is not None:
         outcome, code, error, action = failure
         return inspection_result(outcome=outcome, ok=False, code=code, error=error, action=action,
                                  duration_ms=elapsed_ms, requested_id=str(reference), notices=notices,
                                  retryable=retryable)
-    return inspection_result(outcome='served', duration_ms=elapsed_ms, notices=notices, inspection={
+    result = inspection_result(outcome='served', duration_ms=elapsed_ms, notices=notices, inspection={
         'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'link_inspection', 'lane': 'links', 'links': page,
     })
+    result.audit = {'records_read': len(page['items'])}
+    return result

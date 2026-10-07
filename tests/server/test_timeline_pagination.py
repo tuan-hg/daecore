@@ -68,15 +68,36 @@ def test_every_match_is_pageable_in_both_directions_without_model_calls(timeline
             cursor = result['cursor']
             if cursor is None:
                 break
-        # A passage with no date of its own is placed when its revision was
-        # first seen, so no matching document is left off the timeline.
+        # A passage with no date is still listed, after every dated entry in
+        # either direction, so no matching document is left off the timeline.
         assert len(output) == 85
         assert len({item['reference'] for item in output}) == 85
         assert {r.id for r in records} <= {item['reference'] for item in output}
         assert [(item['time_basis'], item['time_precision']) for item in output
-                if item.get('source_path') == 'undated.md'] == [('updated_at', 'instant')]
+                if item.get('source_path') == 'undated.md'] == [('first_indexed', 'instant')]
+        assert output[-1].get('source_path') == 'undated.md'
         orders.append([item['reference'] for item in output])
-    assert orders[0] == list(reversed(orders[1]))
+    # Dated entries reverse exactly; the undated passage stays last both ways.
+    assert orders[0][:-1] == list(reversed(orders[1][:-1])) and orders[0][-1] == orders[1][-1]
+
+
+def test_pages_that_end_among_undated_passages_continue_in_both_directions(timeline):
+    searcher, _, _, page = timeline
+    for i in range(3):
+        _dated(searcher, f'dated-{i}.md', f'anchor dated {i}', f'2026-09-{i + 1:02}')
+    for i in range(45):
+        _put(searcher, f'undated-{i}.md', f'anchor undated {i}')
+    for direction in ('oldest_first', 'newest_first'):
+        output, cursor, pages = [], None, 0
+        while True:
+            result = page(direction=direction, cursor=cursor)
+            output.extend(result['items'])
+            cursor, pages = result['cursor'], pages + 1
+            if cursor is None:
+                break
+        assert pages == 3
+        assert len(output) == len({item['reference'] for item in output}) == 48
+        assert [item['time_basis'] for item in output[3:]] == ['first_indexed'] * 45
 
 
 def test_date_bounds_include_the_whole_day_and_report_the_date_basis(timeline):
@@ -86,10 +107,13 @@ def test_date_bounds_include_the_whole_day_and_report_the_date_basis(timeline):
                for hour in (0, 23)]
     records.append(make_record('anchor outside', created_at=datetime(2026, 9, 3, tzinfo=UTC)))
     commit_test_records(backend, records)
+    # Known only by when it was first indexed: no date for a bound to admit.
+    _put(searcher, 'undated.md', 'anchor undated')
     result = page(from_date='2026-09-02', to_date='2026-09-02')
     assert len(result['items']) == 3
+    # A document date stamped without its basis reads `unknown`.
     assert {(item['time_basis'], item['time_precision']) for item in result['items']} == {
-        ('corpus_date', 'day'), ('created_at', 'instant')}
+        ('unknown', 'day'), ('recorded', 'instant')}
     assert all(item['timeline_at'].startswith('2026-09-02T') for item in result['items'])
 
 
@@ -118,7 +142,7 @@ def test_a_source_written_late_west_of_utc_is_found_on_its_utc_day(timeline, tmp
 
     [item] = page(from_date='2026-09-23', to_date='2026-09-23')['items']
     assert (item['timeline_at'], item['time_basis'], item['time_precision']) == (
-        f'2026-09-23T06:30:00{fraction or ".000000"}Z', 'date', 'instant')
+        f'2026-09-23T06:30:00{fraction or ".000000"}Z', 'dated_in_document', 'instant')
     assert page(from_date='2026-09-22', to_date='2026-09-22')['items'] == []
 
 
@@ -438,6 +462,32 @@ def test_a_phrase_page_that_spends_its_budget_continues_where_it_looked(timeline
                              selection=CorpusWorkspaceSelection.pinned('a'),
                              policy_snapshot=lambda: dict(policy), match='phrase',
                              cursor=page['cursor'])
+    assert seen == ['wanted.md'], 'a spent budget never drops a later match'
+
+
+@pytest.mark.parametrize('direction', ['oldest_first', 'newest_first'])
+def test_a_phrase_budget_spent_among_undated_passages_continues_where_it_looked(timeline, monkeypatch,
+                                                                                direction):
+    from daecore.server.reads import timeline as chronology
+
+    searcher, backend, policy, _ = timeline
+    monkeypatch.setattr(chronology, 'PHRASE_CANDIDATES_MAX', 4)
+    for index in range(12):
+        _put(searcher, f'noise-{index}.md', 'limit then retry separately')
+    _put(searcher, 'wanted.md', 'the retry limit is three')
+
+    seen, cursor, guard = [], None, 0
+    while True:
+        page = timeline_page('retry limit', searcher=searcher, memory_backend=backend,
+                             selection=CorpusWorkspaceSelection.pinned('a'),
+                             policy_snapshot=lambda: dict(policy), match='phrase',
+                             direction=direction, cursor=cursor)
+        seen.extend(item['source_path'] for item in page['items'])
+        cursor = page.get('cursor')
+        if not cursor:
+            break
+        guard += 1
+        assert guard < 12, 'paging must terminate'
     assert seen == ['wanted.md'], 'a spent budget never drops a later match'
 
 

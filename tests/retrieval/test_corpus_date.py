@@ -8,6 +8,7 @@ into the ingest path.
 """
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,25 +17,40 @@ import pytest
 from daecore.retrieval import corpus_date as cd
 
 
+def _date(*args, **kwargs):
+    """The resolved date alone; the basis has its own tests."""
+    return cd.resolve_corpus_date(*args, **kwargs)[0]
+
+
 @pytest.fixture(autouse=True)
 def _clear_git_caches():
     """The batched git tier caches per (repo, HEAD) at module level; tests
     monkeypatch subprocess with per-test behavior, so stale cache entries
     from a prior test would shadow the current test's fake."""
-    cd._HEAD_CACHE.clear()
     cd._REPO_DATES_CACHE.clear()
+    cd._TRACKED_CACHE.clear()
     yield
-    cd._HEAD_CACHE.clear()
     cd._REPO_DATES_CACHE.clear()
+    cd._TRACKED_CACHE.clear()
 
 
-def _fake_git(walk_stdout: str):
-    """Subprocess fake speaking the batched-tier contract: rev-parse probe
-    returns work-tree flag + HEAD sha; the --name-only walk returns
-    `walk_stdout`; any per-file `git log -1` fallback returns nothing."""
+def _fake_git(walk_stdout: str, tracked=None):
+    """Subprocess fake speaking the batched-tier contract: a clean status; the
+    rev-parse probe names the work tree, its top level (the cwd) and HEAD;
+    `ls-tree` lists ``tracked`` (by default every path the walk names); the
+    --name-only walk returns `walk_stdout`; a per-file `git log -1` fallback
+    returns nothing."""
+    if tracked is None:
+        tracked = [line for line in walk_stdout.splitlines() if line and not line.startswith("\x01")]
+
     def fake_run(cmd, **kwargs):
         if "rev-parse" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout="true\nabc123\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"true\n{kwargs['cwd']}\nabc123\n", stderr="")
+        if "status" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if "ls-tree" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="".join(f"{path}\x00" for path in tracked),
+                                               stderr="")
         if "--name-only" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout=walk_stdout, stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="\n", stderr="")
@@ -43,31 +59,31 @@ def _fake_git(walk_stdout: str):
 
 class TestFrontmatterTier:
     def test_frontmatter_date_used(self):
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", "body", {"date": "2026-05-30"}, repo_root=None,
         ) == "2026-05-30"
 
     def test_updated_is_secondary_key(self):
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", "body", {"updated": "2025-12-12"}, repo_root=None,
         ) == "2025-12-12"
 
     def test_date_wins_over_updated(self):
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", "", {"date": "2024-01-01", "updated": "2025-01-01"},
             repo_root=None,
         ) == "2024-01-01"
 
     def test_garbage_frontmatter_date_falls_through(self):
         # A non-date value must not stamp; with no other signal → None.
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", "no marker", {"date": "soon"}, repo_root=None,
         ) is None
 
     def test_frontmatter_wins_over_body_and_git(self):
         # Body marker AND a real repo present, but frontmatter still wins.
         repo = _REPO_ROOT
-        assert cd.resolve_corpus_date(
+        assert _date(
             "src/daecore/retrieval/corpus_date.py",
             "Superseded by ADR-9 on 2019-09-09",
             {"date": "2026-05-30"},
@@ -77,19 +93,19 @@ class TestFrontmatterTier:
 
 class TestBodyMarkerTier:
     def test_superseded_marker(self):
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", "# Title\n\nSuperseded by ADR-12 on 2023-07-08.\n",
             {}, repo_root=None,
         ) == "2023-07-08"
 
     def test_updated_marker(self):
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", "Updated: 2024-03-04 by the team\n", {}, repo_root=None,
         ) == "2024-03-04"
 
     def test_body_used_when_no_frontmatter(self):
         # Empty frontmatter dict, non-git root → body marker is the only signal.
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", "**Updated** 2022-02-02", {},
             repo_root="C:/nonexistent-not-a-repo",
         ) == "2022-02-02"
@@ -107,7 +123,7 @@ class TestBodyMarkerTier:
 
 class TestTimestamps:
     def test_an_update_marker_keeps_its_utc_instant(self):
-        assert cd.resolve_corpus_date(
+        assert _date(
             'docs/x.md', '> **Updated**: 2026-09-22T23:30:00.123456-07:00 # reviewed\nBody.',
             {}, repo_root=None,
         ) == '2026-09-23T06:30:00.123456Z'
@@ -117,12 +133,14 @@ class TestTimestamps:
         assert cd._git_commit_date("docs/x.md", "/fake/repo") == "2026-09-23T06:30:00Z"
 
     def test_the_per_file_fallback_reports_the_same_utc_instant(self, monkeypatch):
+        clean = _fake_git("", tracked=["docs/x.md"])
+
         def fake_run(cmd, **kwargs):
-            if "rev-parse" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout="true\nabc123\n", stderr="")
-            if "--name-only" in cmd:
+            if "log" in cmd and "--name-only" in cmd:
                 raise subprocess.TimeoutExpired(cmd, 1)
-            return subprocess.CompletedProcess(cmd, 0, stdout="2026-09-22T23:30:00-07:00\n", stderr="")
+            if "log" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="2026-09-22T23:30:00-07:00\n", stderr="")
+            return clean(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         assert cd._git_commit_date("docs/x.md", "/fake/repo") == "2026-09-23T06:30:00Z"
@@ -140,18 +158,18 @@ class TestTimestamps:
     def test_a_frontmatter_timestamp_keeps_its_instant_only_when_it_names_its_offset(
         self, written, expected,
     ):
-        assert cd.resolve_corpus_date("docs/x.md", "", {"date": written}, repo_root=None) == expected
+        assert _date("docs/x.md", "", {"date": written}, repo_root=None) == expected
 
     def test_a_utc_timestamp_keeps_its_instant_through_the_frontmatter_reader(self):
         from daecore.retrieval.facet_classifier import parse_frontmatter
 
         head = "---\ndate: 2026-09-22T23:30:00Z\n---\nbody\n"
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", head, parse_frontmatter(head), repo_root=None,
         ) == "2026-09-22T23:30:00Z"
 
     def test_a_timestamp_outside_the_representable_years_keeps_only_its_day(self):
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", "", {"date": "0001-01-01T00:00:00+01:00"}, repo_root=None,
         ) == "0001-01-01"
 
@@ -172,7 +190,7 @@ class TestGitTier:
             raising=False,
         )
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        out = cd.resolve_corpus_date(
+        out = _date(
             "docs/x.md", "no fm, no marker", {}, repo_root="/fake/repo",
         )
         # A commit names its full instant; it is kept, in UTC.
@@ -196,6 +214,14 @@ class TestGitTier:
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         assert cd._git_commit_date("untracked.md", "/repo") is None
+
+    def test_a_path_absent_from_head_takes_no_date_from_its_history(self, monkeypatch):
+        # A deleted path stays in history (its deletion commit names it); a
+        # file recreated there is untracked, which status does not list.
+        fake_run = _fake_git("\x012026-04-15T13:22:01+00:00\ndocs/x.md\n", tracked=[])
+
+        monkeypatch.setattr(cd.subprocess, "run", fake_run)
+        assert cd._git_commit_date("docs/x.md", "/repo") is None
 
     def test_git_binary_missing_returns_none(self, monkeypatch):
         def fake_run(cmd, **kwargs):
@@ -239,17 +265,174 @@ class TestPrecedenceOrder:
 
         body = "Updated: 2010-10-10"
         # git only:
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", "plain", {}, repo_root="/repo",
         ) == "2000-01-01T00:00:00Z"
         # body beats git:
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", body, {}, repo_root="/repo",
         ) == "2010-10-10"
         # frontmatter beats body (and git):
-        assert cd.resolve_corpus_date(
+        assert _date(
             "docs/x.md", body, {"date": "2020-02-02"}, repo_root="/repo",
         ) == "2020-02-02"
+
+
+class TestBasis:
+    def test_each_tier_names_where_its_date_came_from(self, monkeypatch):
+        monkeypatch.setattr(cd.subprocess, "run", _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\n"))
+        assert cd.resolve_corpus_date("docs/x.md", "", {"date": "2020-02-02"}, repo_root="/repo") == (
+            "2020-02-02", cd.DATED_IN_DOCUMENT)
+        assert cd.resolve_corpus_date("docs/x.md", "Updated: 2010-10-10", {}, repo_root="/repo") == (
+            "2010-10-10", cd.DATED_IN_DOCUMENT)
+        assert cd.resolve_corpus_date("docs/x.md", "plain", {}, repo_root="/repo") == (
+            "2000-01-01T00:00:00Z", cd.LAST_COMMITTED)
+        assert cd.resolve_corpus_date("docs/x.md", "plain", {}, repo_root=None) == (None, None)
+
+    def test_the_design_docs_date_header_dates_the_document(self):
+        head = "# Plan\n\n> **Status:** Active plan\n> **Date:** 2026-10-06\n> **Owner:** Maintainers\n"
+        assert cd.resolve_corpus_date("docs/plan.md", head, {}, repo_root=None) == (
+            "2026-10-06", cd.DATED_IN_DOCUMENT)
+
+    def test_a_file_with_an_uncommitted_change_takes_no_commit_date(self, monkeypatch):
+        def fake_run(cmd, **kwargs):
+            if "status" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=" M docs/x.md\x00", stderr="")
+            return _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\ndocs/y.md\n")(cmd, **kwargs)
+
+        monkeypatch.setattr(cd.subprocess, "run", fake_run)
+        assert cd.resolve_corpus_date("docs/x.md", "plain", {}, repo_root="/repo") == (None, None)
+        assert _date("docs/y.md", "plain", {}, repo_root="/repo") == "2000-01-01T00:00:00Z"
+
+    def test_a_rename_withholds_the_date_of_both_paths_in_either_status_column(self, monkeypatch):
+        # Porcelain -z writes a rename's source as the next field, whether the
+        # index (X) or, for an intent-to-add file, the working tree (Y) holds it.
+        paths = ["new.md", "old.md", "moved.md", "R.md", "docs/x.md", "docs/y.md"]
+        clean = _fake_git("\x012000-01-01T00:00:00+00:00\n" + "\n".join(paths) + "\n")
+
+        def fake_run(cmd, **kwargs):
+            if "status" in cmd:
+                stdout = "R  new.md\x00old.md\x00 R moved.md\x00R.md\x00 M docs/x.md\x00"
+                return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+            return clean(cmd, **kwargs)
+
+        monkeypatch.setattr(cd.subprocess, "run", fake_run)
+        state = cd.GitState()
+        assert {path: cd._git_commit_date(path, "/repo", state) for path in paths} == {
+            **dict.fromkeys(paths[:-1]), "docs/y.md": "2000-01-01T00:00:00Z"}
+
+    def test_an_unreadable_working_tree_never_vouches_for_a_commit_date(self, monkeypatch):
+        def fake_run(cmd, **kwargs):
+            if "status" in cmd:
+                raise subprocess.CalledProcessError(128, cmd)
+            return _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\n")(cmd, **kwargs)
+
+        monkeypatch.setattr(cd.subprocess, "run", fake_run)
+        assert _date("docs/x.md", "plain", {}, repo_root="/repo") is None
+
+    def test_one_ingest_reads_each_repository_status_once(self, monkeypatch):
+        statuses = []
+
+        def fake_run(cmd, **kwargs):
+            if "status" in cmd:
+                statuses.append(kwargs.get("cwd"))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            return _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\ndocs/y.md\n")(cmd, **kwargs)
+
+        monkeypatch.setattr(cd.subprocess, "run", fake_run)
+        state = cd.GitState()
+        for path in ("docs/x.md", "docs/y.md"):
+            cd.resolve_corpus_date(path, "plain", {}, repo_root="/repo", git_state=state)
+        assert len(statuses) == 1
+
+    def test_a_nested_repository_dates_its_own_files(self, tmp_path, monkeypatch):
+        nested = tmp_path / "docs" / "design"
+        (nested / ".git").mkdir(parents=True)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs.get("cwd")))
+            walk = "\x012026-10-06T09:00:00+00:00\nplan.md\n" if kwargs.get("cwd") == str(nested) else ""
+            return _fake_git(walk)(cmd, **kwargs)
+
+        monkeypatch.setattr(cd.subprocess, "run", fake_run)
+        assert cd.resolve_corpus_date("docs/design/plan.md", "plain", {}, repo_root=tmp_path) == (
+            "2026-10-06T09:00:00Z", cd.LAST_COMMITTED)
+        assert all(cwd == str(nested) for _cmd, cwd in calls)
+
+
+def _git(cwd, *args, date=None):
+    import os
+
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    if date is not None:
+        env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+    subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, env=env, check=True,
+                   capture_output=True, text=True)
+
+
+_real_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+
+@_real_git
+def test_real_nested_repository_and_uncommitted_edit(tmp_path):
+    """End to end against git itself: a nested repository's commit dates its
+    file, and an uncommitted edit withdraws that date."""
+    git = _git
+    git(tmp_path, "init", "-q")
+    (tmp_path / ".gitignore").write_text("docs/design/\n", encoding="utf-8")
+    git(tmp_path, "add", ".gitignore")
+    git(tmp_path, "commit", "-q", "-m", "outer", date="2026-01-01T00:00:00+00:00")
+    nested = tmp_path / "docs" / "design"
+    nested.mkdir(parents=True)
+    git(nested, "init", "-q")
+    (nested / "plan.md").write_text("# Plan\n\nBody.\n", encoding="utf-8")
+    git(nested, "add", "plan.md")
+    git(nested, "commit", "-q", "-m", "plan", date="2026-10-06T09:00:00+00:00")
+    assert cd.resolve_corpus_date("docs/design/plan.md", "# Plan", {}, repo_root=tmp_path) == (
+        "2026-10-06T09:00:00Z", cd.LAST_COMMITTED)
+    (nested / "plan.md").write_text("# Plan\n\nAn uncommitted edit.\n", encoding="utf-8")
+    assert cd.resolve_corpus_date("docs/design/plan.md", "# Plan", {}, repo_root=tmp_path) == (None, None)
+    git(nested, "commit", "-q", "-am", "edit", date="2026-10-07T09:00:00+00:00")
+    git(nested, "mv", "plan.md", "renamed.md")
+    # A staged rename withholds the date of the path it left behind.
+    assert cd.resolve_corpus_date("docs/design/plan.md", "# Plan", {}, repo_root=tmp_path) == (None, None)
+
+
+@_real_git
+def test_real_commit_dates_follow_head_and_the_files_at_it(tmp_path):
+    """Each ingest reads HEAD afresh, and a path that left HEAD takes no date
+    from its history when an untracked file reappears there."""
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "notes.md").write_text("first\n", encoding="utf-8")
+    _git(tmp_path, "add", "notes.md")
+    _git(tmp_path, "commit", "-q", "-m", "first", date="2026-10-01T00:00:00+00:00")
+    assert _date("notes.md", "", {}, repo_root=tmp_path) == "2026-10-01T00:00:00Z"
+    (tmp_path / "notes.md").write_text("second\n", encoding="utf-8")
+    _git(tmp_path, "commit", "-q", "-am", "second", date="2026-10-02T00:00:00+00:00")
+    assert _date("notes.md", "", {}, repo_root=tmp_path) == "2026-10-02T00:00:00Z"
+    _git(tmp_path, "rm", "-q", "notes.md")
+    _git(tmp_path, "commit", "-q", "-m", "removed", date="2026-10-03T00:00:00+00:00")
+    (tmp_path / "notes.md").write_text("recreated, never committed\n", encoding="utf-8")
+    assert _date("notes.md", "", {}, repo_root=tmp_path) is None
+
+
+@_real_git
+def test_real_workspace_below_the_repository_top_level_dates_its_own_files(tmp_path):
+    """Git names paths from the repository's top level, wherever the workspace
+    sits inside it."""
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "eval").mkdir()
+    (tmp_path / "eval" / "README.md").write_text("inner\n", encoding="utf-8")
+    _git(tmp_path, "add", "eval/README.md")
+    _git(tmp_path, "commit", "-q", "-m", "inner", date="2026-10-01T00:00:00+00:00")
+    (tmp_path / "README.md").write_text("outer\n", encoding="utf-8")
+    _git(tmp_path, "add", "README.md")
+    _git(tmp_path, "commit", "-q", "-m", "outer", date="2026-10-02T00:00:00+00:00")
+    assert _date("README.md", "", {}, repo_root=tmp_path / "eval") == "2026-10-01T00:00:00Z"
+    (tmp_path / "eval" / "README.md").write_text("inner, edited\n", encoding="utf-8")
+    assert _date("README.md", "", {}, repo_root=tmp_path / "eval") is None
 
 
 # Resolve this test file's containing git repo once for the "real repo" check.

@@ -17,6 +17,7 @@ from daecore.storage.index.model_policy import EMBED_DIM
 from daecore.storage.index.schema import (
     CHUNK_COLUMNS,
     CHUNK_DIGEST_COLUMNS,
+    CORPUS_DATE_BASIS_KEY,
     FACET_PROVENANCE_KEYS,
     FACET_STAMP_COLUMNS,
     INGESTION_REPORT_ENTRIES_DDL,
@@ -368,6 +369,13 @@ def _chunk_row_values(
         if row["declared_types"]:
             declared.update(declared_types=list(row["declared_types"]), declared_by=row.get("declared_by"))
         row["metadata"] = declared
+    if CORPUS_DATE_BASIS_KEY in row and isinstance(row.get("metadata") or {}, dict):
+        # A stamped chunk stores where its date came from beside the date.
+        dated = {key: value for key, value in (row.get("metadata") or {}).items()
+                 if key != CORPUS_DATE_BASIS_KEY}
+        if row[CORPUS_DATE_BASIS_KEY] is not None:
+            dated[CORPUS_DATE_BASIS_KEY] = row[CORPUS_DATE_BASIS_KEY]
+        row["metadata"] = dated
     row["metadata"] = (
         json.dumps(row["metadata"], sort_keys=True, separators=(",", ":"))
         if row.get("metadata")
@@ -452,7 +460,8 @@ def _upsert_chunk_row(
         # so the chunk id — unchanged keeps its prior deterministic stamp
         # until the next fresh build or single-file delta re-stamps it.)
         facet_columns = set(FACET_STAMP_COLUMNS)
-        # The declaration travels with the stamp it was recorded beside.
+        # The declaration and the date's basis travel with the stamp they
+        # were recorded beside.
         kept_declaration = (
             f"CASE WHEN excluded.content_type IS NULL "
             f"AND json_type({table}.metadata, '$.declared_types') IS NOT NULL "
@@ -461,13 +470,20 @@ def _upsert_chunk_row(
             f"'$.declared_by', json_extract({table}.metadata, '$.declared_by')) "
             "ELSE excluded.metadata END"
         )
+        kept_metadata = (
+            f"CASE WHEN excluded.content_type IS NULL "
+            f"AND json_type({table}.metadata, '$.{CORPUS_DATE_BASIS_KEY}') IS NOT NULL "
+            f"THEN json_set(COALESCE({kept_declaration}, '{{}}'), '$.{CORPUS_DATE_BASIS_KEY}', "
+            f"json_extract({table}.metadata, '$.{CORPUS_DATE_BASIS_KEY}')) "
+            f"ELSE {kept_declaration} END"
+        )
         assignments = ", ".join(
             (
                 f"{column}=CASE WHEN excluded.content_type IS NULL "
                 f"THEN {column} ELSE excluded.{column} END"
             )
             if column in facet_columns
-            else f"metadata={kept_declaration}" if column == "metadata"
+            else f"metadata={kept_metadata}" if column == "metadata"
             else f"{column}=excluded.{column}"
             for column in updated_columns
         )
@@ -599,6 +615,7 @@ def update_chunk_classifier_stamp(
     content_types: list[str],
     facet_confidence: float | None,
     corpus_date: str | None,
+    corpus_date_basis: str | None,
     facet_posteriors: dict[str, float] | None,
     classifier_version: str | None,
     tau_version: str | None,
@@ -613,24 +630,26 @@ def update_chunk_classifier_stamp(
     to address both tables. ``declaration`` -- the declared types and their
     tier, or ``(None, None)`` for none -- records the stamp's provenance in
     the row's metadata; omitted, the recorded declaration stays as it is.
+    ``corpus_date_basis`` is always written with ``corpus_date``, so a restamp
+    never pairs a new date with an old basis.
     """
 
     if table not in {"chunks", "chunk_parents"}:
         raise ValueError(f"unsupported chunk row table: {table!r}")
-    provenance, provenance_values = "", ()
+    metadata, metadata_values = "COALESCE(metadata, '{}')", []
     if declaration is not None:
         declared_types, declared_by = declaration
         if declared_types:
-            provenance = (
-                ", metadata = json_set(COALESCE(metadata, '{}'), '$.declared_types', json(?), "
-                "'$.declared_by', ?)"
-            )
-            provenance_values = (json.dumps(list(declared_types)), declared_by)
+            metadata = f"json_set({metadata}, '$.declared_types', json(?), '$.declared_by', ?)"
+            metadata_values += [json.dumps(list(declared_types)), declared_by]
         else:
-            provenance = (
-                ", metadata = NULLIF(json_remove(COALESCE(metadata, '{}'), '$.declared_types', "
-                "'$.declared_by'), '{}')"
-            )
+            metadata = f"json_remove({metadata}, '$.declared_types', '$.declared_by')"
+    if corpus_date_basis is not None:
+        metadata = f"json_set({metadata}, '$.{CORPUS_DATE_BASIS_KEY}', ?)"
+        metadata_values.append(corpus_date_basis)
+    else:
+        metadata = f"json_remove({metadata}, '$.{CORPUS_DATE_BASIS_KEY}')"
+    provenance = f", metadata = NULLIF({metadata}, '{{}}')"
     changed = conn.execute(
         f"""
         UPDATE {table} SET
@@ -653,7 +672,7 @@ def update_chunk_classifier_stamp(
             classifier_version,
             tau_version,
             now_epoch,
-            *provenance_values,
+            *metadata_values,
             chunk_id_val,
         ),
     )

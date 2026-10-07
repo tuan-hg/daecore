@@ -945,7 +945,7 @@ def test_recall_counts_the_prefix_and_only_displays_exceptional_selection(status
     assert bundle['selection']['status'] == status, 'credit and monitoring keep their internal selection state'
 
 
-@pytest.mark.parametrize('history', [None, {'applied': True}, {'applied': False}])
+@pytest.mark.parametrize('history', [None, {'applied': True}])
 def test_history_never_advertises_credit_even_when_current_fallback_is_confident(history):
     from daecore.server.packets import recall_packet
     from daecore.server.scoping import CorpusWorkspaceSelection
@@ -961,6 +961,39 @@ def test_history_never_advertises_credit_even_when_current_fallback_is_confident
     packet = recall_packet(response=execution.response, bundle=bundle, as_of_status=history, duration_ms=0.)
     assert 'credit_eligible' not in packet['items'][0]
     assert packet.get('as_of') == history
+
+
+_DEGRADING = {'code': 'memory_channel_degraded', 'message': 'reduced coverage'}
+
+
+@pytest.mark.parametrize(('fallback', 'notices', 'returned', 'expected'), [
+    (None, [], 1, 'served'),
+    (None, [], 0, 'empty'),
+    (None, [_DEGRADING], 1, 'degraded'),
+    ('busy', [], 1, 'current_fallback'),
+    ('unavailable', [], 0, 'current_fallback'),
+    ('changed', [_DEGRADING], 1, 'current_fallback'),
+    ('too_large', [_DEGRADING], 0, 'current_fallback'),
+])
+def test_recall_outcome_follows_one_precedence(fallback, notices, returned, expected):
+    """current_fallback outranks degraded, which outranks served and empty."""
+    from daecore.retrieval.presentation import present_evidence
+    from daecore.server.packets import recall_packet
+
+    items = [{'kind': 'owned_memory', 'excerpt': 'Current evidence.', 'selection_confident': True,
+              'memory_id': mem_ref('fallback')}][:returned]
+    for item in items:
+        item['presentation'] = present_evidence(item, 1, 'general')
+    bundle = {'selection': {'status': 'confident'}, 'focus': 'general', 'items': items}
+    packet = recall_packet(response=SimpleNamespace(notices=list(notices)), bundle=bundle, as_of_status=None,
+                           duration_ms=0., historical_fallback=fallback)
+    assert packet['outcome'] == expected
+    assert packet['ok'] is True, 'answered evidence never maps to isError'
+    assert 'as_of' not in packet
+    fallbacks = [notice for notice in packet['notices'] if notice['code'] == 'historical_fallback']
+    assert [notice['reason'] for notice in fallbacks] == ([fallback] if fallback else [])
+    if fallback in {'too_large', 'unavailable'}:
+        assert 'retry' not in fallbacks[0]['message'].lower(), 'a permanent failure never suggests a retry'
 
 
 @pytest.mark.parametrize('probability', [0.749999, 0.75])
@@ -1038,7 +1071,7 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
             'origin': 'authored', 'origin_subtype': None, 'workspace_id': None, 'source_path': None,
             'activity_at': '2026-09-09T00:00:00.000000Z', 'activity_kind': 'created',
             'excerpt': 'a recent decision', 'truncated': False}
-    outcomes = {'page': {'items': [item], 'activity_snapshot_id': 'a' * 64, 'degradations': []}}
+    outcomes = {'page': {'items': [item], 'degradations': []}}
 
     def fake_snapshot(**_kwargs):
         value = outcomes['page']
@@ -1049,11 +1082,12 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
     monkeypatch.setattr(recent_context, 'recent_context_snapshot', fake_snapshot)
     served = tool(ctx=None)
     packet = _checked(tool, served, tool='recent_context')
-    assert packet['outcome'] == 'served' and packet['count'] == 1 and packet['activity_snapshot_id'] == 'a' * 64
+    assert packet['outcome'] == 'served' and packet['count'] == 1
+    assert 'activity_snapshot_id' not in packet, 'internal snapshot ids stay out of the reply'
     assert 'text' not in packet['items'][0] and 'excerpt' not in packet['items'][0]
     assert _text(served).count('a recent decision') == 1 and packet['items'][0]['content'] == 'a recent decision'
 
-    outcomes['page'] = {'items': [], 'activity_snapshot_id': 'b' * 64, 'degradations': ['corpus_workspace_unresolved']}
+    outcomes['page'] = {'items': [], 'degradations': ['corpus_workspace_unresolved']}
     empty = _checked(tool, tool(ctx=None), tool='recent_context')
     assert empty['outcome'] == 'degraded' and [n['code'] for n in empty['notices']] == ['corpus_workspace_unresolved']
 

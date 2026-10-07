@@ -19,6 +19,13 @@ from daecore.memory.canonical.query_projection import (
     padded_time_sql,
     records_phrase_query,
 )
+from daecore.server.reads.dating import (
+    RECORDED,
+    STORED_BASIS_SQL,
+    dated_sql,
+    passage_basis,
+    sort_key_sql,
+)
 from daecore.server.reads.pagination import (
     PageError,
     access_binding,
@@ -609,6 +616,7 @@ def _memory_item(row, creators: dict[str, dict[str, Any]], record, *, pending: s
     item: dict[str, Any] = {
         'id': record_id,
         'recorded_at': str(row['created_at']),
+        'time_basis': RECORDED,
         'current': current,
         'content_types': json.loads(row['content_types']) if row['content_types'] else [],
         'excerpt': excerpt[:EXCERPT_CHARS],
@@ -638,6 +646,9 @@ def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]
     allowed = ChunkSelection.corpus() & ChunkSelection.workspaces(selection.workspace_ids)
     clauses = [f'({allowed.sql})']
     params: list[Any] = list(allowed.parameters)
+    if filters.recorded_from is not None or filters.recorded_to is not None:
+        # A passage known only by when it was first indexed has no date to bound.
+        clauses.append(dated_sql('c'))
     if filters.recorded_from is not None:
         clauses.append('c.timeline_at >= ?')
         params.append(filters.recorded_from)
@@ -669,9 +680,9 @@ def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tu
 
     conn = searcher.conn
     direction = 'DESC' if order == 'recorded_desc' else 'ASC'
-    # Every source passage has a timeline position: its own date, else its
-    # document's date, else when its current revision was first seen.
-    key = 'c.timeline_at'
+    # A passage orders by its own date, else its document's date; one known
+    # only by when its revision was first indexed comes after every date.
+    key = sort_key_sql('c', descending=direction == 'DESC')
     clauses, predicate_params = _corpus_predicate(filters, selection)
     params: list[Any] = [*predicate_params]
     if after is not None:
@@ -679,7 +690,7 @@ def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tu
         clauses.append(f'({key}, c.id) {comparison} (?, ?)')
         params.extend(after)
     page_sql = (
-        f'SELECT c.id, {key} AS recorded_key, c.timeline_at FROM search_occurrences c '
+        f'SELECT c.id, {key} AS recorded_key, c.timeline_at, c.timeline_basis FROM search_occurrences c '
         f'WHERE {" AND ".join(clauses)} ORDER BY recorded_key {direction}, c.id {direction}'
     )
     if limit is not None:
@@ -688,7 +699,8 @@ def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tu
     rows = conn.execute(
         f'WITH page AS MATERIALIZED ({page_sql}) '
         'SELECT c.id, c.content_ref, c.source, c.source_path, c.section_path, c.workspace_id, '
-        'c.content_types, page.timeline_at, page.recorded_key FROM page JOIN chunks c ON c.id = page.id '
+        'c.content_types, page.timeline_at, page.timeline_basis, page.recorded_key, '
+        f"{STORED_BASIS_SQL.format(alias='c')} AS stored_basis FROM page JOIN chunks c ON c.id = page.id "
         f'ORDER BY page.recorded_key {direction}, page.id {direction}',
         tuple(params),
     ).fetchall()
@@ -703,6 +715,7 @@ def _corpus_item(row) -> dict[str, Any]:
     return {
         'id': str(row['id']),
         'recorded_at': row['timeline_at'],
+        'time_basis': passage_basis(row['timeline_basis'], row['stored_basis']),
         'current': True,
         'content_types': list(types or []),
         'excerpt': text[:EXCERPT_CHARS],

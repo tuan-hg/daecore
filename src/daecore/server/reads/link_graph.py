@@ -695,9 +695,16 @@ class IndexGraph:
     # -- presentation --------------------------------------------------------
 
     def describe(self, item: str, kind: str) -> dict[str, Any]:
-        """One item as the inspection view names it: its id and kind, and for
-        a document its file and heading."""
+        """One item as the inspection view names it: its id and kind, for a
+        document its file and heading, and for a current owned memory the
+        ``citations_revision`` its citation repair needs."""
         shown: dict[str, Any] = {'id': item, 'kind': kind}
+        if kind == 'memory' and item.startswith('mem_'):
+            from daecore.memory.records.citations import citations_revision_for
+
+            record = self._visible(item)
+            if record is not None and record.is_current:
+                shown['citations_revision'] = citations_revision_for(record)
         document = self._document(item) if kind == 'document' else None
         if document is not None:
             shown['file'] = document.visible.path

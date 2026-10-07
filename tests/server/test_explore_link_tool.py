@@ -60,7 +60,7 @@ def tool(monkeypatch):
     with gens.generation_lease(base):
         yield SimpleNamespace(
             explore=functions['explore_link'], inspect=functions['inspect'], base=base,
-            store=serving_context().memory_store(prepare=False),
+            update_citations=functions['update_citations'], store=serving_context().memory_store(prepare=False),
         )
 
 
@@ -101,6 +101,20 @@ def test_a_walk_serves_its_page_in_one_validated_packet(tool):
     assert items[install]['via'] == [memory, install]
     assert (items[install]['file'], items[install]['heading']) == ('docs/guide.md', ['Guide'])
     assert items[install]['excerpt'] == 'Run the installer twice.'
+
+
+def test_a_walk_that_reaches_nothing_says_so_plainly(tool):
+    with closing(connections.open_db(tool.base)) as conn:
+        record = tool.store.remember('A lone note with nothing to follow.').record
+        index_projection.project_record(conn, tool.store.get(record.id), [0.25] * 3)
+        conn.commit()
+    packet = _packet(tool, root=record.id)
+    assert (packet['ok'], packet['outcome'], packet['status']) == (True, 'empty', 'complete')
+    assert packet['note'] == 'No links were followed from this item.'
+    assert [item['id'] for item in packet['items']] == [shown(record.id)]
+    (memory,) = _citing(tool, 1)
+    walked = _packet(tool, root=memory)
+    assert walked['outcome'] == 'served' and 'note' not in walked
 
 
 def test_record_files_return_a_path_and_passage_roots_return_the_named_content(tool):
@@ -369,14 +383,31 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     packet = _links(tool, record.id)
     assert packet['ok'] and packet['inspection']['lane'] == 'links'
     page = packet['inspection']['links']
-    assert page['of'] == {'id': shown(record.id), 'kind': 'memory'} and page['continuation'] is None
+    from daecore.memory.records.citations import citations_revision_for
+
+    stored = tool.store.get(record.id)
+    assert page['of'] == {'id': shown(record.id), 'kind': 'memory',
+                          'citations_revision': citations_revision_for(stored)}
+    assert page['continuation'] is None
     rows = {(row['type'], row.get('item'), row.get('status'), row.get('reason')) for row in page['items']}
     assert ('cites', shown(INSTALL), 'current', None) in rows
     assert ('cites', shown(gone_id), 'stale', None) in rows
     assert ('links_to', None, None, 'not available here') in rows
     assert all(row['direction'] == 'out' for row in page['items'])
+    assert sorted(row['edge_id'] for row in page['items'] if row['type'] == 'cites') == sorted(
+        shown(entry['edge_id']) for entry in stored.citations)
+    assert all('edge_id' not in row for row in page['items'] if row['type'] != 'cites')
     cited_back = _links(tool, INSTALL)['inspection']['links']['items']
     assert [(row['type'], row['direction'], row['item']) for row in cited_back] == [('cites', 'in', shown(record.id))]
+    assert 'edge_id' not in cited_back[0], "an incoming citation is the citing memory's to repair"
+    # One read prepared the repair: drop the stale citation by its edge id.
+    (stale,) = [row for row in page['items'] if row.get('status') == 'stale']
+    repaired = json.loads(tool.update_citations(
+        id=page['of']['id'], citations_revision=page['of']['citations_revision'], model='test-model',
+        remove=[stale['edge_id']],
+    ).content[0].text)
+    assert repaired['ok'], repaired
+    assert [entry['target_id'] for entry in tool.store.get(record.id).citations] == [GUIDE_ID]
 
 
 def test_inspection_pages_the_links_of_a_heavily_cited_heading(tool):

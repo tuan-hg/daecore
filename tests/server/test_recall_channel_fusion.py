@@ -1058,10 +1058,12 @@ def test_historical_storage_failure_does_not_present_current_text_as_history(fus
     monkeypatch.setattr(backend, 'query_snapshot', historical_failure)
     body = _text(server_tools_recall.recall('memory and corpus evidence', as_of='2020-01-01'))
     assert len(reads) == 2
-    assert json.loads(body)['as_of']['applied'] is False
-    assert json.loads(body)['as_of']['reason'] == 'historical_unavailable'
-    assert json.loads(body)['as_of']['applied'] is False
-    assert 'retry' not in body
+    packet = json.loads(body)
+    assert packet['outcome'] == 'current_fallback'
+    assert 'as_of' not in packet, 'the as_of object reports only an applied history'
+    assert [(notice['code'], notice.get('reason')) for notice in packet['notices']
+            if notice['code'] == 'historical_fallback'] == [('historical_fallback', 'unavailable')]
+    assert 'retry' not in body.lower()
     assert _memory_text(0) in body
 
 
@@ -1113,8 +1115,10 @@ def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fu
     before = len(reranker.calls)
     body = _text(server_tools_recall.recall('memory and corpus evidence', as_of='2020-01-01'))
     assert eligibility == [True, False]
-    assert json.loads(body)['as_of']['applied'] is False
-    assert json.loads(body)['as_of']['applied'] is False
+    packet = json.loads(body)
+    assert packet['outcome'] == 'current_fallback' and 'as_of' not in packet
+    assert [notice.get('reason') for notice in packet['notices'] if notice['code'] == 'historical_fallback'] == [
+        'too_large' if change == 'large_history' else 'changed']
     assert 'corpus passage' in body
     if change == 'retired_head':
         assert shown(_memory_ref(0)) not in body

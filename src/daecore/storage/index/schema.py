@@ -160,6 +160,10 @@ FACET_STAMP_COLUMNS = (
 # the classifier's labels: provenance that travels with each facet stamp.
 FACET_PROVENANCE_KEYS = ("declared_types", "declared_by")
 
+# Where a passage's `corpus_date` came from, kept in its metadata outside index
+# identity. Every writer of the date writes its basis with it.
+CORPUS_DATE_BASIS_KEY = "corpus_date_basis"
+
 
 INGESTION_REPORTS_DDL = """
 CREATE TABLE IF NOT EXISTS ingestion_reports (
@@ -597,6 +601,7 @@ __all__ = [
     "CHUNK_COLUMNS",
     "CHUNK_DIGEST_COLUMNS",
     "CHUNK_DIGEST_STORAGE",
+    "CORPUS_DATE_BASIS_KEY",
     "CURRENT_CHUNK_COLUMNS",
     "CorpusRevisionIdentity",
     "FACET_PROVENANCE_KEYS",

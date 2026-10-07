@@ -350,6 +350,7 @@ def _restamp_corpus_chunks(
     from daecore.retrieval.build.facets import classify_and_stamp_facets
     from daecore.retrieval.freshness import read_existing_facets
     from daecore.storage.index import chunk_projection, connections
+    from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY
     from daecore.storage.index.schema import FACET_STAMP_COLUMNS as stamp_fields
     conn = connections.open_db(config.index_path)
     try:
@@ -369,6 +370,7 @@ def _restamp_corpus_chunks(
                 content_types=row.get('content_types'),
                 facet_confidence=row.get('facet_confidence'),
                 corpus_date=row.get('corpus_date'),
+                corpus_date_basis=row.get(CORPUS_DATE_BASIS_KEY),
                 facet_posteriors=row.get('facet_posteriors'),
                 classifier_version=row.get('classifier_version'),
                 tau_version=row.get('tau_version'),
@@ -429,7 +431,7 @@ def _restamp_corpus_chunks(
                 _stamp(row, table='chunks')
             for row in inheriting:
                 parent = parent_by_id[row['parent_id']]
-                for field in stamp_fields:
+                for field in (*stamp_fields, CORPUS_DATE_BASIS_KEY):
                     row[field] = parent.get(field)
                 _stamp(row, table='chunks')
         conn.commit()

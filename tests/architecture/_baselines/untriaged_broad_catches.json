@@ -168,7 +168,6 @@
  },
  "src/daecore/retrieval/corpus_date.py": {
   "_git_commit_date_single: except Exception": 1,
-  "_git_head: except Exception": 1,
   "_git_repo_dates: except Exception": 1
  },
  "src/daecore/retrieval/delta.py": {
@@ -265,8 +264,8 @@
   "health: except Exception as exc": 1
  },
  "src/daecore/server/tools/recall.py": {
-  "recent_context: except Exception": 2,
-  "timeline: except Exception": 2
+  "recent_context: except Exception": 1,
+  "timeline: except Exception": 1
  },
  "src/daecore/server/transport.py": {
   "run_stdio: except Exception as exc": 1

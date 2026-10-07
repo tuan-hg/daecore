@@ -128,14 +128,15 @@ def test_unknown_argument_leaves_an_audit_row(armed, tmp_path, monkeypatch):
         raise AssertionError('dispatched')
 
     with pytest.raises(MCPError):
-        _invoke(_ctx('supersede_memory', {'corrected_content': 'secret body'}), call_next)
+        _invoke(_ctx('supersede_memory', {'corrected_content': 'secret body', 'model': None}), call_next)
 
-    rows = [r for r in _rows(tmp_path) if r['kind'] == 'mcp_tool_invalid_arguments']
-    assert len(rows) == 1, _rows(tmp_path)
+    rows = _rows(tmp_path)
+    assert [row['kind'] for row in rows] == ['write_audit'], rows
     row = rows[0]
     assert row['tool'] == 'supersede_memory'
-    assert row['unknown_arguments'] == ['corrected_content']
-    assert row['level'] == 'warn'
+    assert (row['outcome'], row['code'], row['level']) == ('refused', 'invalid_arguments', 'warn')
+    assert row['rejected_arguments'] == ['corrected_content']
+    assert row['arguments'] == ['model']
     # Content-free, like every other audit row: names only argument keys.
     assert 'secret body' not in json.dumps(row)
 
@@ -152,7 +153,9 @@ def test_known_arguments_dispatch_unchanged(armed, tmp_path, monkeypatch):
     }), call_next)
 
     assert result == 'dispatched'
-    assert [r for r in _rows(tmp_path) if r['kind'] == 'mcp_tool_invalid_arguments'] == []
+    [row] = _rows(tmp_path)
+    assert row['outcome'] == 'completed' and 'rejected_arguments' not in row
+    assert row['arguments'] == ['correction_reason', 'new_content', 'target_memory_id']
 
 
 def test_missing_and_mistyped_arguments_still_reach_the_sdk(armed, tmp_path, monkeypatch):
@@ -235,10 +238,11 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
             assert caught.value.data['accepted_arguments'] == ['value']
             assert 'private argument value' not in str(caught.value)
             assert not reached
-            rows = [row for row in _rows(tmp_path) if row['kind'] == 'mcp_tool_invalid_arguments']
+            rows = _rows(tmp_path)
             assert len(rows) == 1
             assert rows[0]['requester'] == 'argument-client'
             assert rows[0]['client_id'] == 'argument-client:ep-argument-retry'
+            assert (rows[0]['outcome'], rows[0]['rejected_arguments']) == ('refused', ['wrong_name'])
 
             for arguments in ({}, {'value': 'not an integer'}):
                 result = await client.call_tool('probe', arguments)
@@ -249,5 +253,15 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
             result = await client.call_tool('probe', {'value': 7})
             assert not result.is_error
             assert reached == [7]
+            # Every call left exactly one row, the SDK's own refusals included.
+            rows = _rows(tmp_path)
+            assert [(row['kind'], row['outcome'], row.get('code')) for row in rows] == [
+                ('read_audit', 'refused', 'invalid_arguments'),
+                ('read_audit', 'refused', 'invalid_arguments'),
+                ('read_audit', 'refused', 'invalid_arguments'),
+                ('read_audit', 'completed', None),
+            ]
+            assert 'private argument value' not in json.dumps(rows) and 'not an integer' not in json.dumps(rows)
+            assert all(row['response_bytes'] > 0 for row in rows[1:])
 
     asyncio.run(run())

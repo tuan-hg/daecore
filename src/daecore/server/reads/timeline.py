@@ -18,6 +18,13 @@ from daecore.memory.canonical.query_projection import (
     records_word_query,
 )
 from daecore.retrieval.selection import ChunkSelection
+from daecore.server.reads.dating import (
+    RECORDED,
+    STORED_BASIS_SQL,
+    dated_sql,
+    passage_basis,
+    sort_key_sql,
+)
 from daecore.server.reads.pagination import (
     PageError,
     access_binding,
@@ -53,16 +60,19 @@ def _memory_query(query: str, words: list[str], mode: str) -> str:
     return records_word_query(words, every=mode == 'all')
 
 
-def _window_sql(timestamp, identity, lower, upper, after, direction):
-    # Every source passage and memory record has a timeline position.
+def _window_sql(order_key, date_key, identity, lower, upper, after, direction, *, dated=None):
+    # Date bounds compare dates; the continuation compares sort positions. A
+    # date bound admits only dated entries.
     clauses, params = ['1'], []
+    if dated is not None and (lower is not None or upper is not None):
+        clauses.append(dated)
     for bound, comparison in ((lower, '>='), (upper, '<=')):
         if bound is not None:
-            clauses.append(f'{timestamp} {comparison} ?')
+            clauses.append(f'{date_key} {comparison} ?')
             params.append(bound)
     if after:
         comparison = '>' if direction == 'oldest_first' else '<'
-        clauses.append(f'({timestamp}, {identity}) {comparison} (?, ?)')
+        clauses.append(f'({order_key}, {identity}) {comparison} (?, ?)')
         params.extend(after)
     return ' AND '.join(clauses), params
 
@@ -73,27 +83,30 @@ def _corpus_candidates(searcher, selection, matched, lower, upper, after, direct
 
     conn = searcher.conn
     order = 'ASC' if direction == 'oldest_first' else 'DESC'
-    timestamp = 'c.timeline_at'
-    window, params = _window_sql(timestamp, 'c.id', lower, upper, after, direction)
+    sort_key = sort_key_sql('c', descending=direction == 'newest_first')
+    window, params = _window_sql(sort_key, 'c.timeline_at', 'c.id', lower, upper, after, direction,
+                                 dated=dated_sql('c'))
     allowed = ChunkSelection.corpus() & ChunkSelection.workspaces(selection.workspace_ids)
     # Complete word/date eligibility is evaluated on compact metadata.
     # Only the selected candidates read passage bodies and file provenance.
     rows = conn.execute(
-        f'WITH page AS MATERIALIZED (SELECT c.id, {timestamp} AS timeline_at, '
+        f'WITH page AS MATERIALIZED (SELECT c.id, {sort_key} AS sort_at, c.timeline_at, '
         'c.timeline_basis, c.timeline_precision '
         'FROM daecore_matches(?) m CROSS JOIN search_occurrences c ON c.atom_id=m.atom_id '
         f'WHERE ({allowed.sql}) AND ({window}) '
-        f'ORDER BY timeline_at {order}, c.id {order} LIMIT ?) '
-        'SELECT c.id, c.content_ref, c.source_path, c.section_path, c.workspace_id, page.timeline_at, '
-        'page.timeline_basis, page.timeline_precision '
+        f'ORDER BY sort_at {order}, c.id {order} LIMIT ?) '
+        'SELECT c.id, c.content_ref, c.source_path, c.section_path, c.workspace_id, page.sort_at, '
+        'page.timeline_at, page.timeline_basis, page.timeline_precision, '
+        f"{STORED_BASIS_SQL.format(alias='c')} AS stored_basis "
         'FROM page JOIN chunks c ON c.id=page.id '
-        f'ORDER BY page.timeline_at {order}, page.id {order}',
+        f'ORDER BY page.sort_at {order}, page.id {order}',
         (matched, *allowed.parameters, *params, limit),
     ).fetchall()
     return [{'reference': row['id'], 'text': row['content'], 'kind': 'source_projection',
              'source_path': row['source_path'], 'section_path': row['section_path'],
-             'workspace_id': row['workspace_id'], 'timeline_at': row['timeline_at'],
-             'time_basis': row['timeline_basis'], 'time_precision': row['timeline_precision']}
+             'workspace_id': row['workspace_id'], 'timeline_at': row['timeline_at'], 'sort_at': row['sort_at'],
+             'time_basis': passage_basis(row['timeline_basis'], row['stored_basis']),
+             'time_precision': row['timeline_precision']}
             for row in hydrate_text_rows(conn, rows)]
 
 
@@ -135,7 +148,7 @@ def _corpus_page(searcher, selection, query, words, mode, lower, upper, after, d
         if not batch:
             return items, None
         examined += len(batch)
-        position = (batch[-1]['timeline_at'], batch[-1]['reference'])
+        position = (batch[-1]['sort_at'], batch[-1]['reference'])
         items.extend(item for item in batch if word_sequence_at(read_words(item['text']), sequence))
         if len(batch) < batch_limit:
             return items, None
@@ -150,7 +163,7 @@ def _memory_page(reader, consent, query, words, mode, lower, upper, after, direc
     conn = reader._connection()
     order = 'ASC' if direction == 'oldest_first' else 'DESC'
     timestamp = 'r.timeline_at'
-    window, params = _window_sql(timestamp, 'r.id', lower, upper, after, direction)
+    window, params = _window_sql(timestamp, timestamp, 'r.id', lower, upper, after, direction)
     eligibility, eligible_params = canonical_selection_sql(consent)
     if conn.execute(
         f'SELECT 1 FROM record_queries r WHERE ({eligibility}) AND ({window}) LIMIT 1',
@@ -175,15 +188,16 @@ def _memory_page(reader, consent, query, words, mode, lower, upper, after, direc
             unreadable = True
             record = None
         if record is None or not imported_record_is_eligible(record, consent):
-            items.append({'reference': row['id'], 'timeline_at': row['timeline_at'], '_omitted': True})
+            items.append({'reference': row['id'], 'timeline_at': row['timeline_at'], 'sort_at': row['timeline_at'],
+                          '_omitted': True})
             continue
         items.append({'reference': record.id,
                       'text': record.content, 'kind': 'owned_memory' if record.is_owned else 'source_projection',
-                      'timeline_at': row['timeline_at'], 'time_precision': 'instant',
+                      'timeline_at': row['timeline_at'], 'sort_at': row['timeline_at'], 'time_precision': 'instant',
                       # A memory record has one clock: when the store recorded
                       # it. The interval it opens runs to `invalid_at`, which a
                       # correction or a retire closes.
-                      'time_basis': 'created_at',
+                      'time_basis': RECORDED,
                       'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
                       'superseded_by': record.superseded_by})
     return items, unreadable
@@ -213,7 +227,7 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
     if lower and upper and lower > upper:
         raise PageError('invalid_request', 'from_date must not be after to_date')
     request = digest([query, lower, upper, direction, match, selection.workspace_ids])
-    page = decode_cursor(cursor, kind="timeline")
+    page = decode_cursor(cursor, kind="timeline", undated=True)
     if page and page['request'] != request:
         raise PageError('invalid_cursor', 'the cursor belongs to a different query, date range, direction or workspace')
     try:
@@ -243,13 +257,13 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
                                   if reader else ([], False))
             if unreadable:
                 degradations.append('memory_record_unreadable')
-            ordered = sorted(corpus + memory, key=lambda item: (item['timeline_at'], item['reference']),
+            ordered = sorted(corpus + memory, key=lambda item: (item['sort_at'], item['reference']),
                              reverse=direction == 'newest_first')
             if floor is not None:
                 # The source lane stopped where its budget ran out, so nothing
                 # past that point has been looked at yet and cannot be shown.
                 def within(item, bound=floor):
-                    key = (item['timeline_at'], item['reference'])
+                    key = (item['sort_at'], item['reference'])
                     return key <= bound if direction == 'oldest_first' else key >= bound
 
                 ordered = [item for item in ordered if within(item)]
@@ -261,7 +275,7 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
         # lane cut short continues from where that lane stopped looking, so
         # the passages it never examined are read rather than skipped.
         if len(ordered) > PAGE_SIZE:
-            resume = (positions[-1]['timeline_at'], positions[-1]['reference'])
+            resume = (positions[-1]['sort_at'], positions[-1]['reference'])
         elif floor is not None:
             resume = floor
         else:

@@ -42,9 +42,15 @@ from daecore.retrieval.build.state import (
     verify_stage_membership,
 )
 from daecore.retrieval.build.vectors import BuildCancelled
+from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.recall_policy import FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE
 from daecore.storage.index import chunk_projection, metadata
-from daecore.storage.index.schema import FACET_PROVENANCE_KEYS, FACET_STAMP_COLUMNS, digest_bytes
+from daecore.storage.index.schema import (
+    CORPUS_DATE_BASIS_KEY,
+    FACET_PROVENANCE_KEYS,
+    FACET_STAMP_COLUMNS,
+    digest_bytes,
+)
 from daecore.term import Progress
 from daecore.term import task as _term_task
 
@@ -358,7 +364,8 @@ def _hydrate_stamped_parent(conn: sqlite3.Connection, parent_id: str) -> dict | 
         "SELECT id, content_type, content_types, facet_confidence, corpus_date, "
         "facet_posteriors, classifier_version, tau_version, "
         "json_extract(metadata, '$.declared_types') AS declared_types, "
-        "json_extract(metadata, '$.declared_by') AS declared_by "
+        "json_extract(metadata, '$.declared_by') AS declared_by, "
+        f"json_extract(metadata, '$.{CORPUS_DATE_BASIS_KEY}') AS corpus_date_basis "
         "FROM chunk_parents WHERE id = ? AND content_type IS NOT NULL",
         (parent_id,),
     ).fetchone()
@@ -374,6 +381,7 @@ def _hydrate_stamped_parent(conn: sqlite3.Connection, parent_id: str) -> dict | 
         "tau_version": row["tau_version"],
         "declared_types": chunk_projection.decode_content_types(row["declared_types"]) or None,
         "declared_by": row["declared_by"],
+        CORPUS_DATE_BASIS_KEY: row["corpus_date_basis"],
     }
 
 
@@ -390,6 +398,7 @@ def _stamp_row(
         content_types=row.get("content_types"),
         facet_confidence=row.get("facet_confidence"),
         corpus_date=row.get("corpus_date"),
+        corpus_date_basis=row.get(CORPUS_DATE_BASIS_KEY),
         facet_posteriors=row.get("facet_posteriors"),
         classifier_version=row.get("classifier_version"),
         tau_version=row.get("tau_version"),
@@ -460,6 +469,7 @@ def _process_batch(
     defer_model_sections: bool,
     run_classify,
     now_epoch: int,
+    git_state: GitState,
 ) -> tuple[int, int, int]:
     """Plan/stamp one section-preserving batch in a durable transaction.
 
@@ -503,6 +513,7 @@ def _process_batch(
                     classifier=classifier,
                     facet_cache=cache,
                     workspace_id=ws_id,
+                    git_state=git_state,
                 )
             deferred_row_ids: set[int] = set()
             if plan is not None:
@@ -551,7 +562,7 @@ def _process_batch(
                         "facet plan left an in-batch parent unstamped: "
                         f"{parent['id']}"
                     )
-                for field in (*FACET_STAMP_COLUMNS, *FACET_PROVENANCE_KEYS):
+                for field in (*FACET_STAMP_COLUMNS, *FACET_PROVENANCE_KEYS, CORPUS_DATE_BASIS_KEY):
                     row[field] = parent.get(field)
                 _stamp_row(conn, row, table="chunks", now_epoch=now_epoch)
             for row in orphans:
@@ -564,7 +575,7 @@ def _process_batch(
                         "passage row references a parent that is neither "
                         f"unprocessed nor stamped: {row['parent_id']}"
                     )
-                for field in (*FACET_STAMP_COLUMNS, *FACET_PROVENANCE_KEYS):
+                for field in (*FACET_STAMP_COLUMNS, *FACET_PROVENANCE_KEYS, CORPUS_DATE_BASIS_KEY):
                     row[field] = source.get(field)
                 _stamp_row(conn, row, table="chunks", now_epoch=now_epoch)
         conn.commit()
@@ -601,6 +612,8 @@ def prepare_missing_facets(
         )
         return result
     now_epoch = int(time.time())
+    # One working-tree read per repository for the whole sweep.
+    git_state = GitState()
     with closing(_iter_unprocessed_batches(conn)) as batches:
         for rows in batches:
             reused, deterministic, model_sections = _process_batch(
@@ -616,6 +629,7 @@ def prepare_missing_facets(
                 defer_model_sections=True,
                 run_classify=None,
                 now_epoch=now_epoch,
+                git_state=git_state,
             )
             result.reused += reused
             result.deterministic += deterministic
@@ -651,6 +665,7 @@ def classify_missing_facets(
     if read_stage(conn, "facets") is not None:
         return classified
     now_epoch = int(time.time())
+    git_state = GitState()
     with closing(_iter_unprocessed_batches(conn)) as batches:
         for rows in batches:
             _reused, _deterministic, model = _process_batch(
@@ -668,6 +683,7 @@ def classify_missing_facets(
                 defer_model_sections=False,
                 run_classify=run_classify,
                 now_epoch=now_epoch,
+                git_state=git_state,
             )
             classified += model
             if cancel_requested():
@@ -727,6 +743,7 @@ def _plan_facets(
     classifier=None,
     facet_cache: dict | None = None,
     workspace_id: str | None = None,
+    git_state: GitState | None = None,
 ) -> dict | None:
     """Plan the ingest classify pass over `chunks` WITHOUT touching the GPU.
 
@@ -750,6 +767,8 @@ def _plan_facets(
 
     Source admission provenance is already resolved on each ``SourceConfig``;
     the plan carries that immutable mapping to the stamping boundary.
+    ``git_state`` holds the caller's repository reads; without one, this plan
+    reads each repository once for itself.
     """
     if not chunks:
         return None
@@ -767,8 +786,10 @@ def _plan_facets(
 
     fm_cache: dict = {}
     date_cache: dict = {}
+    git_state = git_state if git_state is not None else GitState()
     det = []
-    corpus_dates: list[str | None] = []
+    # (date, basis) per section: where each document's date came from.
+    corpus_dates: list[tuple[str | None, str | None]] = []
     for group in groups:
         first = group[0]
         sp = first.get('source_path')
@@ -790,11 +811,11 @@ def _plan_facets(
         if sp in date_cache:
             corpus_dates.append(date_cache[sp])
         else:
-            resolved = resolve_corpus_date(
-                sp, doc_head, doc_fm, repo_root=config.repo_root,
+            dated = resolve_corpus_date(
+                sp, doc_head, doc_fm, repo_root=config.repo_root, git_state=git_state,
             )
-            date_cache[sp] = resolved
-            corpus_dates.append(resolved)
+            date_cache[sp] = dated
+            corpus_dates.append(dated)
 
     # Batch the classifier over every section that needs it — one model pass
     # per facet for the whole file/corpus instead of one per section. A
@@ -962,7 +983,7 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
     det = plan['det']
     corpus_dates = plan['corpus_dates']
     clf_stamps = plan['clf_stamps']
-    for i, (group, d, corpus_date) in enumerate(
+    for i, (group, d, (corpus_date, date_basis)) in enumerate(
         zip(groups, det, corpus_dates, strict=True)
     ):
         content_type = ContentType.OBSERVATION.value
@@ -992,6 +1013,9 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
             c['classifier_version'] = classifier_version
             c['tau_version'] = tau_version
             c['corpus_date'] = corpus_date
+            # Where the date came from travels with it; every row writer
+            # stores it as an optional metadata key beside the date.
+            c[CORPUS_DATE_BASIS_KEY] = date_basis
             # Provenance, stored beside the labels by every row writer.
             c['declared_types'] = [d.content_type] if d.content_type is not None else None
             c['declared_by'] = d.source if d.content_type is not None else None

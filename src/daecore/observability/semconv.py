@@ -42,6 +42,9 @@ DICT = FieldSpec('dict')
 class EventSchema:
     required: dict[str, FieldSpec] = field(default_factory=dict)
     optional: dict[str, FieldSpec] = field(default_factory=dict)
+    # A closed event refuses any field its schema and its log's base do not
+    # name, so a stray value can never ride along in a content-free row.
+    closed: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,8 +111,10 @@ class EventVerificationReport:
 def _schema(
     required: dict[str, FieldSpec] | None = None,
     optional: dict[str, FieldSpec] | None = None,
+    *,
+    closed: bool = False,
 ) -> EventSchema:
-    return EventSchema(required=dict(required or {}), optional=dict(optional or {}))
+    return EventSchema(required=dict(required or {}), optional=dict(optional or {}), closed=closed)
 
 
 _GENERIC_EVENT_BASE = {
@@ -130,31 +135,43 @@ _COUNT_FIELDS = {
     'chunk_count': INT,
 }
 
+# Every `tools/call` leaves exactly one row, written by the request middleware
+# once the reply exists: `write_audit` for the memory-writing tools and
+# `read_audit` for every other tool, including `health`. Rows name the tool,
+# the host and session (`client_id` is `runtime:session`), how the call ended
+# (`outcome`, with the refusal or error `code`), its time and reply size, how
+# many records it read, and which argument and filter NAMES it used; never an
+# argument value, a query, an id or a body. Older rows hold a subset.
+_TOOL_CALL_AUDIT = {
+    'tool': STR,
+    'requester': STR,
+    'client_id': STR,
+    'outcome': STR,
+    'code': STR,
+    'duration_ms': NUMBER,
+    'response_bytes': INT,
+    'records_read': INT,
+    'arguments': LIST,
+    'rejected_arguments': LIST,
+    'filter_keys': LIST,
+    # Recall: whether `as_of` asked for an earlier state.
+    'as_of': BOOL,
+    # annotate_memory: `add`, `edit`, `withdraw`, or `invalid`.
+    'operation': STR,
+}
+
 _MCP_EVENTS = {
     'read_audit': _schema(optional={
-        'tool': STR,
-        'records_read': INT,
-        'duration_ms': NUMBER,
+        **_TOOL_CALL_AUDIT,
+        # Recall's ranking facts: the top scores, the resolved source scope,
+        # and the memory channel's degradation state, so channel health can be
+        # read from this plaintext log without opening the sealed query log.
         'scores': LIST,
         'scope': DICT,
-        'requester': STR,
-        # `runtime:session` identity and the memory channel's degradation
-        # state, so per-session adoption and channel health can be read from
-        # this plaintext log without opening the sealed query log.
-        'client_id': STR,
         'degraded': BOOL,
         'degradation_reason': NULLABLE_STR,
-    }),
-    # One row per public write-tool call: which tool, which host and session,
-    # how it ended, how long it took. No memory identity or content — the
-    # tool response already told the caller what happened.
-    'write_audit': _schema(optional={
-        'tool': STR,
-        'requester': STR,
-        'client_id': STR,
-        'outcome': STR,
-        'duration_ms': NUMBER,
-    }),
+    }, closed=True),
+    'write_audit': _schema(optional=_TOOL_CALL_AUDIT, closed=True),
     'rate_limited': _schema(optional={
         'tool': STR,
         'client_id': STR,
@@ -162,10 +179,8 @@ _MCP_EVENTS = {
         'retry_after_ms': INT,
         'current_count': INT,
     }),
-    # A call refused before dispatch for naming an argument the tool does not
-    # accept. The SDK's own rejection happens before any tool body or audit
-    # hook, so without this row that failure leaves no trace at all. Argument
-    # keys only; a refused call's values are never recorded.
+    # No longer written: the call's own audit row now records the refusal and
+    # its `rejected_arguments`. Kept so rows already in rotated logs verify.
     'mcp_tool_invalid_arguments': _schema(optional={
         'tool': STR,
         'requester': STR,
@@ -799,6 +814,21 @@ def _validate_event_record(
         event_name=event_name,
         event_timestamp=event_timestamp,
     ))
+    if event_schema.closed:
+        named = {*schema.base_required, *schema.base_optional, *event_schema.required, *event_schema.optional}
+        if schema.event_field is not None:
+            named.add(schema.event_field)
+        for field_name in sorted(set(record) - named):
+            issues.append(_issue(
+                log_name,
+                'unknown_field',
+                f"field '{field_name}' is not part of the closed {event_name} schema",
+                file,
+                line,
+                event_name=event_name,
+                field=field_name,
+                event_timestamp=event_timestamp,
+            ))
     if log_name == 'queries':
         issues.extend(_validate_query_record_semantics(
             record,
