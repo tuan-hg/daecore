@@ -48,7 +48,9 @@ def remember(monkeypatch):
 
     def call(content, *, citations=None, cwd=root):
         ctx, _ = request_context('codex', meta={CWD_META_KEY: cwd} if cwd else None)
-        return json.loads(tool(content=content, model=None, citations=citations, ctx=ctx).content[0].text)
+        result = tool(content=content, model=None, citations=citations, ctx=ctx)
+        assert not result.is_error
+        return json.loads(result.content[0].text)
 
     with gens.generation_lease(base):
         yield call
@@ -60,18 +62,18 @@ def _codes(packet):
 
 def test_a_new_memory_naming_an_indexed_file_without_citing_it_is_nudged(remember):
     packet = remember('The installer runs twice; see [the guide](docs/guide.md).')
-    assert packet['ok'] and packet['outcome'] == 'created'
+    assert packet['outcome'] == 'created'
     assert 'files_mentioned_uncited' in _codes(packet)
 
 
 def test_no_nudge_when_it_cites_or_names_nothing_indexed(remember):
     cited = remember('The installer runs twice; see [the guide](docs/guide.md).',
                      citations=[{'target_id': GUIDE_ID, 'target_quote': 'Run the installer twice.'}])
-    assert cited['ok'] and 'files_mentioned_uncited' not in _codes(cited)
+    assert cited['outcome'] == 'created' and 'files_mentioned_uncited' not in _codes(cited)
     elsewhere = remember('Deploys wait for review; see [the missing page](docs/nowhere.md).')
-    assert elsewhere['ok'] and 'files_mentioned_uncited' not in _codes(elsewhere)
+    assert elsewhere['outcome'] == 'created' and 'files_mentioned_uncited' not in _codes(elsewhere)
     unattributed = remember('Backups run nightly; see [the guide](docs/guide.md).', cwd=None)
-    assert unattributed['ok'] and 'files_mentioned_uncited' not in _codes(unattributed)
+    assert unattributed['outcome'] == 'created' and 'files_mentioned_uncited' not in _codes(unattributed)
 
 
 def test_a_check_that_cannot_run_leaves_the_saved_memory_as_it_is(remember, monkeypatch):
@@ -80,5 +82,5 @@ def test_a_check_that_cannot_run_leaves_the_saved_memory_as_it_is(remember, monk
 
     monkeypatch.setattr('daecore.server.reads.links.mentions_uncited_files', unreadable)
     packet = remember('The installer runs twice; see [the guide](docs/guide.md).')
-    assert packet['ok'] and packet['outcome'] == 'created'
+    assert packet['outcome'] == 'created'
     assert 'files_mentioned_uncited' not in _codes(packet)

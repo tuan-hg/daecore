@@ -1,0 +1,109 @@
+"""The reply an agent reads is one rendering of the validated internal packet."""
+from __future__ import annotations
+
+import copy
+import json
+
+import pytest
+
+from daecore.server.packets import envelope, reply_body
+from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE, ReplyView, render
+
+_WORKSPACE = ReplyView(workspace=('ws-test', 'test'))
+
+
+def _served(tool, **fields):
+    return {**envelope(tool, outcome='served', duration_ms=12.5), **fields}
+
+
+def test_the_internal_envelope_never_reaches_the_reply_and_the_packet_is_left_as_it_was():
+    packet = _served('timeline', items=[{'id': 'mem_0123', 'content': 'text'}], count=1)
+    before = copy.deepcopy(packet)
+
+    body = render(packet, _WORKSPACE)
+
+    assert not {'tool', 'ok'} & body.keys()
+    assert list(body)[:3] == ['duration_ms', 'outcome', 'workspace'] and body['workspace'] == 'test'
+    assert packet == before
+
+
+def test_the_evidence_lines_fit_their_bound():
+    assert all(len(line.encode('utf-8')) <= 100 for line in (EVIDENCE_LINE, SOURCE_EVIDENCE_LINE))
+
+
+@pytest.mark.parametrize('packet, line', [
+    (_served('recall', returned=1, items=[{'rank': 1, 'id': 'mem_1', 'content': 'x'}], notices=[]), EVIDENCE_LINE),
+    (_served('recall', returned=1, items=[{'rank': 1, 'id': 'corp_1', 'content': 'x'}], notices=[]),
+     SOURCE_EVIDENCE_LINE),
+    (_served('recall', returned=0, items=[], notices=[], pending=[{'id': 'mem_2', 'content': 'y'}]), EVIDENCE_LINE),
+    ({**envelope('recall', outcome='empty', duration_ms=1.0), 'returned': 0, 'items': [], 'notices': []}, None),
+    (_served('timeline', items=[{'id': 'corp_1', 'content': 'x'}], count=1), SOURCE_EVIDENCE_LINE),
+    (_served('recent_context', items=[{'id': 'mem_1', 'activity_at': 't', 'activity_kind': 'created'}], count=1),
+     EVIDENCE_LINE),
+    (_served('browse', items=[{'id': 'mem_1', 'excerpt': 'x'}], count=1, cursor=None, order='recorded_desc'),
+     EVIDENCE_LINE),
+    (_served('inspect', inspection={'kind': 'evidence_inspection', 'lane': 'owned_memory',
+                                    'record': {'id': 'mem_1', 'content': 'x'}}), EVIDENCE_LINE),
+    (_served('inspect', inspection={'kind': 'evidence_inspection', 'lane': 'source_projection',
+                                    'occurrence': {'id': 'corp_1', 'content': 'x'}}), SOURCE_EVIDENCE_LINE),
+    (_served('inspect', inspection={'kind': 'link_inspection', 'lane': 'links', 'links': {'items': []}}), None),
+    (_served('explore_link', root='mem_1', items=[{'id': 'mem_1', 'excerpt': 'x'}], status='complete',
+             links_changed=False), None),
+    (envelope('timeline', outcome='error', ok=False, code='timeline_unavailable', error='e', duration_ms=1.0), None),
+])
+def test_one_evidence_line_marks_every_reply_that_returns_stored_text(packet, line):
+    assert render(packet).get('evidence_policy') == line
+
+
+@pytest.mark.parametrize('tool', ['timeline', 'recent_context'])
+def test_a_chronology_item_names_its_workspace_only_when_the_reply_does_not(tool):
+    items = [{'id': 'mem_0123', 'content': 'here', 'workspace_id': 'ws-test'},
+             {'id': 'corp_4567', 'content': 'elsewhere', 'workspace_id': 'ws-other'}]
+    packet = _served(tool, items=copy.deepcopy(items), count=2)
+
+    named, unnamed = render(packet, _WORKSPACE), render(packet)
+
+    assert [item.get('workspace_id') for item in named['items']] == [None, 'ws-other']
+    assert [item['workspace_id'] for item in unnamed['items']] == ['ws-test', 'ws-other']
+    assert packet['items'] == items
+
+
+def test_a_failure_names_no_workspace_and_keeps_its_refusal_fields():
+    packet = {**envelope('browse', outcome='error', ok=False, code='invalid_filter', error='bad', duration_ms=1.0),
+              'items': [], 'count': 0, 'cursor': None, 'order': None}
+
+    body = render(packet, _WORKSPACE)
+
+    assert 'workspace' not in body and body['retryable'] is False and body['code'] == 'invalid_filter'
+
+
+@pytest.mark.parametrize('retry, shown', [
+    ({'replayed': False, 'result_availability': 'unchanged'}, False),
+    ({'replayed': True, 'result_availability': 'unchanged'}, True),
+    ({'replayed': False, 'result_availability': 'unavailable'}, True),
+])
+def test_a_write_reply_carries_retry_only_when_it_is_news(retry, shown):
+    packet = {**envelope('remember', outcome='created', duration_ms=3.0), 'id': 'mem_1', 'retry': retry}
+
+    assert ('retry' in render(packet)) is shown
+
+
+def test_a_saved_retry_outcome_from_before_this_contract_replays_in_the_new_shape():
+    # What the replay ledger held for an update_citations call, rebuilt the way
+    # the mutation boundary rebuilds it, including lists saved while empty.
+    replay = {**envelope('update_citations', outcome='updated', duration_ms=0.0), 'id': 'mem_1',
+              'citations_revision': 'rev', 'added': ['edge_1'], 'removed': [], 'reasserted': [],
+              'retry': {'replayed': True, 'result_availability': 'unchanged'}}
+
+    assert json.loads(reply_body(replay)) == {
+        'duration_ms': 0.0, 'outcome': 'updated', 'id': 'mem_1', 'citations_revision': 'rev', 'added': ['edge_1'],
+        'retry': {'replayed': True, 'result_availability': 'unchanged'},
+    }
+
+
+def test_empty_lists_leave_only_where_their_absence_reads_the_same():
+    empty = {**envelope('recall', outcome='empty', duration_ms=1.0), 'returned': 0, 'items': [], 'notices': []}
+    stats = _served('fetch_stats', totals={'records': 0}, groups={})
+
+    assert not {'items', 'notices'} & render(empty).keys()
+    assert render(stats)['groups'] == {}

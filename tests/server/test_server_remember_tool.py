@@ -20,6 +20,7 @@ from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.mcp_context import request_context
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.replies import shown_packet
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
 
@@ -32,7 +33,7 @@ def server():
 
 def write(content, name='claude-code'):
     ctx, _ = request_context(name)
-    return json.loads(text_of(memory.remember(content, model='claude-test', ctx=ctx)))
+    return shown_packet(memory.remember(content, model='claude-test', ctx=ctx))
 
 
 def test_remember_is_registered_and_describes_the_current_contract(server):
@@ -73,11 +74,11 @@ def test_content_above_the_real_ceiling_is_refused_without_a_write():
     assert get_context().memory_store().list_records(include_inactive=True) == []
 
 
-def test_success_is_compact_and_names_pending_classification():
+def test_success_is_compact_and_leaves_pending_classification_unmentioned():
     packet = write('A coherent decision ' * 80, 'Codex CLI')
     assert packet['outcome'] == 'created'
     body = json.dumps(packet)
-    assert 'classification_pending' in body and 'reclassify' not in body
+    assert 'classification_pending' not in body and 'reclassify' not in body
     store = get_context().memory_store()
     assert store.backend.has_pending_classification(stored(store, packet['id']))
     for absent in ('lifecycle', 'classification', 'async', 'WAL', 'recall shows the first', 'length:'):
@@ -200,7 +201,7 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
         conn.commit()
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving, 'embed', lambda _query: (_ for _ in ()).throw(RuntimeError('no embedder')))
-    body = json.loads(text_of(recall.recall('nightly cache rebuilds', focus='decision', workspaces='all')))
+    body = shown_packet(recall.recall('nightly cache rebuilds', focus='decision', workspaces='all'))
     (item,) = [entry for entry in body['items'] if entry['id'] == packet['id']]
     assert body['focus_map'].get('unlabeled') == [item['rank']] and 'decision' not in body['focus_map']
     assert classifier_calls == []
@@ -236,7 +237,7 @@ def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(ope
         result = supersede_record(store, target.id, reason='Retire.', now=future)
         tool, kwargs = correction.revert_correction, {**kwargs, 'correction_id': result['correction_id']}
     before = [record.to_dict() for record in store.list_records()], len(store.list_events())
-    result = json.loads(text_of(tool(**kwargs)))
+    result = shown_packet(tool(**kwargs))
     assert not result['ok'] and result['outcome'] == 'refused' and result['code'] == 'write_time_before_state'
     assert result['retryable'] is False
     assert ([record.to_dict() for record in store.list_records()], len(store.list_events())) == before
@@ -270,7 +271,7 @@ def test_replacement_classification_cannot_start_before_the_final_commit(monkeyp
         result = correction.supersede_memory(target_memory_id=target.id, **kwargs)
     else:
         result = correction.merge_memories(target_memory_ids=[target.id, peer.id], **kwargs)
-    packet = json.loads(text_of(result))
+    packet = shown_packet(result)
     assert packet['ok'], packet
     winner = stored(store, packet['id'])
     assert store.get(winner).is_current

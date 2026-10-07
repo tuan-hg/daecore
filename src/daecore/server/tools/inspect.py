@@ -12,7 +12,10 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
+from daecore.server.notices import tool_notices
 from daecore.server.packets import InspectionPacket, inspection_result
+from daecore.server.rendering import ReplyView
+from daecore.server.scoping import current_workspace
 from daecore.server.tool_runtime import mcp_tool_guard
 
 logger = logging.getLogger(__name__)
@@ -26,57 +29,63 @@ def inspect(
         'An id a read tool returned: `mem_`, `imp_` or `corp_`, or with links also `doc_`. The short form shown '
         'works, as does any unique prefix of at least 8 characters after the underscore.'
     ))],
-    include_bodies: Annotated[bool, Field(description=(
-        "Also return the exact bodies of an owned memory's predecessors and successor; only when earlier or "
-        'replacement wording matters. The referenced body is always returned whole.'
-    ))] = False,
+    include: Annotated[list[str] | None, Field(description=(
+        'Optional distinct section names; omitted sections are listed in more. Memory: events (this page\'s '
+        'projected history, total and continuation); delivered_queries (recent completed response deliveries, '
+        'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels, declarations and '
+        'classifier identities); lineage (revision references, correction, authors and archived notes); '
+        'lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
+        'predecessor/successor wording, at most 32 predecessors); provenance (workspace, origin, stored metadata '
+        'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
+        '(source occurrence details), scores. more counts list entries, text characters or object fields; '
+        'events and delivered_queries count rows, bodies counts available referenced bodies. Keep events '
+        'included when continuing its page. With links: true omit include. Unknown names, duplicates or names '
+        'from the other lane are invalid_request.'
+    ))] = None,
     cursor: Annotated[str | None, Field(description=(
-        'The `events.continuation` (or, with links, `links.continuation`) a previous response returned; keep '
-        'the id and options unchanged. Omit to start.'
+        'With include: ["events"], the previous events.continuation; with links: true, links.continuation. Keep '
+        'the id and options unchanged. Omit to start. An evidence cursor requires events in include.'
     ))] = None,
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
     ))] = False,
     workspaces: Annotated[str | list[str], Field(description=(
-        'With links only: whose documents count, `current` (default: the request\'s own workspace), `all`, or '
-        'a list of exact workspace names.'
+        'With links only: whose documents count, `current` (default: the request\'s own workspace, which the '
+        'reply names in `workspace`), `all`, or a list of exact workspace names.'
     ))] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:
-    """Read one returned item in full, or with `links` list every connection around it.
+    """Read a returned item in full when its excerpt is insufficient, a correction
+    needs checking, or a write needs its revision token. Supply an id a read tool
+    returned; this is exact lookup. A `corrected` marker means the memory replaced
+    earlier wording, not that its current claim is wrong.
 
-    Use when a shortened passage is not enough, earlier or corrected wording
-    matters, provenance or source context needs checking, or you need a
-    token a write tool asks for. Skip it when the returned evidence already
-    answers. It is exact lookup, never search: give an id a read tool
-    returned. A correction hint offers detail; it does not mean the current
-    claim is wrong.
+    Memory (`mem_`, `imp_`) shows its whole body, known creator or import
+    provider, dates, `roles`, citations and active `notes`. Each note's `event_id`
+    and `revision` are annotate_memory's `annotation_event_id` and
+    `annotation_revision`; its creator wrote that note version.
+    `citations_revision` is update_citations' concurrency token. Owned memory also
+    shows its tier, attention and replacement ids. Imported content history belongs
+    to its provider; local notes remain inspectable.
 
-    Memory (`mem_`, `imp_`) returns its whole body and `annotations.active`;
-    each note's `event_id` and `revision` supply annotate_memory's
-    `annotation_event_id` and `annotation_revision`. It also returns
-    authors, classifier scores with their model identities, and events. Owned
-    memory adds its revision lineage (what it replaced or was replaced by,
-    merges), the `citations_revision` update_citations needs, its lifecycle
-    with exact deadlines, and its most recent deliveries. A source passage
-    (`corp_`) returns the indexed text with its full path, section,
-    workspace, hashes and surrounding indexed context: the snapshot recall
-    read, not the live file, so its dates and hashes prove neither currency
-    nor truth; check the source with host tools when that matters.
+    A passage (`corp_`) shows the stored text whole, including its title and heading
+    frame, source and section paths, and available dates with their basis. This is
+    indexed evidence, not the live file: dates and hashes establish neither
+    currency nor truth; check the source with host tools when that matters. Absent
+    creator parts or date bases are unknown. `roles` are the current classifier's
+    contract labels, strongest first, `observation` when none clears the cut, or
+    null without qualified scores; they do not establish truth.
 
-    With `links: true` it pages through up to 32 connections at a time: what
-    the item cites and what cites it, the links it writes and receives, each
-    with its direction, the item at the other end, a citation's status and
-    probable move, and why a link is not followed (stale, not available
-    here, ambiguous, a web address, or pending). An owned memory's view
-    adds each citation's `edge_id` and its `citations_revision`, all that
-    update_citations needs. `explore_link` follows them.
+    `more` names omitted detail; request it with `include`. With `links: true`,
+    inspect instead pages through up to 32 connections, with direction, targets,
+    citation status and why a link cannot be followed; an owned memory's view adds
+    each citation's `edge_id` and its `citations_revision`, all update_citations
+    needs. `explore_link` follows them.
 
-    `stale_id` means the id is no longer served: recall again for a current
-    one, since similar content is never substituted. `ambiguous_id` lists
-    the ids a prefix matches. `invalid_continuation` means start again
+    `stale_id` means recall again for a current id; similar content is never
+    substituted. `ambiguous_id` lists matches. `invalid_continuation` means restart
     without the cursor; a retryable error means retry shortly. Read-only: no
-    lifecycle credit, no model and no generated summary.
+    lifecycle credit, model or generated summary.
     """
 
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
@@ -88,19 +97,40 @@ def inspect(
         RetrievalContractError,
         RetrievalRequest,
     )
+    from daecore.server.lifecycle import get_context
+    from daecore.server.reads.inspection import read_inspection_extras
     from daecore.server.reads.service import InspectionUnavailable, execute_inspection
+    from daecore.server.reply_views import IncludeError, validate_include
     t0 = time.perf_counter()
+
+    def refused(error: str, action: str):
+        result = inspection_result(outcome='invalid', ok=False, code='invalid_request', error=error,
+                                   action=action, duration_ms=(time.perf_counter() - t0) * 1000,
+                                   requested_id=str(id))
+        result.audit = {'records_read': 0}
+        return result
+
+    try:
+        sections = validate_include('inspect', include, id)
+    except IncludeError as exc:
+        return refused(str(exc), 'name only sections this id accepts')
     if links:
+        if include is not None:
+            return refused('include does not apply with links: true', 'omit include for the link view')
         return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0)
+    if cursor is not None and 'events' not in sections:
+        return refused('a cursor continues the events section', 'pass include: ["events"] with the cursor')
     failure = None
     retryable = False
+    extras = None
 
     try:
         payload = execute_inspection(RetrievalRequest.inspect(
             id,
-            include_bodies=bool(include_bodies),
+            include_bodies='bodies' in sections,
             cursor=cursor,
         )).response.inspection or {}
+        extras = read_inspection_extras(payload, serving=get_context())
         hits = 1
     except InspectionUnavailable as exc:
         failure = ('unavailable', str(exc), 'retry shortly')
@@ -120,7 +150,12 @@ def inspect(
         hits = 0
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if failure is None:
-        result = inspection_result(outcome='served', duration_ms=elapsed_ms, inspection=payload)
+        # The default view leaves delivery history out; a read that failed is
+        # unknown, not empty, so it is reported wherever the history is.
+        unread = (payload.get('delivered_queries') or {}).get('unavailable') is True
+        result = inspection_result(outcome='served', duration_ms=elapsed_ms, inspection=payload,
+                                   notices=tool_notices(['delivered_queries_unavailable']) if unread else ())
+        result.view = ReplyView(include=sections, inspection=extras)
     else:
         outcome, error, action = failure
         result = inspection_result(outcome=outcome, ok=False,
@@ -188,4 +223,5 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started):
         'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'link_inspection', 'lane': 'links', 'links': page,
     })
     result.audit = {'records_read': len(page['items'])}
+    result.view = ReplyView(workspace=current_workspace(workspaces, access.workspaces))
     return result

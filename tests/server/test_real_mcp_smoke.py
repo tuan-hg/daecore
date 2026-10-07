@@ -306,24 +306,21 @@ async def main():
                 assert invalid_walk.is_error, invalid_walk
                 assert len(invalid_walk.content) == 1 and invalid_walk.structured_content is None
                 refused_walk = json.loads(invalid_walk.content[0].text)
-                assert (refused_walk['tool'], refused_walk['code'], refused_walk['ok']) == (
-                    'explore_link', 'invalid_request', False,
-                ), refused_walk
+                assert refused_walk['code'] == 'invalid_request', refused_walk
+                assert not {{'tool', 'ok'}} & refused_walk.keys(), refused_walk
                 health = await session.call_tool("health", {{}})
                 assert not health.is_error, health
-                assert json.loads(health.content[0].text)["tool"] == "health", json.loads(health.content[0].text)
-                assert json.loads(health.content[0].text)["ok"] is True, json.loads(health.content[0].text)
+                assert not {{"tool", "ok"}} & json.loads(health.content[0].text).keys(), health
                 # Exercise a real read tool without making this transport smoke
                 # depend on a network model download. Model-backed retrieval is
                 # covered by its own integration tests; recent_context has no
                 # query embedding and still crosses the full MCP tool boundary.
                 history = await session.call_tool("recent_context", {{}})
                 assert not history.is_error, history
-                assert json.loads(history.content[0].text)["tool"] == "recent_context", json.loads(history.content[0].text)
-                assert json.loads(history.content[0].text)["ok"] is True, json.loads(history.content[0].text)
+                assert not {{"tool", "ok"}} & json.loads(history.content[0].text).keys(), history
                 assert len(history.content) == 1 and history.structured_content is None
                 assert all(isinstance(item['content'], str) and item['content']
-                           for item in json.loads(history.content[0].text)['items'])
+                           for item in json.loads(history.content[0].text).get('items', []))
 
                 remembered = await session.call_tool(
                     "remember",
@@ -335,8 +332,8 @@ async def main():
                 )
                 assert "mem_" in remembered_text, remembered_text
                 packet = json.loads(remembered.content[0].text)
-                assert packet["tool"] == "remember" and packet["outcome"] == "created", packet
-                assert packet["id"].startswith("mem_") and packet["ok"] is True, packet
+                assert packet["outcome"] == "created" and not {{"tool", "ok"}} & packet.keys(), packet
+                assert packet["id"].startswith("mem_"), packet
                 print("OK", len(names))
     finally:
         if pidfile.exists():

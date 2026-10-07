@@ -14,11 +14,11 @@ from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.server.reads.links import LINKS_HINT, SUPPORT_HINT
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
+from tests._helpers.replies import internal_packet, shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -79,20 +79,24 @@ def _remember(store, base, content, *citations):
 
 def _recall(recall, query='installer') -> dict:
     result = recall(query, workspaces='all')
-    packet = json.loads(result.content[0].text)
-    assert TypeAdapter(get_type_hints(recall)['return']).validate_python(packet, strict=True) == packet
-    return packet
+    assert TypeAdapter(get_type_hints(recall)['return']).validate_python(
+        internal_packet(result), strict=True) == internal_packet(result)
+    return shown_packet(result)
 
 
 def _order(packet):
     return [(item['id'], item['rank']) for item in packet['items']]
 
 
+def _links_of(packet: dict, memory: str) -> dict | None:
+    [item] = [item for item in packet['items'] if item['id'] == shown(memory)]
+    return item.get('links')
+
+
 def _without_links(result) -> tuple[dict, list[str]]:
     """A recall result with the links additions and the timing taken out: its
     packet, and the text of every other block."""
-    packet = json.loads(result.content[0].text)
-    packet.pop('links_hint', None)
+    packet = dict(shown_packet(result))
     packet.pop('duration_ms')
     for item in packet['items']:
         for key in ('support', 'links', 'file_links'):
@@ -112,7 +116,7 @@ def test_changed_and_gone_support_is_flagged_while_ranking_stays_as_it_was(serve
     quoted, whole, plain = shown(quoted), shown(whole), shown(plain)
     assert {item['id'] for item in before['items']} == {quoted, whole, plain}
     assert not any('support' in item for item in before['items'])
-    assert before['links_hint'] == LINKS_HINT
+    assert 'links_hint' not in before
     # Another section changes: only the whole-file citation's support changed.
     _write(base, GUIDE.replace('Keep the logs.', 'Keep the logs for a week.'))
     changed = _recall(recall)
@@ -125,12 +129,12 @@ def test_changed_and_gone_support_is_flagged_while_ranking_stays_as_it_was(serve
     assert {item['id']: item.get('support') for item in gone['items']} == {
         quoted: 'gone', whole: 'changed', plain: None,
     }
-    assert gone['links_hint'] == LINKS_HINT + SUPPORT_HINT
+    assert 'links_hint' not in gone
     # The flags are additions only: the same items in the same places.
     assert _order(changed) == _order(before) == _order(gone)
 
 
-def test_links_add_only_the_hint_and_the_flags(served, monkeypatch):
+def test_links_add_only_the_flags(served, monkeypatch):
     tools, base, store = served
     recall = tools['recall']
     _remember(store, base, 'The installer runs twice.', CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
@@ -138,10 +142,11 @@ def test_links_add_only_the_hint_and_the_flags(served, monkeypatch):
     _remember(store, base, 'The installer has no flags of its own.')
     _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
     linked = recall('installer', workspaces='all')
-    assert json.loads(linked.content[0].text)['links_hint'] == LINKS_HINT + SUPPORT_HINT
+    assert any('support' in item for item in json.loads(linked.content[0].text)['items'])
     monkeypatch.setattr('daecore.server.reads.links.recall_support', lambda *_args, **_kwargs: ({}, {}))
     plain = recall('installer', workspaces='all')
-    assert 'links_hint' not in json.loads(plain.content[0].text)
+    assert not any({'support', 'links', 'file_links'} & item.keys()
+                   for item in json.loads(plain.content[0].text)['items'])
     assert _without_links(linked) == _without_links(plain)
 
 
@@ -228,8 +233,8 @@ def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, mon
 
     monkeypatch.setattr(SqlcipherBackend, 'query_snapshot', traced)
     packet = _recall(recall)
-    assert packet['ok'] and len(packet['items']) == 1
-    assert packet['items'][0]['id'].startswith('corp_') and packet['links_hint'] == LINKS_HINT
+    assert packet['outcome'] == 'served' and len(packet['items']) == 1
+    assert packet['items'][0]['id'].startswith('corp_')
     # The written link is the file's, so the passage does not claim it.
     assert packet['items'][0]['file_links'] == {'links_to': 'out'} and 'links' not in packet['items'][0]
     assert not snapshots, f'{len(snapshots)} canonical snapshots for a corpus-only result'
@@ -256,7 +261,7 @@ def test_recall_checks_for_written_links_without_loading_link_text(served, monke
 
     monkeypatch.setattr(links, 'link_snapshot', traced)
     packet = _recall(recall)
-    assert len(packet['items']) == 2 and packet['links_hint'] == LINKS_HINT
+    assert len(packet['items']) == 2
     assert [item['links'] for item in packet['items']] == [{'links_to': 'out'}] * 2
     # One existence read for every returned memory, never their link text.
     reads = [sql for sql in statements if 'FROM memory_links' in sql]
@@ -273,11 +278,11 @@ def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
     with closing(connections.open_db(base)) as conn:
         index_projection.project_links(conn, store.get(memory))
         conn.commit()
-    assert _recall(recall)['links_hint'] == LINKS_HINT
+    assert _links_of(_recall(recall), memory) == {'links_to': 'out'}
     [note] = store.get(memory).metadata['annotations']
     edit_annotation(store, memory, annotation_event_id=note['event_id'], annotation_revision=note['revision'],
                     content='The installer observation is still useful.')
-    assert 'links_hint' not in _recall(recall)
+    assert _links_of(_recall(recall), memory) is None
 
 
 def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served):
@@ -323,7 +328,7 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
                        CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
 
     def call(name, **arguments):
-        packet = json.loads(tools[name](workspaces='all', **arguments).content[0].text)
+        packet = shown_packet(tools[name](workspaces='all', **arguments))
         assert packet['ok'], packet
         return packet
 
@@ -342,7 +347,7 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
             'browse': [item['id'] for item in call('browse', filters={'links': {'type': 'cites', 'moved': True}})['items']],
             'counts': call('fetch_stats', filters={'id_prefix': ['mem_']})['links']['citations'],
             'inspect': call('inspect', id=memory, links=True)['inspection']['links']['items'],
-            'walk': {key: walk[key] for key in ('items', 'skipped', 'status')},
+            'walk': {key: walk.get(key) for key in ('items', 'skipped', 'status')},
         }
 
     with closing(connections.open_db(base)) as conn:
@@ -388,7 +393,6 @@ def test_each_item_names_its_own_followable_connections(served):
     assert connections == {
         shown(cited): {'cites': 'in'}, shown(citer): {'cites': 'both'}, shown(both): {'cites': 'out'},
     }
-    assert packet['links_hint'] == LINKS_HINT
     plain = _remember(store, base, 'An installer fact with no links.')
     flags, found = _support([plain], store)
     assert (flags, found) == ({}, {})
@@ -456,7 +460,7 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
     assert _support([citer.id], store) == ({}, {citer.id: {'cites': 'out'}})
     # Canonical retirement is visible before projection removes the old passage.
     set_exact_record_state(store, [citer, replace(imported, invalid_at=utc_now())])
-    walked = json.loads(tools['explore_link'](root=citer.id, workspaces='all', direction='outgoing').content[0].text)
+    walked = shown_packet(tools['explore_link'](root=citer.id, workspaces='all', direction='outgoing'))
     assert walked['ok'] and len(walked['items']) == 1
     assert _support([citer.id], store) == ({}, {})
 

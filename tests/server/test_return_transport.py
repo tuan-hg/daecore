@@ -86,7 +86,8 @@ async def main():
         await send({'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'recall','arguments':{}}})
         answer = await result(3)
         assert len(answer['result']['content']) == 1 and not answer['result'].get('structuredContent'), answer
-        assert json.loads(answer['result']['content'][0]['text'])['ok'] is True, answer
+        assert not answer['result'].get('isError'), answer
+        assert json.loads(answer['result']['content'][0]['text'])['outcome'] == 'served', answer
         assert await anyio.to_thread.run_sync(credit_started.wait, 5)
         await send({'jsonrpc':'2.0','id':4,'method':'tools/call','params':{'name':'health','arguments':{}}})
         assert (await result(4))['result']['content'][0]['text'] == 'healthy'
@@ -214,7 +215,8 @@ async def drive(*, fail=False):
             answer=next(row for row in _parse_response_body(wire.decode(),content_type) if row.get('id')==7)
             assert len(answer['result']['content']) == 1 and not answer['result'].get('structuredContent'), answer
             assert json.loads(answer['result']['content'][0]['text'])['items'][0]['content'] == body, answer
-            assert json.loads(answer['result']['content'][0]['text'])['tool']=='recall', answer
+            assert not answer['result'].get('isError'), answer
+            assert json.loads(answer['result']['content'][0]['text'])['outcome']=='served', answer
         else:
             answer=RetrievalResponse.from_payload(json.loads(wire))
             assert answer.ok and answer.items[0]['excerpt']==body

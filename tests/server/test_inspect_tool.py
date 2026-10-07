@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import json
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from tests._helpers.evidence_ids import mem_ref, shown
+from tests._helpers.replies import rendered, shown_packet
 from tests.server.test_recall_support import served as served
 
 
@@ -24,7 +24,9 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
         service,
         'execute_inspection',
         lambda _request: SimpleNamespace(
-            response=SimpleNamespace(inspection={'id': identity, 'record': {'id': identity}}),
+            response=SimpleNamespace(inspection={'id': identity, 'kind': 'evidence_inspection',
+                                                 'lane': 'owned_memory',
+                                                 'record': {'id': identity, 'content': 'A memory.'}}),
         ),
     )
     monkeypatch.setattr(
@@ -35,10 +37,11 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
     pending = inspect_tools.inspect.__wrapped__(identity, ctx=ctx)
     result = pending.serialize(time.perf_counter())
 
-    packet = json.loads(result.content[0].text)
+    packet = shown_packet(result)
     # The served record carries its own id; the envelope does not repeat it.
     assert packet['ok'] is True and 'requested_id' not in packet and 'id' not in packet
-    assert packet['inspection'] == {'record': {'id': shown(identity)}}
+    assert packet['inspection'] == {'kind': 'evidence_inspection', 'lane': 'owned_memory',
+                                    'record': {'id': shown(identity), 'content': 'A memory.'}}
     assert len(result.content) == 1 and result.structured_content is None
     # The request middleware writes the call's one row; the body only reports
     # what it read.
@@ -64,13 +67,39 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
 
     result = inspect_tools.inspect.__wrapped__('', ctx=None).serialize(time.perf_counter())
 
-    payload = json.loads(result.content[0].text)
+    payload = shown_packet(result)
     assert payload['code'] == 'invalid_id'
     assert payload['action'] == 'use an exact id returned by recall'
     # Only a failure echoes what was asked, so the caller can tell which call failed.
     assert payload['requested_id'] == ''
     assert result.is_error is True
     assert payload['outcome'] == 'invalid' and payload['error']
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monkeypatch):  # noqa: F811
+    """The default view leaves delivery history out, so a failed read must
+    say so: an unread history is unknown, not empty."""
+    from daecore.memory.store import MemoryStore
+
+    tools, _base, store = served
+    memory = store.remember('A memory whose delivery history is read on inspection.').record
+
+    empty = rendered(tools['inspect'](id=memory.id))
+    assert 'notices' not in empty and 'delivered_queries' not in empty.get('more', {})
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError('delivery history is unreadable')
+
+    monkeypatch.setattr(MemoryStore, 'delivered_queries_for', unreadable)
+    failed = rendered(tools['inspect'](id=memory.id))
+    included = rendered(tools['inspect'](id=memory.id, include=['delivered_queries']))
+
+    assert [notice['code'] for notice in failed['notices']] == ['delivered_queries_unavailable']
+    assert {key: value for key, value in failed.items() if key not in {'notices', 'duration_ms'}} == {
+        key: value for key, value in empty.items() if key != 'duration_ms'}
+    assert included['delivered_queries']['unavailable'] is True
+    assert [notice['code'] for notice in included['notices']] == ['delivered_queries_unavailable']
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -94,7 +123,7 @@ def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):
         conn.commit()
 
     def inspect(value):
-        return json.loads(tools['inspect'](id=value).content[0].text)
+        return shown_packet(tools['inspect'](id=value))
 
     forms = reference, abbreviate(reference)
     for value in forms:
@@ -132,14 +161,14 @@ def test_ambiguous_inspection_names_full_candidates_for_an_exact_retry(served, l
     first, second = (record.id for record in records)
     assert first[:12] == second[:12] and first != second
     result = tools['inspect'](id=first[:12], links=links, workspaces='all')
-    packet = json.loads(result.content[0].text)
+    packet = shown_packet(result)
     assert result.is_error and packet['code'] == 'ambiguous_id'
     assert first in packet['error'] and second in packet['error']
     assert packet['action'] == 'call inspect again with one of the ids the error names'
     for record in records:
         reference = record.id
         result = tools['inspect'](id=reference, links=links, workspaces='all')
-        packet = json.loads(result.content[0].text)
+        packet = shown_packet(result)
         assert not result.is_error and packet['ok']
         if links:
             assert packet['inspection']['links']['of']['id'] == shown(reference)

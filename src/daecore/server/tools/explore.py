@@ -16,6 +16,8 @@ from pydantic import Field
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import ExplorePacket, PendingToolResult, explore_packet
+from daecore.server.rendering import ReplyView
+from daecore.server.scoping import current_workspace
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
 
@@ -133,6 +135,7 @@ def explore_link(
     except ValueError as exc:
         return failed('invalid_request', str(exc))
     packet: ExplorePacket | None = None
+    view = ReplyView(workspace=current_workspace(workspaces, access.workspaces))
 
     class PacketRefused(Exception):
         """The assembled response cannot be served; keep the prior cursor."""
@@ -143,7 +146,7 @@ def explore_link(
             'root': page.root, 'items': [dict(item.presentation) for item in page.items],
             'skipped': page.skipped, 'status': page.status, 'cursor': page.cursor,
             'links_changed': page.links_changed,
-        }, duration_ms=(time.perf_counter() - started) * 1000, notices=notices, first_page=cursor is None)
+        }, duration_ms=(time.perf_counter() - started) * 1000, notices=notices, first_page=cursor is None, view=view)
         if not packet['ok']:
             raise PacketRefused
 
@@ -170,7 +173,7 @@ def explore_link(
         logger.exception('explore_link walk failed')
         return failed('links_unavailable', 'links could not be read; run daecore doctor')
     assert packet is not None
-    return PendingToolResult(packet, audit={'records_read': len(page.items)})
+    return PendingToolResult(packet, audit={'records_read': len(page.items)}, view=view)
 
 
 __all__ = ['explore_link']

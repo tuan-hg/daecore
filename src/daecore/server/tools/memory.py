@@ -80,7 +80,7 @@ def remember(
 
     Returns `outcome` `created` or `reaffirmed` (the same text was already
     saved), the memory's short `id`, its `citations_revision` for update_citations,
-    and `notices` for what is still pending. A `similar_memory` notice suggests
+    and `notices` only when something needs attention. A `similar_memory` notice suggests
     an item to inspect; it never merges claims. An identical retry within an
     hour replays the committed result (`retry.replayed`);
     `mutation_outcome_unconfirmed` or `mutation_in_progress` means retry the
@@ -189,9 +189,7 @@ def _remember_result(outcome, *, notices=()):
     if outcome.workspace_id is None:
         notices.append({'code': 'workspace_unattributed', 'message':
                         'Saved without workspace attribution; the request directory is not registered.'})
-    if outcome.classification is ClassificationState.PENDING:
-        notices.extend(tool_notices(['classification_pending']))
-    elif outcome.classification is ClassificationState.UNAVAILABLE:
+    if outcome.classification is ClassificationState.UNAVAILABLE:
         notices.append({'code': 'classification_unavailable', 'message':
                         'Memory saved without current classification. Run daecore memory reclassify to repair it.'})
     from daecore.memory.records.citations import citations_revision_for

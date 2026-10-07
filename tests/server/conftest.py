@@ -14,6 +14,14 @@ def _isolated_search_cache(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _recorded_replies(monkeypatch):
+    """Each reply stays paired with the internal packet it rendered."""
+    from tests._helpers.replies import record_serializations
+
+    record_serializations(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
 def _serving_model_posture(_daecore_env_isolation, _reset_loaded_daemon_process_state, monkeypatch):
     from daecore.inference.model.assets import enforce_read_only_model_home
     from daecore.server.lifecycle import close_serving

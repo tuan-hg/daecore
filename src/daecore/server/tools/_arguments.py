@@ -12,7 +12,8 @@ from typing import Annotated
 from pydantic import Field
 
 Workspaces = Annotated[str | list[str], Field(description=(
-    "Whose source documents count: `current` (default: the request's own workspace), `all`, or a list of "
+    "Whose source documents count: `current` (default: the request's own workspace, which the reply names "
+    "in `workspace`), `all`, or a list of "
     "exact workspace names. Broaden only for a reason in the task. Saved and imported memory are "
     "installation-global whatever this says."
 ))]

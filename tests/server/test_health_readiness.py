@@ -148,7 +148,7 @@ class TestProducer:
         result, _calls = self._health(monkeypatch)
         packet = json.loads(result.content[0].text)
         readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
-        assert packet['tool'] == 'health' and packet['ok'] is True and result.is_error is False
+        assert not {'tool', 'ok'} & packet.keys() and result.is_error is False
         assert packet['readiness'] == {'memory': readiness.memory, 'index': readiness.index}
         assert 'result' not in packet
 

@@ -14,6 +14,7 @@ from daecore.server.reads.browse import PAGE_SIZE
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
+from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
 
 
@@ -25,7 +26,8 @@ def _ctx(name: str):
 
 
 def _call(tool, **kwargs) -> dict:
-    return json.loads(text_of(tool(**kwargs)))
+    """The validated packet a call built; its rendering is checked where the reply matters."""
+    return shown_packet(tool(**kwargs))
 
 
 @pytest.fixture
@@ -409,7 +411,7 @@ def test_metadata_response_budget_counts_escaped_values_and_never_truncates_coun
                                           for index in range(20)]}, duration_ms=0)
     body = text_of(PendingToolResult(result).serialize(time.perf_counter()))
     packet = json.loads(body)
-    assert not packet['ok'] and packet['code'] == 'response_limit'
+    assert not result['ok'] and packet['code'] == 'response_limit' and 'ok' not in packet
     assert len(body) <= budget
     assert not {'totals', 'groups'} & packet.keys()
     if tool_name == 'browse':

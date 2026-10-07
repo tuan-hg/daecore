@@ -15,6 +15,7 @@ from daecore.server.attribution import (
 )
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.evidence_ids import stored
+from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 MUTATORS = ('remember', 'annotate_memory', 'supersede_memory', 'merge_memories', 'revert_correction',
@@ -37,7 +38,7 @@ def tools():
 
 
 def _packet(result) -> dict:
-    return json.loads(result.content[0].text)
+    return shown_packet(result)
 
 
 def _events(store, record_id: str, event_type: str):

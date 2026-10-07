@@ -2,13 +2,14 @@
 import copy
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES, evidence_reference
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
-from tests._helpers.recall_packet import packaged
+from tests._helpers.recall_packet import packaged, rendered_size
 
 
 def _item(index, text):
@@ -137,15 +138,10 @@ def test_pending_write_is_one_unranked_sidecar_and_cannot_evict_evidence():
 
 @pytest.mark.parametrize('text', ['A whole pending memory.', 'A pending memory needs its full qualification. ' * 100])
 def test_pending_previews_disclose_only_actual_shortening(text):
-    from pydantic import TypeAdapter
-
-    from daecore.server.packets import RecallPacket
-
     pending = {'memory_id': mem_ref('pending'), 'kind': 'owned_memory', 'text': text}
     bundle = _compose([], memory_context={'pending': [pending]})
     before = copy.deepcopy(bundle)
     packet = packaged(bundle)
-    assert TypeAdapter(RecallPacket).validate_python(packet, strict=True) == packet
     assert bundle == before
     (preview,) = packet['pending']
     assert preview['id'] == shown(pending['memory_id'])
@@ -159,7 +155,7 @@ def test_pending_previews_disclose_only_actual_shortening(text):
 
 
 def test_final_shortening_disclosures_fit_the_metadata_budget():
-    from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES, serialized_size
+    from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES
 
     items = [_item(number, str(number) + ' evidence ' * 170) for number in range(20)]
     for number, item in enumerate(items):
@@ -170,8 +166,8 @@ def test_final_shortening_disclosures_fit_the_metadata_budget():
     before = copy.deepcopy(bundle)
     packet = packaged(bundle)
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
-    assert serialized_size(metadata) <= RECALL_METADATA_BUDGET_BYTES
-    assert serialized_size(packet) <= composer.RESPONSE_BUDGET_BYTES
+    assert rendered_size(metadata) <= RECALL_METADATA_BUDGET_BYTES
+    assert rendered_size(packet) <= composer.RESPONSE_BUDGET_BYTES
     assert packet['metadata_omitted'] and 'inspect(id)' in packet['inspection_hint']
     assert [item['id'] for item in packet['items']] == [shown(item['chunk_id']) for item in items]
     for original, presented in zip(items, packet['items'], strict=True):
@@ -188,7 +184,8 @@ def test_metadata_removal_can_restore_a_whole_passage_without_a_false_cut_marker
     item = _item(0, 'A complete piece of evidence. ' * 30)
     item.update(source_path='docs/' + 'x' * 140 + '.md', section_path='# ' + 'y' * 116)
     bundle = _compose([item])
-    whole = packaged(bundle)
+    whole = packets.recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None,
+                                  duration_ms=0)
     metadata = {**whole, 'items': [{**row, 'content': ''} for row in whole['items']]}
     monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.recall_delivery_size(whole) - 50)
     monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES',

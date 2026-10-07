@@ -1,0 +1,411 @@
+"""Pure MCP detail views; shared read payloads and saved outcomes stay intact.
+
+``more`` measures the rendered section: list entries, text characters, or
+object fields. Events and delivered queries count the rows the section would
+carry, not its envelope or total history. Browse's ``record_facts`` is a list of rows keyed by item id,
+in item order; its count is the number of nonempty fact rows, including neither
+bare ids nor the number of individual facts. Hidden pages expose no cursor.
+
+Body availability is the one lazy section: the producer's already-bounded
+predecessor list plus its successor supplies the count without reading bodies.
+An unchanged chain head proves a non-self successor no longer resolves. When
+expanded bodies are present, their actual size is the authority.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any, TypedDict
+
+from daecore.retrieval.presentation import evidence_roles
+from daecore.server.reads.dating import FIRST_INDEXED, passage_basis
+
+_ENVELOPE = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
+_MEMORY_SECTIONS = ('events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance')
+_PASSAGE_SECTIONS = ('context', 'hashes', 'occurrence', 'scores')
+_STATS_SECTIONS = ('attribution', 'classification', 'citations', 'facets', 'links', 'snapshot')
+_SCORE_FIELDS = ('facet_posteriors', 'facet_confidence', 'classifier_version', 'tau_version',
+                 'content_types', 'content_type', 'declared_types', 'declared_by', 'classification')
+_CITATION_FIELDS = ('edge_id', 'target_id', 'source_quote', 'source_span', 'target_quote', 'target_span', 'at')
+
+
+@dataclass(frozen=True)
+class InspectionExtras:
+    """Optional MCP enrichment. Only immutable, observed scalar facts cross here."""
+
+    creator_client: str | None = None
+    creator_model: str | None = None
+    corpus_date_basis: str | None = None
+
+
+class IncludeError(ValueError):
+    """The requested detail is outside this tool or reference lane."""
+
+
+def include_sections(tool: str, reference: str | None = None) -> tuple[str, ...]:
+    if tool == 'inspect':
+        if isinstance(reference, str) and reference.startswith(('mem_', 'imp_')):
+            return _MEMORY_SECTIONS
+        if isinstance(reference, str) and reference.startswith('corp_'):
+            return _PASSAGE_SECTIONS
+        return ()
+    if tool == 'fetch_stats':
+        return _STATS_SECTIONS
+    if tool == 'browse':
+        return ('record_facts',)
+    return ()
+
+
+def validate_include(tool: str, include, reference: str | None = None) -> frozenset[str]:
+    allowed = include_sections(tool, reference)
+    if include is None:
+        return frozenset()
+    valid = (isinstance(include, list) and all(isinstance(name, str) for name in include)
+             and len(set(include)) == len(include) and all(name in allowed for name in include))
+    if not valid:
+        lane = f' ({reference.split("_", 1)[0]} reference)' if tool == 'inspect' and isinstance(reference, str) else ''
+        raise IncludeError(f'{tool}{lane} include must be a list of distinct section names; '
+                           f'accepted: {", ".join(allowed) or "none for this reference"}')
+    return frozenset(include)
+
+
+class _EvidenceView(TypedDict):
+    id: str
+    content: str
+    roles: list[str] | None
+
+
+class MemoryInspectionView(_EvidenceView, total=False):
+    created_by: dict[str, str]
+    source_provider: str
+    created_at: str
+    updated_at: str
+    tier: str | None
+    attention: str | None
+    classification: str
+    current: bool
+    invalid_at: str
+    corroboration_count: int
+    linked_memory_ids: list[str]
+    citations: list[dict[str, Any]]
+    citations_revision: str
+    notes: list[dict[str, Any]]
+    replaces: list[str]
+    replaced_by: str
+    corrected: bool
+    events: dict[str, Any]
+    delivered_queries: dict[str, Any]
+    scores: dict[str, Any]
+    lineage: dict[str, Any]
+    lifecycle: dict[str, Any]
+    hashes: dict[str, Any]
+    bodies: dict[str, str]
+    provenance: dict[str, Any]
+    more: dict[str, int]
+
+
+class PassageInspectionView(_EvidenceView, total=False):
+    source_path: str
+    section_path: str
+    date: str
+    date_basis: str
+    corpus_date: str
+    corpus_date_basis: str
+    created_at: str
+    created_at_basis: str
+    updated_at: str
+    updated_at_basis: str
+    context: dict[str, Any]
+    hashes: dict[str, Any]
+    occurrence: dict[str, Any]
+    scores: dict[str, Any]
+    more: dict[str, int]
+
+
+class BrowseItemView(TypedDict, total=False):
+    id: str
+    recorded_at: str | None
+    time_basis: str
+    roles: list[str] | None
+    excerpt: str
+    shortened: bool
+    source_path: str
+    section_path: str
+    created_by: dict[str, str]
+    source_provider: str
+    workspace_id: str | None
+    current: bool
+
+
+class BrowseView(TypedDict, total=False):
+    items: list[BrowseItemView]
+    count: int
+    cursor: str
+    population: dict[str, Any]
+    record_facts: list[dict[str, Any]]
+    more: dict[str, int]
+
+
+class StatsView(TypedDict, total=False):
+    totals: dict[str, Any]
+    groups: dict[str, Any]
+    complete: bool
+    reason: str
+    population: dict[str, Any]
+    attribution: dict[str, Any]
+    classification: dict[str, Any]
+    citations: dict[str, Any]
+    facets: dict[str, Any]
+    links: dict[str, Any]
+    snapshot: dict[str, Any]
+    more: dict[str, int]
+
+
+@lru_cache(maxsize=4)
+def _validator(schema):
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(schema)
+
+
+def _result(packet: dict, view: dict, schema) -> dict:
+    checked = _validator(schema).validate_python(view, strict=True)
+    if checked != view:
+        raise ValueError('reply view contains fields outside its declared contract')
+    return deepcopy({**{key: value for key, value in packet.items() if key in _ENVELOPE}, **checked})
+
+
+def _known_creator(value: dict) -> dict[str, str]:
+    return {key: value[key] for key in ('client', 'model')
+            if isinstance(value.get(key), str) and value[key]}
+
+
+def _non_null(value: dict, fields) -> dict:
+    return {key: value[key] for key in fields if value.get(key) is not None}
+
+
+def _sections(view: dict, sections: dict, include: frozenset[str], *, counts: dict | None = None) -> None:
+    more = {}
+    for name, value in sections.items():
+        if name in include:
+            if value is not None:
+                view[name] = value
+        else:
+            size = counts[name] if counts is not None and name in counts else len(value) if value is not None else 0
+            if size:
+                more[name] = size
+    if more:
+        view['more'] = more
+
+
+def inspection_roles(payload: dict) -> list[str] | None:
+    """Read the inspected revision's own scores without changing the shared payload."""
+    return evidence_roles(payload.get('record') or payload.get('occurrence') or {})
+
+
+def _citation(entry: dict) -> dict:
+    return _non_null(entry, _CITATION_FIELDS)
+
+
+def _note(note: dict) -> dict:
+    shown = {key: note[key] for key in ('event_id', 'revision', 'content', 'at') if key in note}
+    if note.get('citations'):
+        shown['citations'] = [_citation(entry) for entry in note['citations']]
+    creator = _known_creator(note)
+    if creator:
+        shown['created_by'] = creator
+    return shown
+
+
+def _events(section: dict, *, notes: list[dict], citations: list[dict]) -> dict:
+    """Project duplicates only; older event-only wording remains inspectable."""
+    from daecore.memory.records.schema import MemoryEventType
+
+    known_types = {kind.value for kind in MemoryEventType}
+    rows = deepcopy(section.get('rows', []))
+    for row in rows:
+        kind = row.get('event_type')
+        if kind not in known_types:
+            continue
+        row.pop('schema_version', None)
+        metadata = row.get('metadata', {})
+        if kind in {'annotated', 'annotation_edited'}:
+            pointer = row['event_id'] if kind == 'annotated' else metadata.get('annotation_event_id')
+            if any(note['event_id'] == pointer and note['revision'] == metadata.get('revision')
+                   and note['content'] == metadata.get('content')
+                   and note.get('citations', []) == metadata.get('citations', []) for note in notes):
+                metadata.pop('content', None)
+                metadata['annotation_event_id'] = pointer
+                metadata['citations'] = [{'edge_id': entry['edge_id']} for entry in metadata.get('citations', [])]
+        elif kind == 'citations_changed':
+            metadata['added'] = [({'edge_id': entry['edge_id']} if entry in citations else entry)
+                                 for entry in metadata.get('added', [])]
+    return {**section, 'rows': rows}
+
+
+def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtras) -> dict:
+    record = payload['record']
+    owned = record['id'].startswith('mem_')
+    view = {**_non_null(record, ('id', 'content', 'created_at', 'corroboration_count')),
+            'roles': inspection_roles(payload)}
+    if record.get('updated_at') is not None and record['updated_at'] != record.get('created_at'):
+        view['updated_at'] = record['updated_at']
+    if owned:
+        creator = _known_creator({'client': extras.creator_client, 'model': extras.creator_model})
+        if creator:
+            view['created_by'] = creator
+        lifecycle = payload.get('lifecycle') or {}
+        if 'effective_tier' in lifecycle:
+            view['tier'] = lifecycle['effective_tier']
+        if 'attention' in lifecycle:
+            view['attention'] = lifecycle['attention']
+    else:
+        provider = (record.get('metadata') or {}).get('_daecore_source_kind')
+        if isinstance(provider, str) and provider:
+            view['source_provider'] = provider
+    if record.get('classification') not in (None, 'complete'):
+        view['classification'] = record['classification']
+    if record.get('current') is False:
+        view['current'] = False
+        view.update(_non_null(record, ('invalid_at',)))
+    if record.get('linked_memory_ids'):
+        view['linked_memory_ids'] = record['linked_memory_ids']
+    citations = record.get('citations', [])
+    if citations:
+        view['citations'] = [_citation(entry) for entry in citations]
+    view.update(_non_null(record, ('citations_revision',)))
+    annotations = payload.get('annotations') or {}
+    active = annotations.get('active', [])
+    if active:
+        view['notes'] = [_note(note) for note in active]
+    lineage = deepcopy(payload.get('lineage') or {})
+    if annotations.get('stale'):
+        lineage['archived_notes'] = annotations['stale']
+    predecessors = lineage.get('predecessors', [])
+    replaces = list(dict.fromkeys([*(prior['id'] for prior in predecessors),
+                                  *([lineage['replacement_of']] if lineage.get('replacement_of') else []),
+                                  *lineage.get('merge_of', [])]))
+    if replaces:
+        view.update(replaces=replaces, corrected=True)
+    elif lineage.get('correction'):
+        # Erasure can remove the references while retained correction evidence stands.
+        view['corrected'] = True
+    successor = lineage.get('superseded_by')
+    if successor:
+        view['replaced_by'] = successor
+    provenance = {key: record[key] for key in ('workspace_id', 'origin', 'origin_subtype', 'continuity')
+                  if key in record}
+    for key in ('provenance', 'metadata'):
+        if record.get(key):
+            provenance[key] = record[key]
+    hashes = _non_null(record, ('revision_identity',))
+    bindings = [{**_non_null(entry, ('edge_id', 'target_binding'))} for entry in citations]
+    for note in active:
+        bindings.extend({'annotation_event_id': note['event_id'], 'revision': note['revision'],
+                         **_non_null(entry, ('edge_id', 'target_binding'))} for entry in note.get('citations', []))
+    if bindings:
+        hashes['citations'] = bindings
+    shown_notes = [*active, *(annotations.get('stale', []) if 'lineage' in include else [])]
+    known_citations = [*citations, *(entry for note in shown_notes for entry in note.get('citations', []))]
+    events = _events(payload['events'], notes=shown_notes, citations=known_citations) if 'events' in payload else None
+    sections = {
+        'events': events, 'delivered_queries': payload.get('delivered_queries'),
+        'scores': {key: record[key] for key in _SCORE_FIELDS if key in record},
+        'lineage': lineage, 'lifecycle': payload.get('lifecycle'), 'hashes': hashes,
+        'bodies': payload.get('expanded_bodies'), 'provenance': provenance,
+    }
+    body_ids = {prior['id'] for prior in predecessors}
+    if successor and (successor == record['id'] or lineage.get('chain_head') != record['id']):
+        body_ids.add(successor)
+    _sections(view, sections, include, counts={
+        'events': len(events.get('rows', [])) if events else 0,
+        'delivered_queries': len((payload.get('delivered_queries') or {}).get('rows', [])),
+        'bodies': len(payload['expanded_bodies']) if 'expanded_bodies' in payload else len(body_ids),
+    })
+    return view
+
+
+def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtras) -> dict:
+    occurrence = payload['occurrence']
+    view = {**_non_null(occurrence, ('id', 'content', 'source_path', 'section_path')),
+            'roles': inspection_roles(payload)}
+    for key in ('date', 'corpus_date', 'created_at', 'updated_at'):
+        if occurrence.get(key) is not None:
+            view[key] = occurrence[key]
+            basis = (extras.corpus_date_basis if key == 'corpus_date'
+                     else passage_basis('date', None) if key == 'date' else FIRST_INDEXED)
+            if basis is not None:
+                view[key + '_basis'] = basis
+    _sections(view, {
+        'context': payload.get('context'), 'hashes': occurrence.get('identities'),
+        'occurrence': {key: occurrence[key] for key in (
+            'origin', 'origin_subtype', 'governance', 'corpus_state', 'parent_id',
+            'passage_ordinal', 'passage_count', 'title', 'source', 'workspace_id', 'workspace_root') if key in occurrence},
+        'scores': {key: occurrence[key] for key in _SCORE_FIELDS if key in occurrence},
+    }, include)
+    return view
+
+
+def inspection_view(packet: dict, *, include: frozenset[str], extras: InspectionExtras) -> dict:
+    if not packet['ok']:
+        return deepcopy(packet)
+    payload = packet['inspection']
+    if payload.get('lane') == 'links':
+        return deepcopy(packet)
+    if 'record' in payload:
+        return _result(packet, _memory_view(payload, include, extras), MemoryInspectionView)
+    return _result(packet, _passage_view(payload, include, extras), PassageInspectionView)
+
+
+def _population(packet: dict) -> dict:
+    population = packet.get('population') or {}
+    requested = (population.get('filters') or {}).get('id_prefix', ['mem_', 'imp_', 'corp_'])
+    lanes = population.get('id_prefix')
+    return {'id_prefix': lanes} if lanes is not None and set(lanes) != set(requested) else {}
+
+
+def stats_view(packet: dict, *, include: frozenset[str], scope_workspace_id: str | None) -> dict:
+    if not packet['ok']:
+        return deepcopy(packet)
+    view = {key: packet[key] for key in ('totals', 'groups') if key in packet}
+    if packet.get('complete') is False:
+        view['complete'] = False
+        view.update(_non_null(packet, ('reason',)))
+    if population := _population(packet):
+        view['population'] = population
+    # Explanatory strings have known locations. Bucket keys and retained data
+    # are opaque; a field called "note" inside a grouping key is still data.
+    sections = {key: {field: value for field, value in packet[key].items() if field not in {'unit', 'note'}}
+                for key in _STATS_SECTIONS if key in packet}
+    _sections(view, sections, include)
+    return _result(packet, view, StatsView)
+
+
+def browse_view(packet: dict, *, include: frozenset[str], scope_workspace_id: str | None) -> dict:
+    if not packet['ok']:
+        return deepcopy(packet)
+    items, facts = [], []
+    for item in packet['items']:
+        shown = {key: item[key] for key in ('id', 'recorded_at', 'time_basis', 'roles', 'excerpt') if key in item}
+        if item.get('shortened'):
+            shown['shortened'] = True
+        shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider')))
+        if 'workspace_id' in item and item['workspace_id'] != scope_workspace_id:
+            shown['workspace_id'] = item['workspace_id']
+        if item.get('current') is False:
+            shown['current'] = False
+        if item['id'].startswith('mem_'):
+            if creator := _known_creator(item.get('created_by') or {}):
+                shown['created_by'] = creator
+        fact = {key: item[key] for key in ('classification', 'citations', 'lifecycle', 'tier') if key in item}
+        if fact:
+            facts.append({'id': item['id'], **fact})
+        items.append(shown)
+    view = {'items': items, 'count': packet['count']}
+    if packet.get('cursor') is not None:
+        view['cursor'] = packet['cursor']
+    if population := _population(packet):
+        view['population'] = population
+    _sections(view, {'record_facts': facts}, include)
+    return _result(packet, view, BrowseView)

@@ -1,7 +1,6 @@
 """Correction evidence is checked in one current read snapshot, without builds."""
 from __future__ import annotations
 
-import json
 from contextlib import closing
 
 import pytest
@@ -12,8 +11,9 @@ from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.replies import shown_packet
 from tests._helpers.serving_index import create_index
-from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
+from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def test_an_absent_reference_never_schedules_an_index_build(correction_store, mo
     serving, store, target = correction_store
     builds = []
     monkeypatch.setattr(serving.index_rebuilds, 'rebuild', lambda: builds.append(True))
-    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}])))
+    result = shown_packet(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}]))
     serving.close()
     assert not builds, 'validating an exact reference started a full index build'
     assert result['ok'] is False and result['code'] == 'citation_lookup_failed'
@@ -83,10 +83,10 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
             yield value
 
     monkeypatch.setattr(searcher, 'read_snapshot', counted)
-    result = json.loads(text_of(correction.annotate_memory(
+    result = shown_packet(correction.annotate_memory(
         target.id, 'A note with several sources.', model='claude-test',
         citations=[{'target_id': ref} for ref in [*refs, refs[0]]],
-    )))
+    ))
     assert result['ok'] is True
     assert len(snapshots) == 1
     assert len(store.get(target.id).metadata['annotations'][0]['citations']) == 3
@@ -124,9 +124,9 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     records = document_id('ws-test', 'data/records.jsonl')
 
     def annotate(content, citations):
-        return json.loads(text_of(correction.annotate_memory(
+        return shown_packet(correction.annotate_memory(
             target.id, content, model='claude-test', citations=citations,
-        )))
+        ))
 
     assert annotate('The guide and its records.', [
         {'target_id': guide}, {'target_id': install, 'target_quote': 'Run the installer.'},
@@ -223,7 +223,7 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         return value
 
     monkeypatch.setattr(reference_module, 'resolve_evidence_reference', flip_between_reads)
-    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': reference}])))
+    result = shown_packet(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': reference}]))
     assert len(calls) >= 2, 'the retired reader was not retried'
     assert result['ok'] is retained
     if retained:

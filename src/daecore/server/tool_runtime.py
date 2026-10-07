@@ -32,6 +32,7 @@ from daecore.server.attribution import (  # noqa: E402
 )
 from daecore.server.lifecycle import ServingWarming, get_context
 from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
+from daecore.server.tool_inventory import write_audit_tools
 from daecore.server.work import ServingClosed
 
 _T = TypeVar('_T')
@@ -250,33 +251,6 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
     _CONTENT_READINESS_TOOLS.update(content_readiness_tools)
     _TOOL_ARGUMENT_NAMES.clear()
     _TOOL_ARGUMENT_NAMES.update(argument_names)
-
-
-@functools.cache
-def write_audit_tools() -> frozenset[str]:
-    """The public tools whose operations mutate memory.
-
-    A call to one of them is audited as `write_audit` and runs through the
-    memory-mutation path; every other tool's call is a `read_audit` row, so
-    a session's Daecore use can be counted on both sides from one plaintext
-    log. Derived from the operation registry, the one owner of which
-    entrypoints mutate, so a new mutating tool needs no second list; a test
-    pins the expected set. Resolved lazily and once: the registry is not
-    needed to import this module, and no guarded call walks it again.
-    """
-    from daecore.operations.registry import (
-        MCP_ENTRYPOINT_OPERATION_TYPES,
-        OPERATION_REGISTRY,
-    )
-
-    return frozenset(
-        name
-        for name, operation_type in MCP_ENTRYPOINT_OPERATION_TYPES.items()
-        if any(
-            claim.effect.value != 'observe'
-            for claim in OPERATION_REGISTRY[operation_type].authorities
-        )
-    )
 
 
 # Runtime refusals arrive as MCP errors; the row names them, not their text.

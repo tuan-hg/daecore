@@ -32,7 +32,7 @@ def test_write_audit_tools_are_the_six_public_write_tools() -> None:
     """The set is derived from the operation registry; this pins what the
     registry currently says so a mutating entrypoint cannot appear or vanish
     from the audit unnoticed."""
-    from daecore.server.tool_runtime import write_audit_tools
+    from daecore.server.tool_inventory import write_audit_tools
 
     assert write_audit_tools() == frozenset({
         'remember',
@@ -147,7 +147,8 @@ def test_a_reply_that_fails_to_serialize_is_not_recorded_as_served(tmp_path, mon
 
     @tool_runtime.mcp_tool_guard('recall')
     def recall(query: str, ctx=None) -> dict:
-        return PendingToolResult({'tool': 'recall', 'ok': True, 'outcome': 'served', 'items': [object()]},
+        return PendingToolResult({'tool': 'recall', 'ok': True, 'outcome': 'served',
+                                  'items': [{'id': 'mem_0123', 'content': object()}]},
                                  audit={'records_read': 1})
 
     _through_middleware('recall', _as_sdk(lambda: recall('q', ctx=None)))

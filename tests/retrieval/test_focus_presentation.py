@@ -15,8 +15,9 @@ from daecore.retrieval.presentation import (
     strict_roles,
 )
 from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES, recall_packet, serialized_size
+from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
-from tests._helpers.recall_packet import packaged
+from tests._helpers.recall_packet import packaged, rendered_size
 
 
 def atom(i, *roles):
@@ -48,7 +49,9 @@ def test_focus_maps_point_to_original_positions_and_never_change_evidence():
     for bundle in outputs.values():
         assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
         assert [item['presentation']['rank'] for item in bundle['items']] == [1, 2, 3, 4]
-        assert all('roles' not in item['presentation'] for item in bundle['items'])
+        assert [item['presentation']['roles'] for item in bundle['items']] == [
+            ['procedure'], ['constraint'], ['mechanism', 'trap'], ['decision'],
+        ]
     assert items == before
 
 
@@ -108,8 +111,8 @@ def test_a_classified_passage_without_the_role_is_neither_possible_nor_unlabeled
 
 def test_optional_fields_are_absent_in_the_published_schema_and_value():
     adapter = TypeAdapter(PresentedEvidence)
-    item = {'rank': 1, 'id': mem_ref('one')}
-    assert set(adapter.json_schema()['required']) == {'rank', 'id'}
+    item = {'rank': 1, 'id': mem_ref('one'), 'roles': None}
+    assert set(adapter.json_schema()['required']) == {'rank', 'id', 'roles'}
     assert adapter.validate_python(item) == item
 
 
@@ -192,8 +195,7 @@ def test_source_path_is_an_exact_locator_or_omitted(path):
         assert 'source_path' not in item
         assert item['metadata_omitted']
         assert 'inspect(id)' in packet['inspection_hint']
-    assert 'indexed snapshots' in packet['evidence_policy']
-    assert 'existing authority' in packet['evidence_policy']
+    assert packet['evidence_policy'] == SOURCE_EVIDENCE_LINE
 
 
 def test_owned_only_recall_does_not_invent_a_source_repair_need():
@@ -201,8 +203,7 @@ def test_owned_only_recall_does_not_invent_a_source_repair_need():
     owned.update(chunk_id=None, memory_id=mem_ref('owned-only'), kind='owned_memory',
                  channel='memory', source_path=None)
     packet = packaged(compose([owned], 'general'))
-    assert 'verified truth' in packet['evidence_policy']
-    assert 'Source excerpts' not in packet['evidence_policy']
+    assert packet['evidence_policy'] == EVIDENCE_LINE
     assert packet['items'][0]['content'] == owned['text']
 
 
@@ -215,4 +216,4 @@ def test_metadata_budget_counts_the_serialized_package_for_every_focus(focus):
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     for item in packet['items']:
         item['content'] = ''
-    assert serialized_size(packet) <= RECALL_METADATA_BUDGET_BYTES
+    assert rendered_size(packet) <= RECALL_METADATA_BUDGET_BYTES

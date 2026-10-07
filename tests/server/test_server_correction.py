@@ -475,7 +475,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
 
         for result in results:
             packet = json.loads(_text(result))
-            assert not packet['ok']
+            assert result.is_error
             assert packet['code'] == 'pending_correction_collision'
             assert 'finish that correction' in packet['error']
         assert len(store.list_events()) == events
@@ -508,12 +508,13 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return remember(content, **kwargs)
 
         with mock.patch.object(store, 'remember', side_effect=retire_before_mint):
-            result = json.loads(_text(server_tools_correction.supersede_memory(
+            reply = server_tools_correction.supersede_memory(
                 target_memory_id=target.id, correction_reason='move the port',
                 new_content='The proposed replacement port.', model=None,
-            )))
+            )
+        result = json.loads(_text(reply))
 
-        assert not result['ok']
+        assert reply.is_error
         assert result['code'] == 'correction_failed'
         assert 'pending correction target' in result['error']
         assert [record.id for record in store.list_records(include_inactive=True)] == [target.id]

@@ -1,0 +1,363 @@
+"""MCP views disclose retained detail without changing the shared read or envelope."""
+from __future__ import annotations
+
+import copy
+import json
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.memory import evidence_inspection
+from daecore.memory.evidence_inspection import _record_payload, inspect_evidence
+from daecore.memory.records.annotations import build_note_entry
+from daecore.memory.records.citations import CitationTarget, build_citation_entry
+from daecore.memory.records.schema import (
+    ANNOTATIONS_KEY,
+    MemoryEvent,
+    MemoryEventType,
+    annotation_revision,
+)
+from daecore.server.packets import (
+    browse_packet,
+    inspection_result,
+    shortened_references,
+    stats_packet,
+)
+from daecore.server.reply_views import (
+    IncludeError,
+    InspectionExtras,
+    browse_view,
+    include_sections,
+    inspection_view,
+    stats_view,
+    validate_include,
+)
+from tests._helpers.evidence_ids import corp_ref, evt_ref, imp_ref, mem_ref
+from tests._helpers.records import make_record
+from tests.retrieval.test_roles import stamp
+
+_AT = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+def memory_packet():
+    record = make_record('The stored memory, in full.', created_at=_AT, updated_at=_AT, **stamp(decision=1))
+    support = make_record('support')
+    citation = build_citation_entry(
+        source_record=record, target=CitationTarget(support.id, support.content, {
+            'incarnation_id': support.incarnation_id, 'content_revision': support.correction_revision_identity,
+        }), source_quote=None, target_quote='support', now=_AT,
+    )
+    record.citations = [citation]
+    note_id = evt_ref('note')
+    note = build_note_entry(event_id=note_id, revision=annotation_revision(note_id), content='Exact note.',
+                            citations=[citation], at=_AT, client='Claude Code', model=None)
+    record.metadata[ANNOTATIONS_KEY] = [note]
+    record.metadata['custom'] = {'null': None, 'empty': []}
+    events = [MemoryEvent(record.id, MemoryEventType.CREATED, created_at=_AT,
+                         metadata={'client': 'Codex', 'model': 'model-a'})]
+    events.append(MemoryEvent(record.id, MemoryEventType.ANNOTATED, created_at=_AT, event_id=note_id,
+                              metadata={'content': note['content'], 'citations': [citation],
+                                        'revision': note['revision'], 'client': 'Claude Code', 'model': None,
+                                        'session': None}))
+    stored = {**_record_payload(record), 'classification': 'complete'}
+    store = SimpleNamespace(get=lambda reference: record if reference == record.id else None,
+                            subject_events_for_record=lambda _: events, predecessors_of=lambda _: [],
+                            backend=SimpleNamespace(has_pending_classification=lambda _: False))
+    with pytest.MonkeyPatch.context() as patch:
+        # One event per page, so the second one needs a continuation.
+        patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
+        produced = inspect_evidence(record.id, store=store, now=_AT)
+    payload = {'schema_version': 5, 'kind': 'evidence_inspection', 'lane': 'owned_memory',
+               'record': stored,
+               'annotations': produced['annotations'],
+               'events': produced['events'],
+               'lifecycle': {'effective_tier': 'short', 'attention': 'active', 'credited_deliveries': 0},
+               'lineage': {'chain_head': record.id, 'predecessors': [
+                   {'id': mem_ref('prior'), 'revision_identity': 'c' * 64, 'invalid_at': _AT.isoformat()}],
+                           'predecessors_total': 1, 'replacement_of': mem_ref('prior'), 'merge_of': [],
+                           'superseded_by': None, 'correction': {'reason': 'Fixed'}, 'authors': []},
+               'delivered_queries': {'total': 0, 'returned': 0, 'truncated': False, 'rows': []},
+               'expanded_bodies': {mem_ref('prior'): 'Earlier exact body.'}}
+    packet = inspection_result(outcome='served', duration_ms=1, inspection=payload).packet
+    packet['notices'] = [{'code': 'test_notice', 'message': 'A meaningful notice.'}]
+    return packet
+
+
+def passage_packet():
+    return inspection_result(outcome='served', duration_ms=1, inspection={
+        'schema_version': 5, 'kind': 'evidence_inspection', 'lane': 'source_projection',
+        'occurrence': {'id': corp_ref('passage'), 'content': 'Title\nHeading\nThe whole passage.',
+                       'source_path': 'docs/a.md', 'section_path': 'Heading', 'workspace_root': 'C:/work',
+                       'date': '2026-01-01', 'corpus_date': '2025-12-31',
+                       'created_at': _AT.isoformat(), 'updated_at': _AT.isoformat(),
+                       'workspace_id': 'ws-a', 'origin': 'authored', 'governance': 'source',
+                       'corpus_state': 'live', 'parent_id': None, 'passage_ordinal': 0, 'passage_count': 1,
+                       'title': 'Title', 'source': 'docs', 'identities': {'passage_content_hash': 'a' * 64},
+                       **stamp(trap=1), 'declared_by': 'frontmatter', 'declared_types': ['procedure']},
+        'context': {'parent_excerpt': None, 'siblings': [{'id': corp_ref('neighbor'), 'excerpt': 'Nearby.'}]},
+        'lifecycle': None, 'lineage': None, 'delivered_queries': None,
+        'source_note': 'Old source explanation', 'lineage_note': 'No history',
+    }).packet
+
+
+def test_memory_default_is_closed_and_preserves_action_pointers():
+    packet = memory_packet()
+    before = copy.deepcopy(packet)
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(creator_client='Codex'))
+    assert set(result) == {
+        'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
+        'tier', 'attention', 'roles', 'citations', 'citations_revision', 'notes', 'replaces', 'corrected', 'more',
+    }
+    assert result['content'] == 'The stored memory, in full.'
+    assert result['created_by'] == {'client': 'Codex'}
+    assert result['roles'] == ['decision']
+    assert result['tier'] == 'short' and result['attention'] == 'active'
+    assert result['corrected'] is True and result['replaces'] == [mem_ref('prior')]
+    note = result['notes'][0]
+    assert note['event_id'] == evt_ref('note') and note['revision'] == annotation_revision(evt_ref('note'))
+    assert note['created_by'] == {'client': 'Claude Code'} and note['content'] == 'Exact note.'
+    assert 'target_binding' not in result['citations'][0] and 'source_quote' not in result['citations'][0]
+    assert result['citations'][0]['target_span'] == [0, 7]
+    assert result['citations'][0]['at'] and note['at']
+    for key in ('tool', 'ok', 'outcome', 'duration_ms', 'notices'):
+        assert result[key] == packet[key]
+    assert packet == before
+
+
+@pytest.mark.parametrize('factory', [memory_packet, passage_packet])
+def test_all_omitted_section_counts_match_the_rendered_section(factory):
+    packet = factory()
+    payload = packet['inspection']
+    reference = (payload.get('record') or payload['occurrence'])['id']
+    before = copy.deepcopy(packet)
+    hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    full = inspection_view(packet, include=frozenset(include_sections('inspect', reference)), extras=InspectionExtras())
+    assert 'more' not in full
+    for section, size in hidden['more'].items():
+        assert section not in hidden
+        assert size == len(full[section]['rows'] if section == 'events' else full[section])
+    assert full['scores']['facet_posteriors']
+    assert packet == before
+
+
+def test_hidden_events_never_expose_a_continuation_and_inclusion_keeps_the_page():
+    packet = memory_packet()
+    hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    shown = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras())
+    assert hidden['more']['events'] == 1 and 'events' not in hidden
+    assert shown['events']['total'] == 2 and shown['events']['returned'] == 1
+    assert shown['events']['continuation'] == packet['inspection']['events']['continuation']
+    assert 'schema_version' not in shown['events']['rows'][0]
+
+
+def test_bodies_are_disclosed_without_loading_them_and_empty_sections_stay_empty():
+    packet = memory_packet()
+    del packet['inspection']['expanded_bodies']
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    assert result['more']['bodies'] == 1
+    packet['inspection']['lineage'] = None
+    packet['inspection']['events'] = {'total': 0, 'returned': 0, 'continuation': None, 'rows': []}
+    result = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras())
+    assert 'bodies' not in result['more']
+    assert result['events'] == packet['inspection']['events']
+
+
+@pytest.mark.parametrize('expanded', [False, True])
+@pytest.mark.parametrize('successor_exists', [False, True])
+def test_body_count_uses_the_producers_resolved_lineage(expanded, successor_exists):
+    successor = make_record('successor exact text')
+    record = make_record('retired exact text', superseded_by=successor.id, invalid_at=_AT)
+    present = {record.id: record, **({successor.id: successor} if successor_exists else {})}
+    store = SimpleNamespace(subject_events_for_record=lambda _: [],
+                            backend=SimpleNamespace(has_pending_classification=lambda _: False),
+                            predecessors_of=lambda _: [], get=present.get)
+    payload = inspect_evidence(record.id, store=store, include_bodies=expanded, now=_AT)
+    packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
+    hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    assert hidden.get('more', {}).get('bodies', 0) == int(successor_exists)
+    if expanded:
+        shown = inspection_view(packet, include=frozenset({'bodies'}), extras=InspectionExtras())
+        assert shown['bodies'] == ({successor.id: successor.content} if successor_exists else {})
+
+
+def test_unknown_and_retired_memory_facts_survive():
+    packet = memory_packet()
+    record = packet['inspection']['record']
+    record.update(classifier_version='older', classification='pending', current=False, invalid_at=_AT.isoformat(),
+                  updated_at='2026-02-02', corroboration_count=2, linked_memory_ids=[mem_ref('linked')])
+    packet['inspection']['lineage']['superseded_by'] = mem_ref('next')
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    assert result['roles'] is None and result['classification'] == 'pending'
+    assert result['current'] is False and result['invalid_at'] == _AT.isoformat()
+    assert result['replaced_by'] == mem_ref('next') and result['updated_at'] == '2026-02-02'
+    assert result['corroboration_count'] == 2 and result['linked_memory_ids'] == [mem_ref('linked')]
+    assert 'created_by' not in result
+
+
+def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creator():
+    packet = memory_packet()
+    record = packet['inspection']['record']
+    record.update(id=imp_ref(), origin='imported', metadata={'_daecore_source_kind': 'codex'})
+    record['citations_revision'] = None
+    packet['inspection'].update(lane='mirrored_memory', lifecycle=None, lineage=None, delivered_queries=None)
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(creator_client='wrong'))
+    assert result['source_provider'] == 'codex'
+    assert not {'created_by', 'tier', 'attention', 'replaces', 'corrected'} & result.keys()
+
+
+def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
+    packet = passage_packet()
+    result = inspection_view(packet, include=frozenset({'occurrence', 'scores'}),
+                             extras=InspectionExtras(corpus_date_basis='last_committed'))
+    assert result['content'] == packet['inspection']['occurrence']['content']
+    assert result['occurrence']['workspace_root'] == 'C:/work' and 'workspace_root' not in result
+    assert result['source_path'] == 'docs/a.md'
+    assert result['date_basis'] == 'dated_in_document' and result['corpus_date_basis'] == 'last_committed'
+    assert result['created_at_basis'] == result['updated_at_basis'] == 'first_indexed'
+    assert result['occurrence']['passage_ordinal'] == 0
+    assert result['scores']['declared_by'] == 'frontmatter'
+    packet['inspection']['occurrence']['workspace_root'] = None
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    assert 'workspace_root' not in result and 'corpus_date_basis' not in result
+
+
+def test_event_projection_preserves_unknown_payloads_and_older_only_wording():
+    packet = memory_packet()
+    note = packet['inspection']['annotations']['active'][0]
+    current = {'event_type': 'annotated', 'event_id': note['event_id'], 'record_id': packet['inspection']['record']['id'],
+               'schema_version': 1, 'metadata': {key: note[key] for key in ('revision', 'content', 'citations')}}
+    old = copy.deepcopy(current)
+    old['metadata'].update(content='Older wording retained only in history.', revision='d' * 32)
+    unknown = {'event_type': 'future_event', 'schema_version': 900, 'metadata':
+               {'id': mem_ref('opaque'), 'content': 'Uninterpreted', 'null': None, 'empty': [], 'false': False}}
+    citation = packet['inspection']['record']['citations'][0]
+    citation_event = {'event_type': 'citations_changed', 'schema_version': 1,
+                      'metadata': {'added': [citation, {**citation, 'target_quote': 'Earlier support'}], 'removed': []}}
+    packet['inspection']['events'] = {'total': 4, 'returned': 4, 'continuation': None,
+                                     'rows': [current, old, unknown, citation_event]}
+    before = copy.deepcopy(packet)
+    result = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras())
+    rows = result['events']['rows']
+    assert 'content' not in rows[0]['metadata']
+    assert rows[0]['metadata']['annotation_event_id'] == note['event_id']
+    assert rows[1]['metadata']['content'] == 'Older wording retained only in history.'
+    assert rows[3]['metadata']['added'][0] == {'edge_id': citation['edge_id']}
+    assert rows[3]['metadata']['added'][1]['target_quote'] == 'Earlier support'
+    assert shortened_references(result)['events']['rows'][2] == unknown
+    assert packet == before
+
+
+def test_archived_notes_and_opaque_provenance_remain_reachable():
+    packet = memory_packet()
+    archived = {**packet['inspection']['annotations']['active'][0], 'content': 'Archived note'}
+    packet['inspection']['annotations']['stale'] = [archived]
+    result = inspection_view(packet, include=frozenset({'lineage', 'provenance', 'hashes'}), extras=InspectionExtras())
+    assert result['lineage']['archived_notes'] == [archived]
+    assert result['provenance']['metadata']['custom'] == {'null': None, 'empty': []}
+    assert result['hashes']['citations'][0]['target_binding'] == packet['inspection']['record']['citations'][0]['target_binding']
+
+
+def test_included_occurrence_counts_and_provenance_preserve_explicit_unknowns():
+    packet = passage_packet()
+    packet['inspection']['occurrence'].update(passage_count=None, workspace_id=None)
+    result = inspection_view(packet, include=frozenset({'occurrence'}), extras=InspectionExtras())
+    assert result['occurrence']['passage_count'] is None
+    assert result['occurrence']['workspace_id'] is None
+    assert result['occurrence']['parent_id'] is None
+    packet = memory_packet()
+    packet['inspection']['record']['workspace_id'] = None
+    result = inspection_view(packet, include=frozenset({'provenance'}), extras=InspectionExtras())
+    assert result['provenance']['workspace_id'] is None
+
+
+@pytest.mark.parametrize('tool,reference', [('inspect', mem_ref()), ('inspect', imp_ref()),
+                                         ('inspect', corp_ref()), ('browse', None), ('fetch_stats', None)])
+def test_include_validation_lists_the_correct_lane(tool, reference):
+    allowed = include_sections(tool, reference)
+    assert validate_include(tool, None, reference) == frozenset()
+    assert validate_include(tool, list(allowed), reference) == frozenset(allowed)
+    for bad in ('events', {}, True, ['unknown'], [allowed[0], allowed[0]], [1], [['events']], ('events',)):
+        with pytest.raises(IncludeError) as error:
+            validate_include(tool, bad, reference)
+        assert all(name in str(error.value) for name in allowed)
+    if tool == 'inspect':
+        with pytest.raises(IncludeError):
+            validate_include(tool, ['context' if reference.startswith(('mem_', 'imp_')) else 'lineage'], reference)
+
+
+def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
+    source = {'complete': True, 'unit': 'records', 'totals': {'records': 0},
+              'groups': {'dimensions': ['creator_model'], 'buckets': [{'key': {'creator_model': None}, 'records': 0}]},
+              'attribution': {'creator_model': {'known': 0, 'unknown': None}, 'note': 'explanation'},
+              'classification': {'complete': 0, 'incomplete': 0, 'unit': 'owned'},
+              'citations': {'cited': 0, 'population': 0, 'unit': 'current'},
+              'facets': {'strict': {}, 'unscored': 0, 'unit': 'labels'},
+              'links': {'counts': {}, 'note': 'explanation'}, 'snapshot': {'index_revision': None},
+              'population': {'id_prefix': ['mem_', 'imp_'], 'filters': {'created_by': {'client': 'Codex'}}}}
+    packet = stats_packet(source, duration_ms=1)
+    before = copy.deepcopy(packet)
+    hidden = stats_view(packet, include=frozenset(), scope_workspace_id=None)
+    full = stats_view(packet, include=frozenset(include_sections('fetch_stats')), scope_workspace_id=None)
+    assert 'complete' not in hidden and hidden['totals']['records'] == 0
+    assert hidden['population'] == {'id_prefix': ['mem_', 'imp_']}
+    assert full['groups'] == source['groups']
+    assert full['attribution']['creator_model'] == {'known': 0, 'unknown': None}
+    assert full['snapshot']['index_revision'] is None
+    assert all(size == len(full[name]) for name, size in hidden['more'].items())
+    assert packet == before
+    packet.update(complete=False, reason='The count could not finish.')
+    result = stats_view(packet, include=frozenset(), scope_workspace_id=None)
+    assert result['complete'] is False and result['reason'] == packet['reason']
+
+
+def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
+    rows = [
+        {'id': mem_ref('one'), 'recorded_at': None, 'time_basis': 'recorded', 'roles': None,
+         'excerpt': 'Memory', 'shortened': False, 'workspace_id': 'ws-a', 'current': True,
+         'created_by': {'client': 'Codex', 'model': None}, 'classification': 'pending', 'citations': 0},
+        {'id': mem_ref('two'), 'recorded_at': '2026-01-02', 'time_basis': 'recorded', 'roles': ['observation'],
+         'excerpt': 'Retired memory', 'shortened': True, 'workspace_id': 'ws-b', 'current': False, 'tier': 'short'},
+        {'id': corp_ref(), 'recorded_at': None, 'time_basis': 'unknown', 'roles': None,
+         'excerpt': 'Passage', 'shortened': False, 'source_path': 'a.md', 'section_path': 'Heading',
+         'workspace_id': None},
+    ]
+    packet = browse_packet({'items': rows, 'cursor': None, 'order': 'recorded_desc',
+                            'population': {'id_prefix': ['mem_', 'imp_', 'corp_'], 'filters': {}}}, duration_ms=1)
+    before = copy.deepcopy(packet)
+    hidden = browse_view(packet, include=frozenset(), scope_workspace_id='ws-a')
+    full = browse_view(packet, include=frozenset({'record_facts'}), scope_workspace_id='ws-a')
+    assert hidden['more'] == {'record_facts': 2}
+    assert full['record_facts'] == [{'id': rows[0]['id'], 'classification': 'pending', 'citations': 0},
+                                    {'id': rows[1]['id'], 'tier': 'short'}]
+    assert len(full['record_facts']) == hidden['more']['record_facts']
+    assert [item['id'] for item in full['items']] == [item['id'] for item in rows]
+    assert full['items'][0]['roles'] is None and full['items'][0]['recorded_at'] is None
+    assert full['items'][0]['created_by'] == {'client': 'Codex'}
+    assert 'workspace_id' not in full['items'][0] and full['items'][1]['workspace_id'] == 'ws-b'
+    assert full['items'][2]['workspace_id'] is None
+    assert full['items'][1]['current'] is False and full['items'][1]['shortened'] is True
+    assert not {'cursor', 'order', 'population'} & full.keys()
+    assert packet == before
+
+
+@pytest.mark.parametrize('view', [inspection_view, stats_view, browse_view])
+def test_failure_packet_is_preserved_without_any_view_requirements(view):
+    packet = {'tool': 'inspect', 'ok': False, 'outcome': 'refused', 'duration_ms': 0,
+              'code': 'unavailable', 'error': 'Unavailable', 'retryable': False,
+              'notices': [], 'requested_id': 'bad', 'action': 'retry'}
+    options = {'extras': InspectionExtras()} if view is inspection_view else {'scope_workspace_id': None}
+    assert view(packet, include=frozenset(), **options) == packet
+
+
+def test_cli_json_and_markdown_are_unchanged_after_mcp_projection():
+    from daecore.cli.retrieval_commands.inspection import render_inspection_markdown
+
+    payload = memory_packet()['inspection']
+    before_json = json.dumps(payload, sort_keys=True)
+    before_markdown = render_inspection_markdown(payload)
+    pending = inspection_result(outcome='served', duration_ms=0, inspection=payload)
+    inspection_view(pending.packet, include=frozenset(include_sections('inspect', payload['record']['id'])),
+                    extras=InspectionExtras(creator_client='Codex'))
+    assert json.dumps(payload, sort_keys=True) == before_json
+    assert render_inspection_markdown(payload) == before_markdown

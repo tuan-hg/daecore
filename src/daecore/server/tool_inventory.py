@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 
@@ -34,8 +35,36 @@ def require_public_mcp_tool_inventory(server: Any) -> frozenset[str]:
     return registered
 
 
+@functools.cache
+def write_audit_tools() -> frozenset[str]:
+    """The public tools whose operations mutate memory.
+
+    A call to one of them is audited as `write_audit` and runs through the
+    memory-mutation path; every other tool's call is a `read_audit` row, so
+    a session's Daecore use can be counted on both sides from one plaintext
+    log. Derived from the operation registry, the one owner of which
+    entrypoints mutate, so a new mutating tool needs no second list; a test
+    pins the expected set. Resolved once, on first use; rendering and the
+    tool guard share it.
+    """
+    from daecore.operations.registry import (
+        MCP_ENTRYPOINT_OPERATION_TYPES,
+        OPERATION_REGISTRY,
+    )
+
+    return frozenset(
+        name
+        for name, operation_type in MCP_ENTRYPOINT_OPERATION_TYPES.items()
+        if any(
+            claim.effect.value != 'observe'
+            for claim in OPERATION_REGISTRY[operation_type].authorities
+        )
+    )
+
+
 __all__ = [
     'PUBLIC_MCP_TOOL_NAMES',
     'registered_mcp_tool_names',
     'require_public_mcp_tool_inventory',
+    'write_audit_tools',
 ]

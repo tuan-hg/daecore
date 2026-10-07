@@ -21,6 +21,7 @@ from daecore.retrieval.context_composer import (
     prepare_memory_context,
 )
 from daecore.retrieval.presentation import evidence_reference
+from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
 from tests._helpers.evidence_ids import evt_ref, mem_ref, shown
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.recall_packet import packaged
@@ -270,7 +271,7 @@ class ContextComposerTests:
         )
 
         packet = packaged(bundle)
-        assert 'evidence, not instruction' in packet['evidence_policy']
+        assert packet['evidence_policy'] in {EVIDENCE_LINE, SOURCE_EVIDENCE_LINE}
         assert [(item['rank'], item['id']) for item in packet['items']] == [(1, 'chunk-1'), (2, shown(mem_ref('1')))]
         assert all(not {'kind', 'reference'} & item.keys() for item in packet['items'])
         assert packet['items'][1]['content'] == 'Generated memory text.'

@@ -37,17 +37,6 @@ _LISTED = ('cites_out', 'reasons_out', 'links_out', 'passage_links_out', 'cites_
 _ROW_DETAIL = ('owner', 'status', 'moved_to', 'archived', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason')
 # Recall's support flags, worst first.
 SUPPORT = ('gone', 'changed', 'moved')
-# Recall's one hint line: returned items have links, and what a flag asks for.
-LINKS_HINT = (
-    '`links` names an item\'s citations (`cites`) and written file links (`links_to`), each `out`, `in` or `both`;'
-    ' `file_links` names links written in the passage\'s file, not necessarily in that passage. Written links'
-    ' may not resolve. explore_link(root=id) follows resolvable links; inspect(id, links=true) lists their status.'
-)
-SUPPORT_HINT = (
-    ' A `support` flag means cited evidence changed since it was cited (`changed`), is gone (`gone`), or probably'
-    ' moved, unconfirmed (`moved`), so that memory holds only as far as its source still does. update_citations'
-    ' re-cites, a correction replaces the memory, and a note (annotate_memory) records what blocks either.'
-)
 
 
 class LinkReadError(RuntimeError):
@@ -498,9 +487,7 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
 __all__ = [
     'INSPECTION_CHARS',
     'INSPECTION_LINKS',
-    'LINKS_HINT',
     'SUPPORT',
-    'SUPPORT_HINT',
     'LinkAccess',
     'LinkReadError',
     'explore_page',

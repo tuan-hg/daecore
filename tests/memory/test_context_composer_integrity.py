@@ -3,17 +3,15 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from pydantic import TypeAdapter
 
 from daecore.memory.canonical.reference_cleanup import scrub_record_fields
 from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
 from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES
-from daecore.server.packets import RecallPacket, serialized_size
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref, shown
-from tests._helpers.recall_packet import packaged
+from tests._helpers.recall_packet import packaged, rendered_size
 from tests._helpers.records import make_record
 
 
@@ -99,7 +97,7 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     assert packet['inspection_hint'].count('inspect(id)') == 1
     for item in packet['items']:
         item['content'] = ''
-    assert serialized_size(packet) <= 5000
+    assert rendered_size(packet) <= 5000
 
 
 def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
@@ -162,7 +160,6 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
         SimpleNamespace(), 'current memory', hits=[MemorySearchHit(record, 1., ['hybrid=1'])],
     )
     packet = packaged(_bundle(context['items']))
-    assert TypeAdapter(RecallPacket).validate_python(packet, strict=True) == packet
     # A shown reference is a prefix of its canonical form, so neither appears.
     assert all(shown(reference) not in json.dumps(packet) for reference in erased)
     assert packet['items'][0]['content'] == record.content

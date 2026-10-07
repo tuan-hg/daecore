@@ -21,6 +21,7 @@ from daecore.memory.canonical.query_projection import (
     records_phrase_query,
 )
 from daecore.memory.records.authoring import model_key, model_key_sql
+from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.dating import (
     RECORDED,
     STORED_BASIS_SQL,
@@ -577,7 +578,12 @@ def _pending_classifications(reader, record_ids: list[str]) -> set[str]:
     }
 
 
-def _creators(reader, record_ids: list[str]) -> dict[str, dict[str, Any]]:
+def read_creators(reader, record_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Earliest retained creation attribution for each id in a query snapshot.
+
+    Missing events stay absent; unknown client/model values stay null. Errors
+    propagate so each caller retains its own read-failure policy.
+    """
     if not record_ids:
         return {}
     conn = reader._connection()
@@ -613,6 +619,7 @@ def _memory_item(row, creators: dict[str, dict[str, Any]], record, *, pending: s
                  now_text: str) -> dict[str, Any]:
     from daecore.memory.deferred_classification import classification_state
     from daecore.memory.records.schema import revision_is_current
+    from daecore.storage.index.chunk_projection import decode_posteriors
 
     record_id = str(row['id'])
     current = revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
@@ -625,6 +632,10 @@ def _memory_item(row, creators: dict[str, dict[str, Any]], record, *, pending: s
         'time_basis': RECORDED,
         'current': current,
         'content_types': json.loads(row['content_types']) if row['content_types'] else [],
+        'roles': evidence_roles({
+            'facet_posteriors': decode_posteriors(row['facet_posteriors']),
+            'classifier_version': row['classifier_version'], 'tau_version': row['tau_version'],
+        }),
         'excerpt': excerpt[:EXCERPT_CHARS],
         'shortened': len(excerpt) > EXCERPT_CHARS,
         'workspace_id': row['workspace_id'],
@@ -705,7 +716,8 @@ def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tu
     rows = conn.execute(
         f'WITH page AS MATERIALIZED ({page_sql}) '
         'SELECT c.id, c.content_ref, c.source, c.source_path, c.section_path, c.workspace_id, '
-        'c.content_types, page.timeline_at, page.timeline_basis, page.recorded_key, '
+        'c.content_types, c.facet_posteriors, c.classifier_version, c.tau_version, '
+        'page.timeline_at, page.timeline_basis, page.recorded_key, '
         f"{STORED_BASIS_SQL.format(alias='c')} AS stored_basis FROM page JOIN chunks c ON c.id = page.id "
         f'ORDER BY page.recorded_key {direction}, page.id {direction}',
         tuple(params),
@@ -714,6 +726,8 @@ def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tu
 
 
 def _corpus_item(row) -> dict[str, Any]:
+    from daecore.storage.index.chunk_projection import decode_posteriors
+
     text = str(row.get('content') or '')
     types = row.get('content_types')
     if isinstance(types, str):
@@ -724,6 +738,7 @@ def _corpus_item(row) -> dict[str, Any]:
         'time_basis': passage_basis(row['timeline_basis'], row['stored_basis']),
         'current': True,
         'content_types': list(types or []),
+        'roles': evidence_roles({**row, 'facet_posteriors': decode_posteriors(row.get('facet_posteriors'))}),
         'excerpt': text[:EXCERPT_CHARS],
         'shortened': len(text) > EXCERPT_CHARS,
         'workspace_id': row['workspace_id'],
@@ -860,7 +875,7 @@ def browse_page(filters: Filters, *, searcher, memory_backend, selection, policy
                                     include_payload=True,
                                     link_read=snapshot.link_read(filters, selection)).fetchall()
                 ids = [str(row['id']) for row in rows]
-                creators = _creators(snapshot.reader, ids)
+                creators = read_creators(snapshot.reader, ids)
                 pending = _pending_classifications(snapshot.reader, ids)
                 for row in rows:
                     # Eligibility is the SQL predicate the rows came through; the
@@ -1438,6 +1453,7 @@ __all__ = [
     'BrowseError',
     'Filters',
     'browse_page',
+    'read_creators',
     'compile_filters',
     'compile_group_by',
     'fetch_stats',

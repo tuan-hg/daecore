@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
+from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
 from daecore.retrieval.selection import ChunkSelection
@@ -189,7 +190,7 @@ def _memory_activity(reader, consent, after):
                     items.append(omitted)
                     continue
             else:
-                text = record.content
+                text = record.content[mirrored_header_length(record):]
             source_path = None
             if not record.is_owned:
                 source_path = (record.metadata or {}).get('_daecore_source_path')

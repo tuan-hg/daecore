@@ -16,7 +16,9 @@ from pydantic import TypeAdapter
 import daecore.server.tools.admin as server_tools_admin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.packets import InspectionPacket, RememberPacket
+from daecore.server.rendering import SOURCE_EVIDENCE_LINE, ReplyView
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown, stored
+from tests._helpers.replies import serialized
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 ENVELOPE = {'tool', 'duration_ms', 'outcome', 'ok'}
@@ -53,28 +55,34 @@ def _metadata(fn):
 
 
 def _checked(fn, result, *, tool: str) -> dict:
-    """Run the SDK's boundary conversion and return the packet it accepted."""
+    """Run the SDK's boundary conversion, check the reply is the exact
+    rendering of a packet the tool's contract accepts, and return that packet
+    with its references in the short form replies show."""
     from mcp.types import CallToolResult
+
+    from daecore.server.packets import reply_body, shortened_references
 
     assert isinstance(result, CallToolResult), result
     meta = _metadata(fn)
     assert meta.output_schema is None
     meta.convert_result(result)  # The SDK preserves the single text result.
     assert result.structured_content is None
-    packet = json.loads(result.content[0].text)
+    packet, view = serialized(result)
     assert TypeAdapter(get_type_hints(fn)['return']).validate_python(packet, strict=True) == packet
     assert packet['tool'] == tool
     assert ENVELOPE <= set(packet)
+    assert result.content[0].text == reply_body(packet, view)
+    body = json.loads(result.content[0].text)
+    assert not {'tool', 'ok'} & body.keys()
     assert result.is_error is (not packet['ok'])
     if packet['ok']:
-        assert not {'code', 'error', 'retryable'} & packet.keys()
+        assert not {'code', 'error', 'retryable'} & body.keys()
     else:
-        assert packet['code'] and packet['error'] and isinstance(packet['retryable'], bool)
-    header = json.loads(result.content[0].text.splitlines()[0])
-    assert header['duration_ms'] == packet['duration_ms']
-    assert list(header)[:2] == ['tool', 'duration_ms']
+        assert body['code'] and body['error'] and isinstance(body['retryable'], bool)
+    assert body['duration_ms'] == packet['duration_ms']
+    assert list(body)[:2] == ['duration_ms', 'outcome']
     assert len(result.content) == 1 and result.content[0].type == 'text'
-    return packet
+    return shortened_references(packet)
 
 
 def _text(result) -> str:
@@ -582,8 +590,12 @@ def test_inspection_packets_on_every_branch(harness):
     assert invalid['outcome'] == 'invalid' and invalid['code'] == 'invalid_id'
     assert invalid['action'] == 'use an exact id returned by recall' and invalid['requested_id'] == ''
 
-    continuation = _checked(harness['inspect'], harness['inspect'](id=record.id, cursor='not-a-cursor'),
-                            tool='inspect')
+    eventless = _checked(harness['inspect'], harness['inspect'](id=record.id, cursor='not-a-cursor'),
+                         tool='inspect')
+    assert eventless['outcome'] == 'invalid' and eventless['code'] == 'invalid_request'
+    assert eventless['action'] == 'pass include: ["events"] with the cursor'
+    continuation = _checked(harness['inspect'], harness['inspect'](id=record.id, include=['events'],
+                                                                   cursor='not-a-cursor'), tool='inspect')
     assert continuation['outcome'] == 'invalid_continuation' and continuation['code'] == 'invalid_continuation'
     assert 'invalid_continuation' not in continuation and continuation['requested_id'] == shown(record.id)
 
@@ -611,7 +623,10 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
     payload[field]['metadata'] = {'id': related, related: sibling}
     payload['context']['source_path'] = related
     before = deepcopy(payload)
-    result = inspection_result(outcome='served', duration_ms=0., inspection=payload).serialize(time.perf_counter())
+    pending = inspection_result(outcome='served', duration_ms=0., inspection=payload)
+    # Each lane renders its own bodies: a memory's earlier wording, a passage's surroundings.
+    pending.view = ReplyView(include=frozenset({'bodies'} if field == 'record' else {'context'}))
+    result = pending.serialize(time.perf_counter())
     packet = _checked(harness['inspect'], result, tool='inspect')
     details = packet['inspection']
     schema = TypeAdapter(get_type_hints(harness['inspect'])['return']).json_schema()
@@ -628,8 +643,13 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
         assert details[field]['source_path'] == 'docs/two  spaces.md'
         assert details[field]['workspace_root'] == 'C:/work/one'
     assert details['context']['parent_excerpt'] == bodies[2]
-    for body in bodies:
+    for body in bodies[:2] if field == 'record' else [bodies[0], *bodies[2:]]:
         assert _text(result).count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1
+    reply = json.loads(_text(result))
+    if field == 'record':
+        assert reply['bodies'] == {shown(related): bodies[1]}
+    else:
+        assert reply['context']['siblings'][0]['id'] == shown(sibling)
     assert payload == before, 'presentation must not modify the retained inspection result'
 
 
@@ -752,14 +772,17 @@ def stubbed_recall(harness, monkeypatch):
     return harness, channels
 
 
-def test_recall_packets_on_every_branch(stubbed_recall):
+def test_recall_packets_on_every_branch(stubbed_recall, monkeypatch):
     harness, channels = stubbed_recall
+    focuses = []
+    monkeypatch.setattr('daecore.observability.query_log.append_recall',
+                        lambda **fields: focuses.append(fields['recall_focus']))
 
     result = harness['recall']('why did the deployment fail', ctx=None)
     served = _checked(harness['recall'], result, tool='recall')
     assert served['outcome'] == 'served' and served['items'][0]['id'] == shown(corp_ref('packet'))
     assert served['items'][0]['rank'] == 1 and not {'kind', 'reference'} & served['items'][0].keys()
-    assert served['focus'] == 'general'
+    assert focuses == ['general'] and 'focus' not in served
     assert not {'identity', 'stages', 'population', 'sidecars'} & served.keys()
     assert 'text' not in served['items'][0] and 'excerpt' not in served['items'][0], 'evidence text lives in the text block'
     assert served['items'][0]['content'] == channels['rows'][0]['text']
@@ -779,7 +802,7 @@ def test_recall_packets_on_every_branch(stubbed_recall):
     for blank in (None, '', '   ', 'General'):
         resolved = _checked(harness['recall'], harness['recall']('why did the deployment fail', focus=blank, ctx=None),
                             tool='recall')
-        assert resolved['ok'] is True and resolved['focus'] == 'general'
+        assert resolved['ok'] is True and focuses[-1] == 'general'
     for non_text in (False, 0, {}):
         invalid = _checked(harness['recall'], harness['recall']('q', focus=non_text, ctx=None), tool='recall')
         assert invalid['ok'] is False and invalid['code'] == 'invalid_request'
@@ -816,7 +839,9 @@ def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeyp
     result = harness['recall']('q', ctx=None)
     packet = _checked(harness['recall'], result, tool='recall')
     assert packet['code'] == 'retrieval_busy' and packet['retryable'] is True
-    assert json.loads(_text(result)) == packet and packet['error'] == 'readers saturated'
+    assert json.loads(_text(result)) == {key: value for key, value in packet.items()
+                                         if key not in {'tool', 'ok', 'items', 'notices'}}
+    assert packet['error'] == 'readers saturated'
 
 
 def test_empty_degraded_recall_is_reported_as_degraded(stubbed_recall, monkeypatch):
@@ -850,7 +875,8 @@ def test_timeline_content_is_bounded_and_json_escaped_once():
     packet = timeline_packet({'items': [row], 'degradations': []}, duration_ms=0.)
     result = PendingToolResult(packet).serialize(time.perf_counter())
     assert json.loads(_text(result)) == {
-        **packet, 'items': [{**packet['items'][0], 'id': shown(row['reference'])}]}
+        **{key: value for key, value in packet.items() if key not in {'tool', 'ok'}},
+        'items': [{**packet['items'][0], 'id': shown(row['reference'])}], 'evidence_policy': SOURCE_EVIDENCE_LINE}
     assert packet['items'][0]['shortened'] is True
     assert packet['items'][0]['content'] == row['text'][:800]
     assert packet['items'][0]['source_path'] == row['source_path']
@@ -1176,7 +1202,7 @@ def test_health_locked_store_is_a_completed_diagnosis(monkeypatch):
         assert packet['readiness'] == {'memory': 'locked', 'index': 'unavailable'}
         assert packet['content'] == {'corpus_chunks': None, 'current_memories': None}
         assert [notice['code'] for notice in packet['notices']] == ['store_locked']
-        assert json.loads(_text(result)) == packet
+        assert json.loads(_text(result)) == {key: value for key, value in packet.items() if key not in {'tool', 'ok'}}
     finally:
         tmp.cleanup()
         os.unlink(toml_path)
@@ -1217,8 +1243,8 @@ def test_response_clocks_are_isolated_and_serialized_evidence_is_exact():
 
     def package() -> RecallPacket:
         return PendingToolResult({**envelope('recall', outcome='served', duration_ms=0),
-                            'returned': 1, 'focus': 'general', 'notices': [],
-                            'items': [{'id': mem_ref('wire'), 'rank': 1, 'content': passage}]})
+                            'returned': 1, 'notices': [],
+                            'items': [{'id': mem_ref('wire'), 'rank': 1, 'roles': None, 'content': passage}]})
 
     # Return annotations in this file are postponed; bind this local test type.
     package.__annotations__['return'] = RecallPacket
@@ -1239,7 +1265,7 @@ def test_response_clocks_are_isolated_and_serialized_evidence_is_exact():
     for result, packet in zip(results, packets, strict=True):
         assert len(result.content) == 1 and result.structured_content is None
         assert len(packet['items']) == 1 and packet['items'][0]['content'] == passage
-        assert 'role' not in packet and list(packet)[:2] == ['tool', 'duration_ms']
+        assert 'role' not in packet and list(packet)[:2] == ['duration_ms', 'outcome']
 
 
 def test_a_failed_source_lookup_is_retryable_and_never_a_missing_passage(harness, monkeypatch):

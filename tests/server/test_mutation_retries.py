@@ -11,6 +11,7 @@ from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
 from tests._helpers.evidence_ids import shown, stored
+from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, close_server, configured_server
 from tests.memory.test_mutation_invocations import BODY, NOW_MS
 
@@ -28,7 +29,7 @@ def harness(monkeypatch):
 def call(manager, name, **arguments):
     function = manager.get_tool(name).fn
     result = function(**arguments)
-    packet = json.loads(result.content[0].text)
+    packet = shown_packet(result)
     assert len(result.content) == 1 and result.structured_content is None
     assert list(packet)[:2] == ['tool', 'duration_ms']
     assert TypeAdapter(get_type_hints(function)['return']).validate_python(packet, strict=True) == packet
@@ -87,7 +88,7 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
 
 
 def test_no_tool_asks_for_a_retry_key(harness):
-    from daecore.server.tool_runtime import write_audit_tools
+    from daecore.server.tool_inventory import write_audit_tools
 
     manager, _ = harness
     assert write_audit_tools() == MUTATION_TOOLS

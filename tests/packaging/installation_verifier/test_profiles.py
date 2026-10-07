@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -358,21 +359,44 @@ def test_mcp_failure_preserves_a_started_but_incomplete_first_call() -> None:
     assert failed['first_call'] == 'recall'
 
 
-@pytest.mark.parametrize(('packet', 'expected'), [
-    ({'ok': True, 'tool': 'recent_context', 'items': []}, True),
-    ({'ok': False, 'tool': 'recent_context', 'code': 'activity_unavailable'}, False),
-    ({'tool': 'recent_context', 'items': []}, False),
-    ({'ok': True, 'tool': 'recall', 'items': []}, False),
-    (None, False),
-])
-def test_recent_context_probe_checks_the_tool_result_not_just_mcp_delivery(packet, expected):
+def _served(packet):
+    from daecore.server.packets import PendingToolResult
+
+    return PendingToolResult(packet).serialize(time.perf_counter())
+
+
+@pytest.mark.parametrize(('items', 'expected'), [([], True), ([{'id': 'mem_0123', 'content': 'x'}], True)])
+def test_the_probe_accepts_what_a_served_read_tool_serializes(items, expected):
+    from daecore.server.packets import envelope
+
+    for tool in ('recent_context', 'recall'):
+        result = _served({**envelope(tool, outcome='served', duration_ms=1.0), 'items': items, 'count': len(items)})
+        assert mcp_probe._ok(result, tool=tool) is expected
+    healthy = _served({**envelope('health', outcome='healthy', duration_ms=1.0), 'readiness': {}})
+    assert mcp_probe._ok(healthy, tool='health')
+
+
+@pytest.mark.parametrize('packet', [
+    {'duration_ms': 1.0, 'outcome': 'error', 'code': 'activity_unavailable', 'error': 'unreadable'},
+    {'duration_ms': 1.0, 'outcome': 'served', 'items': 'not a list'},
+    {'duration_ms': 1.0, 'items': []},
+    None,
+], ids=['failure-body', 'items-not-a-list', 'no-outcome', 'not-an-object'])
+def test_recent_context_probe_checks_the_tool_result_not_just_mcp_delivery(packet):
     from mcp.types import CallToolResult
 
     result = CallToolResult.model_validate({
         'isError': False,
         'content': [{'type': 'text', 'text': json.dumps(packet)}],
     })
-    assert mcp_probe._ok(result, tool='recent_context') is expected
+    assert not mcp_probe._ok(result, tool='recent_context')
+
+
+def test_the_probe_rejects_a_reply_marked_as_an_error():
+    from daecore.server.packets import envelope
+
+    result = _served({**envelope('recent_context', outcome='served', duration_ms=1.0), 'items': [], 'count': 0})
+    assert mcp_probe._ok(result, tool='recent_context')
     result.is_error = True
     assert not mcp_probe._ok(result, tool='recent_context')
 

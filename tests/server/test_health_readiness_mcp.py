@@ -68,7 +68,7 @@ async def main():
             assert tool.output_schema is None
             result = await session.call_tool('health', {{}})
             packet = json.loads(result.content[0].text)
-            assert packet['tool'] == 'health' and packet['ok'] is True and 'result' not in packet, packet
+            assert not result.is_error and not {{'tool', 'ok', 'result'}} & packet.keys(), packet
             readiness = parse_health_readiness(
                 (result.meta or {{}}).get(HEALTH_READINESS_META_KEY)
             )

@@ -26,6 +26,7 @@ from daecore.retrieval.selection import ChunkSelection
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection  # noqa: E402
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
+from tests._helpers.replies import internal_packet, shown_packet
 from tests._helpers.search_membership import membership_connection, memory_store_stub
 from tests._server_test_helpers import configured_server
 from tests._server_test_helpers import text_of as _text  # noqa: E402
@@ -638,11 +639,12 @@ def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallba
         raise ModelStagingInProgress('embedder is staging')
 
     monkeypatch.setattr(serving_context(), 'embed', staging)
-    body = _text(server_tools_recall.recall('memory note'))
+    result = server_tools_recall.recall('memory note')
+    body = _text(result)
     assert 'memory note' in body
     assert 'memory_embedder_unavailable' in body
     assert 'corpus_workspace_unresolved' in body
-    assert json.loads(body)['ok'] is True
+    assert not result.is_error
     assert 'corpus passage' not in body
     assert len(reranker.calls) == 1
 
@@ -669,7 +671,7 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
 
     monkeypatch.setattr(serving_context(), 'searcher', unavailable)
     response = recent_context()
-    result = json.loads(response.content[0].text)
+    result = shown_packet(response)
     assert result['ok'] is True
     assert {item['id'] for item in result['items']} == {shown(_memory_ref(i)) for i in range(6)}
     assert [n['code'] for n in result['notices']] == ['corpus_index_unavailable']
@@ -766,10 +768,10 @@ def test_recall_can_be_restricted_to_memory_or_sources(fused_recall, monkeypatch
         return [56.5 if passage == _memory_text(0) else float(len(passage)) for passage in passages]
     monkeypatch.setattr(reranker, 'rerank', score)
     query = 'how does the deploy pipeline work?'
-    both = json.loads(_text(server_tools_recall.recall(query)))
+    both = shown_packet(server_tools_recall.recall(query))
     assert {item['id'][:4] for item in both['items']} >= {'mem_', 'corp'}
 
-    restricted = json.loads(_text(server_tools_recall.recall(query, result_type=f' {result_type.title()} ')))
+    restricted = shown_packet(server_tools_recall.recall(query, result_type=f' {result_type.title()} '))
     assert restricted['ok'] and restricted['items']
     assert all(item['id'].startswith(kinds) for item in restricted['items'])
     other = 'corpus' if result_type == 'memory' else 'memory'
@@ -782,7 +784,7 @@ def test_recall_can_be_restricted_to_memory_or_sources(fused_recall, monkeypatch
 ])
 def test_recall_restriction_refuses_unknown_values_and_a_memory_only_scope(fused_recall, arguments):
     fused_recall()
-    refused = json.loads(_text(server_tools_recall.recall('how does the deploy pipeline work?', **arguments)))
+    refused = shown_packet(server_tools_recall.recall('how does the deploy pipeline work?', **arguments))
     assert refused['ok'] is False and refused['code'] == 'invalid_request' and refused['items'] == []
 
 
@@ -895,7 +897,7 @@ def test_historical_gap_in_a_retained_slot_does_not_count_as_an_omitted_slot(fus
         return retained, gaps
 
     monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', partial_history)
-    packet = json.loads(_text(server_tools_recall.recall('how does the deploy pipeline work?', as_of='2020-01-01')))
+    packet = shown_packet(server_tools_recall.recall('how does the deploy pipeline work?', as_of='2020-01-01'))
     assert observed['selected'] == 3
     assert packet['as_of'] == {'requested': '2020-01-01', 'applied': True,
                                'substituted': 2, 'omitted': 1, 'out_of_period': 0}
@@ -957,14 +959,46 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
         index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
         index.commit()
     monkeypatch.setattr(serving_context(), 'embed', lambda *_: pytest.fail('timeline must not embed'))
-    output = json.loads(timeline.__wrapped__(
+    output = shown_packet(timeline.__wrapped__(
         'corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None,
-    ).serialize(time.perf_counter()).content[0].text)
+    ).serialize(time.perf_counter()))
     assert output['ok'] is True
     assert len(output['items']) == 6
     assert {item['workspace_id'] for item in output['items']} == {'ws-test'}
     assert all(item['timeline_at'].startswith('2026-09-02') for item in output['items'])
     assert reranker.calls == []
+
+
+def test_timeline_excerpts_leave_out_each_passage_parser_frame(fused_recall):
+    """A passage's leading parser frame (its title and heading) stays out of the
+    excerpt, as in recall: the item names the file and section instead."""
+    from contextlib import closing
+
+    from daecore.server.tools.recall import timeline
+    from daecore.storage.index import connections
+
+    fused_recall()
+    db_path = serving_context().searcher().db_path
+    with closing(connections.open_db(db_path)) as index:
+        index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
+        index.commit()
+
+    def excerpts() -> dict[str, str]:
+        result = timeline.__wrapped__('corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None)
+        items = internal_packet(result.serialize(time.perf_counter()))['items']
+        assert not any(item.get('shortened') for item in items)
+        return {item['id']: item['content'] for item in items}
+
+    whole = excerpts()
+    framed = next(reference for reference, content in whole.items() if len(content) > 5)
+    with closing(connections.open_db(db_path)) as index:
+        index.execute('UPDATE chunks SET header_length = 5 WHERE id = ?', (framed,))
+        index.commit()
+
+    after = excerpts()
+    assert after[framed] == whole[framed][5:]
+    assert {reference: content for reference, content in after.items() if reference != framed} == {
+        reference: content for reference, content in whole.items() if reference != framed}
 
 
 def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fused_recall, monkeypatch):
@@ -980,11 +1014,11 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     assert set(inspect.signature(tool).parameters) == {'cursor', 'ctx'}, (
         'the activity feed takes a continuation and nothing that could widen its scope')
     before = serving_context().memory_store().backend.record_revision()
-    first = json.loads(tool.__wrapped__(ctx=None).serialize(time.perf_counter()).content[0].text)
+    first = shown_packet(tool.__wrapped__(ctx=None).serialize(time.perf_counter()))
     assert first['ok'] is True
     assert len(first['items']) == 10
     assert {item['workspace_id'] for item in first['items'] if item['id'].startswith('corp_')} == {'ws-test'}
-    second = json.loads(tool.__wrapped__(ctx=None).serialize(time.perf_counter()).content[0].text)
+    second = shown_packet(tool.__wrapped__(ctx=None).serialize(time.perf_counter()))
     assert {k: v for k, v in second.items() if k != 'duration_ms'} == {k: v for k, v in first.items() if k != 'duration_ms'}
     assert reranker.calls == []
     assert serving_context().memory_store().backend.record_revision() == before

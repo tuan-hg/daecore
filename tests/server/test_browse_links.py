@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import json
 import os
 from contextlib import closing
 from pathlib import Path
@@ -33,6 +32,7 @@ from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record, source_id_fixture
+from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -121,7 +121,7 @@ def _remember(served, content, *cited):
 
 
 def _call(tool, **arguments) -> dict:
-    return json.loads(tool(**arguments).content[0].text)
+    return shown_packet(tool(**arguments))
 
 
 def _listed(served, links, *, workspaces='all', **filters):

@@ -121,7 +121,8 @@ def _run(scenario, expected: set[str]) -> None:
                 result = await client.call_tool(name, arguments)
                 (block,) = result.content
                 packet = json.loads(block.text)
-                assert packet['tool'] == name and result.is_error is (not packet['ok']), packet
+                # Only a failure carries a code; a reply names neither its tool nor success.
+                assert result.is_error is ('code' in packet) and not {'tool', 'ok'} & packet.keys(), packet
                 used.add(name)
                 return packet
 
@@ -178,7 +179,7 @@ def test_one_recalled_memory_leads_to_its_evidence_trail_and_back(world):
 
         # The id recall showed starts the walk; the walk ends on its own.
         walk = await call('explore_link', root=memory['id'], workspaces='all')
-        assert (walk['root'], walk['status'], walk['cursor']) == (saved['id'], 'complete', None)
+        assert (walk['root'], walk['status']) == (saved['id'], 'complete') and 'cursor' not in walk
         (section,) = [item for item in walk['items'] if item['depth'] == 1]
         assert (section['id'], section['file'], section['via']) == (shown(RESTORES), PATH, [saved['id'], shown(RESTORES)])
         assert section['links'][0]['status'] == 'current'
@@ -193,8 +194,7 @@ def test_one_recalled_memory_leads_to_its_evidence_trail_and_back(world):
 
         # The full record names the token a citation change needs.
         detail = await call('inspect', id=memory['id'])
-        record = detail['inspection']['record']
-        assert record['content'] == DECISION and record['citations_revision'] == saved['citations_revision']
+        assert detail['content'] == DECISION and detail['citations_revision'] == saved['citations_revision']
 
     _run(scenario, SCENARIO_TOOLS['evidence trail'])
 
@@ -210,11 +210,11 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
 
         found = await call('recall', query='cache rebuilt nightly', workspaces='all')
         (memory,) = [item for item in found['items'] if item['id'] == saved['id']]
-        # The quoted words are gone from the file; the hint names the options.
-        assert memory['support'] == 'gone' and 'update_citations re-cites' in found['links_hint']
+        # The quoted words are gone from the file.
+        assert memory['support'] == 'gone'
 
         detail = await call('inspect', id=memory['id'])
-        (edge,) = [citation['edge_id'] for citation in detail['inspection']['record']['citations']]
+        (edge,) = [citation['edge_id'] for citation in detail['citations']]
         recited = await call('update_citations', id=memory['id'], model=MODEL, citations_revision=saved['citations_revision'],
                              remove=[edge], add=[{'target_id': shown(GUIDE_ID),
                                                  'target_quote': 'Restores must finish within sixty minutes.'}])
@@ -225,8 +225,8 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
         # (inspect for the current token, decide again) goes through.
         late = await call('update_citations', id=memory['id'], model=MODEL, citations_revision=saved['citations_revision'],
                           add=[{'target_id': shown(GUIDE_ID)}])
-        assert (late['ok'], late['code']) == (False, 'citations_revision_stale')
-        current = (await call('inspect', id=memory['id']))['inspection']['record']['citations_revision']
+        assert late['code'] == 'citations_revision_stale'
+        current = (await call('inspect', id=memory['id']))['citations_revision']
         assert current == recited['citations_revision']
         retried = await call('update_citations', id=memory['id'], model=MODEL, citations_revision=current,
                              add=[{'target_id': shown(GUIDE_ID)}])
@@ -244,11 +244,11 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
         stale = await call('annotate_memory', target_memory_id=memory['id'], model=MODEL, operation='withdraw',
                            content=None, annotation_event_id=noted['annotation_event_id'],
                            annotation_revision=noted['annotation_revision'])
-        assert (stale['ok'], stale['code']) == (False, 'annotation_revision_stale')
+        assert stale['code'] == 'annotation_revision_stale'
         # Follow the refusal's recovery through inspection, using the actual
         # response field names rather than keeping the successful edit's token.
         detail = await call('inspect', id=memory['id'])
-        (active_note,) = detail['inspection']['annotations']['active']
+        (active_note,) = detail['notes']
         assert active_note['revision'] == edited['annotation_revision']
         withdrawn = await call('annotate_memory', target_memory_id=memory['id'], model=MODEL, operation='withdraw',
                                content=None, annotation_event_id=active_note['event_id'],
@@ -275,17 +275,17 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         refused = await call('explore_link', root=wrong['id'], workspaces='all')
         assert (refused['code'], refused['action']) == ('retired', 'call explore_link again with history=true')
         history = await call('explore_link', root=wrong['id'], history=True, workspaces='all')
-        assert history['ok'] and history['items'][0]['id'] == wrong['id']
+        assert 'code' not in history and history['items'][0]['id'] == wrong['id']
         retired = await call('browse', filters={'state': 'retired', 'id_prefix': ['mem_']})
         assert [(item['id'], item['current']) for item in retired['items']] == [(wrong['id'], False)]
-        assert retired['cursor'] is None
+        assert 'cursor' not in retired
 
         # The correction was the mistake: its short id undoes it.
         undone = await call('revert_correction', correction_id=replaced['correction_id'], model=MODEL)
         assert (undone['outcome'], undone['restored'], undone['retired']) == ('reverted', [wrong['id']], [replaced['id']])
         again = await call('revert_correction', correction_id=replaced['correction_id'], model=MODEL,
                            reason='A second, different attempt.')
-        assert not again['ok']
+        assert 'code' in again
 
         merged = await call('merge_memories', target_memory_ids=[first['id'], second['id']], model=MODEL,
                             new_content='Cache rebuilds start at 02:00 every night.',
@@ -293,10 +293,10 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         assert merged['outcome'] == 'merged' and sorted(merged['retired']) == sorted([first['id'], second['id']])
         counted = await call('fetch_stats', filters={'id_prefix': ['mem_']})
         # Current owned memory: the restored claim and the merged record.
-        assert counted['complete'] is True and counted['totals']['records'] == 2
+        assert 'complete' not in counted and counted['totals']['records'] == 2
         dated = await call('timeline', query='cache rebuild', match='all')
         entries = {item['id']: item for item in dated['items']}
-        assert entries[first['id']]['superseded_by'] == merged['id'] and dated['cursor'] is None
+        assert entries[first['id']]['superseded_by'] == merged['id'] and 'cursor' not in dated
 
     _run(scenario, SCENARIO_TOOLS['corrections'])
 

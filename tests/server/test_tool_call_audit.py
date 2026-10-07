@@ -24,8 +24,7 @@ from daecore.memory.canonical.retry_outcomes import MutationRetryError
 from daecore.observability.semconv import validate_event_record
 from daecore.paths import home
 from daecore.server import application
-from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
-from daecore.server.tool_runtime import write_audit_tools
+from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES, write_audit_tools
 from tests._helpers.evidence_ids import shown
 from tests.server.test_tool_scenarios import DECISION, GUIDE_ID, MODEL, _project
 from tests.server.test_tool_scenarios import world as world
@@ -53,7 +52,7 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             async def call(name: str, **arguments) -> dict:
                 result = await client.call_tool(name, arguments)
                 packet = json.loads(result.content[0].text)
-                calls.append((name, packet['outcome'], None if packet['ok'] else packet['code']))
+                calls.append((name, packet['outcome'], packet['code'] if result.is_error else None))
                 return packet
 
             saved = await call('remember', content=DECISION, model=MODEL, citations=[
@@ -71,7 +70,7 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             detail = await call('inspect', id=saved['id'])
             await call('inspect', id='mem_' + '0' * 16)
             await call('update_citations', id=saved['id'], model=MODEL,
-                       citations_revision=detail['inspection']['record']['citations_revision'],
+                       citations_revision=detail['citations_revision'],
                        add=[{'target_id': shown(GUIDE_ID)}])
             await call('annotate_memory', target_memory_id=saved['id'], model=MODEL, content=SECRET)
             replaced = await call('supersede_memory', target_memory_id=other['id'], model=MODEL,
@@ -123,19 +122,20 @@ def test_a_codex_write_records_the_model_its_call_carried(world):  # noqa: F811 
     async def session():
         async with Client(application.mcp, read_timeout_seconds=60,
                           client_info=Implementation(name='codex-mcp-client', version='0.160.1')) as client:
-            saved = await client.call_tool('remember', {'content': 'Codex settled the cache start time.', 'model': None},
-                                           meta={'callId': 'exec-1', 'x-codex-turn-metadata': {
-                                               'session_id': 's-1', 'thread_id': 's-1', 'turn_id': 't-1',
-                                               'model': 'gpt-6.1-sol', 'reasoning_effort': 'medium'}})
-            saved = json.loads(saved.content[0].text)
-            shown = await client.call_tool('inspect', {'id': saved['id']})
-            return saved, json.loads(shown.content[0].text)
+            written = await client.call_tool('remember', {'content': 'Codex settled the cache start time.', 'model': None},
+                                             meta={'callId': 'exec-1', 'x-codex-turn-metadata': {
+                                                 'session_id': 's-1', 'thread_id': 's-1', 'turn_id': 't-1',
+                                                 'model': 'gpt-6.1-sol', 'reasoning_effort': 'medium'}})
+            saved = json.loads(written.content[0].text)
+            shown = await client.call_tool('inspect', {'id': saved['id'], 'include': ['events']})
+            return written.is_error, saved, json.loads(shown.content[0].text)
 
-    saved, shown = asyncio.run(session())
-    assert saved['ok'], saved
+    failed, saved, shown = asyncio.run(session())
+    assert not failed, saved
     assert not {notice['code'] for notice in saved.get('notices', [])} & {
         'authoring_model_unknown', 'authoring_model_evidence_unavailable', 'authoring_model_conflict'}
-    assert 'gpt-6.1-sol' in json.dumps(shown) and 'host_reported' in json.dumps(shown)
+    assert shown['created_by'] == {'client': 'codex-mcp-client', 'model': 'gpt-6.1-sol'}
+    assert 'host_reported' in json.dumps(shown['events'])
     [row] = [row for row in _rows() if row['tool'] == 'remember']
     assert (row['requester'], row['attribution_source']) == ('codex-mcp-client', 'host_reported')
     assert reported() == before + 1

@@ -127,3 +127,24 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
             raise ValueError(f'workspace {name!r} is unavailable or waiting for refresh')
         ids.append(matches[0].workspace_id)
     return CorpusWorkspaceSelection.pinned(*sorted(set(ids)))
+
+
+def current_workspace(workspaces, workspace_ids) -> tuple[str, str] | None:
+    """The id and public name a request for the ``current`` workspace resolved to.
+
+    Every reply to such a request names its workspace, so the caller sees
+    which source documents counted. Any other request named its workspaces
+    itself, and an unresolved one already carries the notice saying why.
+    """
+    from daecore.workspace.scope import display_label
+
+    if workspaces != 'current' or len(workspace_ids) != 1:
+        return None
+    registry = _load_registry_or_none()
+    if registry is None:
+        return None
+    [workspace_id] = workspace_ids
+    for entry in registry.workspaces:
+        if entry.workspace_id == workspace_id:
+            return workspace_id, display_label(entry, registry)
+    return None

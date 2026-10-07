@@ -12,11 +12,6 @@ class FocusProfile(TypedDict):
 
 
 # How a focused reading map's labels may be read, appended to each focused guide.
-_MAP_LABELS = (
-    ' Map roles are the classifier\'s labels; `possible` passages carry only its broader label, '
-    '`unlabeled` ones no current label.'
-)
-
 FOCUS_PROFILES: dict[str, FocusProfile] = {
     'general': {
         'roles': (),
@@ -27,21 +22,20 @@ FOCUS_PROFILES: dict[str, FocusProfile] = {
         'guide': (
             'Read for the choice, stated reasons and alternatives. `corrected` marks memories that replaced '
             'earlier ones; their `correction` names what they replace and any recorded reason, and inspect shows '
-            'the history.' + _MAP_LABELS
+            'the history.'
         ),
     },
     'constraint': {
         'roles': ('constraint',),
         'guide': (
             'Check what the requirement applies to, its source and exceptions before treating it as binding.'
-            + _MAP_LABELS
         ),
     },
     'mechanism': {
         'roles': ('mechanism', 'trap'),
         'guide': (
             'Trace inputs, behavior and dependencies. Trap labels point to passages that may describe '
-            'failure conditions.' + _MAP_LABELS
+            'failure conditions.'
         ),
     },
     'procedure': {
@@ -49,14 +43,14 @@ FOCUS_PROFILES: dict[str, FocusProfile] = {
         'guide': (
             'Read prerequisites, steps, checks and recovery in each source\'s own order: a section path places '
             'a passage in its file, and passages from different files form no sequence. Constraint and trap '
-            'labels flag related conditions, not verified instructions.' + _MAP_LABELS
+            'labels flag related conditions, not verified instructions.'
         ),
     },
     'trap': {
         'roles': ('trap', 'mechanism', 'procedure'),
         'guide': (
             'Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark '
-            'related explanations or actions, not a verified cause or fix.' + _MAP_LABELS
+            'related explanations or actions, not a verified cause or fix.'
         ),
     },
 }
@@ -90,6 +84,7 @@ class PresentedAnnotations(TypedDict):
 class PresentedEvidence(TypedDict):
     rank: int | str
     id: str
+    roles: list[str] | None
     source_path: NotRequired[str]
     section_path: NotRequired[str]
     recorded_at: NotRequired[str]
@@ -163,6 +158,18 @@ def strong_facets(item: dict) -> list[str] | None:
                   if values[role] >= threshold) or ['observation']
 
 
+def evidence_roles(item: dict) -> list[str] | None:
+    """Current contract labels, strongest stored score first; unknown stays null."""
+    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+
+    values = _qualified_posteriors(item)
+    if values is None:
+        return None
+    roles = [role for role, threshold in CLASSIFIER_BUNDLE.contract_tau.items()
+             if values[role] >= threshold]
+    return sorted(roles, key=lambda role: (-values[role], role)) or ['observation']
+
+
 def strict_roles(item: dict) -> list[str]:
     from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 
@@ -174,7 +181,11 @@ def strict_roles(item: dict) -> list[str]:
 def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEvidence:
     reference = evidence_reference(item)
     kind = evidence_kind(reference)
-    result: PresentedEvidence = {'rank': rank, 'id': reference}
+    result: PresentedEvidence = {
+        'rank': rank, 'id': reference,
+        # A historical slot is a container, not evidence from today's head.
+        'roles': None if item.get('historical_versions') else evidence_roles(item),
+    }
     if item.get('historical_versions'):
         result['historical_versions'] = len(item['historical_versions'])
     else:

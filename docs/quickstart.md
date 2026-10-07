@@ -230,10 +230,11 @@ The agent sees:
   The whole MCP response stays within 40,000 UTF-8 bytes. CLI search returns
   up to ten selected passages using the same relevance threshold, and each
   selected passage and pending memory arrives in full.
-  `focus` adds one reading guide and a map of the returned ranks by the
-  classifier's labels: `possible` marks passages only its broader label names,
-  `unlabeled` those without a current classifier label, and `corrected` memories that replaced
-  others. Labels describe what a passage does, not whether the question was
+  Each response maps the returned ranks to the classifier's labels and to
+  `corrected` memories that replaced others; a `focus` adds `possible`, for
+  passages only its broader label names, and `unlabeled`, for those without a
+  current classifier label. Each focus's reading guide is in the argument's
+  help. Labels describe what a passage does, not whether the question was
   answered; focus never searches again or changes scores, order or evidence words.
   Choose `decision`, `constraint`, `mechanism`, `procedure`, `trap`, or the
   default `general`; omitted, null or blank means `general`.

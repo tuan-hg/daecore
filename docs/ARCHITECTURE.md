@@ -604,10 +604,19 @@ details available through Doctor and source reports.
 Each tool answers in one self-contained JSON package in one MCP text block.
 Passages and their ids are together in `items`; clients need no second
 field to obtain the evidence. There is no `structuredContent` mirror or MCP
-`outputSchema`. Daecore validates each package against the tool's return type
-before serialization, rejecting missing, mistyped or undeclared fields.
+`outputSchema`. Daecore validates each internal package against the tool's return
+type, rejecting missing, mistyped or undeclared fields, and serialization renders
+it once into the reply; every size bound measures that rendering.
 
-The package starts with `tool`, `duration_ms`, `outcome`, and `ok`. Duration
+The internal package's `tool` and `ok` drive validation, auditing, saved retry
+outcomes and MCP `isError`, and are not sent. A reply leaves out what repeats the
+request, empty lists and constants, and keeps ids, cursors, revision tokens, flags
+and the difference between unknown and zero. A request for the `current`
+workspace names the workspace it resolved to in `workspace`, and every reply that
+returns stored text carries one short `evidence_policy` line. A write reply carries
+`retry` only when a retry was replayed or what it can return changed.
+
+Every reply carries `duration_ms` and `outcome`. Duration
 starts at MCP request dispatch, before model readiness and SDK worker scheduling.
 It includes admission, tool work, validation and audit through the final stamp
 before JSON serialization; transport and post-delivery credit are excluded.
@@ -620,17 +629,19 @@ refusals before execution, such as deadline, saturation or a locked store,
 remain typed protocol errors.
 
 MCP recall returns each passage once as `content`, beside one `id` and its
-relevant facts. The id prefix names the owner; no separate kind field is sent. A guide, notices and, with a focus, a focus map appear
-once per response; an inspection hint appears only when a passage was shortened, metadata was omitted, or a
+relevant facts. The id prefix names the owner; no separate kind field is sent. Notices and a focus map appear
+once per response, and each focus's reading guide is in the `focus` argument's help; an inspection hint
+appears only when a passage was shortened, metadata was omitted, or a
 result replaces earlier memories. Detailed model scores, lifecycle history and source metadata
-belong to inspection. The whole serialized response, references shortened, is bounded to 40,000 UTF-8 bytes,
+belong to inspection. The whole rendered response, references shortened, is bounded to 40,000 UTF-8 bytes,
 and its metadata to 8,000 of them; evidence receives the rest. The bound follows the supported hosts' documented
 limits: Codex truncates tool output at 10,000 tokens for its bundled models (about 48,000 bytes with its
 serialization allowance), and Claude Code warns above 10,000 tokens and limits output to 25,000 by default.
 Per-item facts appear only where they apply and are established: `correction` on owned memory,
 `support` and `annotations` on owned or imported memory, `links` for a memory's citations and written links, and `file_links`
 for the links a passage's file writes. The parser's display header is stripped by its stored length, so
-`content` starts at the passage's own words. Timeline uses the same content-and-id shape with dates,
+`content` starts at the passage's own words, in recall, timeline and recent activity alike. Timeline uses
+the same content-and-id shape with dates,
 bounded excerpts, notices and continuation when applicable; recent activity names a changed document
 by its title and heading outline.
 Inspection includes the complete body and requested history in its package.

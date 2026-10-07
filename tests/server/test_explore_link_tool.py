@@ -20,6 +20,7 @@ from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
+from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 WS = 'ws-test'
@@ -81,7 +82,7 @@ def _citing(tool, count):
 
 def _packet(tool, **arguments) -> dict:
     result = tool.explore(workspaces='all', **arguments)
-    packet = json.loads(result.content[0].text)
+    packet = shown_packet(result)
     assert TypeAdapter(get_type_hints(tool.explore)['return']).validate_python(packet, strict=True) == packet
     assert packet['tool'] == 'explore_link' and result.is_error is (not packet['ok'])
     return packet
@@ -93,7 +94,7 @@ def test_a_walk_serves_its_page_in_one_validated_packet(tool):
     # Responses name items by their short form, and the root is echoed that way.
     memory, install = shown(memory), shown(INSTALL)
     assert packet['ok'] and packet['root'] == memory
-    assert (packet['status'], packet['cursor'], packet['links_changed']) == ('complete', None, False)
+    assert (packet['status'], packet.get('cursor'), packet['links_changed']) == ('complete', None, False)
     items = {item['id']: item for item in packet['items']}
     assert set(items) == {memory, install}
     (cited,) = items[install]['links']
@@ -145,7 +146,7 @@ def test_a_walk_continues_by_cursor_and_restarts_when_access_changes(tool):
     first = _packet(tool, root='docs/guide.md', direction='incoming')
     assert first['status'] == 'partial' and first['cursor']
     second = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
-    assert second['status'] == 'complete' and second['cursor'] is None
+    assert second['status'] == 'complete' and 'cursor' not in second
     reached = [item['id'] for item in first['items'] + second['items']]
     assert set(reached) == {shown(GUIDE_ID), *map(shown, citing)} and len(reached) == len(set(reached))
     # The same cursor under other access starts over rather than guessing.
@@ -181,8 +182,8 @@ def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, g
         save_registry(replace(registry, workspaces=(replace(entry, disabled=True, display_name=name),)))
 
     def page(cursor=None):
-        return json.loads(tool.explore(root=root, direction='outgoing', depth=2, workspaces='current',
-                                       cursor=cursor).content[0].text)
+        return shown_packet(tool.explore(root=root, direction='outgoing', depth=2, workspaces='current',
+                                         cursor=cursor))
 
     rename('disabled workspace')
     first = page()
@@ -196,7 +197,7 @@ def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, g
     last = page(first['cursor'])
     assert last['ok'] and last['status'] == ('complete' if groups == 3 else 'partial')
     found = [item['id'] for item in first['items'] + last['items']]
-    if last['cursor']:
+    if last.get('cursor'):
         last = page(last['cursor'])
         assert last['ok'] and last['status'] == 'complete'
         found.extend(item['id'] for item in last['items'])
@@ -234,7 +235,7 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool, hidden):
                 ))
                 conn.commit()
         page = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
-        return {key: page[key] for key in ('items', 'skipped', 'status', 'links_changed')}
+        return {key: page.get(key) for key in ('items', 'skipped', 'status', 'links_changed')}
 
     control = continuation()
     change = (('archive/old.md', 'sealed', '../docs/guide.md') if hidden == 'archived'
@@ -283,11 +284,11 @@ def test_link_pages_continue_after_native_sync_bookkeeping(tool, surface):
         assert second['ok'], second
         pages = [first, second]
         for _ in range(3):
-            if pages[-1]['cursor'] is None:
+            if 'cursor' not in pages[-1]:
                 break
             pages.append(_packet(tool, root='docs/guide.md', direction='incoming', cursor=pages[-1]['cursor']))
             assert pages[-1]['ok'], pages[-1]
-        assert pages[-1]['status'] == 'complete' and pages[-1]['cursor'] is None
+        assert pages[-1]['status'] == 'complete' and 'cursor' not in pages[-1]
         reached = [row['id'] for page in pages for row in page['items']]
         assert set(reached) == {shown(GUIDE_ID), *map(shown, citing)} and len(reached) == len(set(reached))
     else:
@@ -349,7 +350,7 @@ def test_link_reads_without_a_memory_store_still_serve_documents(tool, monkeypat
 
 def _links(tool, reference, **arguments) -> dict:
     result = tool.inspect(id=reference, links=True, workspaces='all', **arguments)
-    packet = json.loads(result.content[0].text)
+    packet = shown_packet(result)
     assert TypeAdapter(get_type_hints(tool.inspect)['return']).validate_python(packet, strict=True) == packet
     return packet
 
@@ -402,10 +403,10 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     assert 'edge_id' not in cited_back[0], "an incoming citation is the citing memory's to repair"
     # One read prepared the repair: drop the stale citation by its edge id.
     (stale,) = [row for row in page['items'] if row.get('status') == 'stale']
-    repaired = json.loads(tool.update_citations(
+    repaired = shown_packet(tool.update_citations(
         id=page['of']['id'], citations_revision=page['of']['citations_revision'], model='test-model',
         remove=[stale['edge_id']],
-    ).content[0].text)
+    ))
     assert repaired['ok'], repaired
     assert [entry['target_id'] for entry in tool.store.get(record.id).citations] == [GUIDE_ID]
 
@@ -455,7 +456,7 @@ def test_link_inspection_discloses_an_unresolved_current_workspace(tool, tmp_pat
     (memory,) = _citing(tool, 1)
     ctx, _ = request_context('codex', meta={CWD_META_KEY: str(tmp_path / 'unregistered')})
     result = tool.inspect(id=memory, links=True, workspaces='current', ctx=ctx)
-    packet = json.loads(result.content[0].text)
+    packet = shown_packet(result)
     assert packet['ok']
     assert [notice['code'] for notice in packet.get('notices', [])] == [CORPUS_UNRESOLVED_CODE]
     assert TypeAdapter(get_type_hints(tool.inspect)['return']).validate_python(packet, strict=True) == packet
@@ -463,7 +464,7 @@ def test_link_inspection_discloses_an_unresolved_current_workspace(tool, tmp_pat
 
 def test_inspection_refuses_a_cursor_of_the_other_kind_and_an_unknown_id(tool):
     (memory,) = _citing(tool, 1)
-    events = json.loads(tool.inspect(id=memory).content[0].text)
+    events = shown_packet(tool.inspect(id=memory))
     assert events['ok']
     mixed = _links(tool, memory, cursor='not-a-links-cursor')
     assert (mixed['ok'], mixed['code']) == (False, 'invalid_cursor')
@@ -568,7 +569,7 @@ def test_passage_ids_resolve_only_among_passages_a_reader_can_reach(tool):
         conn.commit()
 
     def inspected(reference):
-        packet = json.loads(tool.inspect(id=reference).content[0].text)
+        packet = shown_packet(tool.inspect(id=reference))
         assert TypeAdapter(get_type_hints(tool.inspect)['return']).validate_python(packet, strict=True) == packet
         return packet
 
@@ -593,7 +594,7 @@ def test_a_walk_whose_links_changed_still_completes_and_says_so(tool):
         index_projection.project_record(conn, tool.store.get(record.id), [0.25] * 3)
         conn.commit()
     last = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
-    assert (last['status'], last['cursor'], last['links_changed']) == ('complete', None, True)
+    assert (last['status'], last.get('cursor'), last['links_changed']) == ('complete', None, True)
 
 
 def test_canonical_citation_changes_are_disclosed_before_projection_catches_up(tool):

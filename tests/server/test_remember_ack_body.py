@@ -1,6 +1,7 @@
 """The remember acknowledgement reports classification state without false advice."""
 from __future__ import annotations
 
+import json
 import time
 
 from daecore.memory.records.remember import (
@@ -36,11 +37,11 @@ def _body(*, complete: bool, state: ClassificationState) -> str:
     ).serialize(time.perf_counter()).content[0].text
 
 
-def test_a_pending_stage_is_reported_without_repair_advice() -> None:
+def test_a_pending_stage_needs_no_notice_and_no_repair_advice() -> None:
     body = _body(complete=False, state=ClassificationState.PENDING)
 
-    assert 'classification_pending' in body and 'background' in body
-    assert 'reclassify' not in body
+    assert 'notices' not in json.loads(body)
+    assert 'classification' not in body and 'reclassify' not in body
 
 
 def test_an_unavailable_classification_reports_the_recovery_obligation() -> None:

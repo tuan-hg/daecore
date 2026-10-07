@@ -8,6 +8,7 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 # mcp is bound before tools is imported
+from daecore.retrieval.presentation import FOCUS_PROFILES
 from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
@@ -22,7 +23,12 @@ from daecore.server.packets import (
     timeline_packet,
 )
 from daecore.server.reads.clamps import validate_query
-from daecore.server.scoping import resolve_request_workspace, resolve_workspace_selection
+from daecore.server.rendering import ReplyView
+from daecore.server.scoping import (
+    current_workspace,
+    resolve_request_workspace,
+    resolve_workspace_selection,
+)
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
 
@@ -44,14 +50,14 @@ def _invalid_request(message: str, *, started: float):
 
 def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
     """Flag each returned memory whose cited support changed, is gone or
-    probably moved, name each item's connections, and add the hint
-    explaining them; ranking and excerpts stay as they are. Returns the notice
-    saying the flags could not be read, if they could not."""
+    probably moved, and name each item's connections; ranking and excerpts
+    stay as they are. Returns the notice saying the flags could not be read,
+    if they could not."""
     import logging
 
     from daecore.retrieval.presentation import evidence_kind, evidence_reference
     from daecore.server.notices import tool_notice
-    from daecore.server.reads.links import LINKS_HINT, SUPPORT_HINT, reader_access, recall_support
+    from daecore.server.reads.links import reader_access, recall_support
 
     if not bundle['items']:
         return []
@@ -76,9 +82,6 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
         if held:
             # A passage's connections are its file's; the key says so.
             atom['presentation']['file_links' if evidence_kind(reference) == 'corpus' else 'links'] = held
-    hints = ([LINKS_HINT] if connections else []) + ([SUPPORT_HINT.strip()] if flags else [])
-    if hints:
-        bundle['links_hint'] = ' '.join(hints)
     return []
 
 
@@ -132,10 +135,11 @@ def recall(
     focus: Annotated[str | None, Field(description=(
         'Presentation only: changes neither the ranking nor source wording, so do not repeat a '
         'query under other focuses. Omit for `general`, or one of `decision`, `constraint`, `mechanism`, '
-        "`procedure`, `trap`. Every reply carries a `guide` for the chosen reading and `focus_map`, listing "
-        "result ranks under the classifier's labels and `corrected` (memories that replaced others); a focus "
-        'also lists `possible` (only its broader label names the focus) and `unlabeled` (no current classifier '
-        'label: unknown, not absent). A label marks what a passage does, not that it is true or complete.'
+        "`procedure`, `trap`. Every reply carries `focus_map`, listing result ranks under the classifier's "
+        'labels and `corrected` (memories that replaced others); a focus also lists `possible` (only its broader '
+        'label names the focus) and `unlabeled` (no current classifier label: unknown, not absent). A label '
+        'marks what a passage does, not that it is true or complete. How to read each: '
+        + ' '.join(f'`{name}`: {profile["guide"]}' for name, profile in FOCUS_PROFILES.items())
     ))] = None,
     workspaces: Workspaces = 'current',
     result_type: Annotated[str | None, Field(description=(
@@ -168,9 +172,10 @@ def recall(
     `below_relevance_threshold` marks a weak match. Only where they apply:
     `correction` (what a `mem_` replaced and why), `annotations` (count and
     preview of notes on `mem_` or `imp_`), `support` (a memory's cited
-    evidence changed, is gone or probably moved; `links_hint` explains),
-    `links` (a memory's connections, by type and direction) and `file_links`
-    (links written in a passage's file, not in the passage). `selection`
+    evidence `changed`, is `gone` or probably `moved`: verify the source, then
+    re-cite with update_citations or correct with supersede_memory), `links`
+    (a memory's `cites` and `links_to`, by direction) and `file_links` (links
+    written in a passage's file, not in the passage). `selection`
     appears when relevance could not be confirmed; `pending` shows a
     just-saved memory not yet searchable. An empty result does not prove
     absence.
@@ -312,12 +317,14 @@ def recall(
     # Change awareness describes the present, so a question about an earlier
     # state carries no flags, even when its history could not be served.
     support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd) if as_of_dt is None else []
+    view = ReplyView(workspace=current_workspace(
+        workspaces, corpus_selection.workspace_ids if corpus_selection is not None else ()))
     try:
         packet = recall_packet(
             response=execution.response, bundle=bundle, as_of_status=as_of_status,
             index_building=not bundle['items'] and get_context().index_build_in_progress(),
             duration_ms=(time.perf_counter() - t0) * 1000, notices=support_notices,
-            historical_fallback=historical_fallback,
+            historical_fallback=historical_fallback, view=view,
         )
     except CompositionBudgetExceeded:
         return _recall_error('composition_failed', 'Required recall notices exceed the response budget.', started=t0)
@@ -455,7 +462,7 @@ def recall(
     except Exception:  # noqa: BLE001 - a counter never breaks recall
         pass
     request_context = getattr(ctx, 'request_context', None)
-    result = PendingToolResult(packet, audit=audit)
+    result = PendingToolResult(packet, audit=audit, view=view)
     prepare_return(
         result, bundle=bundle,
         request=getattr(request_context, 'request', None),
@@ -489,7 +496,7 @@ def timeline(
     workspaces: Workspaces = 'current',
     ctx: Context | None = None,
 ) -> TimelinePacket:
-    'List dated entries matching exact words, in time order, from source documents and memory.\n\n    Use when dates and sequence answer the question: when a topic first\n    appeared, how a decision changed. Not relevance: `recall` finds the best\n    explanation and `recent_context` shows recent activity without a topic.\n    Words match exactly, ignoring case and accents; nothing is ranked, scored\n    or read by a model.\n\n    Each item has a short `id` (inspect reads it whole), `content` (at most\n    800 characters; `shortened` when cut), and `timeline_at` with its\n    `time_basis` and `time_precision`: the metadata date that orders it, which\n    a date written in the text need not match. `time_basis` is `recorded`\n    for memory, and for a passage `dated_in_document`, `last_committed`,\n    `unknown` or `first_indexed`; a passage known only by when it was first\n    indexed comes last and falls outside date bounds. Where known it also carries\n    `source_path`, `section_path` and `workspace_id`, and a retained memory\n    revision its `invalid_at` and `superseded_by`.\n\n    A page holds up to 20 entries. A `cursor` means more may remain, even\n    after a short or empty page; continue only while the question needs more.\n    `cursor_stale` (retryable: sources, memory or workspace access changed)\n    or `invalid_cursor` means start again without the cursor.\n    `invalid_request` names the argument to fix; `timeline_unavailable` means\n    storage could not be read. Read-only; returned memory earns no lifecycle\n    credit.\n    '
+    'List dated entries matching exact words, in time order, from source documents and memory.\n\n    Use when dates and sequence answer the question: when a topic first\n    appeared, how a decision changed. Not relevance: `recall` finds the best\n    explanation and `recent_context` shows recent activity without a topic.\n    Words match exactly, ignoring case and accents; nothing is ranked, scored\n    or read by a model.\n\n    Each item has a short `id` (inspect reads it whole), `content` (its own words, at most\n    800 characters; `shortened` when cut), and `timeline_at` with its\n    `time_basis` and `time_precision`: the metadata date that orders it, which\n    a date written in the text need not match. `time_basis` is `recorded`\n    for memory, and for a passage `dated_in_document`, `last_committed`,\n    `unknown` or `first_indexed`; a passage known only by when it was first\n    indexed comes last and falls outside date bounds. Where known it also carries\n    `source_path`, `section_path` and, when it differs from the reply\'s\n    `workspace`, `workspace_id`; a retained memory revision adds its\n    `invalid_at` and `superseded_by`.\n\n    A page holds up to 20 entries. A `cursor` means more may remain, even\n    after a short or empty page; continue only while the question needs more.\n    `cursor_stale` (retryable: sources, memory or workspace access changed)\n    or `invalid_cursor` means start again without the cursor.\n    `invalid_request` names the argument to fix; `timeline_unavailable` means\n    storage could not be read. Read-only; returned memory earns no lifecycle\n    credit.\n    '
     import dataclasses
 
     from daecore.memory.consent import consent_state
@@ -530,7 +537,8 @@ def timeline(
         return failed('timeline_unavailable', 'timeline storage could not be read; run daecore doctor')
     # Chronological delivery has no relevance probability or memory credit.
     return PendingToolResult(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
-                             audit={'records_read': len(page['items'])})
+                             audit={'records_read': len(page['items'])},
+                             view=ReplyView(workspace=current_workspace(workspaces, selection.workspace_ids)))
 
 
 @mcp_tool_guard('recent_context', breach_check=True)
@@ -540,7 +548,7 @@ def recent_context(
     ))] = None,
     ctx: Context | None = None,
 ) -> ActivityPacket:
-    'Show the latest changes to source documents and memory, newest first.\n\n    Use when what changed recently is a real gap in the task, such as "what\n    changed since we last worked on this?". Do not call it routinely at\n    session start or after every message. For older dated material by topic\n    use `timeline`; for relevance, `recall`; for one entry in full, `inspect`.\n\n    A page holds up to 10 changes: source documents of the request\'s own\n    workspace, and owned or imported memory, which is installation-global.\n    Each document or imported file appears once however much of it changed.\n    Unchanged rebuilds and recall activity move nothing here; deleted,\n    retired, held or disabled material is left out. Each item has a short\n    `id`, `activity_at`, `activity_kind` (such as `source_changed`, `created`,\n    `imported`, `annotated`, `corrected`, `merged`) and, where known,\n    `source_path`, `workspace_id` and `origin`. A memory change carries a\n    bounded `content` excerpt (`shortened` when cut), a note change the note\n    itself, and a withdrawn note no text. A changed document carries its\n    `title` and heading `outline` instead; git shows the exact change.\n\n    Continue with `cursor` only when the dates shown do not reach back far\n    enough; a short or empty page can still carry one, and an unreadable entry\n    advances the page with a notice. `activity_changed` or `cursor_stale`\n    (retryable: sources, memory activity or workspace access changed) or\n    `invalid_cursor` means start again without the cursor; `retrieval_busy`\n    means retry shortly. An unresolved workspace returns memory only, with a\n    `corpus_workspace_unresolved` notice. Read-only: no model runs and\n    nothing earns lifecycle credit.\n    '
+    'Show the latest changes to source documents and memory, newest first.\n\n    Use when what changed recently is a real gap in the task, such as "what\n    changed since we last worked on this?". Do not call it routinely at\n    session start or after every message. For older dated material by topic\n    use `timeline`; for relevance, `recall`; for one entry in full, `inspect`.\n\n    A page holds up to 10 changes: source documents of the request\'s own\n    workspace (named in `workspace`), and owned or imported memory, which is installation-global.\n    Each document or imported file appears once however much of it changed.\n    Unchanged rebuilds and recall activity move nothing here; deleted,\n    retired, held or disabled material is left out. Each item has a short\n    `id`, `activity_at`, `activity_kind` (such as `source_changed`, `created`,\n    `imported`, `annotated`, `corrected`, `merged`) and, where known,\n    `source_path`, `origin` and, when it differs from the reply\'s `workspace`,\n    `workspace_id`. A memory change carries a\n    bounded `content` excerpt (`shortened` when cut), a note change the note\n    itself, and a withdrawn note no text. A changed document carries its\n    `title` and heading `outline` instead; git shows the exact change.\n\n    Continue with `cursor` only when the dates shown do not reach back far\n    enough; a short or empty page can still carry one, and an unreadable entry\n    advances the page with a notice. `activity_changed` or `cursor_stale`\n    (retryable: sources, memory activity or workspace access changed) or\n    `invalid_cursor` means start again without the cursor; `retrieval_busy`\n    means retry shortly. An unresolved workspace returns memory only, with a\n    `corpus_workspace_unresolved` notice. Read-only: no model runs and\n    nothing earns lifecycle credit.\n    '
     import dataclasses
 
     from daecore.memory.consent import consent_state
@@ -592,4 +600,5 @@ def recent_context(
     except Exception:  # noqa: BLE001 untriaged
         return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
     return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
-                             audit={'records_read': len(page['items'])})
+                             audit={'records_read': len(page['items'])},
+                             view=ReplyView(workspace=current_workspace('current', selection.workspace_ids)))

@@ -22,7 +22,8 @@ from daecore.server.packets import (
     browse_packet,
     stats_packet,
 )
-from daecore.server.scoping import resolve_workspace_selection
+from daecore.server.rendering import ReplyView
+from daecore.server.scoping import current_workspace, resolve_workspace_selection
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
 
@@ -109,42 +110,46 @@ def browse(
     order: Annotated[str, Field(description=(
         '`recorded_desc` (default) or `recorded_asc`; ties go by id and undated records come last.'
     ))] = 'recorded_desc',
+    include: Annotated[list[str] | None, Field(description=(
+        'Optional distinct names. `record_facts` adds a list in item order, keyed by id, with each applicable '
+        'classification state, citation count, lifecycle and tier at read time; `more.record_facts` counts its '
+        'rows, and items without such facts add none. A complete classification is a stored stamp, not a claim '
+        'about truth or currency. Unknown names and duplicates are invalid_request.'
+    ))] = None,
     cursor: Annotated[str | None, Field(description=(
         'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """List records that exactly match metadata filters, by recorded time, without relevance.
+    """When recall falls short or you need every metadata match, list a population
+    in recorded-time order: memories a client or model wrote, records from a period
+    or import provider, current decisions, memories with stale citations. Nothing is
+    ranked by relevance. `fetch_stats` counts the same population; `inspect` reads
+    an item in full.
 
-    Use when the question is "what is there" rather than "what is relevant":
-    which memories a client or model wrote, what was recorded in a period,
-    what one import provider holds, which memories have stale citations,
-    every current decision. `recall` ranks by relevance, `fetch_stats`
-    counts the same populations, and `inspect` reads one record in full.
+    By default it lists current eligible memory (installation-global) and the
+    selected workspaces' source passages. A memory-only filter leaves passages out;
+    `population` names lanes only when they differ from those selected. `contains`
+    matches phrases in memory only; it does not search passage text.
 
-    By default the population is every current eligible record: memory
-    (installation-global) and the selected workspaces' source passages.
-    `population` names the lanes actually read; a filter only memory can
-    carry leaves passages out. Each item has a short `id`, `recorded_at`
-    (when memory was written, or a passage's own document date, so both order
-    together) with its `time_basis` (`recorded`, `dated_in_document`,
-    `last_committed`, `first_indexed` or `unknown`), `current`,
-    `content_types`, a bounded `excerpt` (`shortened`
-    when cut), `workspace_id` and `created_by` (client and model, null when
-    unknown). Where they apply: `source_path` and `section_path` for a
-    passage, `source_provider` for imported memory, and for owned memory its
-    `classification` (`complete`, `pending` or `unavailable`), `citations`
-    count, `lifecycle` and `tier` at the time of the read. Nothing is ranked.
+    Each item gives its short `id`, `excerpt` (`shortened` when cut), `roles` and
+    `recorded_at` with `time_basis`: when memory was written, or a passage's
+    document date; undated passages sort last. Passages carry `source_path` and
+    `section_path`; owned memory names its known creator in `created_by`, imports
+    their `source_provider`. Absent creator parts are unknown. `roles` are the
+    current classifier's contract labels, strongest first, `observation` when none
+    clears the cut, or null without qualified scores. `current: false` marks a
+    retired revision. `more` names the optional `record_facts`.
 
-    A page holds at most 20 items and a `cursor` when more may remain. An
-    unreadable record is omitted with a notice but keeps its place, so a
-    short or empty page can still carry a cursor; continue it rather than
-    reading the page as the end. `cursor_stale` or `snapshot_changed`
-    (retryable) means start again without the cursor; `invalid_filter` names
-    the filter to fix; `response_limit` means narrow the filters. To see which
-    values a population holds, use `fetch_stats` with `group_by`.
+    A page holds at most 20 items. A `cursor` means more may remain, even after a
+    short or empty page: an unreadable item leaves a notice and still advances the
+    page. `cursor_stale` or `snapshot_changed` (retryable) means restart without
+    the cursor; `invalid_filter` names the filter to fix; `response_limit` means
+    narrow the filters. To find which values a population holds, use `fetch_stats`
+    with `group_by`. Read-only: no lifecycle credit.
     """
     from daecore.server.reads.browse import BrowseError, browse_page, compile_filters
+    from daecore.server.reply_views import IncludeError, validate_include
 
     started = time.perf_counter()
 
@@ -152,6 +157,10 @@ def browse(
         return PendingToolResult(browse_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
                                               code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
+    try:
+        sections = validate_include('browse', include)
+    except IncludeError as exc:
+        return failed('invalid_request', str(exc))
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
         compiled = compile_filters(filters, resolve_workspace=resolve_workspace)
@@ -165,8 +174,9 @@ def browse(
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('browse metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    return PendingToolResult(browse_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
-                             audit={'records_read': len(page['items'])})
+    view = ReplyView(include=sections, workspace=current_workspace(workspaces, selection.workspace_ids))
+    return PendingToolResult(browse_packet(page, duration_ms=(time.perf_counter() - started) * 1000, view=view),
+                             audit={'records_read': len(page['items'])}, view=view)
 
 
 @mcp_tool_guard('fetch_stats', breach_check=True)
@@ -184,36 +194,43 @@ def fetch_stats(
         'classifier never scored, is an explicit null bucket; a value a record kind cannot carry is '
         '`inapplicable`.'
     ))] = None,
+    include: Annotated[list[str] | None, Field(description=(
+        'Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic '
+        'host-agent fallback is unknown unless a retained event names the client); classification (owned '
+        'revisions in any selected state carrying a complete stamp from any classifier); citations (current '
+        'owned bodies with at least one citation); facets (loose stored labels, strict current-classifier '
+        'contract labels and unscored records; one record can carry several); links (body and note citations '
+        'by indexed status, including pending and probable moves, and written links in owned bodies, active '
+        'notes and selected source files by what they resolve to for this reader); snapshot (the memory and '
+        'index revisions read). Each report\'s `population` field is its denominator; `more` counts its fields. '
+        'Unknown names and duplicates are invalid_request.'
+    ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:
-    """Count a population exactly: totals, attribution, classification, citations, facets and links.
+    """When an investigation needs exact counts, or recall cannot show the whole
+    population, count matching records and optionally group them: how many
+    memories a model wrote, what one provider holds, how records split by facet,
+    lifecycle, tier or workspace. `browse` lists the same population item by item;
+    these counts say nothing about one query's relevance.
 
-    Use for questions such as how many memories exist, how many a model
-    wrote, how many carry citations or a complete classification, or how a
-    population splits by provider, facet, lifecycle, tier or workspace.
-    `browse` lists the same populations item by item. This is not relevance
-    search and not a report on one query's retrieval.
+    The default returns `totals` by record type and any requested `groups`, and
+    `population` lanes only when filters leave out a requested lane. Memory is
+    installation-global; source passages come from the selected workspaces. Counts
+    are exact for the population and read snapshot: an aggregate that could not
+    finish reports `complete: false` with its `reason`, never an estimate. `more`
+    names the further reports `include` returns. Unknown counts and null grouping
+    buckets stay distinct from zero; `inapplicable` means that kind of record cannot
+    carry the grouped value. Overlapping labels or contributions need not sum to
+    the totals.
 
-    Returns `totals` by record type, `attribution` (creator coverage), and
-    `classification` and `citations` coverage, each naming the population it
-    counts: classification covers every owned revision the population holds,
-    citations only current bodies. `facets` gives both cuts, `loose` (stored
-    labels) and `strict` (the current classifier's contract cut, with
-    `unscored` for items without usable scores from that classifier; `scored: false` in browse lists
-    them). `links` counts citations by status and written links by what they
-    resolve to, as this reader may see them. `snapshot` names the state the
-    counts came from and `groups` holds the requested buckets. Counts are
-    exact for the named population and snapshot: an aggregate that could not
-    finish, or a lane that could not be opened, reports `complete: false`
-    with its `reason`, never an estimate.
-
-    `invalid_filter` or `invalid_group` names what to fix; `group_cardinality`
-    or `response_limit` means narrow the filters or grouping; `retrieval_busy`
-    or `snapshot_changed` (retryable) means ask again. Archived source per
-    workspace is counted by `health`.
+    `invalid_filter` or `invalid_group` names what to fix; `group_cardinality` or
+    `response_limit` means narrow the filters or grouping; `retrieval_busy` or
+    `snapshot_changed` (retryable) means ask again. Archived source per workspace
+    is counted by `health`. Read-only: no lifecycle credit.
     """
     from daecore.server.reads.browse import BrowseError, compile_filters, compile_group_by
     from daecore.server.reads.browse import fetch_stats as _fetch_stats
+    from daecore.server.reply_views import IncludeError, validate_include
 
     started = time.perf_counter()
 
@@ -221,6 +238,10 @@ def fetch_stats(
         return PendingToolResult(stats_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
                                              code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
+    try:
+        sections = validate_include('fetch_stats', include)
+    except IncludeError as exc:
+        return failed('invalid_request', str(exc))
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
         compiled = compile_filters(filters, resolve_workspace=resolve_workspace)
@@ -235,8 +256,9 @@ def fetch_stats(
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('fetch_stats metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000),
-                             audit={'records_read': int((result.get('totals') or {}).get('records', 0))})
+    view = ReplyView(include=sections, workspace=current_workspace(workspaces, selection.workspace_ids))
+    return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000, view=view),
+                             audit={'records_read': int((result.get('totals') or {}).get('records', 0))}, view=view)
 
 
 __all__ = ['browse', 'fetch_stats']

@@ -8,11 +8,7 @@ _MESSAGES = {
     'authoring_model_evidence_unavailable': (
         'Host model evidence could not be matched to this call. The supplied model declaration was retained.'
     ),
-    'authoring_model_unknown': (
-        'Authoring model is unknown. Check current-request or active-session metadata and supply '
-        'the exact model ID when available; otherwise keep null.'
-    ),
-    'classification_pending': 'Saved durably; classification completes in the background and inspect shows the result.',
+    'authoring_model_unknown': 'Model unknown; pass the exact model ID when you know it.',
     'projection_wakeup_deferred': 'Saved durably; search publication will resume on the next background retry.',
     'similar_memory_probe_unavailable': 'Saved without the similarity check; an existing memory may express the same claim.',
     'corpus_index_unavailable': 'No verified retrieval index could be read; coverage from the affected channels is unavailable.',
@@ -36,6 +32,7 @@ _MESSAGES = {
         'The source index could not be read, so citation statuses and written links were not counted; '
         'every other count is exact.'
     ),
+    'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',
     'link_support_unavailable': (
         'Cited support could not be read, so no returned memory carries a support flag; this says nothing '
         'about whether its support changed.'

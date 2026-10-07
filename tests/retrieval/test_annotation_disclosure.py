@@ -12,9 +12,9 @@ from daecore.retrieval.presentation import (
     NOTE_TEXT_PER_MEMORY_MAX,
     NOTES_PER_MEMORY_MAX,
 )
-from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES, serialized_size
+from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES
 from tests._helpers.evidence_ids import mem_ref
-from tests._helpers.recall_packet import packaged
+from tests._helpers.recall_packet import packaged, rendered_size
 
 
 def _bundle(items):
@@ -85,7 +85,7 @@ def test_packet_budget_trims_note_text_before_labels_and_never_the_disclosure():
         assert item['annotations']['total'] == 4 and item['annotations']['hint'] == MORE_NOTES_HINT
     for item in packet['items']:
         item['content'] = ''
-    assert serialized_size(packet) <= RECALL_METADATA_BUDGET_BYTES
+    assert rendered_size(packet) <= RECALL_METADATA_BUDGET_BYTES
 
 
 def test_required_note_headers_survive_an_exhausted_preview_budget(monkeypatch):

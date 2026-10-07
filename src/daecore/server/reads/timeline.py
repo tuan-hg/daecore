@@ -17,6 +17,7 @@ from daecore.memory.canonical.query_projection import (
     records_phrase_query,
     records_word_query,
 )
+from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.retrieval.selection import ChunkSelection
 from daecore.server.reads.dating import (
     RECORDED,
@@ -95,15 +96,17 @@ def _corpus_candidates(searcher, selection, matched, lower, upper, after, direct
         'FROM daecore_matches(?) m CROSS JOIN search_occurrences c ON c.atom_id=m.atom_id '
         f'WHERE ({allowed.sql}) AND ({window}) '
         f'ORDER BY sort_at {order}, c.id {order} LIMIT ?) '
-        'SELECT c.id, c.content_ref, c.source_path, c.section_path, c.workspace_id, page.sort_at, '
+        'SELECT c.id, c.content_ref, c.header_length, c.source_path, c.section_path, c.workspace_id, page.sort_at, '
         'page.timeline_at, page.timeline_basis, page.timeline_precision, '
         f"{STORED_BASIS_SQL.format(alias='c')} AS stored_basis "
         'FROM page JOIN chunks c ON c.id=page.id '
         f'ORDER BY page.sort_at {order}, page.id {order}',
         (matched, *allowed.parameters, *params, limit),
     ).fetchall()
-    return [{'reference': row['id'], 'text': row['content'], 'kind': 'source_projection',
-             'source_path': row['source_path'], 'section_path': row['section_path'],
+    from daecore.retrieval.context_composer import passage_body
+
+    return [{'reference': row['id'], 'text': passage_body({'text': row['content'], 'header_length': row['header_length']}),
+             'kind': 'source_projection', 'source_path': row['source_path'], 'section_path': row['section_path'],
              'workspace_id': row['workspace_id'], 'timeline_at': row['timeline_at'], 'sort_at': row['sort_at'],
              'time_basis': passage_basis(row['timeline_basis'], row['stored_basis']),
              'time_precision': row['timeline_precision']}
@@ -192,7 +195,8 @@ def _memory_page(reader, consent, query, words, mode, lower, upper, after, direc
                           '_omitted': True})
             continue
         items.append({'reference': record.id,
-                      'text': record.content, 'kind': 'owned_memory' if record.is_owned else 'source_projection',
+                      'text': record.content[mirrored_header_length(record):],
+                      'kind': 'owned_memory' if record.is_owned else 'source_projection',
                       'timeline_at': row['timeline_at'], 'sort_at': row['timeline_at'], 'time_precision': 'instant',
                       # A memory record has one clock: when the store recorded
                       # it. The interval it opens runs to `invalid_at`, which a

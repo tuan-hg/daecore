@@ -367,11 +367,12 @@ def fit_excerpts(items: list[dict], budget: int, *, content_size: Callable[[str]
             passage.update(excerpt=excerpt, excerpt_exact=False)
 
 
-def _body(passage: dict) -> str:
+def passage_body(passage: dict) -> str:
     """The passage without the title and heading frame its parser prepended.
 
-    Recall names the file and section once in each item's metadata instead of
-    repeating the frame inside every excerpt. Inspection keeps the full text.
+    Recall and timeline name the file and section once in each item's metadata
+    instead of repeating the frame inside every excerpt. Inspection keeps the
+    full text.
     """
     text = passage.get('text')
     if not isinstance(text, str):
@@ -384,11 +385,11 @@ def _body(passage: dict) -> str:
 def _pack_passages(items: list[dict], budget: int | None) -> list[dict]:
     prepared = []
     for item in items:
-        body = _body(item)
+        body = passage_body(item)
         atom = {**item, 'excerpt': body, 'original_length': len(body), 'excerpt_exact': True}
         if atom.get('historical_versions'):
             atom['historical_versions'] = [
-                {**version, 'excerpt': (text := _body(version)), 'original_length': len(text),
+                {**version, 'excerpt': (text := passage_body(version)), 'original_length': len(text),
                  'excerpt_exact': True}
                 for version in atom['historical_versions']
             ]
@@ -435,7 +436,7 @@ def compose_context_bundle(
     pending = []
     for item in list(context.get('pending') or ())[-1:]:
         sidecar = {**item, 'rank': None, 'usefulness_probability': None, 'selection_confident': False}
-        body = _body(sidecar)
+        body = passage_body(sidecar)
         sidecar['excerpt'] = _bounded_prefix(body, PENDING_BUDGET_BYTES) if bounded else body
         sidecar['original_length'] = len(body)
         sidecar['excerpt_exact'] = sidecar['excerpt'] == body

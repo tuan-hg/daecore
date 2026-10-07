@@ -1,0 +1,64 @@
+"""Optional facts for the MCP inspection view, outside the shared CLI read.
+
+The input is the successful, canonical-id payload from ``execute_inspection``.
+Each enrichment reopens a read-only boundary; missing or changed evidence stays
+absent. It never constructs a searcher, prepares a store, or fails inspection.
+"""
+from __future__ import annotations
+
+import logging
+from contextlib import closing
+
+from daecore.server.reads.browse import read_creators
+from daecore.server.reads.dating import STORED_BASIS_SQL, passage_basis
+from daecore.server.reply_views import InspectionExtras
+
+_LOG = logging.getLogger(__name__)
+
+
+def read_inspection_extras(payload: dict, *, serving) -> InspectionExtras:
+    """Best-effort creator and document-date basis for a successful inspection.
+
+    ``serving`` is the current ServingContext. Ordinary failures return empty
+    extras, preserving the successful primary read. Imported memories need no
+    extra read: their source provider is already in the record metadata.
+    """
+    try:
+        record = payload.get('record')
+        if record is not None and record['id'].startswith('mem_'):
+            with serving.inspection_store() as store:
+                if store is None:
+                    return InspectionExtras()
+                with store.backend.query_snapshot() as reader:
+                    current = reader.get_record(record['id'])
+                    if current is None:
+                        return InspectionExtras()
+                    from daecore.time_utils import format_time
+
+                    if (current.correction_revision_identity != record.get('revision_identity')
+                            or format_time(current.created_at) != record.get('created_at')):
+                        return InspectionExtras()
+                    creator = read_creators(reader, [record['id']]).get(record['id'], {})
+                    return InspectionExtras(creator_client=_known(creator.get('client')),
+                                            creator_model=_known(creator.get('model')))
+        occurrence = payload.get('occurrence')
+        if occurrence is not None and occurrence.get('corpus_date') is not None:
+            from daecore.storage.index import connections
+
+            with closing(connections.open_db_readonly(serving.config().index_path, allow_wal=True)) as conn:
+                row = conn.execute(
+                    f'SELECT corpus_date, {STORED_BASIS_SQL.format(alias="c")} AS stored_basis '
+                    'FROM chunks c WHERE c.id = ?', (occurrence['id'],),
+                ).fetchone()
+                if row is not None and row['corpus_date'] == occurrence['corpus_date']:
+                    return InspectionExtras(corpus_date_basis=passage_basis('corpus_date', row['stored_basis']))
+    except Exception:  # noqa: BLE001 -- optional MCP enrichment cannot retract the primary evidence
+        _LOG.debug('inspection enrichment unavailable', exc_info=True)
+    return InspectionExtras()
+
+
+def _known(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+__all__ = ['read_inspection_extras']
