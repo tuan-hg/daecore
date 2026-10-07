@@ -111,48 +111,40 @@ def test_relay_module_source_has_no_daecore_or_thirdparty_import():
     assert not offenders, f"relay imports forbidden native-bearing modules: {offenders}"
 
 
-def test_relay_user_disabled_exits_before_probe_or_proxy(monkeypatch, tmp_path):
-    relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / "disabled").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
-    monkeypatch.setattr(
-        relay,
-        "_resolve_daemon_url",
-        lambda: pytest.fail("disabled relay must not probe or proxy"),
-    )
-
-    with pytest.raises(SystemExit) as exc:
-        relay.main()
-
-    assert exc.value.code == 0
-
-
-def test_relay_project_disabled_exits_before_probe_or_proxy(
+@pytest.mark.parametrize("scope", ["user", "project"])
+def test_relay_disabled_at_start_runs_the_pump_without_probe_or_spawn(
     monkeypatch,
     tmp_path,
+    scope,
 ):
-    project = tmp_path / "project"
-    (project / ".daecore").mkdir(parents=True)
-    (project / ".daecore" / "disabled").write_text("{}", encoding="utf-8")
+    """Hosts do not restart a stdio server that exited, so a disabled relay
+    stays up to answer the handshake without tools; it neither probes nor
+    starts the daemon."""
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.chdir(project)
+    if scope == "user":
+        (home / "disabled").write_text("{}", encoding="utf-8")
+    else:
+        project = tmp_path / "project"
+        (project / ".daecore").mkdir(parents=True)
+        (project / ".daecore" / "disabled").write_text("{}", encoding="utf-8")
+        monkeypatch.chdir(project)
     monkeypatch.setenv("DAECORE_HOME", str(home))
     relay = _load_relay()
+    pumped = []
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
-    monkeypatch.setattr(
-        relay,
-        "_resolve_daemon_url",
-        lambda: pytest.fail("disabled relay must not probe or proxy"),
-    )
+    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
+    for name in ("tcp_alive", "_maybe_spawn_daemon", "start_readiness_reporter"):
+        monkeypatch.setattr(
+            relay, name,
+            lambda *_a, _name=name, **_k: pytest.fail(f"disabled relay called {_name}"),
+        )
+    monkeypatch.setattr(relay, "run_relay", lambda **kwargs: pumped.append(kwargs))
 
-    with pytest.raises(SystemExit) as exc:
-        relay.main()
+    relay.main()
 
-    assert exc.value.code == 0
+    assert len(pumped) == 1
+    assert pumped[0]["hold_conversation"] is True
 
 
 def test_relay_disabled_never_spawns(monkeypatch, tmp_path):

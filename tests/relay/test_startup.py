@@ -249,6 +249,37 @@ def test_main_demand_starts_a_missing_local_daemon(relay, monkeypatch):
     assert len(pumped) == 1
 
 
+@pytest.mark.parametrize("condition", ["update-in-progress", "start-failed"])
+def test_main_keeps_the_relay_up_when_the_daemon_is_unavailable(relay, monkeypatch, condition):
+    """The handshake is then answered without tools; an exited stdio server
+    would need a manual reconnect once the daemon returns."""
+    spawned = []
+    pumped = []
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "_update_in_progress", lambda: condition == "update-in-progress")
+    monkeypatch.setattr(
+        relay,
+        "_resolve_daemon_url",
+        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+    )
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        relay, "_maybe_spawn_daemon", lambda *args: bool(spawned.append(args)),
+    )
+    monkeypatch.setattr(
+        relay, "start_readiness_reporter",
+        lambda *_a, **_k: pytest.fail("no daemon to report readiness for"),
+    )
+    monkeypatch.setattr(relay, "run_relay", lambda **kwargs: pumped.append(kwargs))
+
+    relay.main()
+
+    assert spawned == ([] if condition == "update-in-progress" else [("127.0.0.1", 7424, 60.0)])
+    assert len(pumped) == 1
+
+
 def _spawn_guards_open(relay, monkeypatch):
     monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
     monkeypatch.setattr(relay, "_native_maintenance_artifact_refusal", lambda: None)

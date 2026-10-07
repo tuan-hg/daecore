@@ -514,10 +514,11 @@ def test_unsendable_tool_name_answers_invalid_params():
     assert transport.methods() == ["server/discover"]  # the call never left the relay
 
 
-def test_unreachable_daemon_on_initialize_fails_back_honestly(monkeypatch):
-    """With no reachable daemon and no way to start one, the initialize fails
-    back with retry-me instead of a fabricated handshake (which would strip
-    instructions + capabilities for the whole session)."""
+@pytest.mark.parametrize("updating", [False, True], ids=["down", "updating"])
+def test_unavailable_daemon_at_the_handshake_is_answered_without_tools(monkeypatch, updating):
+    """Hosts do not retry a failed handshake: the relay accepts it without
+    tools, never waiting for a daemon start, and lists none until the
+    conversation worker announces them."""
     relay = _load_relay()
     calls = []
 
@@ -526,13 +527,44 @@ def test_unreachable_daemon_on_initialize_fails_back_honestly(monkeypatch):
         raise relay._DaemonUnreachable("down", never_sent=True)
 
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(relay, "_maybe_spawn_daemon", lambda *_a, **_k: False)
-    out = _run_pump(relay, [dict(_INIT_FRAME)], _transport)
+    monkeypatch.setattr(relay, "_update_in_progress", lambda: updating)
+    monkeypatch.setattr(
+        relay, "_maybe_spawn_daemon",
+        lambda *_a, **_k: pytest.fail("the handshake waited for a daemon start"),
+    )
+    out = _run_pump(
+        relay,
+        [dict(_INIT_FRAME), {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}],
+        _transport,
+    )
     by_id = {f.get("id"): f for f in out if "id" in f}
-    assert by_id[0]["error"]["code"] == -32000
-    assert "result" not in by_id[0]
+    assert by_id[0]["result"]["instructions"] == relay._UNAVAILABLE_INSTRUCTIONS
+    assert by_id[0]["result"]["capabilities"] == {"tools": {"listChanged": True}}
+    assert by_id[1]["result"] == {"tools": []}
     assert calls == ["server/discover"]
+
+
+def test_disabled_relay_never_probes_or_proxies_a_reachable_daemon(monkeypatch):
+    """A workspace sentinel leaves the shared daemon running; the relay stays
+    quiet anyway: a handshake without tools, no tools, and calls refused."""
+    relay = _load_relay()
+    posted = []
+    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "disabled")
+    out = _run_pump(
+        relay,
+        [
+            dict(_INIT_FRAME),
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "recall", "arguments": {}}},
+        ],
+        lambda url, payload, **_kwargs: posted.append(payload) or [],
+    )
+    by_id = {f.get("id"): f for f in out if "id" in f}
+    assert by_id[0]["result"]["instructions"] == relay._UNAVAILABLE_INSTRUCTIONS
+    assert by_id[1]["result"] == {"tools": []}
+    assert "daecore enable" in by_id[2]["error"]["message"]
+    assert posted == []
 
 
 def test_reattach_records_the_generation_and_synthesizes_the_handshake():

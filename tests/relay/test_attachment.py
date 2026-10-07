@@ -207,6 +207,57 @@ def test_conversation_attachment_survives_an_expiry_beyond_float_range(monkeypat
     assert delays[:2] == [30.0, 30.0]
 
 
+def test_conversation_attachment_reports_each_acquisition_and_renewal(monkeypatch):
+    events: list[str] = []
+    attachment = mcp_relay._ConversationAttachment(
+        "127.0.0.1", 7424, 1.0, on_attached=lambda: events.append("attached"),
+    )
+    monkeypatch.setattr(
+        mcp_relay,
+        "_attachment_credentials",
+        lambda *_args: ("127.0.0.1", 7424, TOKEN),
+    )
+
+    def _post(_host, _port, path, _token, _payload, *, timeout):
+        events.append(path)
+        if events.count("/attach/renew") == 2:
+            attachment._stop.set()
+        return 200, {"attachment_id": "lease", "expires_in_sec": 3.0}
+
+    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+    monkeypatch.setattr(attachment._stop, "wait", lambda _delay: attachment._stop.is_set())
+
+    attachment._run()
+
+    assert events[:6] == [
+        "/attach", "attached", "/attach/renew", "attached", "/attach/renew", "attached",
+    ]
+
+
+def test_disabled_conversation_is_neither_probed_nor_held(monkeypatch):
+    attachment = mcp_relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: True)
+    for name in ("_attachment_credentials", "tcp_alive", "_maybe_spawn_daemon"):
+        monkeypatch.setattr(
+            mcp_relay, name,
+            lambda *_a, _name=name, **_k: pytest.fail(f"disabled worker called {_name}"),
+        )
+    waits: list[float] = []
+
+    def _wait(delay):
+        waits.append(delay)
+        if len(waits) >= 2:
+            attachment._stop.set()
+            return True
+        return False
+
+    monkeypatch.setattr(attachment._stop, "wait", _wait)
+
+    attachment._run()
+
+    assert waits == [0.5, 1.0]
+
+
 def test_run_relay_releases_the_conversation_attachment_on_eof(monkeypatch):
     events: list[str] = []
 
