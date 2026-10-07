@@ -175,6 +175,38 @@ def test_conversation_attachment_reacquires_after_renewal_fails(monkeypatch):
     assert ("/attach/release", "lease-1") in posts
 
 
+def test_conversation_attachment_survives_an_expiry_beyond_float_range(monkeypatch):
+    attachment = mcp_relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    monkeypatch.setattr(
+        mcp_relay,
+        "_attachment_credentials",
+        lambda *_args: ("127.0.0.1", 7424, TOKEN),
+    )
+    huge = 10**400  # a JSON integer that float() cannot represent
+
+    def _post(_host, _port, path, _token, _payload, *, timeout):
+        if path == "/attach":
+            return 200, {"attachment_id": "lease", "expires_in_sec": huge}
+        if path == "/attach/renew":
+            attachment._stop.set()
+            return 200, {"expires_in_sec": huge}
+        return 200, {}
+
+    delays: list[float] = []
+
+    def _wait(delay):
+        delays.append(delay)
+        return attachment._stop.is_set()
+
+    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+    monkeypatch.setattr(attachment._stop, "wait", _wait)
+
+    attachment._run()
+
+    # Both the acquired and the renewed lease fall back to the default renewal interval.
+    assert delays[:2] == [30.0, 30.0]
+
+
 def test_run_relay_releases_the_conversation_attachment_on_eof(monkeypatch):
     events: list[str] = []
 

@@ -272,3 +272,11 @@ def test_election_io_failure_never_authorizes_spawn(monkeypatch):
     monkeypatch.setattr(relay, 'daemon_spawn_election', broken)
     monkeypatch.setattr(relay, '_spawn_elected_daemon', lambda *_a, **_k: pytest.fail('unguarded spawn'))
     assert not relay._maybe_spawn_daemon('127.0.0.1', 1234, .1)
+
+
+@pytest.mark.parametrize('timeout', [float('inf'), 1e100], ids=['infinite', 'beyond-lock-range'])
+def test_an_unwaitable_spawn_budget_does_not_overflow_the_election_wait(monkeypatch, timeout):
+    """An infinite DAECORE_SPAWN_TIMEOUT used to raise from the election lock at cold start."""
+    relay = load_relay()
+    monkeypatch.setattr(relay, '_native_uninstall_spawn_refusal', lambda: {'reason': 'uninstalled'})
+    assert relay._maybe_spawn_daemon('127.0.0.1', 1234, timeout) is False

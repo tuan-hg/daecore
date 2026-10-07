@@ -116,6 +116,7 @@ def test_attach_parse_refuses_json_that_is_not_a_document(relay, document):
         (None, None),  # an explicit null is absent, not zero
         ("not-a-pid", None),
         ([4321], None),
+        (float("inf"), None),  # JSON numbers beyond float range parse as infinite
     ],
 )
 def test_attach_parse_coerces_the_pid_without_inventing_one(relay, raw_pid, expected):

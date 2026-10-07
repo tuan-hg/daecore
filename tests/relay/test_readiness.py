@@ -495,6 +495,27 @@ def test_attachment_credentials_reject_a_boolean_port(
     assert relay._attachment_credentials("127.0.0.1", 1) is None
 
 
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda relay: relay._daemon_generation_from_pidfile("http://127.0.0.1:7424/mcp"),
+        lambda relay: relay._local_daemon_identity("127.0.0.1", 7424),
+        lambda relay: relay._wait_daemon_ready("127.0.0.1", 7424, 5.0),
+        lambda relay: relay._attachment_credentials("127.0.0.1", 7424),
+    ],
+    ids=["generation", "identity", "readiness", "credentials"],
+)
+def test_a_published_port_beyond_float_range_is_unusable(relay, monkeypatch, tmp_path, read):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    # Serialized as Infinity, which JSON decoding also yields for 1e400.
+    _write_pidfile(tmp_path, _current_document(port=float("inf")))
+    monkeypatch.setattr(
+        relay, "read_daemon_health", lambda *_a, **_k: {"pid": 4321, "version": "x", "drain": {}},
+    )
+
+    assert read(relay) in (None, False)
+
+
 def test_attachment_credentials_reject_a_non_ascii_token(
     relay,
     monkeypatch,

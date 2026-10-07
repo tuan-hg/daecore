@@ -87,6 +87,7 @@ def test_pidfile_endpoint_wins_over_the_default_port(relay, tmp_path):
         {"host": "", "port": 7500},
         {"host": "127.0.0.1", "port": 70000},
         {"host": "127.0.0.1", "port": "seven"},
+        {"host": "127.0.0.1", "port": float("inf")},  # JSON beyond float range parses as infinite
         {"host": "127.0.0.1"},
     ],
 )

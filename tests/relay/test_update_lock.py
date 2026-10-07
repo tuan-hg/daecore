@@ -24,6 +24,12 @@ def test_pid_is_alive_false_for_anything_but_a_positive_int(relay, pid):
     assert relay.pid_is_alive(pid) is False
 
 
+@pytest.mark.parametrize("pid", [2**32, 10**400], ids=["2**32", "10**400"])
+def test_pid_is_alive_false_beyond_every_platform_pid_range(relay, pid):
+    """The OS probes take a 32-bit PID; a larger value overflowed inside them."""
+    assert relay.pid_is_alive(pid) is False
+
+
 def test_pid_is_alive_posix_branch(relay, monkeypatch):
     """The three POSIX outcomes through a mocked ``os.kill``: the real syscall
     on a Windows dev machine can terminate the target instead of probing it."""
@@ -68,5 +74,13 @@ def test_update_in_progress_ignores_a_boolean_pid(relay, tmp_path):
     """JSON ``true`` used to reach ``int()`` as 1 and probe PID 1."""
     lock = tmp_path / "update.lock"
     lock.write_text(json.dumps({"pid": True, "state": "active"}), encoding="utf-8")
+
+    assert relay.update_in_progress(tmp_path) is False
+
+
+@pytest.mark.parametrize("pid", ["1e400", "1" + "0" * 400], ids=["beyond-float-range", "beyond-pid-range"])
+def test_update_in_progress_ignores_a_pid_no_process_can_have(relay, tmp_path, pid):
+    lock = tmp_path / "update.lock"
+    lock.write_text(f'{{"pid": {pid}, "state": "active"}}', encoding="utf-8")
 
     assert relay.update_in_progress(tmp_path) is False

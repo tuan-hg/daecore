@@ -111,6 +111,22 @@ def test_late_child_does_not_recreate_a_closed_result(relay, monkeypatch):
     assert not list(attempt.path.parent.glob('*.tmp'))
 
 
+@pytest.mark.parametrize('stored', [[], {}])
+def test_failure_report_leaves_a_malformed_reservation_alone(relay, monkeypatch, stored):
+    env = {}
+    attempt = relay.DaemonSpawnAttempt(env)
+    monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+    try:
+        reservation = json.loads(attempt.path.read_text(encoding='utf-8'))
+        attempt.path.write_text(json.dumps({**reservation, 'outcome': stored}), encoding='utf-8')
+        # The serve entry reports from a finally block; raising there would
+        # replace the command's own result.
+        relay.publish_spawn_outcome('failed', only_if_pending=True)
+        assert json.loads(attempt.path.read_text(encoding='utf-8'))['outcome'] == stored
+    finally:
+        attempt.close()
+
+
 def test_close_waits_for_publication_then_removes_its_result(relay, monkeypatch):
     env = {}
     attempt = relay.DaemonSpawnAttempt(env)

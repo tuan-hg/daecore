@@ -20,6 +20,9 @@ def test_parse_time_rejects_unprovable_values():
     assert parse_time('not-a-time') is None
     assert parse_time('2026-07-16T12:00:00') is None
     assert parse_time(None) is None
+    # Local times whose UTC instant falls outside the datetime range.
+    assert parse_time('0001-01-01T00:00:00+01:00') is None
+    assert parse_time('9999-12-31T23:59:59-01:00') is None
 
 
 @pytest.mark.parametrize(('written', 'expected'), [

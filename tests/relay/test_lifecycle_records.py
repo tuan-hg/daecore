@@ -52,6 +52,11 @@ def test_intent_accepts_a_lowercase_zulu_suffix(relay):
         ({"owner_pid": True}, "maintenance intent owner PID is invalid"),
         ({"correlation_id": "A" * 32}, "maintenance intent correlation id is invalid"),
         ({"created_at": "2026-09-02T10:00:00"}, "maintenance intent creation time is invalid"),
+        # fromisoformat accepts any separator, including one UTF-8 cannot encode.
+        (
+            {"created_at": "2026-09-02" + chr(0xD800) + "10:00:00Z"},
+            "maintenance intent creation time is invalid",
+        ),
         ({"intent_hash": "0" * 64}, "maintenance intent hash mismatch"),
     ],
 )
@@ -103,6 +108,7 @@ def test_valid_journal_passes(relay):
         ({"schema_version": 1}, "unsupported uninstall journal schema"),
         ({"plan_hash": "0" * 64}, "uninstall journal plan hash mismatch"),
         ({"phase": "weird"}, "uninstall transaction phase is invalid"),
+        ({"phase": []}, "uninstall transaction phase is invalid"),
         (
             {"disposition": "purged"},
             "completed uninstall journal disposition is inconsistent with intent",
@@ -117,6 +123,14 @@ def test_valid_journal_passes(relay):
 )
 def test_journal_defects_name_the_field(relay, overrides, reason):
     assert relay.validate_uninstall_journal(_journal(relay, **overrides)) == reason
+
+
+def test_journal_whose_intent_has_no_utf8_form_is_refused(relay):
+    payload = _journal(relay)
+    # JSON decoding accepts an escaped lone surrogate, which UTF-8 cannot encode.
+    payload["intent"] = {**payload["intent"], "note": chr(0xD800)}
+
+    assert relay.validate_uninstall_journal(payload) == "uninstall journal plan hash mismatch"
 
 
 def test_disable_lease_refusals_carry_the_disabled_kind(relay):

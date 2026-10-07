@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -274,20 +275,56 @@ def test_resolve_tool_timeout_default_when_unset(monkeypatch, tmp_path):
     assert relay._resolve_tool_timeout() == relay._DEFAULT_TOOL_TIMEOUT_SEC
 
 
-def test_resolve_tool_timeout_ignores_corrupt_pidfile_field(monkeypatch, tmp_path):
-    """A non-numeric pidfile value falls through to env, never crashes."""
+@pytest.mark.parametrize("recorded", ["not-a-number", 10**400], ids=["text", "beyond-float-range"])
+def test_resolve_tool_timeout_ignores_corrupt_pidfile_field(monkeypatch, tmp_path, recorded):
+    """A pidfile value that is not a usable number falls through to env, never crashes."""
     relay = _load_relay()
     home = tmp_path / "home"
     home.mkdir()
     (home / "daemon.pid").write_text(
         json.dumps(
-            {"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": "not-a-number"}
+            {"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": recorded}
         ),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", "42")
     assert relay._resolve_tool_timeout() == 42.0
+
+
+@pytest.mark.parametrize(
+    "recorded", [float("inf"), 10**100, 3e6], ids=["infinite", "beyond-socket-range", "beyond-windows-socket-range"],
+)
+def test_read_timeout_treats_an_unwaitable_tool_cap_as_no_cap(monkeypatch, tmp_path, recorded):
+    """A socket cannot wait this long; the read timeout used to overflow on every POST."""
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "daemon.pid").write_text(
+        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": recorded}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+
+    assert relay._read_timeout_from_pidfile() == relay._DISABLED_TIMEOUT_READ_SEC
+
+
+def test_read_timeout_for_the_largest_honoured_cap_fits_a_socket(monkeypatch, tmp_path):
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    largest = relay._MAX_WAIT_SEC - relay._READ_TIMEOUT_BUFFER_SEC
+    (home / "daemon.pid").write_text(
+        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": largest}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+
+    timeout = relay._read_timeout_from_pidfile()
+
+    assert timeout == relay._MAX_WAIT_SEC
+    with socket.socket() as probe:
+        probe.settimeout(timeout)
 
 
 def test_run_relay_read_timeout_tracks_pidfile_tool_timeout(monkeypatch, tmp_path):

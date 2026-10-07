@@ -231,6 +231,27 @@ def test_wmi_broker_returns_a_monitor_for_the_spawned_child(
     assert not list((tmp_path / "relay").glob(".daemon-spawn-*.json"))
 
 
+def test_wmi_broker_keeps_no_monitor_for_a_pid_beyond_the_platform_range(
+    monkeypatch, tmp_path,
+):
+    """The typed Windows PID argument wraps, so the monitor would watch another process."""
+    relay = load_relay("daecore_mcp_relay_broker_wide_pid")
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    monkeypatch.setattr("shutil.which", lambda name, **_k: "powershell.exe" if name == 'powershell.exe' else None)
+
+    def fake_run(*_args, **_kwargs):
+        request = next((tmp_path / "relay").glob(".daemon-spawn-*.json"))
+        request.unlink()
+        relay._write_spawn_result(request, pid=2**32 + 41)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert relay._spawn_via_windows_broker(
+        ["daemon", "serve"], env={}, cwd=None, boot_log_path=None,
+    ) == (True, None)
+
+
 def test_broker_refuses_and_removes_a_malformed_request(tmp_path):
     relay = load_relay("daecore_mcp_relay_bad_broker_request")
     request = tmp_path / ".daemon-spawn-invalid.json"

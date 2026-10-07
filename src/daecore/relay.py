@@ -572,7 +572,11 @@ def parse_time(value) -> datetime | None:
         return None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         return None
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError:
+        # A representable local time can fall outside the UTC range.
+        return None
 
 
 # MCP protocol version the relay echoes to a host whose initialize named none.
@@ -764,6 +768,10 @@ def read_lock_state(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+# The largest PID the process probes accept: a Windows DWORD, a POSIX pid_t.
+_PID_MAX = 0xFFFFFFFF if os.name == "nt" else 2**31 - 1
+
+
 def pid_is_alive(pid) -> bool:
     """Whether ``pid`` names a live process, probed with the minimal right.
 
@@ -771,9 +779,9 @@ def pid_is_alive(pid) -> bool:
     at once. Never ``os.kill`` there: signal 0 can terminate the target instead
     of probing it. POSIX: ``os.kill(pid, 0)``; ``ProcessLookupError`` is gone,
     ``PermissionError`` is alive but unsignalable, a clean return is alive.
-    Non-integer, boolean, and non-positive values are never alive.
+    Non-integer, boolean, non-positive and out-of-range values are never alive.
     """
-    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid <= _PID_MAX:
         return False
     if os.name == "nt":
         import ctypes
@@ -821,7 +829,7 @@ def update_in_progress(home: Path) -> bool:
         return False
     try:
         pid = int(raw_pid)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     return pid_is_alive(pid)
 
@@ -858,7 +866,8 @@ def parse_pidfile_document(raw: str) -> dict | None:
     else:
         try:
             parsed_pid = int(raw_pid) if raw_pid is not None else None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError: JSON numbers beyond float range parse as infinite.
             parsed_pid = None
     if parsed_pid is not None and parsed_pid <= 0:
         parsed_pid = None
@@ -921,7 +930,7 @@ def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] 
         url_host, url_port = parse_host_port(url)
         pid_host = str(pidfile["host"])
         pid_port = int(pidfile["port"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     if pid_host != url_host or pid_port != url_port:
         return None
@@ -1016,7 +1025,7 @@ def resolve_daemon_url(home: Path) -> tuple[str, str, int, bool]:
             if not host or not 1 <= port <= 65535:
                 raise ValueError("invalid endpoint")
             return http_url(host, port, MCP_ROUTE), host, port, False
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
 
     raw_port = os.environ.get("DAECORE_DAEMON_PORT", "").strip()
@@ -1121,7 +1130,7 @@ def _local_daemon_identity(host: str, port: int) -> bool:
             if isinstance(raw_port, bool):
                 return False
             published_port = int(raw_port)
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             return False
         if not _same_daemon_endpoint(
             host, port, published_host, published_port,
@@ -1229,7 +1238,7 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
                 if isinstance(raw_port, bool):
                     raise ValueError("boolean port")
                 published_port = int(raw_port)
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 return None
             if (
                 not published_host.strip()
@@ -1427,7 +1436,7 @@ def _attachment_credentials(
         if isinstance(raw_port, bool):
             raise ValueError("boolean port")
         published_port = int(raw_port)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     token = fields.get("attach_token")
     if (
@@ -1677,7 +1686,7 @@ class _ConversationAttachment:
             expires = payload.get("expires_in_sec")
             try:
                 renew_after = max(1.0, min(30.0, float(expires) / 3.0))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 renew_after = 30.0
             while not self._stop.wait(renew_after):
                 current = _attachment_credentials(self._host, self._port)
@@ -1701,7 +1710,7 @@ class _ConversationAttachment:
                         1.0,
                         min(30.0, float(renewed.get("expires_in_sec")) / 3.0),
                     )
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     renew_after = 30.0
             # A transient renewal failure must not leave an old lease behind
             # while the worker acquires a replacement.  Release is harmless
@@ -1753,12 +1762,15 @@ def _resolve_tool_timeout() -> float:
         if recorded is not None:
             try:
                 return float(recorded)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 pass
     return _env_float("DAECORE_MCP_TOOL_TIMEOUT_SEC", _DEFAULT_TOOL_TIMEOUT_SEC)
 
 
 _DISABLED_TIMEOUT_READ_SEC = 90.0
+# The longest wait every platform's socket and lock timeouts accept: Windows
+# takes a socket timeout in 32-bit milliseconds (about 24.8 days).
+_MAX_WAIT_SEC = 1e6
 
 
 def _read_timeout_from_pidfile() -> float:
@@ -1774,10 +1786,11 @@ def _read_timeout_from_pidfile() -> float:
 
     A non-positive effective timeout means the daemon enforces no per-tool cap;
     the relay then uses a fixed generous read timeout rather than blocking
-    unbounded on a single POST.
+    unbounded on a single POST. A non-finite cap, or one no socket can wait
+    for, enforces nothing usable and is treated the same way.
     """
     tool_timeout = _resolve_tool_timeout()
-    if tool_timeout > 0:
+    if 0 < tool_timeout <= _MAX_WAIT_SEC - _READ_TIMEOUT_BUFFER_SEC:
         return tool_timeout + _READ_TIMEOUT_BUFFER_SEC
     return _DISABLED_TIMEOUT_READ_SEC
 
@@ -3313,7 +3326,10 @@ def validate_maintenance_intent(payload) -> str | None:
         return 'maintenance intent correlation id is invalid'
     if type(payload['preexisting_user_disabled']) is not bool:
         return 'maintenance intent prior disable state is invalid'
-    if parse_time(payload['created_at']) is None:
+    created_at = payload['created_at']
+    # fromisoformat accepts any one character between date and time, including
+    # an unpaired surrogate that the intent hash cannot encode.
+    if not is_unicode_scalar_text(created_at) or parse_time(created_at) is None:
         return 'maintenance intent creation time is invalid'
     intent_hash = payload['intent_hash']
     if not is_lower_hex(intent_hash, 64):
@@ -3339,13 +3355,18 @@ def validate_uninstall_journal(payload) -> str | None:
     if not isinstance(intent, dict):
         return 'uninstall journal intent is missing'
     plan_hash = payload.get('plan_hash')
-    if not isinstance(plan_hash, str) or plan_hash != canonical_sha256(intent):
+    try:
+        matches = isinstance(plan_hash, str) and plan_hash == canonical_sha256(intent)
+    except UnicodeEncodeError:
+        # An escaped lone surrogate has no UTF-8 form, so no plan hash can match.
+        matches = False
+    if not matches:
         return 'uninstall journal plan hash mismatch'
     transaction_id = payload.get('transaction_id')
     if not isinstance(transaction_id, str) or not transaction_id:
         return 'uninstall transaction id is invalid'
     phase = payload.get('phase')
-    if phase not in UNINSTALL_JOURNAL_PHASES:
+    if not isinstance(phase, str) or phase not in UNINSTALL_JOURNAL_PHASES:
         return 'uninstall transaction phase is invalid'
     if not isinstance(payload.get('created_at'), str) or not isinstance(
         payload.get('updated_at'), str,
@@ -4211,7 +4232,7 @@ def _write_spawn_pending(path: Path, payload: dict) -> None:
 
 
 def _spawn_record_status(record) -> str:
-    if not isinstance(record, dict) or type(record.get('pid')) is not int or not 0 < record['pid'] <= 0xFFFFFFFF:
+    if not isinstance(record, dict) or type(record.get('pid')) is not int or not 0 < record['pid'] <= _PID_MAX:
         return 'unknown'
     expected = record.get('start')
     if expected is not None and not isinstance(expected, str):
@@ -4536,7 +4557,7 @@ class DaemonSpawnAttempt:
             or not isinstance(payload.get('children'), list)
             or len(payload['children']) > 128
             or any(not isinstance(child, dict) or set(child) != {'pid', 'start'}
-                   or type(child['pid']) is not int or not 0 < child['pid'] <= 0xFFFFFFFF
+                   or type(child['pid']) is not int or not 0 < child['pid'] <= _PID_MAX
                    or (child['start'] is not None and not isinstance(child['start'], str))
                    for child in payload['children'])
         ):
@@ -4819,7 +4840,8 @@ def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> Non
                 or not is_lower_hex(reservation.get('attempt'), 32)
                 or path.name != f".daemon-outcome-{reservation['attempt']}.json"
                 # Handoff is pending until the successor decides admission.
-                or (only_if_pending and reservation.get('outcome') not in {'pending', 'handed-off'})
+                or (only_if_pending and (not isinstance(reservation.get('outcome'), str)
+                                         or reservation['outcome'] not in {'pending', 'handed-off'}))
             ):
                 return
             payload = {
@@ -5146,7 +5168,7 @@ def _spawn_via_windows_broker(
             if not result["accepted"]:
                 return False, None
             pid = result.get("pid")
-            if type(pid) is not int or pid <= 0:
+            if type(pid) is not int or not 0 < pid <= _PID_MAX:
                 return True, None
             return True, _WindowsPidProcess(pid)
         # WMI accepted the broker but its child result is unknown. Treat that
@@ -5472,7 +5494,7 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     deadline. Serve's startup and lifetime leases remain authoritative if a
     relay dies between creating a child and that child's startup acquisition.
     """
-    deadline = time.monotonic() + max(0.0, timeout)
+    deadline = time.monotonic() + min(max(0.0, timeout), _MAX_WAIT_SEC)
     if not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
         return _local_daemon_identity(host, port)
     try:
