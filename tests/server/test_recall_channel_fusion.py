@@ -971,7 +971,8 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
 
 def test_timeline_excerpts_leave_out_each_passage_parser_frame(fused_recall):
     """A passage's leading parser frame (its title and heading) stays out of the
-    excerpt, as in recall: the item names the file and section instead."""
+    excerpt, as in recall: the item names the file and section instead. The
+    frame is not searched either, so the query names words after it."""
     from contextlib import closing
 
     from daecore.server.tools.recall import timeline
@@ -984,7 +985,7 @@ def test_timeline_excerpts_leave_out_each_passage_parser_frame(fused_recall):
         index.commit()
 
     def excerpts() -> dict[str, str]:
-        result = timeline.__wrapped__('corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None)
+        result = timeline.__wrapped__('passage', from_date='2026-09-02', to_date='2026-09-02', ctx=None)
         items = internal_packet(result.serialize(time.perf_counter()))['items']
         assert not any(item.get('shortened') for item in items)
         return {item['id']: item['content'] for item in items}

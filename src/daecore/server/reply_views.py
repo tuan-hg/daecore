@@ -4,7 +4,8 @@
 object fields. Events and delivered queries count the rows the section would
 carry, not its envelope or total history. Browse's ``record_facts`` is a list of rows keyed by item id,
 in item order; its count is the number of nonempty fact rows, including neither
-bare ids nor the number of individual facts. Hidden pages expose no cursor.
+bare ids nor the number of individual facts. Its ``full_text`` holds one whole
+body per item, in item order, and replaces the excerpts. Hidden pages expose no cursor.
 
 Body availability is the one lazy section: the producer's already-bounded
 predecessor list plus its successor supplies the count without reading bodies.
@@ -53,7 +54,7 @@ def include_sections(tool: str, reference: str | None = None) -> tuple[str, ...]
     if tool == 'fetch_stats':
         return _STATS_SECTIONS
     if tool == 'browse':
-        return ('record_facts',)
+        return ('record_facts', 'full_text')
     return ()
 
 
@@ -138,12 +139,20 @@ class BrowseItemView(TypedDict, total=False):
     current: bool
 
 
+class BrowseFullTextView(TypedDict, total=False):
+    id: str
+    content: str
+    shortened: bool
+    original_chars: int
+
+
 class BrowseView(TypedDict, total=False):
     items: list[BrowseItemView]
     count: int
     cursor: str
     population: dict[str, Any]
     record_facts: list[dict[str, Any]]
+    full_text: list[BrowseFullTextView]
     more: dict[str, int]
 
 
@@ -386,10 +395,14 @@ def browse_view(packet: dict, *, include: frozenset[str], scope_workspace_id: st
     if not packet['ok']:
         return deepcopy(packet)
     items, facts = [], []
+    # Whole bodies make the excerpt that previews each one redundant.
+    excerpts = 'full_text' not in include
     for item in packet['items']:
-        shown = {key: item[key] for key in ('id', 'recorded_at', 'time_basis', 'roles', 'excerpt') if key in item}
-        if item.get('shortened'):
-            shown['shortened'] = True
+        shown = {key: item[key] for key in ('id', 'recorded_at', 'time_basis', 'roles') if key in item}
+        if excerpts and 'excerpt' in item:
+            shown['excerpt'] = item['excerpt']
+            if item.get('shortened'):
+                shown['shortened'] = True
         shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider')))
         if 'workspace_id' in item and item['workspace_id'] != scope_workspace_id:
             shown['workspace_id'] = item['workspace_id']
@@ -407,5 +420,5 @@ def browse_view(packet: dict, *, include: frozenset[str], scope_workspace_id: st
         view['cursor'] = packet['cursor']
     if population := _population(packet):
         view['population'] = population
-    _sections(view, {'record_facts': facts}, include)
+    _sections(view, {'record_facts': facts, 'full_text': packet.get('full_text')}, include)
     return _result(packet, view, BrowseView)

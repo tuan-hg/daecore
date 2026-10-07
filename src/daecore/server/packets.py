@@ -557,12 +557,20 @@ class BrowseItem(TypedDict, total=False):
     tier: str
 
 
+class BrowseFullText(TypedDict):
+    id: str
+    content: str
+    shortened: NotRequired[bool]
+    original_chars: NotRequired[int]
+
+
 class BrowsePacket(ToolPacket):
     items: list[BrowseItem]
     count: int
     cursor: str | None
     order: str | None
     population: NotRequired[dict[str, Any]]
+    full_text: NotRequired[list[BrowseFullText]]
     notices: NotRequired[list[Notice]]
 
 
@@ -588,8 +596,18 @@ def _metadata_packet_fits(packet: dict, budget: int, view: ReplyView | None) -> 
     return len(reply_body({**packet, 'duration_ms': 0}, view)) + 32 <= budget
 
 
-def browse_packet(page: dict | None, *, duration_ms: float, code: str | None = None,
-                  error: str | None = None, retryable: bool = False, view: ReplyView | None = None) -> BrowsePacket:
+# Bytes of the rendered browse reply, full text included; full text can be
+# multibyte, so characters would understate it.
+BROWSE_BUDGET_BYTES = 24_000
+
+
+def _browse_excess(packet: dict, view: ReplyView | None) -> int:
+    # Reserve timing digits for the final serializer; all other fields are exact.
+    return len(reply_body({**packet, 'duration_ms': 0}, view).encode('utf-8')) + 32 - BROWSE_BUDGET_BYTES
+
+
+def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
+                  retryable: bool = False) -> BrowsePacket:
     page = dict(page or {})
     items = list(page.get('items') or ())
     if code is not None:
@@ -603,16 +621,74 @@ def browse_packet(page: dict | None, *, duration_ms: float, code: str | None = N
     }
     if page.get('population') is not None:
         packet['population'] = page['population']
+    if page.get('full_text') is not None:
+        packet['full_text'] = [dict(entry) for entry in page['full_text']]
     if page.get('degradations'):
         packet['notices'] = tool_notices(page['degradations'])
-    if not _metadata_packet_fits(packet, 24_000, view):
-        return {
-            **envelope('browse', outcome='refused', ok=False, code='response_limit',
-                       error='The metadata page exceeds its response budget; narrow the filters.',
-                       duration_ms=duration_ms),
-            'items': [], 'count': 0, 'cursor': None, 'order': page.get('order'),
-        }
     return packet
+
+
+def _within_browse_bound(packet: BrowsePacket, view: ReplyView | None) -> BrowsePacket:
+    if _browse_excess(packet, view) <= 0:
+        return packet
+    return {
+        **envelope('browse', outcome='refused', ok=False, code='response_limit',
+                   error='The metadata page exceeds its response budget; narrow the filters.',
+                   duration_ms=packet['duration_ms']),
+        'items': [], 'count': 0, 'cursor': None, 'order': packet['order'],
+    }
+
+
+def browse_packet(page: dict | None, *, duration_ms: float, code: str | None = None,
+                  error: str | None = None, retryable: bool = False, view: ReplyView | None = None) -> BrowsePacket:
+    return _within_browse_bound(
+        _browse_reply(page, duration_ms=duration_ms, code=code, error=error, retryable=retryable), view)
+
+
+def fitted_browse_packet(project: Callable[[int], dict], matches: int, *, duration_ms: float,
+                         view: ReplyView | None = None) -> BrowsePacket:
+    """Serve the longest prefix of a page's ``matches`` whose reply fits the bound.
+
+    ``project(count)`` reads out the page's first ``count`` matches, its cursor
+    continuing after the last one delivered, so a match left off opens the
+    next page. Only a full text too large for a page of its own is shortened,
+    with its original length; the reply bound never drops an identity.
+    """
+    count = matches
+    packet = _browse_reply(project(count), duration_ms=duration_ms)
+    while count > 1 and _browse_excess(packet, view) > 0:
+        count -= 1
+        packet = _browse_reply(project(count), duration_ms=duration_ms)
+    if count == 1 and view is not None and 'full_text' in view.include:
+        _shorten_full_text(packet, view)
+    return _within_browse_bound(packet, view)
+
+
+def _rendered_text_bytes(text: str) -> int:
+    return len(json.dumps(text, ensure_ascii=False).encode('utf-8')) - 2
+
+
+def _rendered_prefix(text: str, limit: int) -> str:
+    """The longest prefix of ``text`` whose rendering takes at most ``limit`` bytes."""
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _rendered_text_bytes(text[:middle]) <= limit:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low]
+
+
+def _shorten_full_text(packet: BrowsePacket, view: ReplyView) -> None:
+    (entry,) = packet['full_text']
+    if _browse_excess(packet, view) <= 0:
+        return
+    entry.update(shortened=True, original_chars=len(entry['content']))
+    # Escapes and multibyte characters render larger than one byte each, so
+    # the text is cut by its rendered size, which the excess measures.
+    while (excess := _browse_excess(packet, view)) > 0 and entry['content']:
+        entry['content'] = _rendered_prefix(entry['content'], _rendered_text_bytes(entry['content']) - excess)
 
 
 def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = None,

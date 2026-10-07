@@ -607,9 +607,7 @@
   "_default_ram_pct_fn"
  ],
  "daecore.retrieval.lexical": [
-  "_eligibility_mask",
-  "_reader",
-  "_terms"
+  "_eligibility_mask"
  ],
  "daecore.retrieval.prefix_selection": [
   "_registered_calibrations"
@@ -699,9 +697,6 @@
   "_embed_query_or_degrade",
   "_memory_context",
   "_ranking_identity"
- ],
- "daecore.server.reads.timeline": [
-  "_memory_page"
  ],
  "daecore.server.response_write": [
   "_StdioRequests",

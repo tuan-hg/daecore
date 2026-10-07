@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.evidence_inspection import _record_payload
-from daecore.server.reads.browse import read_creators
+from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.inspection import read_inspection_extras
 from daecore.server.reply_views import InspectionExtras
 from tests._helpers.evidence_ids import corp_ref, imp_ref, mem_ref

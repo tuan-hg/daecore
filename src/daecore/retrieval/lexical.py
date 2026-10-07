@@ -95,54 +95,41 @@ def matching(connection, queries, *, owner=None):
     return reader.matching(terms, storage.BLOCK_ROWS)
 
 
-def matching_every(connection, query, *, owner=None):
-    """All identities carrying every word of ``query``, as the same compact blocks.
+def matching_query(connection, query, *, owner=None):
+    """Candidate atoms for a compiled predicate, or None when no safe word narrows it.
 
-    The posting store answers one word at a time, so membership for a
-    conjunction is the intersection of each word's block bitmaps. One reader
-    and one tokenizer serve the whole query, and a word no passage carries
-    empties the result before the remaining words are read at all.
+    Intersect the rarest components first, then union the alternatives. This
+    changes posting work, never chronological result order.
     """
-    words = list(dict.fromkeys(
-        term for form in _terms(connection(), [query], chronology=True) for term in form
-    ))
-    if not words:
-        return []
+    groups = query.candidate_groups
+    if any(not group for group in groups):
+        return None
+    conn = connection()
+    # Also installs the read-only SQL membership table on this provider.
+    storage.tokenizer(conn)
+    unique = list(dict.fromkeys(word for group in groups for word in group))
+    frequencies = dict(conn.execute('SELECT term,documents FROM lexical_terms '
+                                   'WHERE term IN (SELECT value FROM json_each(?))', (json.dumps(unique),)))
     reader, _, _ = _reader(connection, owner)
-    blocks: dict[int, np.ndarray] | None = None
-    for word in words:
-        current = {
-            int(block): np.frombuffer(bytes(bits), dtype=np.uint8)
-            for block, bits in reader.matching([word], storage.BLOCK_ROWS)
-        }
-        if blocks is None:
-            blocks = current
-        else:
-            blocks = {block: common for block, bits in blocks.items()
-                      if block in current and (common := bits & current[block]).any()}
-        if not blocks:
-            return []
-    return [(block, bits.tobytes()) for block, bits in sorted(blocks.items()) if bits.any()]
-
-
-def word_reader(conn):
-    """Read any text as the words it contributes to the keyword index, in order.
-
-    Callers compare sequences through this so a confirmation agrees with the
-    index on case, accents and word boundaries instead of re-deciding them.
-    Opening the index tokenizer is the cost, so one reader serves a whole page
-    rather than one passage.
-    """
-    words = storage.tokenizer(conn)
-    return lambda text: [word for word, _, _ in words.tokens(text)]
-
-
-def word_sequence_at(words: list[str], sequence: list[str]) -> bool:
-    """Whether ``words`` contains ``sequence`` as consecutive indexed words."""
-    if not sequence:
-        return False
-    span = len(sequence)
-    return any(words[start:start + span] == sequence for start in range(len(words) - span + 1))
+    result: dict[int, np.ndarray] = {}
+    for group in groups:
+        blocks = None
+        for word in sorted(set(group), key=lambda value: (frequencies.get(value, 0), value)):
+            if not frequencies.get(word, 0):
+                blocks = {}
+                break
+            current = {int(block): np.frombuffer(bytes(bits), dtype=np.uint8)
+                       for block, bits in reader.matching([word], storage.BLOCK_ROWS)}
+            if blocks is None:
+                blocks = current
+            else:
+                blocks = {block: common for block, bits in blocks.items()
+                          if block in current and (common := bits & current[block]).any()}
+            if not blocks:
+                break
+        for block, bits in (blocks or {}).items():
+            result[block] = result[block] | bits if block in result else bits
+    return [(block, bits.tobytes()) for block, bits in sorted(result.items())]
 
 
 def match_parameter(masks):

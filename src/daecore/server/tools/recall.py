@@ -475,7 +475,7 @@ def recall(
     return result
 
 
-@mcp_tool_guard('timeline', breach_check=True, content_readiness=True)
+@mcp_tool_guard('timeline', breach_check=True)
 def timeline(
     query: Annotated[str, Field(description=(
         'A few distinctive topic words, such as "retry limit"; at most 32 distinct words.'
@@ -496,11 +496,13 @@ def timeline(
     workspaces: Workspaces = 'current',
     ctx: Context | None = None,
 ) -> TimelinePacket:
-    'List dated entries matching exact words, in time order, from source documents and memory.\n\n    Use when dates and sequence answer the question: when a topic first\n    appeared, how a decision changed. Not relevance: `recall` finds the best\n    explanation and `recent_context` shows recent activity without a topic.\n    Words match exactly, ignoring case and accents; nothing is ranked, scored\n    or read by a model.\n\n    Each item has a short `id` (inspect reads it whole), `content` (its own words, at most\n    800 characters; `shortened` when cut), and `timeline_at` with its\n    `time_basis` and `time_precision`: the metadata date that orders it, which\n    a date written in the text need not match. `time_basis` is `recorded`\n    for memory, and for a passage `dated_in_document`, `last_committed`,\n    `unknown` or `first_indexed`; a passage known only by when it was first\n    indexed comes last and falls outside date bounds. Where known it also carries\n    `source_path`, `section_path` and, when it differs from the reply\'s\n    `workspace`, `workspace_id`; a retained memory revision adds its\n    `invalid_at` and `superseded_by`.\n\n    A page holds up to 20 entries. A `cursor` means more may remain, even\n    after a short or empty page; continue only while the question needs more.\n    `cursor_stale` (retryable: sources, memory or workspace access changed)\n    or `invalid_cursor` means start again without the cursor.\n    `invalid_request` names the argument to fix; `timeline_unavailable` means\n    storage could not be read. Read-only; returned memory earns no lifecycle\n    credit.\n    '
+    'List dated entries matching exact words, in time order, from source documents and memory.\n\n    Use when how a topic changed over dated records answers the question:\n    when it first appeared, how a decision changed. Not relevance: `recall`\n    finds the best explanation and `recent_context` shows recent activity\n    without a topic. Words match exactly, ignoring case and accents; a term\n    with `_`, `.`, `/`, `-` or inner capitals matches only that whole\n    identifier. Generated titles and headings never match; nothing is\n    ranked, scored or read by a model.\n\n    Each item has a short `id` (inspect reads it whole), `content` (its own\n    words, centered on the first match, at most 800 characters; `shortened`\n    when cut), and `timeline_at` with its\n    `time_basis` and `time_precision`: the metadata date that orders it, which\n    a date written in the text need not match. `time_basis` is `recorded`\n    for memory, and for a passage `dated_in_document`, `last_committed`,\n    `unknown` or `first_indexed`; a passage known only by when it was first\n    indexed comes last and falls outside date bounds. Where known it also carries\n    `source_path`, `section_path` and, when it differs from the reply\'s\n    `workspace`, `workspace_id`; a retained memory revision adds its\n    `invalid_at` and `superseded_by`.\n\n    A page holds up to 20 entries. A `cursor` means more may remain, even\n    after a short or empty page; continue only while the question needs more.\n    `cursor_stale` (retryable: sources, memory or workspace access changed)\n    or `invalid_cursor` means start again without the cursor.\n    `invalid_request` names the argument to fix; `timeline_unavailable` means\n    storage could not be read. Read-only; returned memory earns no lifecycle\n    credit.\n    '
     import dataclasses
 
     from daecore.memory.consent import consent_state
-    from daecore.server.reads.timeline import PageError, timeline_page
+    from daecore.server.reads.exact import read_exact_page
+    from daecore.server.reads.pagination import PageError
+    from daecore.server.reads.timeline import timeline_projection, timeline_request
     from daecore.server.scoping import _load_registry_or_none
 
     started = time.perf_counter()
@@ -510,8 +512,12 @@ def timeline(
                                            code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
     try:
+        request = timeline_request(query, match=match, from_date=from_date, to_date=to_date, direction=direction)
         cwd = extract_request_cwd(ctx)
-        selection = resolve_workspace_selection(workspaces, cwd=cwd)
+        try:
+            selection = resolve_workspace_selection(workspaces, cwd=cwd)
+        except ValueError as exc:
+            raise PageError('invalid_request', str(exc)) from exc
 
         def policy_snapshot():
             registry = _load_registry_or_none()
@@ -522,22 +528,20 @@ def timeline(
             return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
 
         store = get_context().memory_store(prepare=False)
-        page = timeline_page(
-            query, searcher=get_context().searcher(allow_build=False), memory_backend=store.backend if store else None,
-            selection=selection, policy_snapshot=policy_snapshot, from_date=from_date,
-            to_date=to_date, direction=direction, match=match, cursor=cursor,
+        page = read_exact_page(
+            request, searcher=get_context().searcher(allow_build=False), memory_backend=store.backend if store else None,
+            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
         )
     except PageError as exc:
         return failed(exc.code, str(exc))
-    except ValueError as exc:
-        return failed('invalid_request', str(exc))
     except Exception:  # noqa: BLE001 untriaged
-        # Do not mislabel unavailable/corrupt storage as an empty timeline
-        # or as a transient cursor race. Doctor owns storage diagnostics.
+        # Do not mislabel unavailable/corrupt storage as an empty timeline,
+        # a transient cursor race or a bad request: arguments were refused
+        # above. Doctor owns storage diagnostics.
         return failed('timeline_unavailable', 'timeline storage could not be read; run daecore doctor')
     # Chronological delivery has no relevance probability or memory credit.
-    return PendingToolResult(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
-                             audit={'records_read': len(page['items'])},
+    packet = timeline_packet(timeline_projection(page.prefix()), duration_ms=(time.perf_counter() - started) * 1000)
+    return PendingToolResult(packet, audit={'records_read': packet['count']},
                              view=ReplyView(workspace=current_workspace(workspaces, selection.workspace_ids)))
 
 

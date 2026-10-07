@@ -1045,7 +1045,8 @@ def test_probability_near_the_cutoff_is_not_rounded_across_it(probability):
 
 
 def test_timeline_packets_on_every_branch(harness, monkeypatch):
-    from daecore.server.reads import timeline
+    from daecore.server.reads import exact, timeline
+    from daecore.server.reads.pagination import PageError
     from daecore.server.tools import recall as recall_tools
 
     tool = recall_tools.timeline
@@ -1057,13 +1058,14 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
             'from_date': None, 'to_date': None, 'degradations': []}
     outcomes = {'page': page}
 
-    def fake_page(*_args, **_kwargs):
+    def fake_read(*_args, **_kwargs):
         value = outcomes['page']
         if isinstance(value, Exception):
             raise value
-        return value
+        return SimpleNamespace(prefix=lambda: value)
 
-    monkeypatch.setattr(timeline, 'timeline_page', fake_page)
+    monkeypatch.setattr(exact, 'read_exact_page', fake_read)
+    monkeypatch.setattr(timeline, 'timeline_projection', lambda projected: projected)
     served = tool('retry limit', ctx=None)
     packet = _checked(tool, served, tool='timeline')
     assert packet['outcome'] == 'served' and packet['count'] == 1
@@ -1075,9 +1077,10 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
     assert _checked(tool, tool('retry limit', ctx=None), tool='timeline')['outcome'] == 'empty'
 
     for exc, code, retryable in (
-        (timeline.PageError('cursor_stale', 'restart without a cursor'), 'cursor_stale', True),
-        (timeline.PageError('invalid_cursor', 'bad token'), 'invalid_cursor', False),
-        (ValueError('from_date must be YYYY-MM-DD'), 'invalid_request', False),
+        (PageError('cursor_stale', 'restart without a cursor'), 'cursor_stale', True),
+        (PageError('invalid_cursor', 'bad token'), 'invalid_cursor', False),
+        # Stored data that will not decode is damage, not a bad request.
+        (ValueError('Expecting value: line 1 column 1 (char 0)'), 'timeline_unavailable', False),
         (RuntimeError('storage exploded'), 'timeline_unavailable', False),
     ):
         outcomes['page'] = exc
@@ -1085,6 +1088,8 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
         failed = _checked(tool, result, tool='timeline')
         assert failed['code'] == code and failed['retryable'] is retryable and failed['items'] == []
         assert json.loads(_text(result))['code'] == code
+    refused = _checked(tool, tool('retry limit', from_date='2026-13-45', ctx=None), tool='timeline')
+    assert refused['code'] == 'invalid_request' and not refused['retryable']
 
 
 def test_recent_context_packets_on_every_branch(harness, monkeypatch):

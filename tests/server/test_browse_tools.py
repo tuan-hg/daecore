@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +11,7 @@ import pytest
 
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.server.reads.browse import PAGE_SIZE
+from daecore.server.reads.exact import DEFAULT_PAGE_LIMITS
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
@@ -73,6 +74,7 @@ def _creator_client(store, record_id: str):
 
 
 MEMORY_ONLY = {'id_prefix': ['mem_', 'imp_']}
+PAGE_SIZE = DEFAULT_PAGE_LIMITS.max_positions
 
 
 def _ids(packet) -> set[str]:
@@ -313,21 +315,24 @@ def test_stats_and_browse_agree_on_classification_completeness(population):
 
 @pytest.mark.parametrize('extra_filters', [{}, {'recorded_from': '2999-01-01'}])
 def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeypatch, extra_filters):
-    monkeypatch.setattr('daecore.server.reads.browse.STATS_TIME_BUDGET_SECONDS', 0.0)
-    monkeypatch.setattr('daecore.server.reads.browse.STATS_PROGRESS_OPS', 1)
+    from daecore.server.reads import exact
+
+    fetch = exact.fetch_stats
+    monkeypatch.setattr(exact, 'STATS_PROGRESS_OPS', 1)
+    monkeypatch.setattr(exact, 'fetch_stats', partial(fetch, limits=exact.StatsLimits(seconds=0.0)))
     packet = _call(population.tools['fetch_stats'], filters={**MEMORY_ONLY, **extra_filters}, workspaces='all')
     assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
     assert packet['reason'] == 'the aggregate exceeded its time budget'
     assert not {'totals', 'attribution', 'classification', 'citations', 'groups'} & set(packet), 'no partial numbers'
     assert packet['population']['state'] == 'current' and 'memory_revision' in packet['snapshot']
-    monkeypatch.setattr('daecore.server.reads.browse.STATS_TIME_BUDGET_SECONDS', 5.0)
+    monkeypatch.setattr(exact, 'fetch_stats', fetch)
     next_call = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
     assert next_call['ok'] and next_call['complete'] and next_call['totals']['records'] == 4
 
 
 @pytest.mark.parametrize('stop', ['record_cap', 'time_budget', 'contribution_budget'])
 def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, monkeypatch, stop):
-    from daecore.server.reads import browse as metadata_reads
+    from daecore.server.reads import exact
     from daecore.storage.database import DB_ERRORS
 
     retained = []
@@ -343,7 +348,7 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
 
         def execute(self, sql, parameters=()):
             cursor = self.connection.execute(sql, parameters)
-            records = sql.startswith('SELECT rec.id,')
+            records = sql.startswith('WITH page AS MATERIALIZED (SELECT r.id,')
             contributions = sql.startswith('SELECT record_id, event_type,')
             if records or contributions:
                 # Retaining the real cursor prevents garbage collection from
@@ -370,9 +375,8 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
             yield Reader(reader)
 
     monkeypatch.setattr(population.store.backend, 'query_snapshot', snapshot)
-    monkeypatch.setattr(metadata_reads.time, 'monotonic', lambda: clock[0])
-    if stop == 'record_cap':
-        monkeypatch.setattr(metadata_reads, 'STATS_RECORD_CAP', 2)
+    limits = exact.StatsLimits(memory_records=2) if stop == 'record_cap' else exact.DEFAULT_STATS_LIMITS
+    monkeypatch.setattr(exact, 'fetch_stats', partial(exact.fetch_stats, limits=limits, clock=lambda: clock[0]))
     packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
     assert packet['ok'] and not packet['complete'] and 'totals' not in packet
     assert len(retained) == (2 if stop == 'contribution_budget' else 1)
@@ -382,7 +386,9 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
 
 
 def test_stats_refuse_excessive_group_counts_without_partial_numbers(population, monkeypatch):
-    monkeypatch.setattr('daecore.server.reads.browse.STATS_GROUPS_MAX', 2)
+    from daecore.server.reads import exact
+
+    monkeypatch.setattr(exact, 'fetch_stats', partial(exact.fetch_stats, limits=exact.StatsLimits(groups=2)))
     packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',
                    group_by=['creator_model'])
     assert not packet['ok'] and packet['code'] == 'group_cardinality'
@@ -415,7 +421,7 @@ def test_metadata_response_budget_counts_escaped_values_and_never_truncates_coun
     assert len(body) <= budget
     assert not {'totals', 'groups'} & packet.keys()
     if tool_name == 'browse':
-        assert packet['items'] == [] and packet['cursor'] is None
+        assert 'items' not in packet and packet['cursor'] is None
 
 
 def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
@@ -625,44 +631,52 @@ def test_a_deadline_on_a_whole_second_is_compared_as_a_time_not_as_text(monkeypa
     assert {bucket['key']['lifecycle']: bucket['records'] for bucket in buckets} == {'dormant': 1}
 
 
-def test_contains_matches_an_exact_word_sequence_over_memory_only(population):
-    """`contains` is a phrase over the memory text index, not a substring scan.
+def test_contains_matches_the_words_of_each_records_own_text_by_mode(population):
+    """`contains` follows the index's word rule in every lane, and `match` decides how.
 
-    The index owns the word rule, so case, accents and punctuation between
-    the words follow indexing. Source passages carry no word positions, so
-    that lane is not read and the population says so.
+    Case, accents and the punctuation between words follow indexing. Memory
+    and source passages are searched alike, so a text filter keeps every lane.
     """
     browse, stats = population.tools['browse'], population.tools['fetch_stats']
     packet = _call(browse, filters={'contains': 'retry budget'}, workspaces='all')
     assert _ids(packet) == {population.b}
-    assert packet['population']['id_prefix'] == ['mem_', 'imp_'], 'no source lane was read'
+    assert packet['population']['id_prefix'] == ['mem_', 'imp_', 'corp_'], 'source passages were searched too'
     assert packet['population']['filters']['contains'] == 'retry budget'
 
-    assert _ids(_call(browse, filters={'contains': 'THE  Retry-Budget!'}, workspaces='all')) == {population.b}
-    assert _ids(_call(browse, filters={'contains': 'budget retry'}, workspaces='all')) == set(), 'order matters'
+    assert _ids(_call(browse, filters={'contains': 'THE  Retry, Budget!'}, workspaces='all')) == {population.b}
+    assert _ids(_call(browse, filters={'contains': 'budget retry'}, workspaces='all')) == {population.b}, (
+        'every word, in any order')
+    assert _ids(_call(browse, filters={'contains': 'budget retry', 'match': 'phrase'}, workspaces='all')) == set()
+    assert _ids(_call(browse, filters={'contains': 'budget pool', 'match': 'any'}, workspaces='all')) == {
+        population.a, population.b}
+    assert _ids(_call(browse, filters={'contains': 'retry-budget'}, workspaces='all')) == set(), (
+        'a hyphenated term is an identifier, matched only whole')
     assert _ids(_call(browse, filters={'contains': 'pool size'}, workspaces='all')) == {population.a}
     assert _ids(_call(browse, filters={'contains': 'Imported host'}, workspaces='all')) == {population.e}
     assert _ids(_call(browse, filters={'contains': 'retry', 'created_by': {'model': 'gpt-test'}},
                       workspaces='all')) == {population.b}
 
+    # This installation has no source index, so only memory can be counted exactly.
     counted = _call(stats, filters={'contains': 'retry budget'}, workspaces='all')
+    assert counted['complete'] is False and 'id_prefix mem_ and imp_' in counted['reason']
+    counted = _call(stats, filters={**MEMORY_ONLY, 'contains': 'retry budget'}, workspaces='all')
     assert counted['complete'] and counted['totals']['records'] == 1
-    assert counted['population']['id_prefix'] == ['mem_', 'imp_']
 
-    for bad, code in (({'contains': ' '}, 'invalid_filter'), ({'contains': '...'}, 'invalid_filter'),
-                      ({'contains': 'x' * 201}, 'invalid_filter'), ({'contains': 7}, 'invalid_filter'),
-                      ({'id_prefix': ['corp_'], 'contains': 'retry'}, 'invalid_filter')):
-        assert _call(browse, filters=bad, workspaces='all')['code'] == code, bad
+    for bad in ({'contains': ' '}, {'contains': '...'}, {'contains': 'x' * 201}, {'contains': 7},
+                {'match': 'all'}, {'contains': 'retry', 'match': 'some'}):
+        assert _call(browse, filters=bad, workspaces='all')['code'] == 'invalid_filter', bad
 
 
 def test_a_population_reports_the_lanes_it_actually_read(population):
     """A filter no source passage can carry leaves that lane out of the population."""
     browse = population.tools['browse']
     for filters in ({'lifecycle': 'active'}, {'tier': 'short'}, {'state': 'retired'},
-                    {'created_by': {'model': 'gpt-test'}}, {'contains': 'retry budget'}):
+                    {'created_by': {'model': 'gpt-test'}}):
         read = _call(browse, filters=filters, workspaces='all')['population']['id_prefix']
         assert read == ['mem_', 'imp_'], filters
-    assert _call(browse, workspaces='all')['population']['id_prefix'] == ['mem_', 'imp_', 'corp_']
+    for filters in (None, {'contains': 'retry budget'}):
+        read = _call(browse, filters=filters, workspaces='all')['population']['id_prefix']
+        assert read == ['mem_', 'imp_', 'corp_'], filters
 
 
 def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(monkeypatch):
@@ -676,7 +690,6 @@ def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(mon
 
     from daecore.memory.records import schema
     from daecore.memory.records.schema import TierMode
-    from daecore.server.reads.browse import PAGE_SIZE
 
     server, _ = configured_server(_BASIC_TOML)
     tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
@@ -704,6 +717,60 @@ def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(mon
     assert not (_ids(first) & _ids(second)), 'and none was reported twice'
 
 
+def test_an_identifier_built_from_common_words_reaches_its_matches_on_the_first_page():
+    """Nearly every record holds `as` and `of`, so the words narrow little; the
+    identifier's larger confirmation budget still reaches the literal at once."""
+    from datetime import UTC, datetime, timedelta
+
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+    start = datetime(2026, 9, 1, tzinfo=UTC)
+    target = make_record('the as_of argument selects history', created_at=start)
+    newer = [make_record(f'as of release {index}, nothing changed', created_at=start + timedelta(minutes=index + 1))
+             for index in range(300)]
+    set_exact_record_state(serving_context().memory_store(), [target, *newer])
+
+    page = _call(tools['browse'], filters={'contains': 'as_of'}, workspaces='all')
+
+    assert _ids(page) == {shown(target.id)}
+
+
+def test_full_text_changes_how_many_items_a_page_holds_never_which_items_a_walk_returns():
+    from daecore.server.packets import BROWSE_BUDGET_BYTES
+
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+    bodies = [f'record {index} ' + 'evidence words ' * (500 * (index % 3)) for index in range(8)]
+    bodies.append('oversized record ' + 'x' * 30_000)
+    records = [make_record(body) for body in bodies]
+    set_exact_record_state(serving_context().memory_store(), records)
+
+    def walk(include):
+        rows, cursor = [], None
+        while True:
+            reply = tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all', include=include,
+                                    cursor=cursor)
+            body = text_of(reply)
+            assert len(body.encode('utf-8')) <= BROWSE_BUDGET_BYTES
+            page = json.loads(body)
+            rows.extend(page['full_text'] if include else page.get('items', []))
+            cursor = page.get('cursor')
+            if cursor is None:
+                return rows
+
+    listed = [row['id'] for row in walk(None)]
+    whole = walk(['full_text'])
+    assert sorted(listed) == sorted(shown(record.id) for record in records)
+    assert [row['id'] for row in whole] == listed, 'the same matches in the same order, none twice'
+    texts = {shown(record.id): record.content for record in records}
+    for row in whole:
+        if row.get('shortened'):
+            assert row['original_chars'] == len(texts[row['id']]) and texts[row['id']].startswith(row['content'])
+        else:
+            assert row['content'] == texts[row['id']]
+    assert [row['original_chars'] for row in whole if row.get('shortened')] == [len(bodies[-1])]
+
+
 def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_path):
     """A directory belonging to no workspace has no corpus lane to count."""
     server, _ = configured_server(_BASIC_TOML)
@@ -723,7 +790,7 @@ def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_pa
 
 @pytest.mark.parametrize('name', ['browse', 'fetch_stats'])
 def test_unexpected_metadata_failures_keep_a_local_diagnosis(name, monkeypatch, caplog):
-    from daecore.server.reads import browse as metadata_read
+    from daecore.server.reads import exact
 
     server, _ = configured_server(_BASIC_TOML)
     tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
@@ -731,7 +798,7 @@ def test_unexpected_metadata_failures_keep_a_local_diagnosis(name, monkeypatch, 
     def fail(*_args, **_kwargs):
         raise RuntimeError('unexpected reader failure')
 
-    monkeypatch.setattr(metadata_read, 'browse_page' if name == 'browse' else 'fetch_stats', fail)
+    monkeypatch.setattr(exact, 'read_exact_page' if name == 'browse' else 'fetch_stats', fail)
     packet = _call(tools[name], filters=MEMORY_ONLY, workspaces='all')
 
     assert packet['code'] == 'metadata_unavailable' and not packet['ok']
@@ -741,3 +808,14 @@ def test_unexpected_metadata_failures_keep_a_local_diagnosis(name, monkeypatch, 
     assert len(errors) == 1
     assert errors[0].getMessage() == f'{name} metadata read failed'
     assert errors[0].exc_info[0] is RuntimeError
+
+
+def test_the_description_never_lets_an_empty_page_read_as_absence():
+    """A budget-bound page can be empty and still continue, and even the end of a scan
+    covers only what it could read in the selection."""
+    from daecore.server.tools.browse import browse
+
+    description = ' '.join(browse.__doc__.split())
+    assert 'A `cursor` means more may remain, even after a short or empty page' in description
+    assert ('No cursor ends the scan; its notices name what it could not read, and nothing outside the '
+            'selection was searched.') in description

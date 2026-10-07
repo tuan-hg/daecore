@@ -59,11 +59,17 @@ def mirrored_header_length(record) -> int:
     """How many leading characters of a mirrored passage are the title and
     heading frame its parser prepended; 0 for an owned record or a mirror
     without an added frame. A present malformed boundary is never guessed."""
-    if record.origin is not Origin.IMPORTED:
+    return frame_length(record.origin, record.content, record.metadata.get(HEADER_LENGTH_KEY, 0))
+
+
+def frame_length(origin: Origin | str, content: str, stored: object = 0) -> int:
+    """:func:`mirrored_header_length` from a record's stored fields, for a
+    reader that has its origin, content and stored frame value but no record."""
+    if Origin(origin) is not Origin.IMPORTED:
         return 0
     from daecore.chunking.structural import validate_header_length
 
-    return validate_header_length(record.content, record.metadata.get(HEADER_LENGTH_KEY, 0))
+    return validate_header_length(content, stored)
 
 
 def authored_origin(producer: str | None) -> tuple[str, str]:
@@ -109,6 +115,7 @@ __all__ = [
     "SOURCE_RELATIVE_PATH_KEY",
     "authored_origin",
     "correction_rights",
+    "frame_length",
     "mirrored_file",
     "mirrored_header_length",
 ]

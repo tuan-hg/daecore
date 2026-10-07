@@ -262,6 +262,14 @@ class SemanticSearcher:
         if '_query_connections' not in self.__dict__:
             self._query_connections = threading.local()
 
+    def exact_membership(self, query):
+        """Native candidate membership inside this reader's current snapshot."""
+        from daecore.retrieval.lexical import match_parameter, matching_query
+
+        local = self._query_connections
+        blocks = matching_query(lambda: self.conn, query, owner=getattr(local, 'dense_owner', None))
+        return None if blocks is None else match_parameter(blocks)
+
     def _open_query_reader(self):
         connection = connections.open_db_readonly(self.resolved_db_path, allow_wal=True)
         try:

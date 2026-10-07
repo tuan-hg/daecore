@@ -26,7 +26,8 @@ _ITEM_WORKSPACES = frozenset({'timeline', 'recent_context'})
 # Read replies' lists whose absence reads exactly as their emptiness. Every
 # list a write reply carries (ids added, removed, retired and so on) qualifies
 # too, including those a saved retry outcome recorded before this rule existed.
-_EMPTY_LISTS_OMITTED = {tool: ('items', 'notices') for tool in ('recall', 'timeline', 'recent_context', 'explore_link')}
+_EMPTY_LISTS_OMITTED = {tool: ('items', 'notices')
+                        for tool in ('recall', 'timeline', 'recent_context', 'explore_link', 'browse')}
 
 
 @dataclass(frozen=True)

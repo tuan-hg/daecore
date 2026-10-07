@@ -152,27 +152,41 @@ def test_membership_rejects_malformed_or_repeated_blocks(catalog):
             conn.execute('SELECT * FROM daecore_matches(?)', (value,)).fetchall()
 
 
-def test_query_words_remain_literal_and_bounded(catalog):
-    from daecore.retrieval.lexical import _terms
+def test_query_words_remain_literal_and_bounded(native_text_searcher):
+    from daecore.retrieval.lexical import retrieve
+    from daecore.retrieval.selection import ChunkSelection
+    from tests.retrieval.test_unique_text_ranking import _put
 
-    conn, _, _ = catalog
-    assert _terms(conn, ['a! b?', 'foo bar', 'idr-007']) == [[], ['foo', 'bar'], ['idr', '007']]
-    assert _terms(conn, ['why NOT this']) == [['why', 'not', 'this']]
-    assert len(_terms(conn, [' '.join(f't{i}' for i in range(100))])[0]) == 32
-    assert _terms(conn, ['a b'], chronology=True) == [['a', 'b']]
+    conn = native_text_searcher.conn
+    _put(native_text_searcher, 'words.md', 'a b foo bar idr 007 why not this')
+    _put(native_text_searcher, 'late.md', 'term32')
+
+    def ranked(*queries):
+        return retrieve(lambda: conn, None, list(queries), ChunkSelection.corpus())
+
+    assert ranked('a! b?') == [[]]
+    assert ranked('foo bar')[0] and ranked('idr-007') == ranked('idr 007')
+    assert ranked('why NOT this') == ranked('why not this')
+    assert ranked(' '.join(f'term{i}' for i in range(33))) == [[]]
+    assert ranked('term32')[0]
 
 
 def test_query_terms_are_normalized_and_deduplicated_before_the_limit(catalog):
-    from daecore.retrieval.lexical import MAX_TERMS, _terms, matching, ranking_policy
+    from daecore.retrieval.lexical import MAX_TERMS, matching, ranking_policy
+    from daecore.retrieval.text_match import QueryLimits, compile_query
 
     conn, _, _ = catalog
-    assert _terms(conn, [' '.join(['the'] * 40 + ['distinct'])]) == [['the', 'distinct']]
-    assert _terms(conn, ['café CAFE café']) == [['cafe']]
+    _put(conn, 1, 'the distinct cafe a b')
+    conn.commit()
+    assert matching(lambda: conn, [' '.join(['the'] * 40 + ['distinct'])]) == matching(lambda: conn, ['the distinct'])
+    assert matching(lambda: conn, ['café CAFE café']) == matching(lambda: conn, ['cafe'])
+    query = compile_query('a b', mode='all', limits=QueryLimits(200))
+    assert [part.words for part in query.parts] == [('a',), ('b',)]
     assert ranking_policy()['query_term_limit'] == MAX_TERMS
     assert 'native_version' not in ranking_policy()
     with pytest.raises(ValueError, match='at most 32'):
         matching(lambda: conn, [' '.join(f'word{i}' for i in range(33))])
-    reader = lexical.native_module().Reader(lexical.Directory(lambda: conn), 0, lexical.PAGE_CACHE_BYTES)
+    reader = lexical.native_module().Reader(lexical.Directory(lambda: conn), 1, lexical.PAGE_CACHE_BYTES)
     with pytest.raises(ValueError, match='at most 32'):
         reader.matching([f'word{i}' for i in range(33)], lexical.BLOCK_ROWS)
 
@@ -314,7 +328,7 @@ def test_repeated_recalls_reuse_native_pages_within_the_bound(catalog, monkeypat
 
 @pytest.mark.parametrize('fault', [sqlcipher.OperationalError, MemoryError, TypeError])
 def test_native_read_keeps_callback_exception_type(catalog, monkeypatch, fault):
-    from daecore.retrieval.lexical import _reader
+    from daecore.retrieval.lexical import matching
 
     conn, _, _ = catalog
     _put(conn, 1, 'valid native evidence')
@@ -325,7 +339,7 @@ def test_native_read_keeps_callback_exception_type(catalog, monkeypatch, fault):
 
     monkeypatch.setattr(lexical.Directory, 'read', fail)
     with pytest.raises(fault, match='callback fault'):
-        _reader(lambda: conn, None)
+        matching(lambda: conn, ['evidence'])
 
 
 def test_native_buffers_report_retained_and_peak_memory(catalog):

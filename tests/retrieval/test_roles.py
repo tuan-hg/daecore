@@ -70,10 +70,11 @@ def test_inspection_reads_only_payload_scores_without_mutation(field):
 @pytest.mark.parametrize('lane', ['mem_', 'corp_'])
 def test_browse_public_read_carries_stored_roles_in_both_lanes(native_text_searcher, tmp_path, lane):
     from daecore.memory.canonical.backend import SqlcipherBackend
-    from daecore.server.reads.browse import browse_page, compile_filters
+    from daecore.server.reads.exact import compile_filters
     from daecore.server.scoping import CorpusWorkspaceSelection
     from tests._helpers.records import commit_test_records, make_record
     from tests.retrieval.test_unique_text_ranking import _put
+    from tests.server.test_exact_search import read_browse
 
     scores = stamp(trap=1, decision=.99)
     backend = SqlcipherBackend(tmp_path / 'memory', b's' * 32)
@@ -86,7 +87,7 @@ def test_browse_public_read_carries_stored_roles_in_both_lanes(native_text_searc
             conn.execute('UPDATE chunks SET facet_posteriors=?, classifier_version=?, tau_version=? WHERE rowid=?',
                          (json.dumps(scores['facet_posteriors']), scores['classifier_version'], scores['tau_version'], rowid))
             conn.commit()
-        page = browse_page(compile_filters({'id_prefix': [lane]}, resolve_workspace=lambda value: value),
+        page = read_browse(compile_filters({'id_prefix': [lane]}, resolve_workspace=lambda value: value),
                            searcher=native_text_searcher, memory_backend=backend,
                            selection=CorpusWorkspaceSelection.pinned('a'),
                            policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})

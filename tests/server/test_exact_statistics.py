@@ -1,0 +1,116 @@
+"""Aggregates count the same confirmed bodies as complete exact-search walks."""
+import pytest
+
+from daecore.memory.records.schema import correction_revision_identity
+from daecore.server.reads.browse import browse_request
+from daecore.server.reads.exact import StatsLimits, compile_filters, fetch_stats, read_exact_page
+from tests._helpers.records import commit_test_records, make_record, source_id_fixture
+from tests.server.test_exact_search import add_passage
+
+pytest_plugins = ('tests.server.test_exact_search',)
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+@pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
+def test_every_report_counts_confirmed_occurrences(exact_population, mode):
+    searcher, backend, deps = exact_population
+    bodies = ['AS_OF anchor', 'as of anchor', 'my_as_of anchor', 'as_of_date anchor', 'different']
+    records = [make_record(body) for body in bodies]
+    commit_test_records(backend, records)
+    for index, body in enumerate(bodies):
+        add_passage(searcher, f'{index}.md', body, '2026-09-01')
+    frame = 'Generated as_of\n\n'
+    add_passage(searcher, 'framed.md', frame + 'different body', '2026-09-02', header_length=len(frame))
+    filters = compile_filters({'contains': 'as_of', 'match': mode}, resolve_workspace=lambda value: value)
+    page = read_exact_page(browse_request(filters), **deps)
+    report = fetch_stats(filters, **deps, group_by=('record_type',))
+    assert report['complete']
+    assert report['totals'] == {'records': 2, 'owned': 1, 'imported': 0, 'corpus': 1}
+    assert sum(bucket['records'] for bucket in report['groups']['buckets']) == len(page.matches) == 2
+    assert report['facets']['unscored'] == 2
+    assert report['attribution']['creator_model']['unknown'] == 1
+
+
+@pytest.mark.parametrize('cause', ['deadline', 'cap', 'unreadable', 'rewritten', 'rewritten_with_revision'])
+def test_incomplete_statistics_never_publish_partial_counts(exact_population, cause):
+    _, backend, deps = exact_population
+    records = [make_record(f'as_of item {index}') for index in range(2)]
+    # An imported identity names its source, not its words, so only the stored
+    # revision binds a mirrored record's words.
+    records.append(make_record('as_of item 2', origin='imported', origin_subtype='codex')
+                   if cause == 'rewritten' else make_record('as_of item 2'))
+    commit_test_records(backend, records)
+    deps['policy_snapshot']()['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
+    filters = compile_filters({'contains': 'as_of'}, resolve_workspace=lambda value: value)
+    if cause == 'unreadable':
+        backend._connection().execute("UPDATE records SET payload='{}' WHERE id=?", (records[-1].id,))
+        backend._connection().commit()
+    elif cause.startswith('rewritten'):
+        # Both copies of the words change while the identity, and first the
+        # stored revision too, still name the original words.
+        words = 'as_of item rewritten'
+        revision = correction_revision_identity(records[-1].id, words) if cause.endswith('revision') else None
+        backend._connection().execute(
+            "UPDATE records SET content=?, payload=json_set(payload, '$.content', ?, "
+            "'$.correction_revision_identity', coalesce(?, json_extract(payload, '$.correction_revision_identity'))) "
+            'WHERE id=?', (words, words, revision, records[-1].id))
+        backend._connection().commit()
+        page = read_exact_page(browse_request(filters), **deps)
+        assert [omission.code for omission in page.omissions] == ['memory_record_unreadable']
+    limits = StatsLimits(seconds=0) if cause == 'deadline' else StatsLimits(memory_records=1) if cause == 'cap' else StatsLimits()
+    result = fetch_stats(filters, **deps, limits=limits)
+    assert result['complete'] is False and result['reason']
+    assert set(result) == {'complete', 'reason', 'population', 'snapshot', 'unit', 'degradations'}
+
+
+def test_aggregate_confirmation_does_not_stop_at_page_caps(exact_population):
+    searcher, backend, deps = exact_population
+    commit_test_records(backend, [make_record('as_of remembered')])
+    for index in range(205):
+        add_passage(searcher, f'{index}.md', f'retry unrelated limit {index}', '2026-09-01')
+    add_passage(searcher, 'wanted.md', 'the retry limit', '2026-09-02')
+    filters = compile_filters({'contains': 'retry limit', 'match': 'phrase'}, resolve_workspace=lambda value: value)
+    result = fetch_stats(filters, **deps)
+    assert result['complete'] and result['totals']['corpus'] == 1
+
+
+def test_link_files_are_selected_from_confirmed_passages(exact_population, monkeypatch):
+    from daecore.server.reads import browse_links
+
+    searcher, backend, deps = exact_population
+    commit_test_records(backend, [make_record('unrelated memory')])
+    add_passage(searcher, 'match.md', 'as_of literal', '2026-09-01')
+    add_passage(searcher, 'miss.md', 'as of separate words', '2026-09-02')
+    calls = []
+    real = browse_links.written_link_counts
+
+    def observed(*args, **kwargs):
+        calls.append(kwargs['files'])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(browse_links, 'written_link_counts', observed)
+    result = fetch_stats(compile_filters({'contains': 'as_of'}, resolve_workspace=lambda value: value), **deps)
+    assert result['complete'] and calls == [[('a', 'match.md')]]
+
+
+def test_injected_deadline_applies_during_confirmation_and_closes_snapshots(exact_population):
+    _, backend, deps = exact_population
+    commit_test_records(backend, [make_record(f'as of candidate {i}') for i in range(30)])
+    instants = iter([0.0] * 5 + [6.0] * 100)
+    filters = compile_filters({'contains': 'as_of'}, resolve_workspace=lambda value: value)
+    result = fetch_stats(filters, **deps, clock=lambda: next(instants))
+    assert not result['complete'] and 'totals' not in result
+    commit_test_records(backend, [make_record('AS_OF arrived')])
+    assert fetch_stats(filters, **deps)['totals']['records'] == 1
+
+
+@pytest.mark.parametrize(('query', 'body'), [('STRASSE_name', 'Straße_name'),
+                                           ('ffi_name', 'ﬃ_name'), ('a\u0345_name', 'a\u03b9_name')])
+def test_statistics_keep_unicode_literal_matches(exact_population, query, body):
+    searcher, backend, deps = exact_population
+    commit_test_records(backend, [make_record(body)])
+    add_passage(searcher, 'unicode.md', body, '2026-09-01')
+    filters = compile_filters({'contains': query}, resolve_workspace=lambda value: value)
+    result = fetch_stats(filters, **deps)
+    assert result['complete'] and result['totals']['records'] == 2

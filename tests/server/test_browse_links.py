@@ -442,7 +442,7 @@ def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, 
                                          roots={}, deadline=0)
 
 
-def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(served, monkeypatch):
+def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(served):
     from daecore.server.reads import browse_links
 
     loaded = 0
@@ -459,10 +459,10 @@ def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(serve
             return make_row(cursor, row) if make_row is not None else row
 
         conn.row_factory = counted
-        monkeypatch.setattr(browse_links, 'time', SimpleNamespace(monotonic=lambda: 0 if loaded == 0 else 2))
         with pytest.raises(browse_links.LinkCountDeadline):
             browse_links.written_link_counts(conn, memory_ids=[], files=[(WS, 'docs/many.md')],
-                                             selected=[WS], imports=(), roots={}, deadline=1)
+                                             selected=[WS], imports=(), roots={}, deadline=1,
+                                             clock=lambda: 0 if loaded == 0 else 2)
     assert 0 < loaded <= 256, loaded
 
 

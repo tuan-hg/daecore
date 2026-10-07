@@ -5,9 +5,10 @@ import json
 
 import pytest
 
-from daecore.server.reads.browse import browse_page, compile_filters, fetch_stats
+from daecore.server.reads.exact import compile_filters, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.chunks import make_chunk, project_chunks
+from tests.server.test_exact_search import read_browse
 
 POLICY = {'consent': {}, 'registry': {'workspaces': []}, 'workspaces': ['a']}
 
@@ -35,7 +36,7 @@ def dated(native_text_searcher):
 
 
 def _page(searcher, filters=None, order='recorded_desc'):
-    return browse_page(compile_filters({'id_prefix': ['corp_'], **(filters or {})}, resolve_workspace=lambda v: v),
+    return read_browse(compile_filters({'id_prefix': ['corp_'], **(filters or {})}, resolve_workspace=lambda v: v),
                        searcher=searcher, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
                        policy_snapshot=lambda: json.loads(json.dumps(POLICY)), order=order)
 
@@ -65,14 +66,13 @@ def test_date_filters_admit_only_dated_passages(dated):
 
 
 def test_an_undated_passage_continues_across_pages(dated, monkeypatch):
-    from daecore.server.reads import browse
+    from daecore.server.reads.exact import PageLimits
 
-    monkeypatch.setattr(browse, 'PAGE_SIZE', 2)
     seen, cursor = [], None
     while True:
-        page = browse_page(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda v: v),
+        page = read_browse(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda v: v),
                            searcher=dated, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
-                           policy_snapshot=lambda: json.loads(json.dumps(POLICY)), cursor=cursor)
+                           policy_snapshot=lambda: json.loads(json.dumps(POLICY)), cursor=cursor, limits=PageLimits(2))
         seen.extend(item['source_path'] for item in page['items'])
         cursor = page['cursor']
         if cursor is None:

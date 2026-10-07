@@ -8,10 +8,11 @@ import pytest
 from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.retrieval.presentation import strong_facets
-from daecore.server.reads.browse import browse_page, compile_filters, fetch_stats
+from daecore.server.reads.exact import compile_filters, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.records import commit_test_records, make_record
 from tests.retrieval.test_unique_text_ranking import _put
+from tests.server.test_exact_search import read_browse
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -68,9 +69,9 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
         qualified_ids = {ids['zero'], ids['one']}
         if lane == 'corp_':
             qualified_ids.add(ids['nontext-threshold'])
-        scored = browse_page(filters(scored=True), **args)
+        scored = read_browse(filters(scored=True), **args)
         assert {item['id'] for item in scored['items']} == qualified_ids
-        assert {item['id'] for item in browse_page(filters(facet='decision'), **args)['items']} == {ids['one']}
+        assert {item['id'] for item in read_browse(filters(facet='decision'), **args)['items']} == {ids['one']}
         report = fetch_stats(filters(), **args)
         assert report['complete'] and report['totals']['records'] == len(cases)
         assert report['facets']['unscored'] == len(cases) - len(qualified_ids)
@@ -80,6 +81,6 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
         assert unscored['facets']['strict'] == {}
         assert fetch_stats(filters(scored=True), **args)['facets']['unscored'] == 0
         if lane == 'corp_':
-            assert {item['id'] for item in browse_page(filters(scored=False), **args)['items']} == set(ids.values()) - qualified_ids
+            assert {item['id'] for item in read_browse(filters(scored=False), **args)['items']} == set(ids.values()) - qualified_ids
     finally:
         backend.close()

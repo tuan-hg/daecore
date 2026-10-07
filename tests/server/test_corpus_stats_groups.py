@@ -5,9 +5,10 @@ from itertools import combinations, product
 import pytest
 
 from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
-from daecore.server.reads.browse import browse_page, compile_filters, fetch_stats
+from daecore.server.reads.exact import compile_filters, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.chunks import make_chunk, project_chunks
+from tests.server.test_exact_search import read_browse
 
 
 @pytest.fixture
@@ -57,6 +58,6 @@ def test_browse_refuses_malformed_source_facets_instead_of_inventing_empty_label
     searcher.conn.execute("UPDATE chunks SET content_types='[' WHERE source_path='0.md'")
     searcher.conn.commit()
     with pytest.raises(json.JSONDecodeError):
-        browse_page(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value),
+        read_browse(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value),
                     searcher=searcher, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a', 'b'),
                     policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}, 'workspaces': ['a', 'b']})

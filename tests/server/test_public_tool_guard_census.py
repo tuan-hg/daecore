@@ -54,7 +54,7 @@ class PublicToolGuardCensusTests:
             name for name, fn in registered_tools.items()
             if getattr(fn, '_daecore_content_readiness', False)
         )
-        assert guarded == ['recall', 'timeline']
+        assert guarded == ['recall']
 
     def test_the_retired_per_tool_rate_limiter_is_gone_from_the_surface(self):
         """No tool body can reach a private limiter that no longer exists."""

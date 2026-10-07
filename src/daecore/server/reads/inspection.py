@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from contextlib import closing
 
-from daecore.server.reads.browse import read_creators
+from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.dating import STORED_BASIS_SQL, passage_basis
 from daecore.server.reply_views import InspectionExtras
 

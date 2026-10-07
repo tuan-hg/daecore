@@ -233,7 +233,7 @@ _CITATIONS_SQL = (
 
 def citation_counts(
     store_conn, index_conn, memory_ids: Sequence[str], *, scopes: Collection[str], consent: dict, deadline: float,
-    roots: Mapping[str, str],
+    roots: Mapping[str, str], clock=time.monotonic,
 ) -> dict[str, Any]:
     """The citations the bodies and active notes of ``memory_ids`` make, by
     status as this reader sees it, with how many probably moved and how many
@@ -247,7 +247,7 @@ def citation_counts(
     documents: dict[str, dict] = {}
     memories: list[str] = []
     for chunk in _chunks(list(memory_ids)):
-        if time.monotonic() >= deadline:
+        if clock() >= deadline:
             raise LinkCountDeadline
         encoded = json.dumps(chunk)
         for owner, edge_id, target_id, cites_memory, entry in store_conn.execute(_CITATIONS_SQL, (encoded, encoded)):
@@ -260,7 +260,7 @@ def citation_counts(
     moved = 0
     judged: set[str] = set()
     for chunk in _chunks(list(documents)):
-        if time.monotonic() >= deadline:
+        if clock() >= deadline:
             raise LinkCountDeadline
         view.prefetch(documents[edge] for edge in chunk)
         for edge_id in chunk:
@@ -274,7 +274,7 @@ def citation_counts(
     statuses['pending'] += len(documents) - len(judged)
     eligible, params = canonical_selection_sql(consent, alias='t')
     for chunk in _chunks(memories):
-        if time.monotonic() >= deadline:
+        if clock() >= deadline:
             raise LinkCountDeadline
         found = dict(store_conn.execute(
             'SELECT t.id, t.invalid_at IS NULL AND t.superseded_by IS NULL FROM record_queries t '
@@ -289,7 +289,7 @@ def citation_counts(
 
 def written_link_counts(
     index_conn, *, memory_ids: Sequence[str], files: Sequence[tuple[str, str]], selected: Sequence[str],
-    imports: Sequence[str], roots: Mapping[str, str], deadline: float,
+    imports: Sequence[str], roots: Mapping[str, str], deadline: float, clock=time.monotonic,
 ) -> dict[str, int]:
     """The written links of visible ``memory_ids`` and of ``files`` (workspace,
     path) by what each resolves to for this reader: ``resolved``, or the
@@ -322,16 +322,16 @@ def written_link_counts(
                 for doc_id, link in links:
                     yield sources[doc_id], link
 
-    if time.monotonic() >= deadline:
+    if clock() >= deadline:
         raise LinkCountDeadline
     with closing(written()) as links:
         for seen, (source, link) in enumerate(links, 1):
-            if seen % _DEADLINE_EVERY == 0 and time.monotonic() >= deadline:
+            if seen % _DEADLINE_EVERY == 0 and clock() >= deadline:
                 raise LinkCountDeadline
             resolution = resolve_link(link, source, view)
             if resolution.counted:
                 counts['resolved' if resolution.resolved else str(resolution.reason)] += 1
-    if time.monotonic() >= deadline:
+    if clock() >= deadline:
         raise LinkCountDeadline
     return counts
 

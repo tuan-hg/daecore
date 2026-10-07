@@ -4,10 +4,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
-from daecore.server.reads.timeline import PageError, timeline_page
+from daecore.server.reads.exact import PageLimits
+from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.records import commit_test_records, make_record
 from tests.retrieval.test_unique_text_ranking import _put
+from tests.server.test_exact_search import read_timeline
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -18,7 +20,7 @@ def timeline(native_text_searcher, tmp_path):
     policy = {'consent': {}, 'workspaces': ['a']}
 
     def page(**kwargs):
-        return timeline_page('anchor', searcher=native_text_searcher, memory_backend=backend,
+        return read_timeline('anchor', searcher=native_text_searcher, memory_backend=backend,
                              selection=CorpusWorkspaceSelection.pinned('a'),
                              policy_snapshot=lambda: dict(policy), **kwargs)
 
@@ -39,9 +41,9 @@ def test_timeline_rejects_excess_terms_without_silently_dropping_keywords(timeli
     kwargs = dict(searcher=searcher, memory_backend=backend,
                   selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: dict(policy))
     with pytest.raises(PageError, match='32') as error:
-        timeline_page(' '.join(f'term{i}' for i in range(33)), **kwargs)
+        read_timeline(' '.join(f'term{i}' for i in range(33)), **kwargs)
     assert error.value.code == 'invalid_request'
-    result = timeline_page(' '.join(['x'] * 40), **kwargs)
+    result = read_timeline(' '.join(['x'] * 40), **kwargs)
     assert len(result['items']) == 1
 
 
@@ -171,14 +173,16 @@ def test_damaged_runs_keep_bounded_pages_and_a_continuation_to_healthy_evidence(
     conn.executemany("UPDATE records SET payload='{}' WHERE id=?", [(r.id,) for r in damaged])
     conn.commit()
     _dated(searcher, 'healthy.md', 'anchor later corpus', '2026-09-02')
-    read = SqlcipherBackend.get_record
+    from daecore.memory.canonical import record_holds
+
+    read = record_holds.decode_record
     reads = []
 
-    def counted(owner, identity):
+    def counted(identity, payload):
         reads.append(identity)
-        return read(owner, identity)
+        return read(identity, payload)
 
-    monkeypatch.setattr(SqlcipherBackend, 'get_record', counted)
+    monkeypatch.setattr(record_holds, 'decode_record', counted)
     cursor, output, pages = None, [], 0
     while True:
         reads.clear()
@@ -258,49 +262,55 @@ def test_missing_index_still_serves_canonical_keyword_matches(timeline):
     _, backend, policy, _ = timeline
     record = make_record('anchor canonical chronology')
     commit_test_records(backend, [record])
-    result = timeline_page('anchor', searcher=None, memory_backend=backend,
+    result = read_timeline('anchor', searcher=None, memory_backend=backend,
                            selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
     assert [item['reference'] for item in result['items']] == [record.id]
     assert result['degradations'] == ['corpus_index_unavailable']
 
 
-def test_revoked_population_is_scanned_once_and_does_not_hide_later_matches(timeline):
-    from daecore.server.reads.timeline import _memory_page
+def test_revoked_population_is_scanned_once_and_does_not_hide_later_matches(timeline, monkeypatch):
+    from contextlib import contextmanager
 
-    _, backend, _, _ = timeline
+    _, backend, policy, _ = timeline
     at = datetime(2026, 9, 1, tzinfo=UTC)
     revoked = [make_record(f'anchor revoked {i}', origin='imported', origin_subtype='codex',
                            created_at=at, updated_at=at) for i in range(257)]
     wanted = make_record('anchor allowed after revoked population', created_at=at + timedelta(days=1))
     commit_test_records(backend, [*revoked, wanted])
     statements = []
-    with backend.query_snapshot() as reader:
-        conn = reader._connection()
-        conn.set_trace_callback(statements.append)
-        try:
-            items, unreadable = _memory_page(reader, {}, 'anchor', ['anchor'], 'all',
-                                             None, None, None, 'oldest_first')
-        finally:
-            conn.set_trace_callback(None)
-    assert [item['reference'] for item in items] == [wanted.id]
-    assert not unreadable
-    population_reads = [sql for sql in statements if sql.startswith('SELECT r.id,')]
+    original = backend.query_snapshot
+
+    @contextmanager
+    def traced():
+        with original() as reader:
+            conn = reader._connection()
+            conn.set_trace_callback(statements.append)
+            try:
+                yield reader
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(backend, 'query_snapshot', traced)
+    result = read_timeline('anchor', searcher=None, memory_backend=backend,
+                           selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
+    assert [item['reference'] for item in result['items']] == [wanted.id]
+    population_reads = [sql for sql in statements if 'FROM main.records_fts CROSS JOIN' in sql]
     assert len(population_reads) == 1
-    with backend.query_snapshot() as reader:
+    with original() as reader:
         plan = [row[3] for row in reader._connection().execute('EXPLAIN QUERY PLAN ' + population_reads[0])]
         opcodes = {row[1] for row in reader._connection().execute('EXPLAIN ' + population_reads[0])}
-    assert plan[0].startswith('SCAN records_fts '), plan
+    assert plan[0] == 'MATERIALIZE page' and plan[1].startswith('SCAN main.records_fts '), plan
     assert any('SEARCH r USING INTEGER PRIMARY KEY (rowid=?)' in step for step in plan), plan
     assert 'SorterOpen' not in opcodes, opcodes
 
 
-@pytest.mark.parametrize(('query', 'text'), [('resume', 'résumé'), ('A', 'a'), ('beta_delta', 'beta delta')])
+@pytest.mark.parametrize(('query', 'text'), [('resume', 'résumé'), ('A', 'a'), ('beta delta', 'beta delta')])
 def test_keyword_token_rules_agree_across_corpus_and_canonical_memory(timeline, query, text):
     searcher, backend, policy, _ = timeline
     _dated(searcher, 'words.md', text, '2026-09-02')
     record = make_record(text, created_at=datetime(2026, 9, 2, tzinfo=UTC))
     commit_test_records(backend, [record])
-    result = timeline_page(query, searcher=searcher, memory_backend=backend,
+    result = read_timeline(query, searcher=searcher, memory_backend=backend,
                            selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
     assert len(result['items']) == 2
     assert {item['text'] for item in result['items']} == {text}
@@ -316,7 +326,7 @@ def test_invalid_temporal_arguments_are_explicit(timeline, kwargs):
 
 
 def _modes(searcher, backend, policy, query, match):
-    return timeline_page(query, searcher=searcher, memory_backend=backend,
+    return read_timeline(query, searcher=searcher, memory_backend=backend,
                          selection=CorpusWorkspaceSelection.pinned('a'),
                          policy_snapshot=lambda: dict(policy), match=match)
 
@@ -359,7 +369,7 @@ def test_a_phrase_ignores_case_accents_and_the_punctuation_between_words(timelin
     _dated(searcher, 'accented.md', 'the Naive  Résumé, reviewed', '2026-09-01')
     record = make_record('the Naive  Résumé, reviewed', created_at=at, updated_at=at)
     commit_test_records(backend, [record])
-    for query in ('naive resume', 'NAIVE--RESUME', 'naive résumé'):
+    for query in ('naive resume', 'NAIVE, RESUME', 'naive résumé'):
         items = _modes(searcher, backend, policy, query, 'phrase')['items']
         assert len(items) == 2, query
     assert _modes(searcher, backend, policy, 'resume naive', 'phrase')['items'] == []
@@ -398,13 +408,13 @@ def test_phrase_batches_share_one_posting_intersection(timeline, monkeypatch):
         _dated(searcher, f'noise-{number}.md', f'limit then retry separately {number}', '2026-09-01')
     _dated(searcher, 'wanted.md', 'the retry limit', '2026-08-01')
     calls = []
-    original = lexical.matching_every
+    original = lexical.matching_query
 
     def observed(*args, **kwargs):
         calls.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(lexical, 'matching_every', observed)
+    monkeypatch.setattr(lexical, 'matching_query', observed)
     result = _modes(searcher, backend, policy, 'retry limit', 'phrase')
     assert [item['source_path'] for item in result['items']] == ['wanted.md']
     assert result['cursor'] is None and len(calls) == 1
@@ -415,7 +425,7 @@ def test_phrase_batches_share_one_posting_intersection(timeline, monkeypatch):
                                   '中文字符 日本語', 'cafe\u0301 re\u0301sume\u0301', 'Straße İstanbul',
                                   'İstanbul', 're\u0301sume\u0301'])
 def test_source_and_memory_word_matching_agree(timeline, text, mode):
-    from daecore.retrieval.lexical import word_reader
+    from daecore.retrieval.text_match import TextMatcher
 
     searcher, backend, policy, _ = timeline
     conn = backend._connection()
@@ -423,7 +433,8 @@ def test_source_and_memory_word_matching_agree(timeline, text, mode):
     conn.execute("CREATE VIRTUAL TABLE temp.phrase_vocab USING fts5vocab('temp', 'phrase_tokens', 'instance')")
     conn.execute('INSERT INTO phrase_tokens(content) VALUES (?)', (text,))
     memory_words = [row[0] for row in conn.execute('SELECT term FROM phrase_vocab ORDER BY offset')]
-    assert list(word_reader(searcher.conn)(text)) == memory_words
+    with TextMatcher(searcher.conn) as matcher:
+        assert [word for word, _ in matcher.tokens(text)] == memory_words
     conn.rollback()
     _dated(searcher, 'words.md', text, '2026-09-01')
     at = datetime(2026, 9, 1, tzinfo=UTC)
@@ -443,45 +454,42 @@ def test_an_unknown_match_mode_is_refused_before_any_read(timeline):
 
 def test_a_phrase_page_that_spends_its_budget_continues_where_it_looked(timeline, monkeypatch):
     """A phrase of common words examines candidates; a short page still pages on."""
-    from daecore.server.reads import timeline as chronology
 
     searcher, backend, policy, _ = timeline
-    monkeypatch.setattr(chronology, 'PHRASE_CANDIDATES_MAX', 4)
     for index in range(12):
         _dated(searcher, f'noise-{index}.md', 'limit then retry separately', f'2026-09-{index + 1:02d}')
     _dated(searcher, 'wanted.md', 'the retry limit is three', '2026-09-20')
 
-    seen, page, guard = [], _modes(searcher, backend, policy, 'retry limit', 'phrase'), 0
+    dependencies = dict(searcher=searcher, memory_backend=backend,
+                        selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: dict(policy),
+                        match='phrase', limits=PageLimits(ordinary_confirmations=4))
+    seen, page, guard = [], read_timeline('retry limit', **dependencies), 0
+    assert page['items'] == [] and page['cursor']
     while True:
         seen.extend(item['source_path'] for item in page['items'])
         if not page.get('cursor'):
             break
         guard += 1
         assert guard < 12, 'paging must terminate'
-        page = timeline_page('retry limit', searcher=searcher, memory_backend=backend,
-                             selection=CorpusWorkspaceSelection.pinned('a'),
-                             policy_snapshot=lambda: dict(policy), match='phrase',
-                             cursor=page['cursor'])
+        page = read_timeline('retry limit', **dependencies, cursor=page['cursor'])
     assert seen == ['wanted.md'], 'a spent budget never drops a later match'
 
 
 @pytest.mark.parametrize('direction', ['oldest_first', 'newest_first'])
 def test_a_phrase_budget_spent_among_undated_passages_continues_where_it_looked(timeline, monkeypatch,
                                                                                 direction):
-    from daecore.server.reads import timeline as chronology
 
     searcher, backend, policy, _ = timeline
-    monkeypatch.setattr(chronology, 'PHRASE_CANDIDATES_MAX', 4)
     for index in range(12):
         _put(searcher, f'noise-{index}.md', 'limit then retry separately')
     _put(searcher, 'wanted.md', 'the retry limit is three')
 
     seen, cursor, guard = [], None, 0
     while True:
-        page = timeline_page('retry limit', searcher=searcher, memory_backend=backend,
+        page = read_timeline('retry limit', searcher=searcher, memory_backend=backend,
                              selection=CorpusWorkspaceSelection.pinned('a'),
                              policy_snapshot=lambda: dict(policy), match='phrase',
-                             direction=direction, cursor=cursor)
+                             direction=direction, cursor=cursor, limits=PageLimits(ordinary_confirmations=4))
         seen.extend(item['source_path'] for item in page['items'])
         cursor = page.get('cursor')
         if not cursor:

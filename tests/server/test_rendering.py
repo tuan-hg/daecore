@@ -103,7 +103,9 @@ def test_a_saved_retry_outcome_from_before_this_contract_replays_in_the_new_shap
 
 def test_empty_lists_leave_only_where_their_absence_reads_the_same():
     empty = {**envelope('recall', outcome='empty', duration_ms=1.0), 'returned': 0, 'items': [], 'notices': []}
+    browse = _served('browse', items=[], count=0)
     stats = _served('fetch_stats', totals={'records': 0}, groups={})
 
     assert not {'items', 'notices'} & render(empty).keys()
+    assert render(browse) == {'duration_ms': 12.5, 'outcome': 'served', 'count': 0}
     assert render(stats)['groups'] == {}

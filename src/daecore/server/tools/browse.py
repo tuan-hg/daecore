@@ -1,8 +1,8 @@
-"""MCP tools for exact metadata browsing and statistics.
+"""MCP tools for exact search, metadata browsing and statistics.
 
-``browse`` and ``fetch_stats`` share one filter compiler and one eligible
-population owner (``daecore.server.reads.browse``). They read compact
-metadata only: no relevance search, no return credit, no automatic context.
+``browse`` and ``fetch_stats`` share one filter compiler and the exact-search
+engine's confirmed population (``daecore.server.reads.exact``). Nothing is
+ranked: no relevance search, no return credit, no automatic context.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from daecore.server.packets import (
     PendingToolResult,
     StatsPacket,
     browse_packet,
+    fitted_browse_packet,
     stats_packet,
 )
 from daecore.server.rendering import ReplyView
@@ -36,28 +37,28 @@ def _read_context(workspaces, ctx):
     import dataclasses
 
     from daecore.memory.consent import consent_state
-    from daecore.server.reads.browse import BrowseError
+    from daecore.server.reads.pagination import PageError
     from daecore.server.scoping import _load_registry_or_none
 
     cwd = extract_request_cwd(ctx)
     try:
         selection = resolve_workspace_selection(workspaces, cwd=cwd)
     except ValueError as exc:
-        raise BrowseError('invalid_request', str(exc)) from exc
+        raise PageError('invalid_request', str(exc)) from exc
 
     def policy_snapshot():
         registry = _load_registry_or_none()
         if registry is None:
-            raise BrowseError('metadata_unavailable', 'the workspace registry could not be read')
+            raise PageError('metadata_unavailable', 'the workspace registry could not be read')
         if resolve_workspace_selection(workspaces, cwd=cwd) != selection:
-            raise BrowseError('cursor_stale', 'workspace access changed; restart without a cursor')
+            raise PageError('cursor_stale', 'workspace access changed; restart without a cursor')
         return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
 
     def resolve_workspace(name: str) -> str:
         try:
             resolved = resolve_workspace_selection([name], cwd=cwd)
         except ValueError as exc:
-            raise BrowseError('invalid_filter', f'origin_workspace: {exc}') from exc
+            raise PageError('invalid_filter', f'origin_workspace: {exc}') from exc
         return resolved.workspace_ids[0]
 
     return selection, policy_snapshot, resolve_workspace
@@ -100,8 +101,10 @@ def browse(
         'classifier scored, false for the rest, stamped by an older or foreign classifier or by none; with a '
         '`facet`, false needs `strict: false`. `lifecycle` (`active`, `dormant`) and `tier` (`short`, `long`): '
         'owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus '
-        'membership. `contains`: up to 200 characters; memory whose text holds those words in that order, '
-        'ignoring case, accents and the punctuation between them (source passages are not searched). `links` '
+        'membership. `contains`: up to 200 characters of words a record\'s own text holds, ignoring case, '
+        'accents and punctuation; a word with `_`, `.`, `/`, `-` or inner capitals matches only that whole '
+        'identifier, ignoring case. `match`, with `contains`: `all` (default: every word, in any order), `any` '
+        '(at least one) or `phrase` (the words in that order). `links` '
         '(memory only): `type` cites, links_to, replaced_by or any (default); `direction` out (default), in or '
         'both; for citations a memory makes (cites, out) `status` current, modified, stale or unresolved as '
         'the index last judged it, or `moved: true`; `absent: true` lists memory without such a link.'
@@ -114,41 +117,48 @@ def browse(
         'Optional distinct names. `record_facts` adds a list in item order, keyed by id, with each applicable '
         'classification state, citation count, lifecycle and tier at read time; `more.record_facts` counts its '
         'rows, and items without such facts add none. A complete classification is a stored stamp, not a claim '
-        'about truth or currency. Unknown names and duplicates are invalid_request.'
+        'about truth or currency. `full_text` adds each item\'s whole body in place of its excerpt, so a page '
+        'may hold fewer items. Unknown names and duplicates are invalid_request.'
     ))] = None,
     cursor: Annotated[str | None, Field(description=(
         'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """When recall falls short or you need every metadata match, list a population
-    in recorded-time order: memories a client or model wrote, records from a period
-    or import provider, current decisions, memories with stale citations. Nothing is
-    ranked by relevance. `fetch_stats` counts the same population; `inspect` reads
-    an item in full.
+    """When recall falls short, every match is needed rather than the best, or an
+    investigation needs filters, list records in recorded-time order: those holding
+    exact words or identifiers, memories a client or model wrote, records from a
+    period or import provider. Nothing is ranked by relevance. `fetch_stats` counts
+    the same population; `inspect` reads an item in full.
 
     By default it lists current eligible memory (installation-global) and the
     selected workspaces' source passages. A memory-only filter leaves passages out;
     `population` names lanes only when they differ from those selected. `contains`
-    matches phrases in memory only; it does not search passage text.
+    searches each record's own text in both lanes, never generated titles or headings.
 
-    Each item gives its short `id`, `excerpt` (`shortened` when cut), `roles` and
-    `recorded_at` with `time_basis`: when memory was written, or a passage's
-    document date; undated passages sort last. Passages carry `source_path` and
-    `section_path`; owned memory names its known creator in `created_by`, imports
-    their `source_provider`. Absent creator parts are unknown. `roles` are the
-    current classifier's contract labels, strongest first, `observation` when none
-    clears the cut, or null without qualified scores. `current: false` marks a
-    retired revision. `more` names the optional `record_facts`.
+    Each item gives its short `id`, `excerpt` (centered on the first match;
+    `shortened` when cut), `roles` and `recorded_at` with `time_basis`: when memory
+    was written, or a passage's document date; undated passages sort last. Passages
+    carry `source_path` and `section_path`; owned memory names its known creator in
+    `created_by`, imports their `source_provider`. Absent creator parts are unknown.
+    `roles` are the current classifier's contract labels, strongest first,
+    `observation` when none clears the cut, or null without qualified scores.
+    `current: false` marks a retired revision. `more` names the optional
+    `record_facts` and `full_text`; a body too large for a page of its own is
+    shortened with `original_chars`.
 
     A page holds at most 20 items. A `cursor` means more may remain, even after a
     short or empty page: an unreadable item leaves a notice and still advances the
-    page. `cursor_stale` or `snapshot_changed` (retryable) means restart without
-    the cursor; `invalid_filter` names the filter to fix; `response_limit` means
-    narrow the filters. To find which values a population holds, use `fetch_stats`
-    with `group_by`. Read-only: no lifecycle credit.
+    page. No cursor ends the scan; its notices name what it could not read, and
+    nothing outside the selection was searched. `cursor_stale` or `snapshot_changed`
+    (retryable) means restart without the cursor; `invalid_filter` names the filter
+    to fix; `response_limit` means narrow the filters. To find which values a
+    population holds, use `fetch_stats` with `group_by`. Read-only: no lifecycle
+    credit.
     """
-    from daecore.server.reads.browse import BrowseError, browse_page, compile_filters
+    from daecore.server.reads.browse import browse_projection, browse_request
+    from daecore.server.reads.exact import compile_filters, read_exact_page
+    from daecore.server.reads.pagination import PageError
     from daecore.server.reply_views import IncludeError, validate_include
 
     started = time.perf_counter()
@@ -164,19 +174,21 @@ def browse(
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
         compiled = compile_filters(filters, resolve_workspace=resolve_workspace)
+        request = browse_request(compiled, order=order)
         store, searcher = _lanes(compiled, links=compiled.links is not None)
-        page = browse_page(
-            compiled, searcher=searcher, memory_backend=store.backend if store else None,
-            selection=selection, policy_snapshot=policy_snapshot, order=order, cursor=cursor,
+        page = read_exact_page(
+            request, searcher=searcher, memory_backend=store.backend if store else None,
+            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
         )
-    except BrowseError as exc:
+    except PageError as exc:
         return failed(exc.code, str(exc))
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('browse metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
     view = ReplyView(include=sections, workspace=current_workspace(workspaces, selection.workspace_ids))
-    return PendingToolResult(browse_packet(page, duration_ms=(time.perf_counter() - started) * 1000, view=view),
-                             audit={'records_read': len(page['items'])}, view=view)
+    packet = fitted_browse_packet(lambda count: browse_projection(page.prefix(count)), len(page.matches),
+                                  duration_ms=(time.perf_counter() - started) * 1000, view=view)
+    return PendingToolResult(packet, audit={'records_read': packet['count']}, view=view)
 
 
 @mcp_tool_guard('fetch_stats', breach_check=True)
@@ -207,11 +219,12 @@ def fetch_stats(
     ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:
-    """When an investigation needs exact counts, or recall cannot show the whole
-    population, count matching records and optionally group them: how many
-    memories a model wrote, what one provider holds, how records split by facet,
-    lifecycle, tier or workspace. `browse` lists the same population item by item;
-    these counts say nothing about one query's relevance.
+    """When recall falls short, every match must be counted rather than the best
+    shown, or an investigation needs exact counts, count matching records and
+    optionally group them: how many records hold exact words, how many memories a
+    model wrote, what one provider holds, how records split by facet, lifecycle,
+    tier or workspace. `browse` lists the same population item by item; these
+    counts say nothing about one query's relevance.
 
     The default returns `totals` by record type and any requested `groups`, and
     `population` lanes only when filters leave out a requested lane. Memory is
@@ -228,8 +241,9 @@ def fetch_stats(
     `snapshot_changed` (retryable) means ask again. Archived source per workspace
     is counted by `health`. Read-only: no lifecycle credit.
     """
-    from daecore.server.reads.browse import BrowseError, compile_filters, compile_group_by
-    from daecore.server.reads.browse import fetch_stats as _fetch_stats
+    from daecore.server.reads.exact import compile_filters, compile_group_by
+    from daecore.server.reads.exact import fetch_stats as _fetch_stats
+    from daecore.server.reads.pagination import PageError
     from daecore.server.reply_views import IncludeError, validate_include
 
     started = time.perf_counter()
@@ -251,7 +265,7 @@ def fetch_stats(
             compiled, searcher=searcher, memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, group_by=dimensions,
         )
-    except BrowseError as exc:
+    except PageError as exc:
         return failed(exc.code, str(exc))
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('fetch_stats metadata read failed')
