@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from mcp.shared.exceptions import MCPError
+from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
 from mcp_types.jsonrpc import INVALID_PARAMS
 
 from daecore import envconf  # noqa: E402
@@ -336,9 +337,12 @@ def _is_error_reply(result: Any) -> bool:
 def _call_outcome(audit: _CallAudit, result: Any, failure: BaseException | None) -> tuple[str, str | None]:
     """How a call ended, as an outcome and an optional content-free code."""
     if failure is not None:
-        if isinstance(failure, MCPError):
-            code = failure.error.code
-            return 'refused' if code in _REFUSAL_CODES else 'error', _MCP_ERROR_NAMES.get(code, str(code))
+        # The SDK's own mapping names the wire error: an MCP error carries its
+        # code, and its request validation answers invalid parameters.
+        error = handler_exception_to_error_data(failure)
+        if error is not None:
+            return ('refused' if error.code in _REFUSAL_CODES else 'error',
+                    _MCP_ERROR_NAMES.get(error.code, str(error.code)))
         return 'error', type(failure).__name__
     if audit.outcome is not None:
         return audit.outcome, audit.code

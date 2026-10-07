@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver import MCPServer
+from mcp.server.request_state import RequestStateBoundary
 
 from daecore.config import Config
 from daecore.memory.records.coordinates import Attention
@@ -127,7 +128,13 @@ mcp = _DaemonServer(
     'daecore',
     instructions=_INSTRUCTIONS,
     cache_hints=_CACHE_HINTS,
-    middleware=[ToolRequestMiddleware()],
+)
+# The SDK's request-state boundary refuses a malformed continuation before any
+# middleware passed to the constructor runs. The audit middleware wraps it, so
+# every tools/call, that refusal included, leaves its one audit row.
+mcp.middleware.insert(
+    next(index for index, layer in enumerate(mcp.middleware) if isinstance(layer, RequestStateBoundary)),
+    ToolRequestMiddleware(),
 )
 
 

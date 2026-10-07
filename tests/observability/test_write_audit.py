@@ -156,27 +156,6 @@ def test_a_reply_that_fails_to_serialize_is_not_recorded_as_served(tmp_path, mon
     assert 'records_read' not in row
 
 
-@pytest.mark.parametrize('params', [{'arguments': {}}, {'name': None, 'arguments': {}}, {'name': ['recall']}])
-def test_a_call_without_a_usable_tool_name_is_audited_as_refused(tmp_path, monkeypatch, params) -> None:
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from mcp_types.jsonrpc import INVALID_PARAMS
-
-    from daecore.server import tool_runtime
-
-    monkeypatch.setattr(tool_runtime, '_TOOL_ARGUMENT_NAMES', {'recall': frozenset({'query'})})
-
-    async def call_next(_ctx):
-        # The SDK validates a request's parameters after the middleware runs.
-        raise tool_runtime.MCPError(code=INVALID_PARAMS, message='Invalid request parameters')
-
-    with pytest.raises(tool_runtime.MCPError):
-        asyncio.run(tool_runtime.ToolRequestMiddleware()(
-            SimpleNamespace(method='tools/call', params=params), call_next))
-    [row] = _rows(tmp_path)
-    assert (row['kind'], row['tool'], row['outcome'], row['code']) == (
-        'read_audit', 'unregistered', 'refused', 'invalid_params')
-
-
 def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch, unscreened) -> None:
     """Every refusal the runtime raises is an ``MCPError``; the code is what
     separates a throttled or fenced call from a failure in the audit."""

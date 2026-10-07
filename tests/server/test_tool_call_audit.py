@@ -9,6 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from mcp.client import Client
@@ -103,3 +107,78 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     assert all(row['response_bytes'] > 0 for row in rows if row.get('code') != 'invalid_arguments'
                or row['tool'] == 'browse')
     assert by_tool['recall'][0]['records_read'] >= 1
+
+
+_RAW_SESSION = r"""
+import anyio, asyncio, json
+from daecore.relay import _RelayState, _stamp_daemon_meta
+from daecore.server.response_write import serve_stdio
+import daecore.server.application as application
+
+async def main():
+    incoming, read = anyio.create_memory_object_stream(16)
+    outgoing, written = anyio.create_memory_object_stream(16)
+    class Input:
+        def __aiter__(self): return self
+        async def __anext__(self):
+            try: return await read.receive()
+            except anyio.EndOfStream: raise StopAsyncIteration
+    class Output:
+        async def write(self, line):
+            self.frame = json.loads(line)
+            return len(line)
+        async def flush(self):
+            await outgoing.send(self.frame)
+    task = asyncio.create_task(serve_stdio(application.mcp, stdin=Input(), stdout=Output()))
+    state = _RelayState()
+    async def send(frame):
+        if PROTOCOL == '2026-07-28':
+            _stamp_daemon_meta(frame, state)
+        await incoming.send(json.dumps(frame) + '\n')
+    async def answer(request_id):
+        while True:
+            frame = await asyncio.wait_for(written.receive(), 30)
+            if frame.get('id') == request_id:
+                return frame
+    codes = []
+    try:
+        if PROTOCOL != '2026-07-28':
+            await send({'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {
+                'protocolVersion': PROTOCOL, 'capabilities': {}, 'clientInfo': {'name': 'probe', 'version': '1'}}})
+            await answer(0)
+            await send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+        for request_id, params in enumerate(PARAMS, 1):
+            await send({'jsonrpc': '2.0', 'id': request_id, 'method': 'tools/call', 'params': params})
+            codes.append((await answer(request_id))['error']['code'])
+    finally:
+        await incoming.aclose()
+        await asyncio.wait_for(task, 10)
+    print(json.dumps(codes))
+
+anyio.run(main)
+"""
+
+# Refused by the SDK before any tool runs: no usable name, or a continuation
+# state the request-state boundary cannot unseal.
+_REFUSED_BEFORE_DISPATCH = [
+    {'arguments': {}},
+    {'name': None, 'arguments': {}},
+    {'name': ['health']},
+    {'name': 'health', 'arguments': {}, 'requestState': 'not-a-sealed-state'},
+]
+
+
+@pytest.mark.parametrize('protocol', ['2025-06-18', '2026-07-28'])
+def test_requests_the_sdk_refuses_before_dispatch_leave_one_refused_row(tmp_path, protocol):
+    root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, 'PYTHONPATH': str(root / 'src'), 'DAECORE_HOME': str(tmp_path / 'home')}
+    script = f'PROTOCOL = {protocol!r}\nPARAMS = {_REFUSED_BEFORE_DISPATCH!r}\n' + _RAW_SESSION
+    result = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, (result.stdout, result.stderr[-6000:])
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == [-32602] * 4
+    rows = [json.loads(line) for line in (tmp_path / 'home' / 'mcp_events.jsonl').read_text(encoding='utf-8')
+            .splitlines() if line.strip()]
+    rows = [row for row in rows if row['kind'] in {'read_audit', 'write_audit'}]
+    assert [(row['tool'], row['outcome'], row['code']) for row in rows] == [
+        ('unregistered', 'refused', 'invalid_params')] * 3 + [('health', 'refused', 'invalid_params')]
+    assert all(validate_event_record('mcp_events', row) == [] for row in rows)
