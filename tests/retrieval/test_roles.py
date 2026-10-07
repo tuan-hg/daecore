@@ -52,7 +52,6 @@ def test_recall_carries_roles_for_each_historical_revision_and_no_head_label():
     packet = packaged(compose([current]))
     assert packet['items'][0]['roles'] is None
     assert packet['items'][0]['versions'][0]['roles'] == ['constraint']
-    assert packet['focus_map'] == {'constraint': [1]}
     present = packaged(compose([old]))
     assert present['items'][0]['roles'] == ['constraint']
 

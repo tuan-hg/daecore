@@ -60,7 +60,7 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error(mer
     packet = packaged(bundle)
     shown_expected = {**expected, 'replaces': [shown(item) for item in predecessors]}
     assert packet['items'][0]['correction'] == shown_expected and packet['items'][0]['rank'] == 1
-    assert 'corrected' not in packet['items'][0]
+    assert packet['items'][0]['corrected'] is True
     assert packet['inspection_hint'].count('inspect(id)') == 1
     assert 'replace earlier memories' in packet['inspection_hint']
     assert json.dumps(packet).count(shown(reference)) == 1
@@ -84,7 +84,8 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
     packet = packaged(bundle)
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
-    assert packet['focus_map']['corrected'] == list(range(1, 21))
+    # Trimming may drop the details, never the marker.
+    assert [item['rank'] for item in packet['items'] if item.get('corrected')] == list(range(1, 21))
     assert 'replace earlier memories' in packet['inspection_hint']
     assert any('correction' in item for item in packet['items'])
     assert any('correction' not in item for item in packet['items'])
@@ -169,5 +170,5 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
         assert packet['items'][0]['correction'] == {
             **({'replaces': [shown(second)]} if state == 'partial-merge' else {}), 'reason': reason,
         }
-    assert packet['focus_map']['corrected'] == [1]
+    assert packet['items'][0]['corrected'] is True
     assert 'replace earlier memories' in packet['inspection_hint']

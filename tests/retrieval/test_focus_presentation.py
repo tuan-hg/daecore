@@ -45,7 +45,14 @@ def test_focus_maps_point_to_original_positions_and_never_change_evidence():
     assert outputs['mechanism']['focus_map'] == {'mechanism': [3], 'trap': [3]}
     assert outputs['decision']['focus_map'] == {'constraint': [2], 'decision': [4]}
     assert outputs['constraint']['focus_map'] == {'constraint': [2]}
-    assert len({json.dumps(packaged(bundle)) for bundle in outputs.values()}) == len(FOCUS_VALUES)
+    packets = {focus: packaged(bundle) for focus, bundle in outputs.items()}
+    # Only the focus strength differs: ids, order, words and roles are the same under every focus.
+    assert len({json.dumps([{key: value for key, value in item.items() if key != 'focus_strength'}
+                            for item in packet['items']]) for packet in packets.values()}) == 1
+    assert {focus: [item['rank'] for item in packet['items'] if 'focus_strength' in item]
+            for focus, packet in packets.items()} == {
+        'general': [], 'decision': [4], 'constraint': [2], 'mechanism': [3], 'procedure': [1], 'trap': [3]}
+    assert all('focus_map' not in packet for packet in packets.values())
     for bundle in outputs.values():
         assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
         assert [item['presentation']['rank'] for item in bundle['items']] == [1, 2, 3, 4]
@@ -53,6 +60,13 @@ def test_focus_maps_point_to_original_positions_and_never_change_evidence():
             ['procedure'], ['constraint'], ['mechanism', 'trap'], ['decision'],
         ]
     assert items == before
+
+
+def test_a_focus_strength_needs_the_broader_label_not_only_the_strict_role():
+    item = atom(1, 'decision')
+    item['content_types'] = ['constraint']
+    presented = packaged(compose([item], 'decision'))['items'][0]
+    assert presented['roles'] == ['decision'] and 'focus_strength' not in presented
 
 
 @pytest.mark.parametrize('damage', ['missing', 'partial', 'stale', 'nan', 'boolean'])
@@ -69,7 +83,7 @@ def test_incomplete_or_unqualified_classifier_evidence_never_becomes_a_label(dam
     assert strict_roles(item) == []
     packet = packaged(compose([item], 'constraint'))
     # Unknown labels are disclosed as unknown, never as an absent role.
-    assert packet['focus_map'] == {'unlabeled': [1]}
+    assert packet['items'][0]['roles'] is None and 'focus_strength' not in packet['items'][0]
     assert 'focus_coverage' not in packet
 
 

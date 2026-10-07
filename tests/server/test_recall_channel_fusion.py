@@ -1035,9 +1035,14 @@ def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fus
     monkeypatch.setattr(serving_context(), 'embed', lambda query: embeddings.append(query) or [(query, [1.0, 0.0, 0.0])])
     monkeypatch.setattr('daecore.server.response_write.prepare_return',
                         lambda response, **kwargs: receipts.append(kwargs) or response)
+    shown_items = {}
     for focus in (*FOCUS_VALUES, 'general'):
-        body = _text(server_tools_recall.recall('memory and corpus evidence', focus=focus))
-        assert len(json.loads(body)['items']) == 3
+        body = json.loads(_text(server_tools_recall.recall('memory and corpus evidence', focus=focus)))
+        assert len(body['items']) == 3 and 'focus_map' not in body
+        # Ids, order, words and roles never move; a focus adds only its strength and dates.
+        shown_items[focus] = [{key: value for key, value in item.items()
+                               if key not in ('focus_strength', 'recorded_at', 'revised_at')} for item in body['items']]
+    assert all(items == shown_items['general'] for items in shown_items.values())
     assert len(reranker.calls) == len(FOCUS_VALUES) + 1
     assert all(call == reranker.calls[0] for call in reranker.calls)
     assert embeddings == ['memory and corpus evidence'] * (len(FOCUS_VALUES) + 1)

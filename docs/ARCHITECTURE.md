@@ -629,7 +629,7 @@ refusals before execution, such as deadline, saturation or a locked store,
 remain typed protocol errors.
 
 MCP recall returns each passage once as `content`, beside one `id` and its
-relevant facts. The id prefix names the owner; no separate kind field is sent. Notices and a focus map appear
+relevant facts. The id prefix names the owner; no separate kind field is sent. Notices appear
 once per response, and each focus's reading guide is in the `focus` argument's help; an inspection hint
 appears only when a passage was shortened, metadata was omitted, or a
 result replaces earlier memories. Detailed model scores, lifecycle history and source metadata
@@ -663,14 +663,16 @@ remains available to installation probes.
 
 The selector chooses one prefix shared across corpus and memory. A fixed logistic calibration keeps passages with at least 75% estimated material relevance, up to 20. It fills short prefixes to three when available; only individually qualified owned results can earn lifecycle credit. The estimated precision calculation includes the entire delivered prefix. Calibration does not infer whether an agent used a result. Health reports calibration-asset availability; each recall reports whether a mapping matched its actual ranking pipeline. The composer preserves every selected identity and its order. Passages remain whole when the response fits its 40,000-byte bound; otherwise the longest passages are shortened first to a fair share of what remains, and each shortened passage carries `shortened` and its original length. The earlier text-format replay delivered whole passages on 99% of 970 queries under a 63,000-character allowance (p50 9,035, p99 62,866, maximum 73,750 characters); the lower byte bound shortens more of the longest responses, and a replay at the new bound is pending. Marked excerpts use exact prefixes, preferring word boundaries; text with no usable word boundary retains a nonempty character prefix. Inspection returns the complete passage. Mandatory evidence metadata that cannot fit causes an explicit composition error. Pending writes are a separate bounded notice, never extra ranked results.
 
-Recall presents a source label, one exact `id` and
+Recall presents a source label, one exact `id`, the item's `roles` and
 necessary correction, confidence or shortening warnings. Detailed governance,
-classifier and lifecycle fields belong to inspection. Focus adds one reading map
-per response: the returned ranks under the classifier's strict labels for that
-reading, `possible` for passages only its broader label names, `unlabeled` for
-passages without a current classifier label (unknown, never absent), and `corrected` for
-memories that replaced others. It never moves an item or chooses more evidence,
-and a label never stands in for a cause, rationale or verified fix.
+classifier and lifecycle fields belong to inspection. `roles` are the labels
+passing the current classifier's contract cut, strongest first, `observation`
+when none passes and null when the item is unscored (unknown, never absent). A
+memory that replaced others carries `corrected`, which metadata trimming never
+removes. A focus adds `focus_strength`, the stored score of its label, wherever
+the broader label names it; without the label in `roles` that is a possible
+match. Focus never moves an item or chooses more evidence, and a label never
+stands in for a cause, rationale or verified fix.
 The two channels share one relevance order without channel grouping. A label or
 past usage count does not establish correctness; compare the evidence and source.
 
@@ -744,7 +746,7 @@ parent's stamp rather than being classified one by one. A reused stamp must be
 complete and from the current classifier; the facet contract version is part
 of the build contract, so a candidate built under an earlier version is not
 resumed and its stamps are not reused. Recall never runs or waits for
-classification: an unclassified passage reads as unlabeled. Copies share payload bytes and embedding work while
+classification: an unclassified passage carries null `roles`. Copies share payload bytes and embedding work while
 retaining their own source identities. The explicit
 `daecore refresh --all --cold` path retires any unserved candidate and bypasses
 facet, corpus-vector, and memory-vector reuse while retaining read-only access

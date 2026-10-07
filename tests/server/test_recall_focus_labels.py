@@ -1,9 +1,9 @@
 """A focused recall reads each source passage's classifier labels from the index.
 
-The focus map may name a passage's role only from scores the classifier this
-installation runs produced, so the corpus search result has to carry that
+An item may carry a role or a focus strength only from scores the classifier
+this installation runs produced, so the corpus search result has to carry that
 classifier's identity beside the scores; without it every passage read as
-unlabeled, however it was classified.
+unclassified, however it was classified.
 """
 from __future__ import annotations
 
@@ -65,15 +65,21 @@ def test_focused_recall_labels_classified_passages_and_marks_the_rest(monkeypatc
     monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])
-    monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
+    logged = {}
+    monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.update(kwargs))
     recall = {entry.name: entry.fn for entry in server.mcp._tool_manager.list_tools()}['recall']
     with gens.generation_lease(base):
         packet = json.loads(recall('How long may a restore take?', focus='constraint', workspaces='all',
                                    ctx=None).content[0].text)
-    rank = {item['id']: item['rank'] for item in packet['items']}
-    assert set(rank) == set(ids.values())
-    assert packet['focus_map'] == {
-        'constraint': [rank[ids['strict']]],
-        'possible': [rank[ids['broader']]],
-        'unlabeled': [rank[ids['unscored']]],
-    }
+    items = {item['id']: item for item in packet['items']}
+    assert set(items) == set(ids.values()) and 'focus_map' not in packet
+    # The contract cut confirms the label; the broader one makes a possible
+    # match; an unscored passage is unknown, never a weak match.
+    assert items[ids['strict']]['roles'] == ['constraint']
+    assert items[ids['strict']]['focus_strength'] == round(strict['constraint'], 2)
+    assert items[ids['broader']]['roles'] == ['observation']
+    assert items[ids['broader']]['focus_strength'] == round(broader['constraint'], 2)
+    assert items[ids['unscored']]['roles'] is None and 'focus_strength' not in items[ids['unscored']]
+    # The query log still counts the delivered positions by role, as before the reply dropped the map.
+    assert logged['strict_role_inventory'] == {'constraint': 1, 'possible': 1, 'unlabeled': 1}
+    assert logged['inspection_hint_reasons'] == []

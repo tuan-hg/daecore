@@ -11,7 +11,7 @@ class FocusProfile(TypedDict):
     roles: tuple[str, ...]
 
 
-# How a focused reading map's labels may be read, appended to each focused guide.
+# Each focus's roles for the composer's position map, and its reading guide for recall's `focus` help.
 FOCUS_PROFILES: dict[str, FocusProfile] = {
     'general': {
         'roles': (),
@@ -91,6 +91,10 @@ class PresentedEvidence(TypedDict):
     revised_at: NotRequired[str]
     annotations: NotRequired[PresentedAnnotations]
     correction: NotRequired[PresentedCorrection]
+    # A memory that replaced others; size trimming never removes it.
+    corrected: NotRequired[bool]
+    # The stored score of a requested focus whose broader label names it.
+    focus_strength: NotRequired[float]
     below_relevance_threshold: NotRequired[bool]
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
@@ -195,8 +199,12 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
             # the response-wide bounds; the total is fixed here from the same
             # canonical snapshot the item was read from.
             result['annotations'] = {'total': len(item['annotations_summary']), 'items': []}
+        if focus != DEFAULT_FOCUS and _broadly(item, focus):
+            # Without the label in `roles`, a possible match.
+            result['focus_strength'] = round(float(item['facet_posteriors'][focus]), 2)
         correction = item.get('correction')
         if correction:
+            result['corrected'] = True
             detail: PresentedCorrection = {}
             predecessors = correction.get('corrected_memory_ids')
             if predecessors is None:
@@ -247,8 +255,8 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
 
 # Removal order sacrifices connection and secondary labels before the primary
 # source citation.
-# Correction details may be large after a merge. Their reading-map positions
-# and response-level inspection hint remain even when the details do not fit.
+# Correction details may be large after a merge. The item's `corrected` marker
+# and the response-level inspection hint remain even when the details do not fit.
 # Note text is trimmed separately; its disclosure header is required.
 OPTIONAL_METADATA = ('file_links', 'links', 'recorded_at', 'revised_at', 'section_path', 'correction', 'source_path')
 

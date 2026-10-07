@@ -203,7 +203,7 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
     monkeypatch.setattr(serving, 'embed', lambda _query: (_ for _ in ()).throw(RuntimeError('no embedder')))
     body = shown_packet(recall.recall('nightly cache rebuilds', focus='decision', workspaces='all'))
     (item,) = [entry for entry in body['items'] if entry['id'] == packet['id']]
-    assert body['focus_map'].get('unlabeled') == [item['rank']] and 'decision' not in body['focus_map']
+    assert item['roles'] is None and 'focus_strength' not in item
     assert classifier_calls == []
     assert store.backend.has_pending_classification(record.id)
 

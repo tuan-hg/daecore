@@ -201,7 +201,6 @@ class RecallPacket(ToolPacket):
     selection: NotRequired[str]
     items: list[EvidenceItem]
     notices: list[Notice]
-    focus_map: NotRequired[dict[str, list[int]]]
     as_of: NotRequired[dict[str, Any]]
     pending: NotRequired[list[PendingEvidence]]
     historical_gaps: NotRequired[list[dict[str, str]]]
@@ -345,8 +344,6 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
         packet['metadata_omitted'] = True
     if as_of_status is not None:
         packet['as_of'] = dict(as_of_status)
-    if bundle.get('focus_map'):
-        packet['focus_map'] = bundle['focus_map']
     if bundle.get('pending'):
         packet['pending'] = [
             {'id': item['memory_id'], 'content': item['excerpt'],
