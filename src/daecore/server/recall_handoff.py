@@ -20,8 +20,6 @@ _STOP_WORDS = frozenset("""
     their them then there these they this those through to too under until up very was we were what when
     where which while who whom whose why will with would you your
 """.split())
-# Letters and digits; underscores belong to identifiers.
-_WORD = re.compile(r'[^\W_]+')
 # Dotted single letters such as "e.g." are spelled like identifiers but name nothing.
 _ABBREVIATION = re.compile(r'(?:[^\W\d_]\.)+[^\W\d_]')
 _FALLBACK_WORDS = 4
@@ -31,7 +29,7 @@ _LANES = {'memory': ['mem_', 'imp_'], 'corpus': ['corp_']}
 
 
 def _terms(query: str) -> list[str]:
-    from daecore.retrieval.text_match import identifier_terms
+    from daecore.retrieval.text_match import TextMatcher, identifier_terms
 
     # A path names where something lives, which a record's own text rarely spells.
     text = ' '.join(token for token in query.split() if '/' not in token and '\\' not in token)
@@ -43,8 +41,12 @@ def _terms(query: str) -> list[str]:
             identifiers.setdefault(term.casefold(), term)
     if identifiers:
         return list(identifiers.values())
+    # The index's own words, as written: a symbol the tokenizer joins to a
+    # word stays with it, so the search names what the index holds.
+    with TextMatcher() as matcher:
+        spans = [span for _, span in matcher.tokens(text)]
     words: dict[str, str] = {}
-    for word in _WORD.findall(text):
+    for word in (text[span.start:span.end] for span in spans):
         if len(word) > 1 and word.casefold() not in _STOP_WORDS:
             words.setdefault(word.casefold(), word)
     # A stable sort keeps the earlier of two equally long words.

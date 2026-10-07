@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import unicodedata
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from dataclasses import dataclass
 from itertools import islice
 from operator import itemgetter
@@ -77,41 +77,74 @@ class MatchSpan:
     end: int
 
 
-def _word_char(char: str) -> bool:
-    return char.isalnum() or char == '_' or unicodedata.category(char).startswith('M')
-
-
-# ASCII text has no combining marks, so its word characters are exactly these.
-_ASCII_RUN = re.compile(r'[A-Za-z0-9_./-]+')
-_ASCII_WORD = re.compile(r'[A-Za-z0-9_]')
 _MULTIBYTE = re.compile(r'[^\x00-\x7f]')
 
 
-def _segments(text: str):
-    if text.isascii():
-        # The same runs as below, found in C rather than one character at a time.
-        for run in _ASCII_RUN.finditer(text):
-            start, end = run.span()
-            while end > start and text[end - 1] == '.':
-                end -= 1
-            if _ASCII_WORD.search(text, start, end):
-                yield start, end
-        return
-    start = None
-    for index in range(len(text) + 1):
-        char = text[index] if index < len(text) else ''
-        if char and (_word_char(char) or char in './-'):
-            if start is None:
-                start = index
-        elif start is not None:
-            end = index
-            # Sentence punctuation does not extend an identifier. Slashes and
-            # hyphens remain literal, including leading paths and option names.
-            while end > start and text[end - 1] == '.':
-                end -= 1
-            if any(_word_char(c) for c in text[start:end]):
-                yield start, end
-            start = None
+def _positions(text: str):
+    """Map the tokenizer's UTF-8 byte offsets in non-ASCII ``text`` to string offsets."""
+    # A byte offset runs ahead of its character offset by the extra bytes of
+    # every multibyte character ending at or before it. Prose is mostly
+    # ASCII, so only those characters are visited.
+    ends, extras = [], []
+    extra = 0
+    for found in _MULTIBYTE.finditer(text):
+        extra += len(found.group().encode('utf-8')) - 1
+        ends.append(found.end() + extra)
+        extras.append(extra)
+
+    def position(offset: int) -> int:
+        before = bisect_right(ends, offset)
+        return offset - extras[before - 1] if before else offset
+
+    return position
+
+
+def _joins(char: str) -> bool:
+    """Whether a character beside or between native words belongs to their identifier.
+
+    Connectors join words. A letter, digit or combining mark the tokenizer
+    drops still belongs to the word it touches.
+    """
+    return char in '_./-' or char.isalnum() or unicodedata.category(char).startswith('M')
+
+
+def _runs(text: str, native):
+    """Identifier-shaped runs: (start, end) string offsets, (low, high) byte offsets, then the
+    first token and the token after the last.
+
+    A run is whole native tokens with the characters between and beside them
+    that join, less trailing sentence periods. Built from the words the index
+    holds, whatever the tokenizer reads as one, it never ends inside an indexed
+    word, so the query and every record cut identifiers alike.
+    """
+    position = None if text.isascii() else _positions(text)
+    floor = first = first_low = first_start = last_high = last_end = 0
+    begin = None
+
+    def close(limit: int, stop: int):
+        high = last_end
+        while high < limit and _joins(text[high]):
+            high += 1
+        while high > last_end and text[high - 1] == '.':
+            high -= 1
+        return (begin, high, first_low - len(text[begin:first_start].encode('utf-8')),
+                last_high + len(text[last_end:high].encode('utf-8')), first, stop)
+
+    for index, (_, low, high) in enumerate(native):
+        start, end = (low, high) if position is None else (position(low), position(high))
+        if begin is not None:
+            if all(map(_joins, text[last_end:start])):
+                last_high, last_end = high, end
+                continue
+            run = close(start, index)
+            floor = run[1]
+            yield run
+        begin = start
+        while begin > floor and _joins(text[begin - 1]):
+            begin -= 1
+        first, first_low, first_start, last_high, last_end = index, low, start, high, end
+    if begin is not None:
+        yield close(len(text), len(native))
 
 
 def _identifier(text: str) -> bool:
@@ -121,8 +154,9 @@ def _identifier(text: str) -> bool:
 
 def identifier_terms(text: str) -> tuple[str, ...]:
     """Identifiers in input order, without search limits or path filtering."""
-    return tuple(dict.fromkeys(text[start:end] for start, end in _segments(text)
-                               if _identifier(text[start:end])))
+    with TextMatcher() as matcher:
+        runs = matcher.runs(text)
+    return tuple(dict.fromkeys(text[start:end] for start, end in runs if _identifier(text[start:end])))
 
 
 def compile_query(text: str, *, mode: MatchMode, limits: QueryLimits) -> CompiledQuery:
@@ -133,7 +167,7 @@ def compile_query(text: str, *, mode: MatchMode, limits: QueryLimits) -> Compile
     with TextMatcher() as matcher:
         parts = []
         words = matcher.tokens(text)
-        identifiers = [(start, end) for start, end in _segments(text) if _identifier(text[start:end])]
+        identifiers = [(start, end) for start, end in matcher.runs(text) if _identifier(text[start:end])]
         offset = 0
         for word, span in words:
             if span.start < offset:
@@ -179,21 +213,12 @@ class TextMatcher:
         native = self._tokenizer.tokens(text)
         if text.isascii():
             return native
-        # A byte offset runs ahead of its character offset by the extra bytes of
-        # every multibyte character ending at or before it. Prose is mostly
-        # ASCII, so only those characters are visited.
-        ends, extras = [], []
-        extra = 0
-        for found in _MULTIBYTE.finditer(text):
-            extra += len(found.group().encode('utf-8')) - 1
-            ends.append(found.end() + extra)
-            extras.append(extra)
-
-        def position(offset: int) -> int:
-            before = bisect_right(ends, offset)
-            return offset - extras[before - 1] if before else offset
-
+        position = _positions(text)
         return [(word, position(start), position(end)) for word, start, end in native]
+
+    def runs(self, text: str) -> list[tuple[int, int]]:
+        """Identifier-shaped runs of ``text`` as character offsets, made of whole native tokens."""
+        return [(start, end) for start, end, *_ in _runs(text, self._tokenizer.tokens(text))]
 
     def tokens(self, text: str) -> tuple[tuple[str, MatchSpan], ...]:
         return tuple((word, MatchSpan(start, end)) for word, start, end in self._words(text))
@@ -223,44 +248,45 @@ class TextMatcher:
             elif not all(present):
                 return None
         # Matching runs over the tokenizer's UTF-8 byte offsets; only the span
-        # it returns is converted to string offsets.
+        # it returns is converted to string offsets. Only a phrase needs every
+        # occurrence of a part; otherwise its first decides both membership and
+        # the earliest span.
         native = self._tokenizer.tokens(body)
         if not native:
             return None
-        encoded = None if body.isascii() else body.encode('utf-8')
-        literals: dict[str, list[tuple[int, int, MatchSpan]]] = {}
-        if query.has_identifiers:
-            wanted = {part.text.casefold() for part in query.parts if part.identifier}
-            starts = list(map(itemgetter(1), native))
-            ends = list(map(itemgetter(2), native))
-            for start, end in _segments(body):
-                literal = body[start:end].casefold()
-                if literal not in wanted:
-                    continue
-                if encoded is not None:
-                    start, end = len(body[:start].encode('utf-8')), len(body[:end].encode('utf-8'))
-                # Native tokens need not cover leading separators or trailing
-                # underscores. Find their interval within the complete identifier.
-                first = bisect_left(starts, start)
-                last = bisect_right(ends, end)
-                if first < last:
-                    literals.setdefault(literal, []).append((first, last, MatchSpan(start, end)))
-        words = list(map(itemgetter(0), native))
-        # Only a phrase needs every occurrence of a word; otherwise the first
-        # one decides both membership and the earliest span.
         every = query.mode == 'phrase'
+        literals = _literals(query, body, native, every=every) if query.has_identifiers else {}
+        words = list(map(itemgetter(0), native))
         occurrences = []
         for part in query.parts:
             if part.identifier:
                 found = literals.get(part.text.casefold(), [])
             else:
-                found = [(index, index + 1, MatchSpan(native[index][1], native[index][2]))
+                found = [(index, index + 1, native[index][1], native[index][2])
                          for index in islice(_indices(words, part.words[0]), None if every else 1)]
             occurrences.append(found)
         span = _first_occurrence(query.mode, occurrences)
-        if span is None or encoded is None:
-            return span
-        return MatchSpan(len(encoded[:span.start].decode('utf-8')), len(encoded[:span.end].decode('utf-8')))
+        if span is None:
+            return None
+        start, end = span
+        if not body.isascii():
+            encoded = body.encode('utf-8')
+            start, end = len(encoded[:start].decode('utf-8')), len(encoded[:end].decode('utf-8'))
+        return MatchSpan(start, end)
+
+
+def _literals(query: CompiledQuery, body: str, native, *, every: bool) -> dict[str, list[tuple[int, int, int, int]]]:
+    """Each wanted identifier's occurrences: first and stop token, then byte start and end."""
+    wanted = {part.text.casefold() for part in query.parts if part.identifier}
+    literals: dict[str, list[tuple[int, int, int, int]]] = {}
+    for start, end, low, high, first, stop in _runs(body, native):
+        literal = body[start:end].casefold()
+        if literal not in wanted or (not every and literal in literals):
+            continue
+        literals.setdefault(literal, []).append((first, stop, low, high))
+        if not every and len(literals) == len(wanted):
+            break
+    return literals
 
 
 def _indices(words: list[str], target: str):
@@ -274,24 +300,31 @@ def _indices(words: list[str], target: str):
         yield index
 
 
-def _first_occurrence(mode: MatchMode, occurrences) -> MatchSpan | None:
+def _first_occurrence(mode: MatchMode, occurrences) -> tuple[int, int] | None:
+    """The earliest matching byte span over each part's occurrences."""
     if mode == 'any':
-        return min((span for found in occurrences for _, _, span in found), default=None)
+        return min(((start, end) for found in occurrences for _, _, start, end in found), default=None)
     if not all(occurrences):
         return None
     if mode == 'all':
-        return min(span for found in occurrences for _, _, span in found)
+        return min((start, end) for found in occurrences for _, _, start, end in found)
     # Match the entire phrase occurrence, rather than accepting a literal
-    # elsewhere in a document that contains a punctuation-free phrase.
-    for _, end, span in occurrences[0]:
-        beginning = span.start
-        for found in occurrences[1:]:
-            following = next(((stop, hit) for start, stop, hit in found if start == end), None)
-            if following is None:
+    # elsewhere in a document that contains a punctuation-free phrase. Each
+    # later part is found by the token it must start at.
+    following = []
+    for found in occurrences[1:]:
+        starting: dict[int, tuple[int, int]] = {}
+        for first, stop, _, end in found:
+            starting.setdefault(first, (stop, end))
+        following.append(starting)
+    for _, stop, start, end in occurrences[0]:
+        for starting in following:
+            step = starting.get(stop)
+            if step is None:
                 break
-            end, span = following
+            stop, end = step
         else:
-            return MatchSpan(beginning, span.end)
+            return start, end
     return None
 
 

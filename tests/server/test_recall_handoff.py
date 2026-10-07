@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from daecore.retrieval.text_match import QueryLimits, compile_query
+from daecore.retrieval.text_match import QueryLimits, TextMatcher, compile_query
 from daecore.server.recall_handoff import recall_next
 
 _LINE = re.compile(r"No confident match\. browse\(filters=(\{.*?\})(?:, workspaces=(.+))?\) searches each "
@@ -39,6 +39,16 @@ def test_without_identifiers_the_four_longest_topic_words_keep_their_order():
 def test_terms_keep_their_spelling_since_folding_can_change_an_indexed_word():
     assert _contains('Where is the Straße depot, or the STRASSE?') == 'Straße depot'
     assert _contains('Is x_y read before a_b_c?') == 'x_y a_b_c'
+
+
+def test_topic_words_are_the_index_words_with_any_symbol_they_join():
+    brain = '\U0001f9e0'
+    with TextMatcher() as matcher:
+        # The premise: the native tokenizer joins this symbol to the word beside it.
+        assert [word for word, _ in matcher.tokens(f'brain{brain}')] == [f'brain{brain}']
+    assert _contains(f'Where is the brain{brain} note?') == f'brain{brain} note'
+    # An identifier keeps a symbol the index reads as its own word.
+    assert _contains(f'Where is foo_{brain} set?') == f'foo_{brain}'
 
 
 def test_paths_and_abbreviations_are_not_searched_as_identifiers():

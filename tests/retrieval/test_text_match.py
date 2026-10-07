@@ -1,4 +1,6 @@
 """Literal identifiers and native words share one confirmation contract."""
+import time
+
 import pytest
 
 from daecore.retrieval.text_match import (
@@ -86,6 +88,73 @@ def test_word_spans_count_characters_after_multibyte_text(mode, expected):
     with TextMatcher() as matcher:
         span = matcher.first_span(query, body)
     assert body[span.start:span.end] == expected
+
+
+def test_identifiers_keep_every_character_their_native_tokens_join():
+    brain = '\U0001f9e0'
+    with TextMatcher() as matcher:
+        # The premise: the native tokenizer joins this symbol to the letters beside it.
+        assert [word for word, _ in matcher.tokens(f'as_of{brain}')] == ['as', f'of{brain}']
+        assert identifier_terms(f'see as_of{brain} now') == (f'as_of{brain}',)
+        for mode in ('all', 'any', 'phrase'):
+            joined = compile_query(f'as_of{brain}', mode=mode, limits=QueryLimits(200))
+            assert [(part.text, part.identifier) for part in joined.parts] == [(f'as_of{brain}', True)]
+            assert matcher.first_span(joined, 'x as_of y') is None
+            body = f'x AS_OF{brain} y'
+            span = matcher.first_span(joined, body)
+            assert span is not None and body[span.start:span.end] == f'AS_OF{brain}'
+        # A body's identifier widens the same way, so the shorter literal is not inside it.
+        plain = compile_query('as_of', mode='all', limits=QueryLimits(200))
+        assert matcher.first_span(plain, f'x as_of{brain} y') is None
+        # Runs the tokenizer joins merge; sentence punctuation still ends one.
+        assert matcher.runs(f'as_of{brain}x_y') == [(0, 9)]
+        assert matcher.runs('a.b. c') == [(0, 3), (5, 6)]
+
+
+@pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
+@pytest.mark.parametrize('connector', ['_', '.', '/', '-'])
+def test_a_symbol_the_index_reads_as_its_own_word_stays_inside_the_identifier(connector, mode):
+    brain = '\U0001f9e0'
+    # Each identifier, and bodies holding its words without the whole identifier.
+    cases = {
+        f'foo{connector}{brain}': [f'foo{connector} {brain}', f'foo {connector}{brain}',
+                                    f'foo{connector} elsewhere {brain}', brain],
+        f'{brain}{connector}foo': [f'{brain}{connector} foo', f'{brain} {connector}foo', brain],
+        f'{connector}{brain}': [f'{connector} {brain}', brain],
+    }
+    with TextMatcher() as matcher:
+        # The premise: the native tokenizer reads this symbol alone as a word.
+        assert [word for word, _ in matcher.tokens(f'a {brain} b')] == ['a', brain, 'b']
+        for term, apart in cases.items():
+            assert identifier_terms(f'see {term} now') == (term,)
+            query = compile_query(term, mode=mode, limits=QueryLimits(200))
+            assert [(part.text, part.identifier) for part in query.parts] == [(term, True)]
+            body = f'x {term.upper()} y'
+            span = matcher.first_span(query, body)
+            assert span is not None and body[span.start:span.end] == term.upper()
+            for text in apart:
+                assert matcher.first_span(query, f'x {text} y') is None, text
+
+
+@pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
+def test_many_identifiers_after_multibyte_text_are_confirmed_in_linear_time(mode):
+    body = '😀 ' + 'as_of ' * 30_000 + 'é AS_OF anchor'
+    query = compile_query('as_of anchor' if mode == 'phrase' else 'as_of', mode=mode, limits=QueryLimits(200))
+    started = time.perf_counter()
+    with TextMatcher() as matcher:
+        span = matcher.first_span(query, body)
+    assert body[span.start:span.end] == ('AS_OF anchor' if mode == 'phrase' else 'as_of')
+    assert time.perf_counter() - started < 2
+
+
+def test_a_phrase_late_in_a_long_body_is_found_without_rescanning_occurrences():
+    body = 'retry then limit. ' * 12_000 + 'the retry limit'
+    query = compile_query('retry limit', mode='phrase', limits=QueryLimits(200))
+    started = time.perf_counter()
+    with TextMatcher() as matcher:
+        span = matcher.first_span(query, body)
+    assert (span.start, span.end) == (len(body) - len('retry limit'), len(body))
+    assert time.perf_counter() - started < 2
 
 
 def test_token_spans_count_characters_after_multibyte_text():

@@ -7,7 +7,6 @@ the canonical write. Serving accepts only the current store layout.
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Mapping, Sequence
 
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
@@ -74,9 +73,6 @@ def event_query_values(values: Mapping) -> tuple:
 RECORDS_FTS_DDL = """CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
     content, content='records', content_rowid='rowid', tokenize='unicode61'
 )"""
-# A quick presence check, never a tokenizer. Indexed word boundaries, case
-# and accents are decided by the table's own tokenizer at read time.
-RECORDS_QUERY_WORDS = re.compile(r'[^\W_]+')
 
 
 def records_phrase_query(text: str) -> str:

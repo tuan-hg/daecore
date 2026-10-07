@@ -4,6 +4,7 @@ import pytest
 from daecore.memory.records.schema import correction_revision_identity
 from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import StatsLimits, compile_filters, fetch_stats, read_exact_page
+from daecore.server.reads.timeline import timeline_request
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.server.test_exact_search import add_passage
 
@@ -62,6 +63,34 @@ def test_incomplete_statistics_never_publish_partial_counts(exact_population, ca
     result = fetch_stats(filters, **deps, limits=limits)
     assert result['complete'] is False and result['reason']
     assert set(result) == {'complete', 'reason', 'population', 'snapshot', 'unit', 'degradations'}
+
+
+def test_a_whole_identifier_keeps_the_symbols_its_words_join_in_both_lanes(exact_population):
+    searcher, backend, deps = exact_population
+    brain = '\U0001f9e0'
+    commit_test_records(backend, [make_record(f'as_of{brain} memory'), make_record('as_of memory')])
+    add_passage(searcher, 'joined.md', f'as_of{brain} passage', '2026-09-01')
+    add_passage(searcher, 'plain.md', 'as_of passage', '2026-09-02')
+    for text in (f'as_of{brain}', 'as_of'):
+        filters = compile_filters({'contains': text}, resolve_workspace=lambda value: value)
+        page = read_exact_page(browse_request(filters), **deps)
+        assert sorted(match.body.split()[0] for match in page.matches) == [text, text]
+        assert fetch_stats(filters, **deps)['totals'] == {'records': 2, 'owned': 1, 'imported': 0, 'corpus': 1}
+
+
+@pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
+def test_an_identifier_keeps_a_symbol_the_index_reads_as_its_own_word_in_both_lanes(exact_population, mode):
+    searcher, backend, deps = exact_population
+    brain = '\U0001f9e0'
+    whole, apart, alone = f'foo_{brain} whole', f'foo_ {brain} apart', f'{brain} alone'
+    commit_test_records(backend, [make_record(body) for body in (whole, apart, alone)])
+    for index, body in enumerate((whole, apart, alone)):
+        add_passage(searcher, f'{index}.md', body, '2026-09-01')
+    term = f'foo_{brain}'
+    filters = compile_filters({'contains': term, 'match': mode}, resolve_workspace=lambda value: value)
+    for request in (browse_request(filters), timeline_request(term, match=mode)):
+        assert [match.body for match in read_exact_page(request, **deps).matches] == [whole, whole]
+    assert fetch_stats(filters, **deps)['totals'] == {'records': 2, 'owned': 1, 'imported': 0, 'corpus': 1}
 
 
 def test_aggregate_confirmation_does_not_stop_at_page_caps(exact_population):

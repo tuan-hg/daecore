@@ -8,7 +8,7 @@ runs. A failed call is recorded with its code and never timed as a sample. Compa
 
     python scripts/tool_latency.py run --home <trial home> --url http://127.0.0.1:17424/mcp \\
         --cases cases.json --repeat 200 --warmup 5 --label baseline --out baseline.json
-    python scripts/tool_latency.py compare baseline.json candidate.json --limit 1.25
+    python scripts/tool_latency.py compare baseline.json candidate.json --limit 1.25 --added-ms 10 --below-ms 50
 
 Every case is a JSON object: ``{"name", "tool", "arguments", "pages"}`` (``pages`` defaults to 1).
 """
@@ -113,23 +113,57 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             'warmup': args.warmup, 'python': sys.executable, 'cases': results}
 
 
-def _compare(baseline: Path, candidate: Path, limit: float) -> int:
+def _verdict(old: float | None, new: float | None, *, failed: int, baseline_failed: int, new_path: bool,
+             limit: float, added_ms: float, below_ms: float) -> tuple[str, str]:
+    """One page's ratio cell and verdict; a verdict starting with NO fails the comparison."""
+    if failed:
+        return '', f'NO: {failed} failed calls'
+    if new is None or (old is None and not new_path):
+        return '', 'NO: unmeasured'
+    if new_path:
+        return 'new', 'new path'
+    if baseline_failed:
+        return '', f'NO: {baseline_failed} failed baseline calls'
+    ratio, added = new / old, new - old
+    if ratio <= limit:
+        return f'{ratio:.2f}', 'yes'
+    if old < below_ms and added <= added_ms:
+        return f'{ratio:.2f}', f'yes, +{added:.1f} ms'
+    return f'{ratio:.2f}', 'NO'
+
+
+def _compare(baseline: Path, candidate: Path, limit: float, *, added_ms: float = 0.0, below_ms: float = 0.0,
+             new_paths: tuple[str, ...] = ()) -> int:
+    """Exit 1 unless every page of every case was measured on both sides and passes.
+
+    A page passes when its candidate p95 is within ``limit`` times the baseline's or, where the baseline p95 is
+    under ``below_ms``, adds at most ``added_ms``. A failed call or an unmeasured page fails the comparison. A
+    case named in ``new_paths``, or one the baseline answered on no page, is a new path: the candidate is reported
+    alone, still without failures.
+    """
     before = json.loads(baseline.read_text(encoding='utf-8'))['cases']
     after = json.loads(candidate.read_text(encoding='utf-8'))['cases']
-    worst = 0
-    print(f"| Case | Page | p95 before (ms) | p95 after (ms) | Ratio | Within {limit:.2f}x |")
+    rows = []
+    for name in sorted(before.keys() | after.keys()):
+        if name not in before or name not in after:
+            rows.append((name, '-', '', '', '', f'NO: only in {"baseline" if name in before else "candidate"}'))
+            continue
+        old_pages, new_pages = before[name]['latency_ms'], after[name]['latency_ms']
+        new_path = name in new_paths or (bool(old_pages) and all(page['p95'] is None for page in old_pages))
+        # Every page either run expected is compared; a case with no pages at all is unmeasured.
+        for index in range(max(len(old_pages), len(new_pages), 1)):
+            old = None if new_path or index >= len(old_pages) else old_pages[index]['p95']
+            new = new_pages[index]['p95'] if index < len(new_pages) else None
+            ratio, verdict = _verdict(old, new, failed=sum(after[name].get('failures', {}).values()),
+                                      baseline_failed=sum(before[name].get('failures', {}).values()),
+                                      new_path=new_path, limit=limit, added_ms=added_ms, below_ms=below_ms)
+            rows.append((name, index + 1, '' if old is None else old, '' if new is None else new, ratio, verdict))
+    allowance = f' or +{added_ms:g} ms under {below_ms:g} ms' if added_ms else ''
+    print(f'| Case | Page | p95 before (ms) | p95 after (ms) | Ratio | Within {limit:.2f}x{allowance} |')
     print('|---|---|---|---|---|---|')
-    for name in sorted(before.keys() & after.keys()):
-        for old, new in zip(before[name]['latency_ms'], after[name]['latency_ms'], strict=False):
-            if old['p95'] is None or new['p95'] is None:
-                continue
-            ratio = new['p95'] / old['p95']
-            within = ratio <= limit
-            worst = worst or (not within)
-            print(f"| {name} | {old['page']} | {old['p95']} | {new['p95']} | {ratio:.2f} | {'yes' if within else 'NO'} |")
-    for name in sorted(before.keys() ^ after.keys()):
-        print(f'| {name} | - | only in {"baseline" if name in before else "candidate"} | | | |')
-    return 1 if worst else 0
+    for row in rows:
+        print('| ' + ' | '.join(str(cell) for cell in row) + ' |')
+    return 1 if any(row[5].startswith('NO') for row in rows) else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -147,9 +181,15 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument('baseline', type=Path)
     compare.add_argument('candidate', type=Path)
     compare.add_argument('--limit', type=float, default=1.25)
+    compare.add_argument('--added-ms', type=float, default=0.0,
+                         help='a page whose baseline p95 is under --below-ms may instead add this much')
+    compare.add_argument('--below-ms', type=float, default=0.0)
+    compare.add_argument('--new', action='append', default=[], metavar='CASE',
+                         help='a case whose baseline answers a different question; reported alone')
     args = parser.parse_args(argv)
     if args.command == 'compare':
-        return _compare(args.baseline, args.candidate, args.limit)
+        return _compare(args.baseline, args.candidate, args.limit, added_ms=args.added_ms,
+                        below_ms=args.below_ms, new_paths=tuple(args.new))
     import anyio
 
     report = anyio.run(_run, args)
