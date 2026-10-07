@@ -25,6 +25,7 @@ from daecore.sentinel.hashing import (  # noqa: E402
     compute_content_hash,
     normalise_newlines,
 )
+from daecore.sentinel.header import parse_header_ownership  # noqa: E402
 from daecore.sentinel.marker import parse_marker, render_marker  # noqa: E402
 from daecore.sentinel.ownership import (  # noqa: E402
     parse_ownership_line,
@@ -93,8 +94,41 @@ class OwnershipLineTests(unittest.TestCase):
         )
 
 
+class HeaderOwnershipTests(unittest.TestCase):
+    """A whole file is owned only through its opening comment lines."""
+
+    def test_the_header_names_the_owner(self) -> None:
+        line = render_ownership_line(_KEY, '1', comment_prefix='//')
+        for text in (f'{line}\ncode();\n', f'#!/usr/bin/env node\n// note\n{line}\n',
+                     f'\ufeff// note\r\n{line}\r\ncode();\r\n'):
+            with self.subTest(text=text):
+                self.assertEqual(parse_header_ownership(text, comment_prefix='//'), (_KEY, '1'))
+
+    def test_a_marker_after_the_header_is_quoted_text(self) -> None:
+        line = render_ownership_line(_KEY, '1', comment_prefix='//')
+        for text in (f'code();\n{line}\n', f'\n{line}\n', f'/*\n{line}\n*/\n', f'x = `\n{line}\n`;\n',
+                     f'// note\u2028x = `\n{line}\n`;\n', f'// note\u2029x = `\n{line}\n`;\n'):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_header_ownership(text, comment_prefix='//'))
+
+
 class VerifyOwnedBlockTests(unittest.TestCase):
     """verify_owned_block returns the correct breach kind per invariant."""
+
+    def test_a_byte_order_mark_is_not_part_of_the_owned_text(self) -> None:
+        text = render_owned_block(_KEY, '2', 'hook body', comment_prefix=_PREFIX)
+        for marks in ('\ufeff', '\ufeff\ufeff'):
+            with self.subTest(marks=len(marks)):
+                self.assertIsNone(verify_owned_text(marks + text, comment_prefix=_PREFIX, registry=_registry('2')))
+
+    def test_a_marker_shaped_line_outside_the_header_is_hashed_content(self) -> None:
+        text = render_owned_block(_KEY, '2', 'hook body', comment_prefix=_PREFIX)
+        for separator in ('\u2028', '\u2029'):
+            edited = text + f'# daecore-setup-template: note{separator}raise SystemExit("edit")' + '\n'
+            with self.subTest(separator=separator):
+                report = verify_owned_text(edited, comment_prefix=_PREFIX, registry=_registry('2'))
+                self.assertIsNotNone(report)
+                self.assertIs(report.breach_kind, BreachKind.CONTENT_HASH_MISMATCH)
 
     def test_clean_block_verifies(self) -> None:
         text = render_owned_block(_KEY, '2', 'hook body', comment_prefix=_PREFIX)

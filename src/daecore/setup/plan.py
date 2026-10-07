@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
-from daecore.setup.merge._publish import publish_text, render_diff
+from daecore.setup.merge._publish import publish_text, remove_file, render_diff
 from daecore.setup.merge.json_patch import JsonPatchEngine
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.toml_block import TomlBlockEngine
@@ -188,14 +188,14 @@ class _RetiredRemoval:
     def plan(self, existing, template, version, *, template_hash) -> MergePlan:
         raise SetupError('a retired target is planned from its recorded removal, not from a template')
 
-    def apply(self, path: Path, plan: MergePlan) -> None:
+    def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         if not plan.is_writable:
             return
         require_setup_write_authority()
         if plan.payload is None:
-            path.unlink()  # Only Daecore's content lived here.
+            remove_file(path, preimage=preimage)  # Only Daecore's content lived here.
         else:
-            publish_text(path, plan.payload)
+            publish_text(path, plan.payload, preimage=preimage)
 
 
 def _plan_retired(targets) -> list[PlanItem]:
@@ -208,7 +208,7 @@ def _plan_retired(targets) -> list[PlanItem]:
         [resolved] = resolve_uninstall_plan([UninstallItem(
             target_path=target.target_path, kind=removal.kind, sentinels=list(removal.sentinels),
             json_paths=list(removal.json_paths), md_section=removal.md_section,
-            sentinel_substring=removal.sentinel_substring, rationale=target.rationale,
+            rationale=target.rationale,
         )])
         if resolved.planned_status in ('noop', 'skip'):
             continue  # Absent, or nothing of Daecore's left in it.

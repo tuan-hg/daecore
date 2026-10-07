@@ -31,9 +31,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore._atomic_file import atomic_copy_file, atomic_write_bytes
+from daecore._atomic_file import atomic_copy_file, publish_bytes
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.paths import relay_script_path
+from daecore.work import PreimageChanged
 
 
 class RuntimeCustodyError(RuntimeError):
@@ -170,8 +171,9 @@ def _publish_relay(
     a source that changed in between is refused, never published.
     ``expected_destination_sha256`` pins it to the stable copy the plan saw
     (``None`` for no copy), refusing to overwrite a copy another writer
-    published meanwhile. Callers hold publication authority before resolving
-    ``source``.
+    published meanwhile; the comparison happens at the replace itself, after
+    the new bytes are staged. Callers hold publication authority before
+    resolving ``source``.
     """
     try:
         payload = source.read_bytes()
@@ -182,28 +184,28 @@ def _publish_relay(
             f'the relay at {source} changed after the approved plan froze it'
         )
     dest = relay_script_path()
-    if expected_destination_sha256 is not _ANY_DESTINATION:
-        try:
-            published = hashlib.sha256(dest.read_bytes()).hexdigest()
-        except FileNotFoundError:
-            published = None
-        except OSError as exc:
-            raise RuntimeCustodyError(
-                f'the stable relay copy is unreadable: {exc}'
-            ) from exc
-        if published != expected_destination_sha256:
-            raise RuntimeCustodyError(
-                f'the stable relay copy at {dest} changed after the plan was approved'
-            )
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise RuntimeCustodyError(
             f'cannot prepare the stable relay destination: {exc}'
         ) from exc
-    if not atomic_write_bytes(dest, payload):
+    try:
+        if expected_destination_sha256 is _ANY_DESTINATION:
+            published = publish_bytes(dest, payload)
+        elif expected_destination_sha256 is None:
+            published = publish_bytes(dest, payload, overwrite=False)
+        else:
+            published = publish_bytes(dest, payload, replaces=expected_destination_sha256)
+    except PreimageChanged:
+        published = False
+    except OSError as exc:
         raise RuntimeCustodyError(
-            f'could not atomically publish the stable relay to {dest}'
+            f'could not atomically publish the stable relay to {dest}: {exc}'
+        ) from exc
+    if not published:
+        raise RuntimeCustodyError(
+            f'the stable relay copy at {dest} changed after the plan was approved'
         )
     return dest
 
@@ -218,7 +220,7 @@ def publish_relay(root: Path) -> Path:
     the same way; ``daecore update`` republishes the selected runtime's relay
     when the copy fell behind.
 
-    The write is atomic (:func:`daecore._atomic_file.atomic_write_bytes`): a
+    The write is atomic (:func:`daecore._atomic_file.publish_bytes`): a
     host reading the stable path mid-publication sees the previous file or the
     new one, never a partial one, and a failed publication leaves the previous
     copy serving. Raises :class:`RuntimeCustodyError` when the root has no

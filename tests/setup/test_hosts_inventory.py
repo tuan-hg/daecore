@@ -109,7 +109,7 @@ def test_every_removal_spec_matches_the_engine_that_installed_it():
             else:
                 assert artifact.kind == 'whole-file-js', label
                 assert removal.kind == 'delete-file', label
-                assert removal.sentinel_substring, label
+                assert removal.sentinels, label
 
 
 def test_every_template_referenced_by_a_row_ships_in_the_package():
@@ -149,12 +149,6 @@ def test_template_and_removal_sentinels_match_the_active_registry_exactly():
             referenced |= {
                 _parsed(raw.split('@', 1)[0]) for raw in artifact.removal.sentinels
             }
-            if artifact.removal.sentinel_substring:
-                referenced.add(_parsed(
-                    artifact.removal.sentinel_substring.split(':')[-1]
-                    .strip()
-                    .split('@', 1)[0]
-                ))
 
     assert referenced == registry.known_keys()
 
@@ -177,11 +171,6 @@ def test_every_installed_sentinel_is_removable_or_an_explicit_keep():
             ).read_text(encoding='utf-8')
             removal = artifact.removal
             aimed = {raw.split('@', 1)[0] for raw in removal.sentinels}
-            if removal.sentinel_substring:
-                aimed.add(
-                    removal.sentinel_substring
-                    .split(':')[-1].strip().split('@', 1)[0]
-                )
             prefixes = (
                 tuple(f'{aim}.' for aim in aimed)
                 if removal.kind == 'toml-remove-blocks' else ()

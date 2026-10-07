@@ -89,10 +89,10 @@ def test_an_unsaved_task_outcome_does_not_skip_other_reserved_callbacks(tmp_path
     ran = []
     replace_file = work.replace_file
 
-    def refuse_outcome(source, destination):
+    def refuse_outcome(source, destination, **options):
         if destination == path and path.exists():
             raise PermissionError('outcome write unavailable')
-        return replace_file(source, destination)
+        return replace_file(source, destination, **options)
 
     monkeypatch.setattr(work, 'replace_file', refuse_outcome)
 

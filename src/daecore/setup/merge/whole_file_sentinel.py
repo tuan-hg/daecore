@@ -30,12 +30,11 @@ different sentinel key are left for operator review.
 """
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
-from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
-from daecore.sentinel.marker import parse_marker, render_marker
-from daecore.sentinel.ownership import parse_ownership_line
+from daecore.sentinel.hashing import canonical_text, compute_content_hash, normalise_newlines
+from daecore.sentinel.header import read_header
+from daecore.sentinel.marker import render_marker
 from daecore.sentinel.types import SentinelKey
 
 from ._publish import publish_text, render_diff
@@ -80,16 +79,6 @@ class WholeFileSentinelEngine:
             )
         self.suffix = suffix
         self._prefix = SUFFIX_COMMENT_PREFIX[suffix]
-        escaped = re.escape(self._prefix)
-        self._marker_re = re.compile(
-            rf'^[ \t]*{escaped}[ \t]*daecore-setup-template:[ \t]*(?P<body>.+?)[ \t]*$',
-            re.MULTILINE,
-        )
-        # Marker-line replace pattern keeps surrounding newlines symmetric so
-        # canonical-body hashing stays stable across re-stamps.
-        self._marker_line_re = re.compile(
-            rf'\n?[ \t]*{escaped}[ \t]*daecore-setup-template:[^\n]*\n?',
-        )
 
     def plan(
         self,
@@ -113,8 +102,9 @@ class WholeFileSentinelEngine:
                 rationale='File absent; writing fresh Daecore-owned file.',
             )
 
-        existing_text = normalise_newlines(existing).rstrip('\n') + '\n'
-        ownership = parse_ownership_line(existing_text, comment_prefix=self._prefix)
+        existing_text = canonical_text(existing).rstrip('\n') + '\n'
+        header = read_header(existing_text, comment_prefix=self._prefix)
+        ownership = header.ownership
         if ownership is None:
             # Orphan refusal. Per-item, not raise — sibling targets still install.
             return MergePlan(
@@ -148,9 +138,8 @@ class WholeFileSentinelEngine:
                 },
             )
 
-        marker_match = self._marker_re.search(existing_text)
-        marker = parse_marker(marker_match.group('body')) if marker_match else None
-        current_body_hash = compute_content_hash(self._canonical_body(existing_text))
+        marker = header.marker
+        current_body_hash = compute_content_hash(header.body)
 
         if (
             marker is not None
@@ -186,50 +175,47 @@ class WholeFileSentinelEngine:
                 rationale='File matches current Daecore template.',
             )
 
-        if (
-            marker is not None
-            and marker.installed_hash is not None
-            and marker.installed_hash != current_body_hash
-        ):
+        if marker is not None and marker.installed_hash == current_body_hash:
             return MergePlan(
-                action=MergeAction.CUSTOMIZED,
+                action=MergeAction.STALE_REFRESH,
                 target_path=Path('<unbound>'),
                 payload=rendered,
                 diff_preview=render_diff(existing_text, rendered),
-                rationale=(
-                    'File body has been edited since install. '
-                    'Run `daecore setup --refresh-templates` to resolve (prompts first).'
-                ),
-                metadata={
-                    'installed_hash_recorded': marker.installed_hash,
-                    'installed_hash_current': current_body_hash,
-                },
+                rationale='Older Daecore template recorded; replacing file wholesale.',
             )
 
+        # Edited since install, or no header marker records what was installed,
+        # so nothing proves the body is untouched: only an approved refresh
+        # replaces it.
         return MergePlan(
-            action=MergeAction.STALE_REFRESH,
+            action=MergeAction.CUSTOMIZED,
             target_path=Path('<unbound>'),
             payload=rendered,
             diff_preview=render_diff(existing_text, rendered),
-            rationale='Older Daecore template recorded; replacing file wholesale.',
+            rationale=(
+                ('File body has been edited since install. ' if marker is not None and marker.installed_hash
+                 else 'No installed-content hash in the file header proves the body unedited. ')
+                + 'Run `daecore setup --refresh-templates` to resolve (prompts first).'
+            ),
+            metadata={
+                'installed_hash_recorded': marker.installed_hash if marker is not None else None,
+                'installed_hash_current': current_body_hash,
+            },
         )
 
-    def apply(self, path: Path, plan: MergePlan) -> None:
+    def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         if not plan.is_writable or plan.payload is None:
             return
         require_setup_write_authority()
-        publish_text(path, plan.payload)
+        publish_text(path, plan.payload, preimage=preimage)
 
     def _canonical_body(self, text: str) -> str:
-        """Body content used for hashing — strip the template-marker line.
-
-        Re-stamping the marker on every install would otherwise churn the
-        installed_hash.
-        """
-        return self._marker_line_re.sub('\n', text).strip('\n')
+        """Body content used for hashing: everything but the header's marker
+        line, which re-stamping on every install would otherwise churn."""
+        return read_header(text, comment_prefix=self._prefix).body
 
     def _expected_key_from_template(self, template: str) -> SentinelKey:
-        ownership = parse_ownership_line(template, comment_prefix=self._prefix)
+        ownership = read_header(template, comment_prefix=self._prefix).ownership
         if ownership is None:
             raise SetupError(
                 'Whole-file setup template lacks a parseable `_daecore_owned` '
@@ -248,8 +234,10 @@ class WholeFileSentinelEngine:
             f'{self._prefix} daecore-setup-template: '
             f'{render_marker(version, template_hash, installed_hash)}'
         )
-        if self._marker_re.search(text):
-            return self._marker_re.sub(marker_line, text, count=1)
+        text = canonical_text(text)
+        span = read_header(text, comment_prefix=self._prefix).marker_span
+        if span is not None:
+            return text[:span[0]] + marker_line + '\n' + text[span[1]:]
         # No marker line in source. Insert after shebang (if present) or at top.
         lines = text.splitlines(keepends=True)
         insert_at = 1 if lines and lines[0].startswith('#!') else 0

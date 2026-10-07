@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
 import os
 import stat
@@ -13,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from daecore.filesystem_walk import logical_path
-from daecore.work import WorkArea, WorkError
+from daecore.work import PreimageChanged, WorkArea, WorkError, replace_file
 
 
 def _child(home: Path, body: str, *, wait: bool = True):
@@ -675,6 +677,35 @@ def test_full_external_registry_preserves_dependencies_and_home_publication(tmp_
     assert not list((home / 'work').glob('publication-lock-*.tmp'))
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='only Windows retries a replace a sharing violation blocked')
+def test_a_save_made_while_a_replace_waits_to_retry_is_kept(tmp_path, monkeypatch):
+    """The destination is compared before every attempt, not once: an editor
+    that held the file open, blocking the first attempt, may save before the
+    retry, and that save must survive."""
+    destination = tmp_path / 'config.json'
+    destination.write_bytes(b'approved\n')
+    staged = tmp_path / 'staged'
+    staged.write_bytes(b'replacement\n')
+    saved = b'saved by the editor that held the file\n'
+    replace = os.replace
+    attempts = []
+
+    def blocked_while_saving(source, target):
+        attempts.append(target)
+        if len(attempts) == 1:
+            Path(target).write_bytes(saved)
+            raise PermissionError(errno.EACCES, 'the file is open in another process')
+        return replace(source, target)
+
+    monkeypatch.setattr(os, 'replace', blocked_while_saving)
+
+    with pytest.raises(PreimageChanged) as raised:
+        replace_file(staged, destination, replaces=hashlib.sha256(b'approved\n').hexdigest())
+
+    assert raised.value.subject == 'content' and len(attempts) == 1
+    assert destination.read_bytes() == saved and staged.exists()
+
+
 def test_published_external_bytes_do_not_wait_for_registry_cleanup(tmp_path, monkeypatch):
     from contextlib import ExitStack
     from time import monotonic
@@ -687,8 +718,8 @@ def test_published_external_bytes_do_not_wait_for_registry_cleanup(tmp_path, mon
     destination = area.root.parent / 'snapshot'
     replace_file = work.replace_file
     with ExitStack() as blocker:
-        def publish_then_contend(source, target):
-            replace_file(source, target)
+        def publish_then_contend(source, target, **options):
+            replace_file(source, target, **options)
             if target == destination:
                 blocker.enter_context(acquire_lease(home / 'work' / '.publication.lock', exclusive=True))
 

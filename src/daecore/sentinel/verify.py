@@ -1,60 +1,29 @@
 """High-level verification for comment-line sentinel-owned blocks."""
 from __future__ import annotations
 
-import re
-
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
-from daecore.sentinel.marker import VersionMarker, parse_marker, render_marker
-from daecore.sentinel.ownership import parse_ownership_line, render_ownership_line
+from daecore.sentinel.header import read_header
+from daecore.sentinel.marker import render_marker
+from daecore.sentinel.ownership import render_ownership_line
 from daecore.sentinel.registry import SentinelRegistry
 from daecore.sentinel.types import BreachKind, BreachReport, OwnedBlock
 
 
-def _marker_line_re(comment_prefix: str) -> re.Pattern[str]:
-    escaped = re.escape(comment_prefix)
-    return re.compile(
-        rf'^[ \t]*{escaped}[ \t]*daecore-setup-template:[ \t]*(?P<body>.+?)[ \t]*$',
-        re.MULTILINE,
-    )
-
-
-def _marker_strip_re(comment_prefix: str) -> re.Pattern[str]:
-    escaped = re.escape(comment_prefix)
-    return re.compile(
-        rf'\n?[ \t]*{escaped}[ \t]*daecore-setup-template:[^\n]*\n?',
-    )
-
-
-def _canonical_body(text: str, *, comment_prefix: str) -> str:
-    """Return content used for installed-hash comparison.
-
-    Mirrors whole-file setup semantics: strip the mutable template
-    marker line but keep the ownership line, because current shipped
-    whole-file templates include ownership in the body hash.
-    """
-    return _marker_strip_re(comment_prefix).sub('\n', text).strip('\n')
-
-
-def _scan_marker(text: str, *, comment_prefix: str) -> tuple[VersionMarker | None, bool]:
-    marker_line = _marker_line_re(comment_prefix).search(text)
-    if marker_line is None:
-        return None, False
-    return parse_marker(marker_line.group('body')), True
-
-
 def parse_owned_block(text: str, *, comment_prefix: str) -> OwnedBlock | None:
-    """Parse a complete ownership+marker block, or ``None`` if incomplete."""
-    text = normalise_newlines(text)
-    ownership = parse_ownership_line(text, comment_prefix=comment_prefix)
-    marker, marker_line_present = _scan_marker(text, comment_prefix=comment_prefix)
-    if ownership is None or not marker_line_present or marker is None:
+    """Parse a complete ownership+marker block, or ``None`` if incomplete.
+
+    The content hash covers everything but the header's marker line, as the
+    whole-file setup engine hashes it; the ownership line is content.
+    """
+    header = read_header(text, comment_prefix=comment_prefix)
+    if header.ownership is None or header.marker is None:
         return None
-    key, ownership_version = ownership
+    key, ownership_version = header.ownership
     return OwnedBlock(
         key=key,
         version=ownership_version,
-        content=_canonical_body(text, comment_prefix=comment_prefix),
-        content_hash=marker.installed_hash,
+        content=header.body,
+        content_hash=header.marker.installed_hash,
     )
 
 
@@ -90,9 +59,8 @@ def verify_owned_text(
     registry: SentinelRegistry,
 ) -> BreachReport | None:
     """Verify sentinel text and return a typed breach, if any."""
-    text = normalise_newlines(text)
-    ownership = parse_ownership_line(text, comment_prefix=comment_prefix)
-    marker, marker_line_present = _scan_marker(text, comment_prefix=comment_prefix)
+    header = read_header(text, comment_prefix=comment_prefix)
+    ownership, marker, marker_line_present = header.ownership, header.marker, header.marker_present
 
     if ownership is None and not marker_line_present:
         return None
@@ -125,7 +93,7 @@ def verify_owned_text(
     block = OwnedBlock(
         key=key,
         version=ownership_version,
-        content=_canonical_body(text, comment_prefix=comment_prefix),
+        content=header.body,
         content_hash=marker.installed_hash,
     )
     return verify_owned_block(block, registry=registry)

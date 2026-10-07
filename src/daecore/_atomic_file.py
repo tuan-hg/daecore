@@ -35,18 +35,20 @@ def atomic_write_bytes(dest: Path, payload: bytes) -> bool:
 
 
 def publish_bytes(dest: Path, payload: bytes, *, overwrite: bool = True, mode: int = 0o600,
-                  owner_home: Path | None = None) -> bool:
+                  owner_home: Path | None = None, replaces: str | None = None) -> bool:
     """Publish or create bytes atomically; False means another creator won.
 
     Failures raise OSError. The caller chooses the required creation mode;
     ordinary configuration and private custody records keep their own policy.
+    ``replaces`` publishes only over a destination still holding bytes with
+    that SHA-256, raising ``daecore.work.PreimageChanged`` otherwise.
     """
     try:
         # Resolve the parent, not a final symlink which replace must replace itself.
         dest = Path(dest)
         dest = dest.parent.resolve() / dest.name
         return publication_area(dest, owner_home=owner_home).publish_bytes(
-            dest, payload, overwrite=overwrite, mode=mode,
+            dest, payload, overwrite=overwrite, mode=mode, replaces=replaces,
         )
     except RuntimeError as exc:
         raise OSError(str(exc)) from exc

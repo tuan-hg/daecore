@@ -301,6 +301,35 @@ def test_stale_later_target_aborts_before_the_first_unlink(fake_home):
     )
 
 
+@pytest.mark.parametrize(('name', 'note'), [
+    ('cursor_hook', b'// saved after approval\n'),
+    ('codex_config', b'# saved after approval\n'),
+], ids=['unlink', 'rewrite'])
+def test_an_edit_saved_after_validation_is_refused_and_kept(fake_home, monkeypatch, name, note):
+    """Validation covers the whole plan before the first target changes, so each
+    write compares its own target again: a save landing after validation is
+    refused, never deleted or overwritten."""
+    from daecore.setup import uninstall
+
+    paths = _seed_install(fake_home)
+    target = paths[name]
+    edited = target.read_bytes() + note
+    validate = uninstall.validate_uninstall_plan
+
+    def validate_then_save(items):
+        stale = validate(items)
+        target.write_bytes(edited)
+        return stale
+
+    monkeypatch.setattr(uninstall, 'validate_uninstall_plan', validate_then_save)
+
+    reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
+
+    [report] = [report for report in reports if report.item.target_path == target]
+    assert (report.status, report.detail) == ('error', 'target content changed after uninstall plan resolution')
+    assert target.read_bytes() == edited
+
+
 def test_memory_store_is_never_a_host_wiring_target(fake_home):
     _seed_install(fake_home)
 

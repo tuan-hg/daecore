@@ -53,7 +53,6 @@ class RemovalSpec:
     sentinels: tuple[str, ...] = ()
     json_paths: tuple[str, ...] = ()
     md_section: str | None = None
-    sentinel_substring: str | None = None
 
 
 @dataclass(frozen=True)
@@ -231,7 +230,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 template='cursor/daecore-continuity.js',
                 removal=RemovalSpec(
                     kind='delete-file',
-                    sentinel_substring='_daecore_owned: cursor.hooks.continuity@1',
+                    sentinels=('cursor.hooks.continuity@1',),
                 ),
                 rationale='Daecore continuity hook script for Cursor',
             ),

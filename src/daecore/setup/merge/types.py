@@ -115,4 +115,6 @@ class MergeEngine(Protocol):
         template_hash: str,
     ) -> MergePlan: ...
 
-    def apply(self, path: Path, plan: MergePlan) -> None: ...
+    def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
+        """Write the plan if the target still holds ``preimage``: the SHA-256
+        of the bytes it was planned against, or ``None`` for an absent file."""

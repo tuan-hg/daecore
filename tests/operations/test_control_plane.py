@@ -21,6 +21,7 @@ from daecore.operations.registry import (
 )
 from daecore.operations.runtime import domain_authority_scope, operation_scope
 from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.setup_targets import on_disk
 
 
 def test_registry_descriptor_hash_is_stable_and_material(
@@ -866,7 +867,7 @@ def test_setup_merge_writer_requires_host_authority(
         template_hash="a" * 8,
     )
     with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        engine.apply(tmp_path / "AGENTS.md", plan)
+        engine.apply(tmp_path / "AGENTS.md", plan, preimage=on_disk(tmp_path / "AGENTS.md"))
 
 
 def test_stable_relay_publication_requires_host_authority(

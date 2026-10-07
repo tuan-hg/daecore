@@ -39,7 +39,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from daecore._atomic_file import publish_bytes
 from daecore.paths import home
+from daecore.sentinel.header import parse_header_ownership
+from daecore.sentinel.types import SentinelKey
 from daecore.setup.merge.json_patch import (
     SETUP_CONTENT_HASH_KEY,
     SETUP_HASH_BASIS_KEY,
@@ -53,6 +56,8 @@ from daecore.setup.merge.json_patch import (
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.toml_block import TomlBlockEngine
 from daecore.setup.merge.types import SetupError
+from daecore.setup.merge.whole_file_sentinel import SUFFIX_COMMENT_PREFIX
+from daecore.work import PreimageChanged, require_preimage
 
 # === Orphaned memory bundle ===
 # `daecore uninstall` removes the entire system EXCEPT the orphaned memory
@@ -73,7 +78,7 @@ class UninstallItem:
     """One target-file removal action.
 
     `kind` selects the removal strategy:
-        delete-file               — unlink the whole file (sentinel-verified)
+        delete-file               — unlink a whole file whose ownership line names a sentinel
         json-remove-by-sentinel   — every marked JSON object
         json-remove-by-key        — marked objects and stamp-proven declared keys
         markdown-remove-section   — `<!-- daecore-setup:begin/end -->` section
@@ -87,8 +92,6 @@ class UninstallItem:
     json_paths: list[str] = field(default_factory=list)
     # For markdown: the section name in `MarkdownSectionEngine(section=...)`.
     md_section: str | None = None
-    # For delete-file: the expected sentinel substring (verify before unlink).
-    sentinel_substring: str | None = None
     # Human-readable rationale shown in --dry-run output.
     rationale: str = ''
     # Concrete action resolved before approval. ``unresolved`` is accepted only
@@ -132,6 +135,17 @@ def resolve_uninstall_plan(items: list[UninstallItem]) -> list[UninstallItem]:
     ]
 
 
+def _whole_file_owner(path: Path, text: str) -> SentinelKey | None:
+    """The owner key a whole file's ownership line names, read the way setup
+    reads it before overwriting; None when no well-formed line exists, so a
+    file that only quotes the marker is never treated as Daecore's."""
+    prefix = SUFFIX_COMMENT_PREFIX.get(path.suffix)
+    if prefix is None:
+        return None
+    parsed = parse_header_ownership(text, comment_prefix=prefix)
+    return None if parsed is None else parsed[0]
+
+
 def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
     """Read one target once and freeze its removal result and preimage."""
     item = replace(item, payload=None, unlink=False)
@@ -157,14 +171,15 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
     try:
         existing = existing_bytes.decode('utf-8')
         if item.kind == 'delete-file':
-            expected = item.sentinel_substring or '_daecore_owned:'
-            if expected not in existing:
+            owner = _whole_file_owner(item.target_path, existing)
+            if owner is None or owner not in {SentinelKey.parse(sentinel.rsplit('@', 1)[0])
+                                              for sentinel in item.sentinels}:
                 return replace(
                     item,
                     planned_status='skip',
                     planned_detail=(
-                        f'lacks expected sentinel substring {expected!r}; '
-                        'refusing to delete'
+                        'no ownership line names the sentinel '
+                        f'{", ".join(item.sentinels) or "of a Daecore owner"}; refusing to delete'
                     ),
                     preimage_exists=True,
                     preimage_hash=preimage_hash,
@@ -351,7 +366,6 @@ def _user_scope_targets() -> list[UninstallItem]:
             sentinels=list(removal.sentinels),
             json_paths=list(removal.json_paths),
             md_section=removal.md_section,
-            sentinel_substring=removal.sentinel_substring,
             rationale=target.rationale,
         ))
     return out
@@ -442,18 +456,26 @@ def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
             status='removed',
             detail=f'dry-run: would {item.planned_detail}',
         )
+    # Validation ran for the whole plan before the first write; each write
+    # compares its own target again so a save made since then is kept.
     try:
         if item.unlink:
+            require_preimage(item.target_path, item.preimage_hash)
             item.target_path.unlink()
+        elif item.payload is None:
+            return UninstallReport(
+                item=item,
+                status='error',
+                detail='could not publish the approved uninstall payload',
+            )
         else:
-            from daecore._atomic_file import atomic_write_bytes
-
-            if item.payload is None or not atomic_write_bytes(item.target_path, item.payload):
-                return UninstallReport(
-                    item=item,
-                    status='error',
-                    detail='could not publish the approved uninstall payload',
-                )
+            publish_bytes(item.target_path, item.payload, replaces=item.preimage_hash)
+    except PreimageChanged as exc:
+        return UninstallReport(
+            item=item,
+            status='error',
+            detail=f'target {exc.subject} changed after uninstall plan resolution',
+        )
     except OSError as exc:
         return UninstallReport(
             item=item,

@@ -31,7 +31,7 @@ pytestmark = pytest.mark.usefixtures('host_configuration_authority')
 class _WritingEngine:
     name: str = 'writing-engine'
 
-    def apply(self, path: Path, plan: MergePlan) -> None:
+    def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         path.write_text(plan.payload or '', encoding='utf-8')
 
 

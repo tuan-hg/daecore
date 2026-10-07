@@ -33,7 +33,7 @@ from daecore.setup.merge.types import MergeAction, MergePlan  # noqa: E402
 class _FakeEngine:
     name: str = 'fake-engine'
 
-    def apply(self, path, plan):
+    def apply(self, path, plan, *, preimage):
         # The sidecar path must intercept CUSTOMIZED plans before the
         # merge engine writes to the target path.
         path.write_text(plan.payload or '', encoding='utf-8')

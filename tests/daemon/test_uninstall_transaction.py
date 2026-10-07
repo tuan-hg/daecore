@@ -587,7 +587,7 @@ def test_whole_file_deletion_recipe_replays_without_inventory(tmp_path: Path) ->
     original = b'// _daecore_owned: example.hook@1\nconsole.log(1);\n'
     target.write_bytes(original)
     resolved = resolve_uninstall_plan([UninstallItem(
-        target, 'delete-file', sentinel_substring='_daecore_owned: example.hook@1',
+        target, 'delete-file', sentinels=['example.hook@1'],
     )])[0]
     assert resolved.unlink
     transaction = begin_uninstall_transaction(_intent(tmp_path, items=[resolved]))

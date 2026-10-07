@@ -268,11 +268,11 @@ class JsonPatchEngine:
             },
         )
 
-    def apply(self, path: Path, plan: MergePlan) -> None:
+    def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         if not plan.is_writable or plan.payload is None:
             return
         require_setup_write_authority()
-        publish_text(path, plan.payload)
+        publish_text(path, plan.payload, preimage=preimage)
 
     def _apply_patches(
         self,

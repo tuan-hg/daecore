@@ -112,10 +112,40 @@ def _is_transient_replace_error(exc: OSError) -> bool:
         or getattr(exc, 'winerror', None) in {5, 32, 33}
     )
 
-def replace_file(source: Path, destination: Path) -> None:
-    """Replace a prepared file, with bounded retry of Windows sharing errors."""
+class PreimageChanged(OSError):
+    """A file no longer holds the bytes a write to it was approved against.
+
+    ``subject`` is ``'existence'`` when the file is gone and ``'content'``
+    when its bytes differ.
+    """
+
+    def __init__(self, subject: Literal['existence', 'content']):
+        super().__init__(f'target {subject} changed before it was written')
+        self.subject = subject
+
+
+def require_preimage(path: Path, sha256: str) -> None:
+    """Raise :class:`PreimageChanged` unless ``path`` holds bytes with this SHA-256."""
+    try:
+        current = path.read_bytes()
+    except FileNotFoundError:
+        raise PreimageChanged('existence') from None
+    if hashlib.sha256(current).hexdigest() != sha256:
+        raise PreimageChanged('content')
+
+
+def replace_file(source: Path, destination: Path, *, replaces: str | None = None) -> None:
+    """Replace a prepared file, with bounded retry of Windows sharing errors.
+
+    ``replaces`` is the SHA-256 the destination must still hold; it is compared
+    before every attempt, so neither staging nor a retry discards a concurrent
+    save. No filesystem offers a compare-and-swap rename: the comparison narrows
+    that window to the rename itself rather than closing it.
+    """
     delays = (0.01, 0.02, 0.04, 0.08)
     for attempt in range(len(delays) + 1):
+        if replaces is not None:
+            require_preimage(destination, replaces)
         try:
             os.replace(source, destination)
             return
@@ -824,14 +854,21 @@ class WorkArea:
                 except (OSError, WorkError, LockHeldError):
                     pass
 
-    def publish_bytes(self, destination: Path, payload: bytes, *, overwrite: bool = True, mode: int = 0o600) -> bool:
-        """Publish one leased file independently of operation allocation."""
+    def publish_bytes(self, destination: Path, payload: bytes, *, overwrite: bool = True, mode: int = 0o600,
+                      replaces: str | None = None) -> bool:
+        """Publish one leased file independently of operation allocation.
+
+        ``replaces`` publishes only over a destination that still holds bytes
+        with that SHA-256 (see :func:`replace_file`).
+        """
+        if replaces is not None and not overwrite:
+            raise ValueError('a publication that must not overwrite cannot replace an expected file')
         with self.atomic_file(mode=mode) as staged:
             staged.write(payload)
             with staged.publication() as path:
                 try:
                     if overwrite:
-                        replace_file(path, destination)
+                        replace_file(path, destination, replaces=replaces)
                     else:
                         try:
                             if os.name == 'nt':

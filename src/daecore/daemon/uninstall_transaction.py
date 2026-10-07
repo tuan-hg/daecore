@@ -343,7 +343,6 @@ def _host_descriptor(item: Any) -> dict[str, Any]:
         'sentinels': list(item.sentinels),
         'json_paths': list(item.json_paths),
         'md_section': item.md_section,
-        'sentinel_substring': item.sentinel_substring,
         'rationale': item.rationale,
         'planned_status': item.planned_status,
         'planned_detail': item.planned_detail,
@@ -557,7 +556,6 @@ def _descriptor_item(value: dict[str, Any]) -> Any:
             sentinels=list(value.get('sentinels') or ()),
             json_paths=list(value.get('json_paths') or ()),
             md_section=value.get('md_section'),
-            sentinel_substring=value.get('sentinel_substring'),
             rationale=str(value.get('rationale') or ''),
         )
     except (KeyError, TypeError, ValueError) as exc:

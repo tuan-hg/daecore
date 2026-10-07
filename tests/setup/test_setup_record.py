@@ -67,12 +67,14 @@ def test_the_record_round_trips_and_an_unchanged_write_leaves_it_alone(wired):
     b'{"schema_version": 1, "targets": [',
     b'{"schema_version": 2, "targets": []}',
     b'{"schema_version": 1, "targets": [], "extra": 1}',
-    b'{"schema_version": 1, "targets": [{"host": "claude", "path": "relative.json", "kind": "delete-file",'
-    b' "sentinels": [], "json_paths": [], "md_section": null, "sentinel_substring": null, "rationale": "r"}]}',
+    b'{"schema_version": 1, "targets": [{"host": "claude", "path": "relative.js", "kind": "delete-file",'
+    b' "sentinels": ["a.b@1"], "json_paths": [], "md_section": null, "rationale": "r"}]}',
     b'{"schema_version": 1, "targets": [{"host": "claude", "path": "C:/x.json", "kind": "erase",'
-    b' "sentinels": [], "json_paths": [], "md_section": null, "sentinel_substring": null, "rationale": "r"}]}',
+    b' "sentinels": [], "json_paths": [], "md_section": null, "rationale": "r"}]}',
     b'{"schema_version": 1, "targets": [{"host": "claude", "path": "C:/x.json", "kind": "json-remove-by-key",'
-    b' "sentinels": ["a@1"], "json_paths": [], "md_section": null, "sentinel_substring": null, "rationale": "r"}]}',
+    b' "sentinels": ["a@1"], "json_paths": [], "md_section": null, "rationale": "r"}]}',
+    b'{"schema_version": 1, "targets": [{"host": "claude", "path": "C:/x.js", "kind": "delete-file",'
+    b' "sentinels": [], "json_paths": [], "md_section": null, "rationale": "r"}]}',
 ])
 def test_a_damaged_record_stops_setup_and_uninstall(wired, damage, capsys):
     path = record.record_path()
@@ -148,6 +150,88 @@ def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selecte
     assert retired not in record.read_record()
 
 
+_SCRIPT_REMOVAL = RemovalSpec(kind='delete-file', sentinels=('retired.hooks.script@1',))
+_OWNED_SCRIPT = ('// daecore-setup-template: v0.2.0 sha:0a1b content_hash:2c3d\n'
+                 '// _daecore_owned: retired.hooks.script@1\nconsole.log("owned");\n')
+_NOT_OURS = pytest.mark.parametrize('text', [
+    "const diagnostic = '_daecore_owned: retired.hooks.script@1';\nconsole.log('user script');\n",
+    'const diagnostic = `\n// _daecore_owned: retired.hooks.script@1\n`;\nconsole.log(diagnostic);\n',
+    '/*\n// _daecore_owned: retired.hooks.script@1\n*/\nconsole.log("example");\n',
+    "'use strict';\n// _daecore_owned: retired.hooks.script@1\n",
+    '// note\u2028const marker = `\n// _daecore_owned: retired.hooks.script@1\n`;\nconsole.log(marker);\n',
+    '// _daecore_owned: retired.hooks.script\nconsole.log("no version");\n',
+    '// _daecore_owned retired.hooks.script@1\nconsole.log("no colon");\n',
+    '// _daecore_owned: someone.else.script@1\nconsole.log("foreign");\n',
+], ids=['quoted', 'template-literal', 'block-comment', 'after-code', 'js-line-separator', 'no-version', 'no-colon',
+        'foreign-owner'])
+
+
+def _record_script(env, text):
+    path = env.home / '.retired-host' / 'hook.js'
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(text.encode('utf-8'))
+    record.write_record((record.RecordedTarget('retired-host', path, _SCRIPT_REMOVAL, 'retired script'),))
+    return path
+
+
+@_NOT_OURS
+def test_setup_keeps_a_recorded_script_whose_ownership_line_does_not_name_its_owner(wired, text):
+    path = _record_script(wired, text)
+
+    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+
+    assert path.read_bytes() == text.encode('utf-8')
+
+
+@_NOT_OURS
+def test_uninstall_keeps_a_recorded_script_whose_ownership_line_does_not_name_its_owner(wired, text):
+    path = _record_script(wired, text)
+
+    reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
+
+    assert path.read_bytes() == text.encode('utf-8')
+    assert [report.status for report in reports if report.item.target_path == path] == ['skip']
+
+
+@pytest.mark.parametrize('newline', ['\n', '\r\n'], ids=['lf', 'crlf'])
+def test_a_recorded_script_that_names_its_owner_is_removed_by_setup_and_uninstall(wired, newline):
+    path = _record_script(wired, _OWNED_SCRIPT.replace('\n', newline))
+
+    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert not path.exists()
+    assert record.read_record() == ()
+
+    _record_script(wired, _OWNED_SCRIPT.replace('\n', newline))
+    reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
+    assert [report.status for report in reports if report.item.target_path == path] == ['removed']
+    assert not path.exists()
+
+
+@pytest.mark.parametrize('removal', ['unlink', 'rewrite'])
+def test_setup_keeps_a_recorded_file_saved_after_its_removal_was_checked(wired, monkeypatch, removal):
+    """A save landing between the executor's comparison and the removal survives,
+    the run fails, and the record keeps the target for the next run."""
+    from daecore.setup import plan
+
+    if removal == 'unlink':
+        path = _record_script(wired, _OWNED_SCRIPT)
+    else:
+        path = _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK, _USER_HOOK]}, **_STAMPS}).target_path
+    edited = path.read_bytes() + b'\n'
+    authorize = plan.require_setup_write_authority
+
+    def save_then_authorize():
+        path.write_bytes(edited)
+        authorize()
+
+    monkeypatch.setattr(plan, 'require_setup_write_authority', save_then_authorize)
+
+    assert cli.main(['--refresh-templates', '--yes', '--force']) == 1
+
+    assert path.read_bytes() == edited
+    assert path in _recorded_paths()
+
+
 def test_a_file_another_row_now_declares_is_never_removed_wholesale(wired):
     moved = record.RecordedTarget('cursor', wired.claude_mcp, _HOOK_REMOVAL, 'an earlier Cursor row')
     record.write_record((moved,))
@@ -158,7 +242,7 @@ def test_a_file_another_row_now_declares_is_never_removed_wholesale(wired):
 def test_one_file_recorded_twice_with_different_rules_is_refused(wired):
     first = record.RecordedTarget('claude', _settings(wired), _HOOK_REMOVAL, 'hook')
     second = record.RecordedTarget('retired-host', _settings(wired),
-                                   RemovalSpec(kind='delete-file', sentinel_substring='_daecore_owned'), 'file')
+                                   RemovalSpec(kind='delete-file', sentinels=('retired.hooks.script@1',)), 'file')
 
     with pytest.raises(SetupError, match='twice with different removal rules'):
         record.retired_targets((first, second))

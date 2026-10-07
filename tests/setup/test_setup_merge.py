@@ -15,6 +15,7 @@ from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.toml_block import TomlBlockEngine
 from daecore.setup.merge.types import MergeAction, SetupError
 from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
+from tests._helpers.setup_targets import on_disk
 
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
 
@@ -48,7 +49,7 @@ class MarkdownSectionTests:
         eng = MarkdownSectionEngine()
         plan = eng.plan(None, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'AGENTS.md'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         assert plan2.action == MergeAction.NOOP
@@ -57,7 +58,7 @@ class MarkdownSectionTests:
         eng = MarkdownSectionEngine()
         plan = eng.plan(None, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'AGENTS.md'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         edited = target.read_text(encoding='utf-8').replace('intent table', 'USER EDIT')
         plan2 = eng.plan(edited, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         assert plan2.action == MergeAction.CUSTOMIZED
@@ -66,7 +67,7 @@ class MarkdownSectionTests:
         eng = MarkdownSectionEngine()
         plan = eng.plan(None, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'AGENTS.md'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          MD_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
         assert plan2.action == MergeAction.STALE_REFRESH
@@ -253,7 +254,7 @@ class JsonPatchTests:
         eng = JsonPatchEngine()
         plan = eng.plan(None, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'settings.json'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          JSON_PATCH, '1.0.0', template_hash='aa11bb22')
         assert plan2.action == MergeAction.NOOP
@@ -262,7 +263,7 @@ class JsonPatchTests:
         eng = JsonPatchEngine()
         plan = eng.plan(None, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'settings.json'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         doc = json.loads(target.read_text(encoding='utf-8'))
         doc['hooks']['SessionStart'][0]['hooks'][0]['command'] = 'node EDITED.js'
         edited = json.dumps(doc, indent=2)
@@ -278,6 +279,7 @@ class JsonPatchTests:
         eng.apply(
             target,
             eng.plan(initial, JSON_ORDERED_PATCH, '1.0.0', template_hash='h1'),
+            preimage=on_disk(target),
         )
         installed = json.loads(target.read_text(encoding='utf-8'))
 
@@ -314,6 +316,7 @@ class JsonPatchTests:
         eng.apply(
             target,
             eng.plan(None, JSON_ORDERED_PATCH, '1.0.0', template_hash='h1'),
+            preimage=on_disk(target),
         )
         doc = json.loads(target.read_text(encoding='utf-8'))
         doc['hooks']['SessionStart'].insert(
@@ -334,7 +337,7 @@ class JsonPatchTests:
     def test_nonsemantic_marker_matching_current_patch_is_one_time_stale(self, tmp_path):
         eng = JsonPatchEngine()
         target = tmp_path / 'settings.json'
-        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'))
+        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'), preimage=on_disk(target))
         doc = json.loads(target.read_text(encoding='utf-8'))
         doc['_daecore_setup_content_hash'] = 'nonsemantic'
 
@@ -345,7 +348,7 @@ class JsonPatchTests:
             template_hash='h1',
         )
         assert plan.action == MergeAction.STALE_REFRESH
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         assert eng.plan(
             target.read_text(encoding='utf-8'),
             JSON_PATCH,
@@ -356,7 +359,7 @@ class JsonPatchTests:
     def test_owned_entry_moved_to_wrong_event_is_customized(self, tmp_path):
         eng = JsonPatchEngine()
         target = tmp_path / 'settings.json'
-        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'))
+        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'), preimage=on_disk(target))
         doc = json.loads(target.read_text(encoding='utf-8'))
         owned = doc['hooks']['SessionStart'].pop(0)
         doc['hooks']['Stop'] = [owned]
@@ -372,7 +375,7 @@ class JsonPatchTests:
     def test_missing_owned_entry_is_customized(self, tmp_path):
         eng = JsonPatchEngine()
         target = tmp_path / 'settings.json'
-        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'))
+        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'), preimage=on_disk(target))
         doc = json.loads(target.read_text(encoding='utf-8'))
         doc['hooks']['SessionStart'].clear()
 
@@ -387,7 +390,7 @@ class JsonPatchTests:
     def test_duplicate_owned_entry_is_customized(self, tmp_path):
         eng = JsonPatchEngine()
         target = tmp_path / 'settings.json'
-        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'))
+        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'), preimage=on_disk(target))
         doc = json.loads(target.read_text(encoding='utf-8'))
         doc['hooks']['SessionStart'].append(
             copy.deepcopy(doc['hooks']['SessionStart'][0]),
@@ -412,6 +415,7 @@ class JsonPatchTests:
         eng.apply(
             target,
             eng.plan(initial, JSON_ORDERED_PATCH, '1.0.0', template_hash='h1'),
+            preimage=on_disk(target),
         )
         doc = json.loads(target.read_text(encoding='utf-8'))
         entries = doc['hooks']['SessionStart']
@@ -432,7 +436,7 @@ class JsonPatchTests:
         ]
         assert proposed_entries[1] == user
 
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         assert eng.plan(
             target.read_text(encoding='utf-8'),
             JSON_ORDERED_PATCH,
@@ -444,7 +448,7 @@ class JsonPatchTests:
         eng = JsonPatchEngine()
         plan = eng.plan(None, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'settings.json'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          JSON_PATCH, '1.0.1', template_hash='NEWHASH1')
         assert plan2.action == MergeAction.STALE_REFRESH
@@ -651,7 +655,7 @@ class JsonPatchLegacyEncodingTests:
         target.write_text(existing, encoding='utf-8')
 
         plan1 = eng.plan(target.read_text(encoding='utf-8'), patch, '1.0.0', template_hash='h1')
-        eng.apply(target, plan1)
+        eng.apply(target, plan1, preimage=on_disk(target))
         first_pass = target.read_text(encoding='utf-8')
 
         plan2 = eng.plan(first_pass, patch, '1.0.0', template_hash='h1')
@@ -805,7 +809,7 @@ class JsonPatchOwnedMatcherTests:
         target.write_text(existing, encoding='utf-8')
 
         plan1 = eng.plan(target.read_text(encoding='utf-8'), patch, '1.0.0', template_hash='h1')
-        eng.apply(target, plan1)
+        eng.apply(target, plan1, preimage=on_disk(target))
         first_pass = target.read_text(encoding='utf-8')
         doc1 = json.loads(first_pass)
         assert len(doc1['hooks']['PostToolUse']) == 1
@@ -883,7 +887,7 @@ class JsonPatchKeyOpsTests:
         eng = JsonPatchEngine()
         plan = eng.plan(None, MCP_KEY_PATCH, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'mcp.json'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         # Now drop a user-authored peer alongside the owned entry.
         doc = json.loads(target.read_text(encoding='utf-8'))
         doc['mcpServers']['user-tool'] = {'command': 'user', 'args': []}
@@ -901,7 +905,7 @@ class JsonPatchKeyOpsTests:
         })
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          remove_patch, '1.0.0', template_hash='aa11bb22')
-        eng.apply(target, plan2)
+        eng.apply(target, plan2, preimage=on_disk(target))
         doc2 = json.loads(target.read_text(encoding='utf-8'))
         # Daecore entry gone.
         assert 'daecore' not in doc2['mcpServers']
@@ -1052,7 +1056,7 @@ class TomlBlockTests:
         eng = TomlBlockEngine()
         plan = eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'config.toml'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         assert plan2.action == MergeAction.NOOP
@@ -1061,7 +1065,7 @@ class TomlBlockTests:
         eng = TomlBlockEngine()
         plan = eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'config.toml'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          TOML_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
         assert plan2.action == MergeAction.STALE_REFRESH
@@ -1110,7 +1114,7 @@ class TomlBlockTests:
         eng = TomlBlockEngine()
         plan = eng.plan(None, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'config.toml'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         edited = target.read_text(encoding='utf-8').replace("'7424'", "'9999'")
         plan2 = eng.plan(edited, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22')
         assert plan2.action == MergeAction.CUSTOMIZED
@@ -1283,7 +1287,7 @@ class WholeFileSentinelJsTests:
         eng = WholeFileSentinelEngine('.js')
         plan = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'stop-daecore-write-nudge.js'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         plan2 = eng.plan(
             target.read_text(encoding='utf-8'),
             JS_TEMPLATE, '1.0.0', template_hash='aa11bb22',
@@ -1295,7 +1299,7 @@ class WholeFileSentinelJsTests:
         eng = WholeFileSentinelEngine('.js')
         plan = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'stop-daecore-write-nudge.js'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         plan2 = eng.plan(
             target.read_text(encoding='utf-8'),
             JS_TEMPLATE, '1.0.1', template_hash='NEWHASH1',
@@ -1308,7 +1312,7 @@ class WholeFileSentinelJsTests:
         eng = WholeFileSentinelEngine('.js')
         plan = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'stop-daecore-write-nudge.js'
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         edited = target.read_text(encoding='utf-8').replace(
             "'use strict';\n", "'use strict';\n// USER EDIT INJECTED\n",
         )
@@ -1319,6 +1323,53 @@ class WholeFileSentinelJsTests:
         # engine refuses to auto-apply.
         assert plan2.payload is not None
         assert plan2.is_writable is False
+
+    @pytest.mark.parametrize('marks', ['\ufeff', '\ufeff\ufeff'], ids=['one-mark', 'two-marks'])
+    @pytest.mark.parametrize('edited', [False, True], ids=['pristine', 'edited'])
+    def test_a_byte_order_mark_changes_neither_ownership_nor_customization(self, edited, marks):
+        eng = WholeFileSentinelEngine('.js')
+        rendered = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22').payload
+        if edited:
+            rendered = rendered.replace("'use strict';\n", "'use strict';\n// USER EDIT\n")
+        saved = marks + rendered
+
+        same = eng.plan(saved, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        later = eng.plan(saved, JS_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
+
+        assert same.action == (MergeAction.CUSTOMIZED if edited else MergeAction.NOOP)
+        assert later.action == (MergeAction.CUSTOMIZED if edited else MergeAction.STALE_REFRESH)
+
+    @pytest.mark.parametrize('separator', ['\u2028', '\u2029'], ids=['line-separator', 'paragraph-separator'])
+    def test_code_after_a_marker_shaped_line_is_an_edit(self, separator):
+        eng = WholeFileSentinelEngine('.js')
+        rendered = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22').payload
+        edited = rendered + f'// daecore-setup-template: note{separator}throw new Error("edit");' + '\n'
+
+        same = eng.plan(edited, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        later = eng.plan(edited, JS_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
+
+        assert same.action == later.action == MergeAction.CUSTOMIZED
+
+    @pytest.mark.parametrize('edited', [False, True], ids=['unedited', 'edited'])
+    def test_an_owned_file_without_a_header_marker_is_never_overwritten_unasked(self, edited):
+        eng = WholeFileSentinelEngine('.js')
+        rendered = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22').payload
+        lines = rendered.splitlines(keepends=True)
+        [marker] = [line for line in lines if 'daecore-setup-template:' in line]
+        moved = ''.join(line for line in lines if line != marker) + marker
+        if edited:
+            moved = moved.replace("'use strict';\n", "'use strict';\n// USER EDIT\n")
+
+        for version, template_hash in (('1.0.0', 'aa11bb22'), ('1.0.1', 'NEWHASH1')):
+            plan = eng.plan(moved, JS_TEMPLATE, version, template_hash=template_hash)
+            assert plan.action == MergeAction.CUSTOMIZED and plan.is_writable is False
+
+    def test_a_template_saved_with_a_byte_order_mark_stamps_and_reads_back_unchanged(self):
+        eng = WholeFileSentinelEngine('.js')
+        rendered = eng.plan(None, '\ufeff' + JS_TEMPLATE, '1.0.0', template_hash='aa11bb22').payload
+
+        assert rendered.startswith('#!/usr/bin/env node\n// daecore-setup-template: v1.0.0 sha:aa11bb22')
+        assert eng.plan(rendered, '\ufeff' + JS_TEMPLATE, '1.0.0', template_hash='aa11bb22').action == MergeAction.NOOP
 
     def test_orphan_file_no_marker_refuses_overwrite(self, tmp_path):
         """The load-bearing test: pre-marker installs must NOT be auto-overwritten.
@@ -1341,8 +1392,19 @@ class WholeFileSentinelJsTests:
         # Apply must be a no-op even if called.
         target = tmp_path / 'stop-daecore-write-nudge.js'
         target.write_text(existing, encoding='utf-8')
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         assert target.read_text(encoding='utf-8') == existing  # untouched
+
+    @pytest.mark.parametrize('existing', [
+        'const marker = `\n// _daecore_owned: claude.hooks.stop-write-nudge@1\n`;\nconsole.log(marker);\n',
+        '/*\n// _daecore_owned: claude.hooks.stop-write-nudge@1\n*/\nconsole.log("example");\n',
+        "'use strict';\n// _daecore_owned: claude.hooks.stop-write-nudge@1\n",
+        '// note\u2028const marker = `\n// _daecore_owned: claude.hooks.stop-write-nudge@1\n`;\nconsole.log(marker);\n',
+    ], ids=['template-literal', 'block-comment', 'after-code', 'js-line-separator'])
+    def test_a_marker_outside_the_header_comments_is_not_ownership(self, existing):
+        plan = WholeFileSentinelEngine('.js').plan(existing, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.ORPHAN_FILE_NO_MARKER
+        assert plan.payload is None
 
     def test_malformed_ownership_key_is_treated_as_orphan(self):
         eng = WholeFileSentinelEngine('.js')

@@ -7,6 +7,9 @@ line-based splicing preserves comments and ownership boundaries verbatim.
 
 Every owned block in a file belongs to the one artifact row that manages the
 file, so a block the current template does not ship is stale and is pruned.
+Only a well-formed `<key>@<version>` marker opens a block; any other line
+naming `_daecore_owned:` is a comment that still ends the block above it, so
+neither it nor the table it introduces is ever taken for Daecore's.
 Text is split into lines only at line feeds, a table header is recognized by
 parsing it, and a line that continues a value (a multi-line string, or an
 array or inline table spanning lines) is never read as a table header,
@@ -22,6 +25,7 @@ from pathlib import Path
 
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
+from daecore.sentinel.ownership import parse_ownership_line
 
 from ._publish import publish_text, render_diff
 from .types import (
@@ -31,7 +35,8 @@ from .types import (
     require_setup_write_authority,
 )
 
-SENTINEL_RE = re.compile(r'^\s*#\s*_daecore_owned:\s*(?P<sentinel>[A-Za-z0-9_.@-]+)\s*$')
+# Any line naming ownership bounds a block; only a parsed one opens a block.
+_OWNERSHIP_COMMENT_RE = re.compile(r'^\s*#\s*_daecore_owned:')
 TEMPLATE_MARKER_RE = re.compile(
     r'^\s*#\s*daecore-setup-template:\s*(?P<body>.+?)\s*$'
 )
@@ -213,11 +218,11 @@ class TomlBlockEngine:
             metadata={'installed_hash': new_owned_hash},
         )
 
-    def apply(self, path: Path, plan: MergePlan) -> None:
+    def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         if not plan.is_writable or plan.payload is None:
             return
         require_setup_write_authority()
-        publish_text(path, plan.payload)
+        publish_text(path, plan.payload, preimage=preimage)
 
     def remove(self, existing: str, sentinels: list[str]) -> tuple[str, bool]:
         """Strip every Daecore-owned block, host-safely.
@@ -389,6 +394,12 @@ def _headers(text: str) -> list[tuple[int, tuple[str, ...], bool]]:
     return found
 
 
+def _sentinel(line: str) -> str | None:
+    """The `<key>@<version>` a well-formed ownership comment names, else None."""
+    ownership = parse_ownership_line(line.rstrip('\n'), comment_prefix='#')
+    return None if ownership is None else f'{ownership[0]}@{ownership[1]}'
+
+
 def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
     """Return every `# _daecore_owned: ...` block in file order.
 
@@ -406,11 +417,10 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
     blocks: list[SentinelBlock] = []
     i = 0
     while i < len(lines):
-        match = None if i in values else SENTINEL_RE.match(lines[i].rstrip('\n'))
-        if not match:
+        sentinel = None if i in values else _sentinel(lines[i])
+        if sentinel is None:
             i += 1
             continue
-        sentinel = match.group('sentinel')
         start = i
         j = i + 1
         owned_table = False
@@ -421,8 +431,8 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
                 continue
             if not lines[j].strip() and owned_array_path is None:
                 break
-            if SENTINEL_RE.match(lines[j].rstrip('\n')):
-                break  # next sentinel
+            if _OWNERSHIP_COMMENT_RE.match(lines[j]):
+                break  # next ownership comment, well-formed or not
             header = _header(lines[j])
             if header is not None:
                 path, is_array = header
@@ -642,7 +652,7 @@ def _table_span(lines: list[str], start: int, values: frozenset[int]) -> tuple[i
     whatever follows."""
     end = start + 1
     while end < len(lines) and (end in values or not (
-        _header(lines[end]) is not None or SENTINEL_RE.match(lines[end].rstrip('\n'))
+        _header(lines[end]) is not None or _OWNERSHIP_COMMENT_RE.match(lines[end])
     )):
         end += 1
     while end > start + 1 and end - 1 not in values and (

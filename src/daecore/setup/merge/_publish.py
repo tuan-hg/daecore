@@ -18,10 +18,14 @@ Publication contract, matching what the engines did before and what
   mode, which the previous implementation also did not do;
 - failure raises ``OSError``. ``apply_plans`` turns that into a ``failed``
   outcome, so a boolean-returning helper would report a failed publication as
-  success; and
+  success;
 - the predecessor is left byte-identical on failure. An interrupted or locked
   temporary remains owned until cleanup can remove it. The replace itself is atomic and retried on the brief Windows
-  sharing violations an indexer or antivirus can cause.
+  sharing violations an indexer or antivirus can cause; and
+- the target must still be the plan's preimage when the write happens: the
+  bytes it was planned against, or absent for a new file. A save that lands
+  while the payload is staged raises ``SetupError`` and is kept. Without a
+  compare-and-swap rename this narrows that window to the rename itself.
 """
 from __future__ import annotations
 
@@ -29,6 +33,9 @@ import difflib
 from pathlib import Path
 
 from daecore._atomic_file import publish_bytes
+from daecore.work import PreimageChanged, require_preimage
+
+from .types import SetupError
 
 
 def render_diff(before: str, after: str) -> str:
@@ -43,14 +50,37 @@ def render_diff(before: str, after: str) -> str:
     ))
 
 
-def publish_text(path: Path, payload: str) -> None:
+def publish_text(path: Path, payload: str, *, preimage: str | None) -> None:
     """Durably publish ``payload`` to ``path``; raise ``OSError`` on failure.
 
-    Work leases protect current temporaries through publication and cleanup.
-    Old temporary-looking files have no such ownership proof and are preserved.
+    ``preimage`` is the SHA-256 of the bytes the plan was computed against, or
+    ``None`` when the target did not exist. Work leases protect current
+    temporaries through publication and cleanup. Old temporary-looking files
+    have no such ownership proof and are preserved.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    publish_bytes(path, payload.encode('utf-8'), mode=0o666)
+    data = payload.encode('utf-8')
+    if preimage is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not publish_bytes(path, data, overwrite=False, mode=0o666):
+            raise _stale('existence')
+        return
+    try:
+        publish_bytes(path, data, mode=0o666, replaces=preimage)
+    except PreimageChanged as exc:
+        raise _stale(exc.subject) from exc
 
 
-__all__ = ['publish_text', 'render_diff']
+def remove_file(path: Path, *, preimage: str) -> None:
+    """Remove ``path`` only while it still holds the bytes the plan approved."""
+    try:
+        require_preimage(path, preimage)
+    except PreimageChanged as exc:
+        raise _stale(exc.subject) from exc
+    path.unlink()
+
+
+def _stale(subject: str) -> SetupError:
+    return SetupError(f'target {subject} changed after setup plan resolution')
+
+
+__all__ = ['publish_text', 'remove_file', 'render_diff']

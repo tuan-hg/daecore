@@ -15,6 +15,9 @@ import hashlib
 HASH_PREFIX_LEN = 8
 """SHA-256 truncated to 8 hex chars — collision-resistant enough for marker compare."""
 
+BYTE_ORDER_MARK = '\ufeff'
+"""An editor may save one before a file's first line; it is not part of the text."""
+
 
 def compute_content_hash(content: str) -> str:
     """SHA-256 of ``content``, truncated to :data:`HASH_PREFIX_LEN` hex chars.
@@ -37,3 +40,11 @@ def normalise_newlines(text: str) -> str:
     spurious "customised" detection on ``--refresh-templates``.
     """
     return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def canonical_text(text: str) -> str:
+    """``text`` as a whole owned file is read for its ownership line, marker
+    and content hash: without leading byte-order marks, with LF line endings.
+    An editor that adds a mark changes neither who owns the file nor whether
+    its content was edited, and reading the result again changes nothing."""
+    return normalise_newlines(text.lstrip(BYTE_ORDER_MARK))

@@ -268,6 +268,27 @@ def test_a_renamed_server_leaves_no_table_without_a_transport():
     assert set(servers) == {'daecore_next'} and servers['daecore_next']['command']
 
 
+@pytest.mark.parametrize('marker', ['codex.hooks.authoring', 'codex.hooks.authoring@1@2', 'codex.hooks.authoring@'],
+                         ids=['no-version', 'double-at', 'empty-version'])
+@pytest.mark.parametrize('separator', ['\n', ''], ids=['after-a-blank', 'right-after-owned-keys'])
+def test_a_malformed_ownership_comment_owns_nothing(marker, separator):
+    template = _codex_template()
+    user = f'# _daecore_owned: {marker}\n[profiles.work]\nmodel = "m"\n'
+    existing = _install(template) + separator + user
+    later = template.replace('startup_timeout_sec = 60', 'startup_timeout_sec = 90')
+    assert later != template
+    engine = _engine()
+
+    same = engine.plan(existing, template, '0.2.0', template_hash=compute_content_hash(template))
+    newer = engine.plan(existing, later, '0.3.0', template_hash=compute_content_hash(later))
+    removed, changed = engine.remove(existing, ['codex.mcp_servers.daecore@1'])
+
+    assert same.action is MergeAction.NOOP
+    assert newer.action is MergeAction.STALE_REFRESH and user in newer.payload
+    assert changed and user in removed
+    assert tomllib.loads(removed) == {'profiles': {'work': {'model': 'm'}}}
+
+
 def test_a_template_table_without_an_ownership_comment_is_refused():
     template = ('# _daecore_owned: codex.mcp_servers.daecore@1\n[mcp_servers.daecore]\ncommand = "x"\n'
                 '[mcp_servers.daecore.env]\nLEVEL = "1"\n')

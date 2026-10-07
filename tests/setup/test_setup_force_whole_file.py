@@ -15,6 +15,7 @@ import pytest
 from daecore.setup.execute import apply_plans
 from daecore.setup.merge.types import MergeAction
 from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
+from tests._helpers.setup_targets import on_disk
 
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
 
@@ -45,7 +46,7 @@ def test_force_authorizes_a_real_whole_file_engine_replacement(tmp_path):
     """Executor approval must not weaken the engine's direct-call guard."""
     engine = WholeFileSentinelEngine('.js')
     target = tmp_path / 'daecore-continuity.js'
-    engine.apply(target, engine.plan(None, _TEMPLATE, '1.0.0', template_hash='aa11bb22'))
+    engine.apply(target, engine.plan(None, _TEMPLATE, '1.0.0', template_hash='aa11bb22'), preimage=on_disk(target))
     edited = target.read_text(encoding='utf-8').replace('"managed"', '"operator edit"')
     target.write_text(edited, encoding='utf-8', newline='\n')
     customized = engine.plan(edited, _TEMPLATE, '1.0.0', template_hash='aa11bb22')

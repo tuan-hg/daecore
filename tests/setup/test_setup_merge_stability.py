@@ -13,6 +13,7 @@ from daecore.setup.merge.json_patch import (
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.types import MergeAction
 from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
+from tests._helpers.setup_targets import on_disk
 from tests.setup.test_setup_merge import (
     JS_TEMPLATE,
     JSON_ORDERED_PATCH,
@@ -75,7 +76,7 @@ class JsonPatchHostStrippedSentinelTests:
     def _stripped_install(self, tmp_path, template=JSON_PATCH):
         eng = JsonPatchEngine()
         target = tmp_path / 'settings.json'
-        eng.apply(target, eng.plan(None, template, '1.0.0', template_hash='h1'))
+        eng.apply(target, eng.plan(None, template, '1.0.0', template_hash='h1'), preimage=on_disk(target))
         doc = _strip_markers(json.loads(target.read_text(encoding='utf-8')))
         return eng, doc
 
@@ -99,7 +100,7 @@ class JsonPatchHostStrippedSentinelTests:
         plan = eng.plan(_render_test_json(doc), JSON_PATCH, '1.0.0', template_hash='h1')
 
         assert plan.action == MergeAction.STALE_REFRESH
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         written = json.loads(target.read_text(encoding='utf-8'))
         assert written[SETUP_HASH_BASIS_KEY] == SETUP_HASH_BASIS
         healed = _strip_markers(written)
@@ -138,7 +139,7 @@ class JsonPatchHostStrippedSentinelTests:
         plan = eng.plan(_render_test_json(doc), JSON_PATCH, '1.0.0', template_hash='h1')
 
         assert plan.action == MergeAction.STALE_REFRESH
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         assert eng.plan(
             target.read_text(encoding='utf-8'),
             JSON_PATCH,
@@ -154,7 +155,7 @@ class JsonPatchHostStrippedSentinelTests:
         plan = eng.plan(_render_test_json(doc), JSON_PATCH, '1.0.0', template_hash='h1')
 
         assert plan.action == MergeAction.STALE_REFRESH
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         repaired = json.loads(target.read_text(encoding='utf-8'))
         assert len(repaired['hooks']['SessionStart']) == 1
         assert eng.plan(
@@ -181,7 +182,7 @@ class JsonPatchHostStrippedSentinelTests:
         # and every doctor run would report drift forever.
         eng = JsonPatchEngine()
         target = tmp_path / 'settings.json'
-        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'))
+        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'), preimage=on_disk(target))
         for _round in range(3):
             stripped = _strip_markers(json.loads(target.read_text(encoding='utf-8')))
             target.write_text(_render_test_json(stripped), encoding='utf-8')
@@ -220,6 +221,7 @@ class WholeFileRenderedPathTests:
         eng.apply(
             target,
             eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22'),
+            preimage=on_disk(target),
         )
         # A baked environment fact moves; the OWNERSHIP key does not. Changing
         # the key would be a different file's template, which the engine
@@ -237,7 +239,7 @@ class WholeFileRenderedPathTests:
 
         # ...and it must SETTLE. A refresh that re-fires forever would be a
         # worse failure than the staleness it replaced.
-        eng.apply(target, plan)
+        eng.apply(target, plan, preimage=on_disk(target))
         settled = eng.plan(
             target.read_text(encoding='utf-8'),
             moved, '1.0.0', template_hash='aa11bb22',

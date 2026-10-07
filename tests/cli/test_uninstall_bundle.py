@@ -1477,7 +1477,7 @@ def test_cmd_uninstall_renders_sentinel_skip_line(tmp_path, monkeypatch, capsys)
     orphan.write_text('user content without any ownership marker', encoding='utf-8')
     item = UninstallItem(
         target_path=orphan, kind='delete-file',
-        sentinel_substring='_daecore_owned:', rationale='hook',
+        sentinels=['example.hook@1'], rationale='hook',
     )
     monkeypatch.setattr(uninstall, 'build_uninstall_plan', lambda *, scope='all': [item])
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))

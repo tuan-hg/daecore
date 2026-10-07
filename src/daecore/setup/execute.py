@@ -146,7 +146,9 @@ def apply_plans(
                     if action is MergeAction.CUSTOMIZED
                     else item.merge_plan
                 )
-                item.engine.apply(item.target_path, approved_plan)
+                item.engine.apply(
+                    item.target_path, approved_plan, preimage=item.expected_content_hash,
+                )
                 report.outcomes.append(ApplyOutcome(item=item, status='written'))
             except SetupError as exc:
                 report.outcomes.append(
@@ -238,15 +240,16 @@ def _write_sidecar(item: PlanItem) -> ApplyOutcome:
 
 
 def _ensure_writable(path: Path) -> None:
-    """Create parent dirs if missing; raise OSError if path itself is not writable."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and not _is_writable(path):
-        raise OSError(f'{path} is not writable.')
+    """Raise OSError if an existing target is not writable; never create one.
 
-
-def _is_writable(path: Path) -> bool:
+    The probe opens without ``O_CREAT``, so a target deleted since planning
+    stays deleted and publication reports that change. Publication creates a
+    new file's missing directories itself.
+    """
     try:
-        with open(path, 'ab'):
-            return True
-    except OSError:
-        return False
+        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise OSError(f'{path} is not writable.') from exc
+    os.close(descriptor)

@@ -21,7 +21,7 @@ from daecore.setup.merge.types import SetupError
 RECORD_FILENAME = 'setup-targets.json'
 _SCHEMA_VERSION = 1
 _ENTRY_KEYS = frozenset({
-    'host', 'path', 'kind', 'sentinels', 'json_paths', 'md_section', 'sentinel_substring', 'rationale',
+    'host', 'path', 'kind', 'sentinels', 'json_paths', 'md_section', 'rationale',
 })
 
 
@@ -160,7 +160,6 @@ def _entry(target: RecordedTarget) -> dict[str, object]:
         'sentinels': list(removal.sentinels),
         'json_paths': list(removal.json_paths),
         'md_section': removal.md_section,
-        'sentinel_substring': removal.sentinel_substring,
         'rationale': target.rationale,
     }
 
@@ -185,9 +184,8 @@ def _target(entry: object) -> RecordedTarget:
     for key in ('sentinels', 'json_paths'):
         if not isinstance(entry[key], list) or not all(isinstance(item, str) for item in entry[key]):
             raise ValueError(f'target {key} must be a list of strings')
-    for key in ('md_section', 'sentinel_substring'):
-        if entry[key] is not None and not isinstance(entry[key], str):
-            raise ValueError(f'target {key} must be a string or null')
+    if entry['md_section'] is not None and not isinstance(entry['md_section'], str):
+        raise ValueError('target md_section must be a string or null')
     path = Path(entry['path'])
     if not path.is_absolute():
         raise ValueError(f'target path {entry["path"]!r} is not absolute')
@@ -197,6 +195,8 @@ def _target(entry: object) -> RecordedTarget:
         not entry['sentinels'] or len(entry['sentinels']) != len(entry['json_paths'])
     ):
         raise ValueError('a JSON removal pairs each sentinel with one JSON path')
+    if entry['kind'] == 'delete-file' and not entry['sentinels']:
+        raise ValueError('a whole-file removal names the owner its ownership line must carry')
     return RecordedTarget(
         host=entry['host'],
         target_path=path,
@@ -205,7 +205,6 @@ def _target(entry: object) -> RecordedTarget:
             sentinels=tuple(entry['sentinels']),
             json_paths=tuple(entry['json_paths']),
             md_section=entry['md_section'],
-            sentinel_substring=entry['sentinel_substring'],
         ),
         rationale=entry['rationale'],
     )

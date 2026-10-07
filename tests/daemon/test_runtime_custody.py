@@ -6,6 +6,7 @@ or a currency report comes out. Nothing here reaches a private helper.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -269,6 +270,35 @@ class SelectedRelayPublicationTests:
         )
 
         assert stable.read_bytes() == b'# approved relay\n'
+
+    @pytest.mark.parametrize('seen', [False, True], ids=['plan-saw-none', 'plan-saw-a-copy'])
+    def test_refuses_a_stable_copy_published_while_the_relay_is_staged(self, selected, monkeypatch, seen):
+        """The stable copy is compared at the replace, so a copy another writer
+        publishes while the new bytes are staged is kept, not overwritten."""
+        from daecore.work import WorkArea
+
+        approved = hashlib.sha256(selected.read_bytes()).hexdigest()
+        stable = relay_script_path()
+        expected = None
+        if seen:
+            stable.parent.mkdir(parents=True)
+            stable.write_bytes(b'# the copy the plan saw\n')
+            expected = hashlib.sha256(stable.read_bytes()).hexdigest()
+        staging = WorkArea.atomic_file
+
+        @contextlib.contextmanager
+        def published_while_staging(area, **options):
+            with staging(area, **options) as staged:
+                stable.parent.mkdir(parents=True, exist_ok=True)
+                stable.write_bytes(b'# published by an activation in between\n')
+                yield staged
+
+        monkeypatch.setattr(WorkArea, 'atomic_file', published_while_staging)
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='stable relay copy .* changed'):
+            runtime.publish_selected_relay(approved_sha256=approved, expected_destination_sha256=expected)
+
+        assert stable.read_bytes() == b'# published by an activation in between\n'
 
 
 class SeedLauncherTests:
