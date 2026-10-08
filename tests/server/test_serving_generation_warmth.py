@@ -7,6 +7,7 @@ from mcp.shared.exceptions import MCPError
 from daecore.server import lifecycle, model_residency, tool_runtime
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import CorpusWorkspaceSelection
+from daecore.server.tool_codes import MCP_TOOL_WARMING_ERROR_CODE
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks
@@ -92,7 +93,7 @@ def test_generation_replacement_warms_off_the_request_thread(monkeypatch, tmp_pa
 
     with pytest.raises(MCPError) as caught:
         tool_runtime.run_mcp_tool('recall', None, query, content_readiness=True)
-    assert caught.value.code == tool_runtime.MCP_TOOL_WARMING_ERROR_CODE
+    assert caught.value.code == MCP_TOOL_WARMING_ERROR_CODE
     assert caught.value.data['models_warming'] is True
     assert reopened.wait(5)
     assert construction_threads[1] == 'daecore-reranker-warmup'

@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from daecore.server import tool_runtime
+from daecore.server import tool_codes, tool_runtime
 
 
 def _events(tmp_path):
@@ -75,7 +75,7 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
         assert tool_runtime._active_worker_count() == 4
 
         err = exc_info.value
-        assert err.code == tool_runtime.MCP_TOOL_BUSY_ERROR_CODE
+        assert err.code == tool_codes.MCP_TOOL_BUSY_ERROR_CODE
         assert err.message == 'Daecore MCP tool worker pool is saturated'
         assert err.data['tool'] == 'timeline'
         assert err.data['retryable'] is True

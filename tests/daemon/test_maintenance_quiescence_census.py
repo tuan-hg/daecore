@@ -75,7 +75,7 @@ def test_every_autonomous_mutation_lane_has_one_named_quiescence_unit():
 def test_erasure_entrypoints_share_the_memory_owned_quiescence_unit():
     for relative_path in (
         'src/daecore/memory/store.py',
-        'src/daecore/server/tool_runtime.py',
+        'src/daecore/server/content_access.py',
     ):
         source = (ROOT / relative_path).read_text(encoding='utf-8')
         assert 'due_forget_mutation_unit' in source

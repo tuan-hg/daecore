@@ -39,7 +39,8 @@ def test_rate_limit_is_a_native_sdk_error_with_retry_details():
 
 def test_native_deadline_refusal_survives_sdk_dispatch_and_late_completion(monkeypatch):
     from daecore.server.lifecycle import close_serving
-    from daecore.server.tool_runtime import MCP_TOOL_TIMEOUT_ERROR_CODE, run_mcp_tool
+    from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE
+    from daecore.server.tool_runtime import run_mcp_tool
 
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.05')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')

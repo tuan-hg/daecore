@@ -703,19 +703,11 @@
  ],
  "daecore.server.tool_runtime": [
   "_active_worker_count",
-  "_assert_content_path_warm",
-  "_assert_recall_breach_gate",
-  "_assert_tool_store_unlocked",
-  "_dispatch_autonomous_forget_sweep",
-  "_emit_tool_timeout_hard_exit_event",
   "_enforce_public_tool_rate_limit",
   "_hard_exit",
   "_release_slot_when_done",
   "_release_worker_slot",
-  "_result_outcome",
-  "_schedule_timeout_hard_exit",
-  "_wait_content_path_ready",
-  "_wait_content_path_ready_async"
+  "_schedule_timeout_hard_exit"
  ],
  "daecore.server.tools.memory": [
   "_remember_result"

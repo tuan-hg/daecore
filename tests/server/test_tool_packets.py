@@ -159,15 +159,15 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
 
 def test_guard_outcome_reads_the_packet(harness):
     from daecore.observability.rolling import MCP_CALLS
-    from daecore.server.tool_runtime import _result_outcome
+    from daecore.server.tool_audit import result_outcome
 
     refused = harness['supersede_memory'](model='claude-test', target_memory_id='', correction_reason='x')
-    assert _result_outcome(refused) == 'error:invalid_request'
+    assert result_outcome(refused) == 'error:invalid_request'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'error:invalid_request'
     created = harness['remember'](model='claude-test', content='guard outcome reads the packet', ctx=None)
-    assert _result_outcome(created) == 'completed'
+    assert result_outcome(created) == 'completed'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'completed'
-    assert _result_outcome(SimpleNamespace(is_error=True, content=[SimpleNamespace(text=json.dumps({'outcome': 'refused', 'code': 'x'}))])) == 'refused:x'
+    assert result_outcome(SimpleNamespace(is_error=True, content=[SimpleNamespace(text=json.dumps({'outcome': 'refused', 'code': 'x'}))])) == 'refused:x'
 
 
 # --------------------------------------------------------------------------- #

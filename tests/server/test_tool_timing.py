@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.server import tool_runtime
+from daecore.server import content_access, tool_requests, tool_runtime
 from daecore.server.packets import PendingToolResult, RememberPacket, envelope
 
 
@@ -13,7 +13,7 @@ from daecore.server.packets import PendingToolResult, RememberPacket, envelope
 def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, name, readiness):
     clock = [100.0]
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
-    monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', {'recall'})
+    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'recall'})
     monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30)
     monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **kw: fn())
     # This measures the request clock around a controlled handler; registered
@@ -28,7 +28,7 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
     async def wait(_timeout):
         clock[0] += 7
 
-    monkeypatch.setattr(tool_runtime, '_wait_content_path_ready_async', wait)
+    monkeypatch.setattr(content_access, 'wait_content_path_ready_async', wait)
 
     @tool_runtime.mcp_tool_guard(name, content_readiness=readiness)
     def operation() -> RememberPacket:
@@ -40,7 +40,7 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
         clock[0] += 5  # Waiting for the SDK to select a worker.
         return operation()
 
-    result = asyncio.run(tool_runtime.ToolRequestMiddleware()(
+    result = asyncio.run(tool_requests.ToolRequestMiddleware()(
         SimpleNamespace(method='tools/call', params={'name': name}), invoke,
     ))
     expected = (7 if readiness else 0) + 5 + 3 + 2

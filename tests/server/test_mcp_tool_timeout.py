@@ -7,9 +7,17 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from mcp.shared.exceptions import MCPError
 
-from daecore.server import tool_runtime
+from daecore.server import tool_audit, tool_runtime
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.tool_codes import (
+    MCP_TOOL_ACCELERATOR_ERROR_CODE,
+    MCP_TOOL_CONFIG_ERROR_CODE,
+    MCP_TOOL_STORE_LOCKED_ERROR_CODE,
+    MCP_TOOL_TIMEOUT_ERROR_CODE,
+    MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
+)
 
 
 def _events(tmp_path):
@@ -62,9 +70,9 @@ def test_gpu_worker_timeout_returns_its_cause_without_arming_daemon_exit(monkeyp
         wrapped = tool_runtime.mcp_tool_guard('recall')(
             lambda ctx=None: client.request('run_session', {}, timeout_sec=.05, start=False,
                                              provider='CUDAExecutionProvider'))
-        with pytest.raises(tool_runtime.MCPError) as caught:
+        with pytest.raises(MCPError) as caught:
             wrapped()
-        assert caught.value.code == tool_runtime.MCP_TOOL_ACCELERATOR_ERROR_CODE
+        assert caught.value.code == MCP_TOOL_ACCELERATOR_ERROR_CODE
         assert caught.value.data['code'] == 'gpu_execution_timeout'
         assert caught.value.data['provider'] == 'CUDAExecutionProvider'
         assert not exits and not any(event['kind'] == 'mcp_tool_timed_out' for event in _events(tmp_path))
@@ -86,7 +94,7 @@ def test_observation_failure_preserves_the_tools_error_packet(monkeypatch, tmp_p
     def broken_observation(_):
         raise RuntimeError('observation failed')
 
-    monkeypatch.setattr(tool_runtime, '_result_outcome', broken_observation)
+    monkeypatch.setattr(tool_audit, 'result_outcome', broken_observation)
     wrapped = tool_runtime.mcp_tool_guard('recall')(lambda ctx=None: result)
     assert wrapped() is result
     assert result.is_error
@@ -107,13 +115,13 @@ def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch,
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_slow)
     try:
-        with pytest.raises(tool_runtime.MCPError) as exc_info:
+        with pytest.raises(MCPError) as exc_info:
             wrapped()
         # The response must precede the running body's completion. This
         # detects a blocking executor shutdown without a machine-speed bound.
         assert not completed.is_set()
         err = exc_info.value
-        assert err.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
+        assert err.code == MCP_TOOL_TIMEOUT_ERROR_CODE
         assert err.data['tool'] == 'recall'
         assert any(ev['kind'] == 'mcp_tool_timed_out' for ev in _events(tmp_path))
     finally:
@@ -150,7 +158,7 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_blocked)
     try:
-        with pytest.raises(tool_runtime.MCPError):
+        with pytest.raises(MCPError):
             wrapped()
         controller = get_quiescence_controller()
         assert dict(controller.snapshot().active_units) == {'mcp-tool-execution': 1}
@@ -178,7 +186,7 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_stuck)
 
-    with pytest.raises(tool_runtime.MCPError):
+    with pytest.raises(MCPError):
         wrapped()
 
     deadline = time.monotonic() + 0.5
@@ -186,7 +194,7 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
         time.sleep(0.01)
     release.set()
 
-    assert exits == [tool_runtime.MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
+    assert exits == [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
     events = _events(tmp_path)
     assert any(ev['kind'] == 'mcp_tool_timeout_hard_exit' for ev in events)
 
@@ -205,15 +213,15 @@ def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch):
     monkeypatch.setattr(tool_runtime.threading, 'Thread', _UnstartableThread)
     monkeypatch.setattr(tool_runtime, '_hard_exit', lambda code: exits.append(code))
     monkeypatch.setattr(
-        tool_runtime,
-        '_emit_tool_timeout_hard_exit_event',
+        tool_audit,
+        'emit_timeout_hard_exit',
         lambda name, client, seconds: events.append((name, client, seconds)),
     )
 
     cancel = tool_runtime._schedule_timeout_hard_exit('recall', 'client', 5.0)
 
     assert isinstance(cancel, threading.Event)
-    assert exits == [tool_runtime.MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
+    assert exits == [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
     assert events == [('recall', 'client', 5.0)]
 
 
@@ -240,11 +248,11 @@ def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, t
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_broken)
 
-    with pytest.raises(tool_runtime.MCPError) as exc_info:
+    with pytest.raises(MCPError) as exc_info:
         wrapped()
 
     err = exc_info.value
-    assert err.code == tool_runtime.MCP_TOOL_CONFIG_ERROR_CODE
+    assert err.code == MCP_TOOL_CONFIG_ERROR_CODE
     assert err.data['error_type'] == 'EmbedderMismatchError'
     assert 'daecore refresh' in err.data['action_hint']
     assert any(ev['kind'] == 'mcp_tool_config_error' for ev in _events(tmp_path))
@@ -269,11 +277,11 @@ def test_guard_converts_store_fs_refusal_when_timeout_is_disabled(monkeypatch, t
 
     wrapped = tool_runtime.mcp_tool_guard('remember')(_unsafe)
 
-    with pytest.raises(tool_runtime.MCPError) as exc_info:
+    with pytest.raises(MCPError) as exc_info:
         wrapped()
 
     err = exc_info.value
-    assert err.code == tool_runtime.MCP_TOOL_CONFIG_ERROR_CODE
+    assert err.code == MCP_TOOL_CONFIG_ERROR_CODE
     assert err.data['error_type'] == 'StoreFsUnsafeError'
     assert 'drive-remote' in err.message
     assert 'daecore store relocate' in err.data['action_hint']
@@ -295,7 +303,7 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
     monkeypatch.setattr(serving_context(), 'config', lambda: config)
     monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-    monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
+    monkeypatch.setattr('daecore.memory.forget.forget_watermark', lambda _config: False)
 
     def guard(checked):
         probes.append(checked)
@@ -308,7 +316,7 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
     )
 
     assert wrapped() == 'ok'
-    with pytest.raises(tool_runtime.MCPError) as exc_info:
+    with pytest.raises(MCPError) as exc_info:
         wrapped()
 
     assert calls == ['called']
@@ -320,7 +328,6 @@ def test_health_tool_remains_available_without_active_store_preflight(
     monkeypatch,
 ):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
-    monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
     monkeypatch.setattr(
         'daecore.storage.database.ensure_active_config_filesystems',
         lambda *_args, **_kwargs: pytest.fail('health must remain diagnostic'),
@@ -340,13 +347,13 @@ def test_locked_store_refuses_every_content_tool_structurally(monkeypatch):
         wrapped = tool_runtime.mcp_tool_guard('recall')(
             lambda ctx=None: pytest.fail('locked content handler must not run')
         )
-        with pytest.raises(tool_runtime.MCPError) as exc_info:
+        with pytest.raises(MCPError) as exc_info:
             wrapped()
     finally:
         lock_state.clear_locked()
 
     err = exc_info.value
-    assert err.code == tool_runtime.MCP_TOOL_STORE_LOCKED_ERROR_CODE
+    assert err.code == MCP_TOOL_STORE_LOCKED_ERROR_CODE
     assert err.data['store_locked'] is True
     assert 'OS keychain' in err.message
 
@@ -368,20 +375,18 @@ def test_locked_store_keeps_health_tool_available(monkeypatch):
 def test_locked_store_precedes_recall_breach_probe(monkeypatch):
     """Locked mode is content-blind, so it cannot inspect breach state first."""
     from daecore.security import lock_state
-    from daecore.server import tool_runtime
 
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
     monkeypatch.setattr(
-        tool_runtime,
-        '_assert_recall_breach_gate',
-        lambda _name: pytest.fail('breach state must not be read while locked'),
+        'daecore.assurance.integrity.breach.BreachWatcher',
+        lambda _home: pytest.fail('breach state must not be read while locked'),
     )
     wrapped = tool_runtime.mcp_tool_guard(
         'recall', breach_check=True,
     )(lambda ctx=None: 'must not run')
     lock_state.set_locked('test keychain unavailable')
     try:
-        with pytest.raises(tool_runtime.MCPError) as raised:
+        with pytest.raises(MCPError) as raised:
             wrapped()
     finally:
         lock_state.clear_locked()

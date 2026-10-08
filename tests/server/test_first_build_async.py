@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.shared.exceptions import MCPError
 
-from daecore.server import lifecycle, model_residency, readiness, tool_runtime
+from daecore.server import content_access, lifecycle, model_residency, readiness
 from tests._helpers.serving_index import config_for_index, publish_index
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -94,13 +94,13 @@ def test_initial_readiness_waits_for_publication_and_tools_report_building(monke
 
     with lifecycle.ServingContext(config_for_index(base)) as serving:
         monkeypatch.setattr(serving.index_rebuilds, 'rebuild', build)
-        monkeypatch.setattr(tool_runtime, 'get_context', lambda: serving)
+        monkeypatch.setattr(content_access, 'get_context', lambda: serving)
         try:
             serving.readiness.begin()
             assert entered.wait(5)
             assert serving.readiness.snapshot().phase == readiness.PHASE_WARMING
             with pytest.raises(MCPError) as caught:
-                tool_runtime._assert_content_path_warm('recall')
+                content_access.check_content_access('recall', content_readiness=True)
             assert caught.value.data == {'index_building': True, 'retryable': True, 'retry_after_sec': 5}
             assert not base.exists()
         finally:
@@ -115,7 +115,7 @@ def test_external_refresh_recovers_initial_readiness_without_restarting(monkeypa
     base = tmp_path / 'index.db'
     with lifecycle.ServingContext(config_for_index(base)) as serving:
         monkeypatch.setattr(serving.index_rebuilds, 'rebuild', lambda: False)
-        monkeypatch.setattr(tool_runtime, 'get_context', lambda: serving)
+        monkeypatch.setattr(content_access, 'get_context', lambda: serving)
         serving.readiness.begin()
         failed = serving.readiness.wait(5)
         assert failed.failure_class == readiness.FAILURE_INDEX_UNAVAILABLE
@@ -124,9 +124,9 @@ def test_external_refresh_recovers_initial_readiness_without_restarting(monkeypa
         serving.readiness.begin()
         assert serving.readiness.snapshot() == failed, 'unchanged failure started an automatic retry loop'
         publish_index(base)
-        tool_runtime._wait_content_path_ready(5)
+        content_access.wait_content_path_ready(5)
         assert serving.readiness.wait(5).ready
-        tool_runtime._assert_content_path_warm('recall')
+        content_access.check_content_access('recall', content_readiness=True)
         assert serving.searcher().generation == 1
 
 

@@ -23,7 +23,8 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import Implementation
 
 from daecore.relay_support.protocol import EPISODE_META_KEY
-from daecore.server import tool_runtime
+from daecore.server import content_access, tool_requests, tool_runtime
+from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
 
 
 def _rows(home: Path) -> list[dict]:
@@ -48,29 +49,29 @@ def _ctx(tool: str, arguments: dict | None):
 def armed(monkeypatch):
     """Registry armed with one tool, and the request path otherwise inert."""
     monkeypatch.setattr(
-        tool_runtime, '_TOOL_ARGUMENT_NAMES',
+        tool_requests, '_TOOL_ARGUMENT_NAMES',
         {'supersede_memory': frozenset({
             'target_memory_id', 'correction_reason', 'new_content',
             'citations', 'reason_citations', 'model',
         })},
     )
-    monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', set())
+    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', set())
     monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30)
 
 
 def _invoke(ctx, call_next):
-    return asyncio.run(tool_runtime.ToolRequestMiddleware()(ctx, call_next))
+    return asyncio.run(tool_requests.ToolRequestMiddleware()(ctx, call_next))
 
 
 @pytest.mark.parametrize('audit_fails', [False, True], ids=['audit-written', 'audit-unavailable'])
 def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypatch, audit_fails):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', {'supersede_memory'})
+    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'supersede_memory'})
 
     async def wait_for_readiness(_timeout):  # pragma: no cover - must not run
         raise AssertionError('invalid call waited for model readiness')
 
-    monkeypatch.setattr(tool_runtime, '_wait_content_path_ready_async', wait_for_readiness)
+    monkeypatch.setattr(content_access, 'wait_content_path_ready_async', wait_for_readiness)
     if audit_fails:
         from daecore.observability import event_log
 
@@ -92,33 +93,18 @@ def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypa
         }), call_next)
 
     assert not reached, 'the tool ran despite an unknown argument'
-    assert caught.value.code == tool_runtime.MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
+    assert caught.value.code == MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
     message = caught.value.error.message
     assert 'corrected_content' in message, message
     # The whole point: the caller is told what IS accepted.
     assert 'new_content' in message, message
     assert 'target_memory_id' in message, message
+    # Nothing is proposed: `corrected_content` is nearest `correction_reason`, not the intended
+    # `new_content`, so a confident suggestion would send the caller to the wrong argument.
+    assert 'did you mean' not in message.lower(), message
     data = caught.value.error.data
     assert data['unknown_arguments'] == ['corrected_content']
     assert 'new_content' in data['accepted_arguments']
-
-
-def test_refusal_never_guesses_a_replacement(armed, tmp_path, monkeypatch):
-    """`corrected_content` is closest to `correction_reason`, not `new_content`.
-
-    A confident wrong suggestion sends the caller to the wrong parameter, so
-    the refusal lists the accepted set and proposes nothing.
-    """
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-
-    async def call_next(_ctx):  # pragma: no cover - must not run
-        raise AssertionError('dispatched')
-
-    with pytest.raises(MCPError) as caught:
-        _invoke(_ctx('supersede_memory', {'corrected_content': 'x'}), call_next)
-
-    message = caught.value.error.message.lower()
-    assert 'did you mean' not in message, message
 
 
 def test_unknown_argument_leaves_an_audit_row(armed, tmp_path, monkeypatch):
@@ -158,23 +144,6 @@ def test_known_arguments_dispatch_unchanged(armed, tmp_path, monkeypatch):
     assert row['arguments'] == ['correction_reason', 'new_content', 'target_memory_id']
 
 
-def test_missing_and_mistyped_arguments_still_reach_the_sdk(armed, tmp_path, monkeypatch):
-    """Only unknown NAMES are screened here.
-
-    A missing or wrong-typed field already produces a message naming the
-    field, so the SDK's own validation stays the one owner of those.
-    """
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-
-    async def call_next(_ctx):
-        return 'dispatched'
-
-    assert _invoke(_ctx('supersede_memory', {}), call_next) == 'dispatched'
-    assert _invoke(
-        _ctx('supersede_memory', {'target_memory_id': 12345}), call_next,
-    ) == 'dispatched'
-
-
 def test_tool_absent_from_the_registry_passes_through(armed, tmp_path, monkeypatch):
     """The screen never invents a contract for a tool it has not been told about."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -199,21 +168,25 @@ def test_screen_is_armed_from_the_published_schema() -> None:
     import daecore.server.application as srv
 
     tools = {tool.name: tool for tool in asyncio.run(srv.mcp.list_tools())}
-    assert tool_runtime._TOOL_ARGUMENT_NAMES, 'hardening did not arm the screen'
-    assert set(tool_runtime._TOOL_ARGUMENT_NAMES) == set(tools)
+    assert tool_requests._TOOL_ARGUMENT_NAMES, 'hardening did not arm the screen'
+    assert set(tool_requests._TOOL_ARGUMENT_NAMES) == set(tools)
     for name, tool in tools.items():
-        assert tool_runtime._TOOL_ARGUMENT_NAMES[name] == frozenset(
+        assert tool_requests._TOOL_ARGUMENT_NAMES[name] == frozenset(
             tool.input_schema.get('properties', {})
         ), name
 
 
 @pytest.mark.parametrize('mode', ['legacy', '2026-07-28'])
 def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tmp_path, mode):
-    """Exercise the real middleware and SDK validator through both wire protocols."""
-    monkeypatch.setattr(tool_runtime, '_TOOL_ARGUMENT_NAMES', {})
-    monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', set())
+    """Exercise the real middleware and SDK validator through both wire protocols.
+
+    Only unknown NAMES are screened by the middleware: a missing or wrong-typed field already produces a
+    message naming the field, so the SDK's own validation stays the one owner of those.
+    """
+    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_NAMES', {})
+    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', set())
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    app = MCPServer('argument-refusal', middleware=[tool_runtime.ToolRequestMiddleware()])
+    app = MCPServer('argument-refusal', middleware=[tool_requests.ToolRequestMiddleware()])
     reached = []
 
     @app.tool()
@@ -221,7 +194,7 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
         reached.append(value)
         return {'value': value}
 
-    tool_runtime.harden_registered_tool_arguments(app)
+    tool_requests.harden_registered_tool_arguments(app)
 
     async def run():
         async with Client(
@@ -233,7 +206,7 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
                     'probe', {'value': 7, 'wrong_name': 'private argument value'},
                     meta={EPISODE_META_KEY: 'ep-argument-retry'},
                 )
-            assert caught.value.code == tool_runtime.MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
+            assert caught.value.code == MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
             assert caught.value.data['unknown_arguments'] == ['wrong_name']
             assert caught.value.data['accepted_arguments'] == ['value']
             assert 'private argument value' not in str(caught.value)

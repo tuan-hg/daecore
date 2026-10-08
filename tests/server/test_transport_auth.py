@@ -169,7 +169,7 @@ def test_public_health_answers_while_mcp_reads_config_under_construction(
     import httpx
 
     from daecore import config
-    from daecore.server import tool_runtime
+    from daecore.server import tool_requests
     from daecore.server.lifecycle import get_context
     from tests._helpers.serving_index import config_for_index
 
@@ -206,7 +206,7 @@ def test_public_health_answers_while_mcp_reads_config_under_construction(
             answered.set()
 
         ctx = SimpleNamespace(method='tools/call', params={'name': 'remember', 'arguments': {}})
-        middleware = tool_runtime.ToolRequestMiddleware()
+        middleware = tool_requests.ToolRequestMiddleware()
         tool = asyncio.create_task(middleware(ctx, next_call))
         read = asyncio.create_task(health())
         await asyncio.wait_for(asyncio.gather(tool, read), timeout=5.0)

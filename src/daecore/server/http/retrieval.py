@@ -97,7 +97,7 @@ async def retrieval(request):
     serving = get_context()
 
     def _execute_retrieval():
-        from daecore.server.tool_runtime import check_content_access
+        from daecore.server.content_access import check_content_access
 
         with serving.request():
             check_content_access('retrieval', breach_check=True, content_readiness=parsed.mode == 'search')
@@ -173,7 +173,7 @@ async def retrieval(request):
         ).to_payload()
         return JSONResponse(response_payload, status_code=503)
     except Exception as exc:  # noqa: BLE001 - closed daemon envelope
-        from daecore.server.tool_runtime import content_error
+        from daecore.server.content_access import content_error
 
         refusal = content_error('retrieval', 'cli', exc)
         if refusal is not None:

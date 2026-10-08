@@ -6,8 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
+from mcp.shared.exceptions import MCPError
 
-from daecore.server import lifecycle, model_residency, tool_runtime
+from daecore.server import content_access, lifecycle, model_residency, tool_runtime
+from daecore.server.tool_codes import MCP_TOOL_WARMING_ERROR_CODE
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -88,10 +90,10 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
                 import asyncio
 
                 asyncio.run(asyncio.wait_for(
-                    tool_runtime._wait_content_path_ready_async(60), timeout=1,
+                    content_access.wait_content_path_ready_async(60), timeout=1,
                 ))
             else:
-                with pytest.raises(tool_runtime.MCPError) as caught:
+                with pytest.raises(MCPError) as caught:
                     clients.submit(recall).result(1)
                 assert caught.value.data['models_warming'] is True
                 assert caught.value.data['retryable'] is True
@@ -120,10 +122,10 @@ def test_preparation_refusal_after_admission_keeps_its_structured_retry(monkeypa
     def body():
         raise ModelStagingInProgress('model preparation is busy')
 
-    with pytest.raises(tool_runtime.MCPError) as caught:
+    with pytest.raises(MCPError) as caught:
         tool_runtime.run_mcp_tool('recall', None, body, content_readiness=True)
     error = caught.value
-    assert error.code == tool_runtime.MCP_TOOL_WARMING_ERROR_CODE
+    assert error.code == MCP_TOOL_WARMING_ERROR_CODE
     assert error.data['models_staging'] is True
     assert error.data['retryable'] is True
     assert error.data['retry_after_sec'] > 5

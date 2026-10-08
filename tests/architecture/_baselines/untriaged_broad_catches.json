@@ -250,14 +250,8 @@
   "record_written: except Exception": 2
  },
  "src/daecore/server/tool_runtime.py": {
-  "_emit_late_finish_event: except Exception": 1,
-  "_emit_tool_busy_event: except Exception": 1,
-  "_emit_tool_config_error_event: except Exception": 1,
-  "_emit_tool_timeout_event: except Exception": 1,
-  "_emit_tool_timeout_hard_exit_event: except Exception": 1,
   "_release_slot_when_done._settle: except BaseException": 1,
   "_resolve_timeout_hard_exit_seconds: except Exception": 1,
-  "content_error: except Exception": 1,
   "mcp_tool_guard._decorate._wrapped: except Exception": 1
  },
  "src/daecore/server/tools/admin.py": {

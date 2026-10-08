@@ -7,6 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mcp.shared.exceptions import MCPError
+
+from daecore.server.tool_codes import MCP_TOOL_OPERATION_REFUSED_ERROR_CODE
 
 
 @pytest.fixture(autouse=True)
@@ -46,21 +49,21 @@ def test_write_audit_tools_are_the_six_public_write_tools() -> None:
 
 def _through_middleware(tool_name: str, call):
     """Run ``call`` as the SDK would, inside the request middleware."""
-    from daecore.server import tool_runtime
+    from daecore.server import tool_requests
 
     async def call_next(_ctx):
         return call()
 
     ctx = SimpleNamespace(method='tools/call', params={'name': tool_name, 'arguments': {}})
-    return asyncio.run(tool_runtime.ToolRequestMiddleware()(ctx, call_next))
+    return asyncio.run(tool_requests.ToolRequestMiddleware()(ctx, call_next))
 
 
 @pytest.fixture
 def unscreened(monkeypatch):
     """These handlers take no published arguments, so no name is screened."""
-    from daecore.server import tool_runtime
+    from daecore.server import tool_requests
 
-    monkeypatch.setattr(tool_runtime, '_TOOL_ARGUMENT_NAMES', {})
+    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_NAMES', {})
 
 
 def test_guarded_write_tool_leaves_one_completed_row(tmp_path, monkeypatch, unscreened) -> None:
@@ -164,8 +167,8 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch, unscree
     from daecore.server import tool_runtime
 
     def refuse(name, ctx, fn, **kw):
-        raise tool_runtime.MCPError(
-            code=tool_runtime.MCP_TOOL_OPERATION_REFUSED_ERROR_CODE,
+        raise MCPError(
+            code=MCP_TOOL_OPERATION_REFUSED_ERROR_CODE,
             message='operation refused',
         )
 
@@ -175,7 +178,7 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch, unscree
     def merge_memories(ctx=None) -> str:
         return 'never reached'
 
-    with pytest.raises(tool_runtime.MCPError):
+    with pytest.raises(MCPError):
         _through_middleware('merge_memories', lambda: merge_memories(ctx=None))
     [row] = _rows(tmp_path)
     assert (row['kind'], row['outcome'], row['code']) == ('write_audit', 'error', 'operation_refused')

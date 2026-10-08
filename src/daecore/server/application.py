@@ -11,7 +11,7 @@ from daecore.retrieval.searcher import RRF_K_DEFAULT
 from daecore.server._utils import _resource_json
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import require_public_mcp_tool_inventory
-from daecore.server.tool_runtime import ToolRequestMiddleware, harden_registered_tool_arguments
+from daecore.server.tool_requests import ToolRequestMiddleware, harden_registered_tool_arguments
 from daecore.server.tools import admin, browse, correction, explore, inspect, memory, recall
 from daecore.storage.index import profiles
 

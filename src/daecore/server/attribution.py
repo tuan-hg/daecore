@@ -1,7 +1,7 @@
 """Shared MCP request attribution: agent runtime + connection-episode identity.
 
 Single owner of the (agent_runtime, agent_session) contract consumed by
-search telemetry, the rate limiter, and tool_runtime. Under MCP SDK v2 the
+search telemetry, the rate limiter, and the tool-call audit. Under MCP SDK v2 the
 ``ServerSession`` handlers receive is a per-request proxy, so an identity
 stamped on it dies with the request; the durable carriers are, in precedence
 order:
