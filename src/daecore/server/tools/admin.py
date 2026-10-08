@@ -171,7 +171,7 @@ def health(ctx: Context | None = None) -> HealthPacket:
             if not profile.exists and index_state != 'building':
                 notices.append({'code': 'index_missing', 'message': 'No corpus index is available.',
                                 'action': 'Run daecore refresh.'})
-        except Exception as exc:  # noqa: BLE001 untriaged - Index failure must not hide canonical memory readiness.
+        except Exception as exc:  # noqa: BLE001 - index failure must not hide memory readiness
             notices.append({**tool_notice('corpus_index_unavailable', reason=f'{type(exc).__name__}: {exc}'),
                             'action': 'Run daecore doctor --deep.'})
 

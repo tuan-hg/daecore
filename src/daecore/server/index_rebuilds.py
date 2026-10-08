@@ -14,6 +14,24 @@ from daecore.server.work import ServingClosed, ServingWork
 _FIRST_BUILD = 'daecore-first-build'
 
 
+def _record_build_error(error: str, chunk_count: int = 0) -> None:
+    """Durable evidence of a daemon-driven build, which has no exit code an operator reads.
+
+    The append is best-effort and reports its own write failures.
+    """
+    from daecore.server.watch_events import _append_reindex_event
+
+    _append_reindex_event({
+        "kind": "error",
+        "source_path": "<automatic-index-build>",
+        "error": error,
+        "inserted": 0,
+        "deleted": 0,
+        "unchanged": 0,
+        "chunk_count": chunk_count,
+    })
+
+
 class IndexRebuilds:
     """Schedule, admit and run the daemon's automatic builds under the generation lease.
 
@@ -58,7 +76,7 @@ class IndexRebuilds:
             return
         try:
             swapped = self._run_automatic_index_build()
-        except Exception as exc:  # noqa: BLE001 untriaged
+        except Exception as exc:  # noqa: BLE001 - a failed first build is reported; refresh can retry it
             print(f'daecore: first index build failed ({exc})', file=sys.stderr)
             return
         print(
@@ -201,20 +219,7 @@ class IndexRebuilds:
                     category = "build identity invalid"
                 else:
                     category = "build failed"
-                try:
-                    from daecore.server.watch_events import _append_reindex_event
-
-                    _append_reindex_event({
-                        "kind": "error",
-                        "source_path": "<automatic-index-build>",
-                        "error": f"{category}: {type(exc).__name__}",
-                        "inserted": 0,
-                        "deleted": 0,
-                        "unchanged": 0,
-                        "chunk_count": 0,
-                    })
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
+                _record_build_error(f"{category}: {type(exc).__name__}")
                 print(
                     f"daecore: background {category} ({exc}); existing index unchanged",
                     file=sys.stderr,
@@ -224,20 +229,9 @@ class IndexRebuilds:
                 error_type = str(
                     result.get("memory_projection_error_type") or "unknown error"
                 )
-                try:
-                    from daecore.server.watch_events import _append_reindex_event
-
-                    _append_reindex_event({
-                        "kind": "error",
-                        "source_path": "<automatic-index-build>",
-                        "error": f"memory projection degraded: {error_type}",
-                        "inserted": 0,
-                        "deleted": 0,
-                        "unchanged": 0,
-                        "chunk_count": int(result.get("chunk_count", 0)),
-                    })
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
+                _record_build_error(
+                    f"memory projection degraded: {error_type}", int(result.get("chunk_count", 0)),
+                )
                 print(
                     f"daecore: background rebuild published with memory projection "
                     f"degraded ({error_type})",
@@ -251,20 +245,9 @@ class IndexRebuilds:
                 # because a daemon-driven build has no exit code an operator reads.
                 # Checked independently of the projection above: one result can
                 # carry both.
-                try:
-                    from daecore.server.watch_events import _append_reindex_event
-
-                    _append_reindex_event({
-                        "kind": "error",
-                        "source_path": "<automatic-index-build>",
-                        "error": f"publication incomplete: {publication_incomplete}",
-                        "inserted": 0,
-                        "deleted": 0,
-                        "unchanged": 0,
-                        "chunk_count": int(result.get("chunk_count", 0)),
-                    })
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
+                _record_build_error(
+                    f"publication incomplete: {publication_incomplete}", int(result.get("chunk_count", 0)),
+                )
                 print(
                     f"daecore: background rebuild published with its publication "
                     f"incomplete ({publication_incomplete})",

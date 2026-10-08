@@ -7,10 +7,12 @@ authoritative inventory instead of retaining an unbounded stale event log.
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -233,11 +235,8 @@ class CoalescingChangeQueue:
                     )
             self._ensure_worker_locked()
             self._condition.notify_all()
-        if overflow is not None and self._on_overflow is not None:
-            try:
-                self._on_overflow(*overflow)
-            except Exception:  # noqa: BLE001 untriaged
-                pass
+        if overflow is not None:
+            self._report(self._on_overflow, *overflow)
         return True
 
     def request_scope_recovery(self, scope: str, *, payload: Any) -> bool:
@@ -486,12 +485,21 @@ class CoalescingChangeQueue:
         )
 
     def _emit_exhausted(self, exhausted: tuple[str, int, str] | None) -> None:
-        if exhausted is None or self._on_exhausted is None:
+        if exhausted is not None:
+            self._report(self._on_exhausted, *exhausted)
+
+    def _report(self, observer: Callable[..., Any] | None, *args) -> None:
+        """Tell an observer; its failure is noted and never stops the queue."""
+        if observer is None:
             return
         try:
-            self._on_exhausted(*exhausted)
-        except Exception:  # noqa: BLE001 untriaged
-            pass
+            observer(*args)
+        except Exception as exc:  # noqa: BLE001 - an observer's failure must not stop the queue
+            # The note is best-effort too: a closed or broken stderr loses it,
+            # never the queue's own retry bookkeeping.
+            with suppress(OSError, ValueError):
+                print(f'daecore: {self.name} queue could not report ({type(exc).__name__}: {exc})',
+                      file=sys.stderr)
 
     def _run_batch(
         self,
@@ -802,11 +810,7 @@ class CoalescingChangeQueue:
                 )
             return outcome, None, _UNCHANGED_PAYLOAD
         except Exception as exc:  # noqa: BLE001 - one callback must not kill the worker
-            if self._on_error is not None:
-                try:
-                    self._on_error(kind, identity, exc)
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
+            self._report(self._on_error, kind, identity, exc)
             return QueueOutcome.RETRY, exc, _UNCHANGED_PAYLOAD
 
 

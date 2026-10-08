@@ -44,7 +44,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             t = time.perf_counter()
             get_context().watchers.start_corpus()
             _profile('file_watcher_start', (time.perf_counter() - t) * 1000)
-        except Exception as exc:  # noqa: BLE001 untriaged
+        except Exception as exc:  # noqa: BLE001 - one service failing to start must not stop boot
             print(f"daecore: file watcher boot failed ({exc})", file=sys.stderr)
         # Sibling to the watcher, never nested inside it: a corpus-watching
         # failure must not strand mirrored native memory.
@@ -52,7 +52,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             t = time.perf_counter()
             get_context().watchers.start_native()
             _profile('native_memory_sync_start', (time.perf_counter() - t) * 1000)
-        except Exception as exc:  # noqa: BLE001 untriaged
+        except Exception as exc:  # noqa: BLE001 - one service failing to start must not stop boot
             print(f"daecore: native memory sync boot failed ({exc})", file=sys.stderr)
     _run_boot_housekeeping(_profile)
 

@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from daecore.daemon.identity import (
@@ -199,7 +200,7 @@ def _host_sandboxes_cached(
         started = serving is not None and serving.run_background(
             'daecore-host-sandboxes', lambda: _plan_host_sandboxes(stamp),
         )
-    except Exception as exc:  # noqa: BLE001 untriaged - A later health read can retry an unavailable worker.
+    except Exception as exc:  # noqa: BLE001 - a later health read retries an unavailable worker
         started = False
         print(f'daecore: host sandbox planning deferred ({exc})', file=sys.stderr)
     if not started:
@@ -233,7 +234,11 @@ def _accelerator_info_cached() -> dict | None:
                 ', '.join(_ACCEL_LABELS.get(p, p) for p in provs) if provs else 'CPU'
             )
             _ACCEL_INFO_CACHE = {'providers': provs, 'label': label}
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception as exc:  # noqa: BLE001 - health reports no accelerator rather than failing
+            # Cached for the process lifetime, so say once why it is missing;
+            # a closed or broken stderr loses only the note.
+            with suppress(OSError, ValueError):
+                print(f'daecore: accelerator detection failed ({type(exc).__name__}: {exc})', file=sys.stderr)
             _ACCEL_INFO_CACHE = None
         _ACCEL_INFO_DONE = True
         return _ACCEL_INFO_CACHE
@@ -375,7 +380,7 @@ def _identity_block(serving) -> dict:
         from daecore.daemon.drain import get_controller as _drain_get
         controller = _drain_get()
         drain_block = {'state': controller.state.value}
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - the identity stays readable; drain state reads unknown
         drain_block = {'state': 'unknown', 'error': str(exc)}
 
     from daecore import __version__
@@ -393,7 +398,7 @@ def _identity_block(serving) -> dict:
 def _models_warm() -> bool:
     try:
         return bool(get_context().is_warm())
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - health remains available; an unreadable context reads cold
         return False
 
 
@@ -442,7 +447,7 @@ def _attachments_block() -> dict | None:
     registry = server_attachments._attachment_registry()
     try:
         return registry.snapshot() if registry is not None else None
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - health leaves out a block it cannot read
         return None
 
 
@@ -450,14 +455,14 @@ def _in_flight() -> int:
     try:
         from daecore.daemon.drain import get_controller as _inflight_get
         return _inflight_get().active_request_count
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - health remains available if drain state is broken
         return 0
 
 
 def _readiness_block() -> dict | None:
     try:
         return get_context().readiness.snapshot().payload()
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - health leaves out a block it cannot read
         return None
 
 
@@ -469,7 +474,7 @@ def _posture_block() -> dict | None:
     """
     try:
         return _home_posture().as_dict()
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - health reports the posture failure instead of failing
         return {'error': str(exc)}
 
 

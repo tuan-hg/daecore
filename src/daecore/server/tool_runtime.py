@@ -107,7 +107,7 @@ def mcp_tool_guard(
                     result.validate(fn)
                 try:
                     outcome = tool_audit.result_outcome(result)
-                except Exception:  # noqa: BLE001 untriaged - Observability cannot alter the completed tool result.
+                except Exception:  # noqa: BLE001 - observability cannot alter a completed tool result
                     outcome = 'outcome_unavailable'
             except BaseException as exc:
                 # Every refusal the runtime raises is an `MCPError`; its code
@@ -424,7 +424,7 @@ def _resolve_timeout_hard_exit_seconds() -> float:
             raise ValueError('the hard-exit grace is not a number')
         # Bounded by the longest deadline the server holds, so one platform wait covers it.
         return min(max(0.0, grace), protocol.MAX_TOOL_TIMEOUT_SEC)
-    except Exception:  # noqa: BLE001 untriaged
+    except ValueError:
         return float(
             envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'].default
         )
@@ -497,20 +497,16 @@ def _release_slot_when_done(
     hard_exit_cancel: threading.Event | None = None,
 ) -> None:
     def _settle(_future: Future) -> None:
-        try:
-            _future.result()
-        except BaseException:  # noqa: BLE001 untriaged
-            pass
-        finally:
-            if hard_exit_cancel is not None:
-                hard_exit_cancel.set()
-            # The deadline can expire while admission is still running. Read
-            # the worker's timestamp only after completion; capturing a value
-            # at timeout would invent a start for a body that had not run yet.
-            elapsed_ms = ((time.perf_counter() - execution_started_at[0]) * 1000
-                          if execution_started_at else 0.0)
-            _release_worker_slot()
-            tool_audit.emit_late_finish(tool_name, client_id, elapsed_ms)
+        # The waiting caller owns the body's outcome; this observes only its end.
+        if hard_exit_cancel is not None:
+            hard_exit_cancel.set()
+        # The deadline can expire while admission is still running. Read
+        # the worker's timestamp only after completion; capturing a value
+        # at timeout would invent a start for a body that had not run yet.
+        elapsed_ms = ((time.perf_counter() - execution_started_at[0]) * 1000
+                      if execution_started_at else 0.0)
+        _release_worker_slot()
+        tool_audit.emit_late_finish(tool_name, client_id, elapsed_ms)
 
     # Future owns its completion notification already; a second waiter thread
     # wastes the very thread resource this cleanup path is meant to protect.

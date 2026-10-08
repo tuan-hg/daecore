@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from daecore.observability import query_log
@@ -72,19 +73,18 @@ def _append_reindex_event(event: dict) -> None:
         full = {'ts': _dt.now(_UTC).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z', **event}
         issues = validate_event_record('reindex_events', full, file=path.name)
         if issues:
-            print(
-                f"daecore reindex_log: dropped invalid event ({issues[0].message})",
-                file=sys.stderr,
-            )
+            _note(f"daecore reindex_log: dropped invalid event ({issues[0].message})")
             return
         line = _json.dumps(full, ensure_ascii=False, separators=(',', ':')) + '\n'
         _rotate_append(path, line)
     except OSError as e:
-        print(
-            f"daecore reindex_log: append failed "
-            f"({type(e).__name__}: {e})",
-            file=sys.stderr,
-        )
+        _note(f"daecore reindex_log: append failed ({type(e).__name__}: {e})")
+
+
+def _note(message: str) -> None:
+    """Tell stderr why an event was not kept; a closed or broken stderr loses only the note."""
+    with suppress(OSError, ValueError):
+        print(message, file=sys.stderr)
 
 
 def _stat_identity(path: Path) -> tuple[int, int] | None:

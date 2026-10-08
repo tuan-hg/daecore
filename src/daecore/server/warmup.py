@@ -147,7 +147,7 @@ class Warmup:
             if searcher is None:
                 try:
                     searcher = self._wait_for_first_index()
-                except BaseException as exc:  # noqa: BLE001 untriaged
+                except BaseException as exc:  # noqa: BLE001 - collected and reported after the parallel warm-up
                     index_err.append(exc)
                     return
             if not rerank_eager:
@@ -161,7 +161,7 @@ class Warmup:
                     # The embedder can briefly own the shared cache guard.
                     # Wait for that update, not for a competing bundle download.
                     searcher.reranker.prepare(cache_wait=True)
-            except BaseException as e:  # noqa: BLE001 untriaged
+            except BaseException as e:  # noqa: BLE001 - collected and reported after the parallel warm-up
                 rerank_err.append(e)
             rerank_dt[0] = (time.perf_counter() - t0) * 1000
 
@@ -192,7 +192,7 @@ class Warmup:
                 # load removes the first-real-recall penalty without competing
                 # accelerator work.
                 searcher.reranker.warm()
-            except BaseException as e:  # noqa: BLE001 untriaged
+            except BaseException as e:  # noqa: BLE001 - collected and reported after the parallel warm-up
                 rerank_err.append(e)
             rerank_prime_dt = (time.perf_counter() - t0) * 1000
 

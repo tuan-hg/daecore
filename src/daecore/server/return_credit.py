@@ -71,7 +71,7 @@ def record_written(recalled: ReturnedRecall, serving) -> None:
                     now=at,
                 )
                 outcome, credited = result["outcome"], len(result["credited"])
-    except Exception:  # noqa: BLE001 untriaged - Credit failure cannot retract an already-written response.
+    except Exception:  # noqa: BLE001 - credit cannot retract a written response; the event below records it
         pass
     try:
         from daecore.observability.event_log import append_mcp_event
@@ -82,7 +82,7 @@ def record_written(recalled: ReturnedRecall, serving) -> None:
             outcome=outcome,
             credited=credited,
         )
-    except Exception:  # noqa: BLE001 untriaged - Telemetry cannot break the completed response either.
+    except Exception:  # noqa: BLE001 - telemetry cannot break a completed response
         pass
 
 

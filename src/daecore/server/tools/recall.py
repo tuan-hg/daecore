@@ -540,7 +540,7 @@ def timeline(
         )
     except PageError as exc:
         return failed(exc.code, str(exc))
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - any storage failure is a structured refusal, never an empty page
         # Do not mislabel unavailable/corrupt storage as an empty timeline,
         # a transient cursor race or a bad request: arguments were refused
         # above. Doctor owns storage diagnostics.
@@ -607,7 +607,7 @@ def recent_context(
         return failed('activity_changed', str(exc))
     except ReadPoolUnavailable as exc:
         return failed('retrieval_busy', str(exc))
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - any storage failure is a structured refusal, never empty activity
         return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
     return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
                              audit={'records_read': len(page['items'])},

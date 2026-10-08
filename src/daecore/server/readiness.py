@@ -298,7 +298,7 @@ class ReadinessCoordinator:
                 # event permanently in WARMING.
                 try:
                     staging_refusal = required and _is_staging_refusal(exc)
-                except Exception as classification_exc:  # noqa: BLE001 untriaged
+                except Exception as classification_exc:  # noqa: BLE001 - an unclassifiable failure still settles
                     if required:
                         # A partially replaced runtime that cannot even load
                         # the typed model-error vocabulary cannot justify a
@@ -358,7 +358,7 @@ class ReadinessCoordinator:
                     detail='previous index warm-up is still finishing',
                     repair='daecore refresh',
                 )
-        except Exception as exc:  # noqa: BLE001 untriaged
+        except Exception as exc:  # noqa: BLE001 - a worker that cannot start still settles readiness
             # Required-model readiness must always settle. If the worker
             # cannot even start, leaving WARMING published forever would make
             # every recall spend its deadline on an event no thread can set.

@@ -21,6 +21,7 @@ from daecore.retrieval import freshness
 from daecore.server import watch_events, watch_queues
 from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.registry import load_registry
+from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 from tests._helpers.watching import wait_for
 
 
@@ -426,3 +427,16 @@ class WindowsNotifyMaskTests:
             assert 'WATCHDOG_FILE_NOTIFY_FLAGS' in winapi.read_directory_changes.__code__.co_names
         finally:
             winapi.WATCHDOG_FILE_NOTIFY_FLAGS = original
+
+
+@BROKEN_STREAM_ERRORS
+def test_an_unwritable_event_log_and_broken_stderr_lose_only_the_event(tmp_path, monkeypatch, stream_error):
+    blocked = tmp_path / 'a-file-not-a-directory'
+    blocked.write_text('')
+    monkeypatch.setattr(watch_events.query_log, 'reindex_log_path', lambda: blocked / 'reindex_events.jsonl')
+    monkeypatch.setattr(sys, 'stderr', BrokenStream(stream_error))
+
+    watch_events._append_reindex_event({
+        'kind': 'error', 'source_path': '<automatic-index-build>', 'error': 'build failed: OSError',
+        'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
+    })

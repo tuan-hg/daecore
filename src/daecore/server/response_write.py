@@ -7,6 +7,7 @@ import json
 import sys
 import threading
 import uuid
+from contextlib import suppress
 from types import SimpleNamespace
 
 import anyio
@@ -129,9 +130,10 @@ class ResponseWrite:
         try:
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(record_written, recalled, self._serving)
-        except Exception:  # noqa: BLE001 untriaged
-            # A failed worker admission cannot retract the transport write.
-            pass
+        except Exception as exc:  # noqa: BLE001 - a failed admission cannot retract the transport write
+            # The response is already written; a closed or broken stderr loses only the note.
+            with suppress(OSError, ValueError):
+                print(f"daecore: recall credit was not recorded ({type(exc).__name__}: {exc})", file=sys.stderr)
 
 
 class _StdioRequests:

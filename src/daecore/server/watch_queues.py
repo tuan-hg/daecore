@@ -455,7 +455,7 @@ class WatchQueues:
                 state = queue.snapshot()
                 if state.worker_running or state.inflight:
                     raise TimeoutError(f'{lane} change queue is still running')
-            except Exception as exc:  # noqa: BLE001 untriaged
+            except Exception as exc:  # noqa: BLE001 - collected and raised with the other shutdown failures
                 failures.append(exc)
             else:
                 with self._change_queues_lock:

@@ -7,6 +7,7 @@ Starlette plumbing is a thin layer over JSONResponse.
 """
 from __future__ import annotations
 
+import sys
 import types
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pytest
 
 from daecore.server import health as server_health
 from daecore.server.lifecycle import get_context as serving_context
+from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 
 
 class TestHealthTiers:
@@ -449,6 +451,26 @@ class TestHealthSnapshotVisibilityFields:
         snap = server_health._build_health_snapshot()
         assert snap['accelerator'] is None
         assert calls == []
+
+    @BROKEN_STREAM_ERRORS
+    def test_a_broken_stderr_still_settles_a_failed_detection(self, monkeypatch, tmp_path, stream_error):
+        self._reset(monkeypatch, tmp_path)
+        calls = []
+
+        def _failing_probe():
+            calls.append(1)
+            raise OSError('no accelerator driver')
+
+        monkeypatch.setattr(
+            'daecore.inference.accelerator.detect_accelerator_status',
+            _failing_probe,
+            raising=False,
+        )
+        monkeypatch.setattr(sys, 'stderr', BrokenStream(stream_error))
+
+        assert server_health._accelerator_info_cached() is None
+        assert server_health._accelerator_info_cached() is None
+        assert calls == [1]
 
     def test_accelerator_detection_is_memoized(self, monkeypatch, tmp_path):
         # /health must NOT re-run the (subprocess-spawning) GPU detection on

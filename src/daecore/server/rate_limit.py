@@ -191,7 +191,7 @@ def _emit_rate_limited_event(
             current_count=current_count,
             action_hint='agent should back off before retrying this MCP tool',
         )
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - telemetry must never affect the limiter
         pass
 
 

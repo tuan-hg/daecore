@@ -233,7 +233,7 @@ class ServingContext:
         failures = []
         try:
             self._watchers.close(timeout=max(0.0, deadline - time.monotonic()))
-        except Exception as exc:  # noqa: BLE001 untriaged
+        except Exception as exc:  # noqa: BLE001 - collected and raised with the other shutdown failures
             failures.append(exc)
         # Readiness waits observe stopping on their next bounded slice.
         self._work.cancel_attachments()
@@ -252,7 +252,7 @@ class ServingContext:
         if drainer is not None:
             try:
                 drainer.stop(timeout=max(0.0, deadline - time.monotonic()))
-            except Exception as exc:  # noqa: BLE001 untriaged
+            except Exception as exc:  # noqa: BLE001 - the drainer's failure is raised as an incomplete shutdown
                 raise ExceptionGroup(
                     'serving shutdown is incomplete; resources remain owned', [exc],
                 ) from None
@@ -275,7 +275,7 @@ class ServingContext:
             if callable(close):
                 try:
                     close()
-                except Exception as exc:  # noqa: BLE001 untriaged
+                except Exception as exc:  # noqa: BLE001 - every resource gets its close; failures are raised below
                     failures.append(exc)
                     pending.append(resource)
         self._pending_close = pending
@@ -612,7 +612,7 @@ class ServingContext:
             if cold is not None:
                 try:
                     self.start_warm()
-                except Exception as exc:  # noqa: BLE001 untriaged
+                except Exception as exc:  # noqa: BLE001 - the request still reports warming; a later one retries
                     print(f'daecore: background warm-up could not start ({exc})', file=sys.stderr)
                 raise ServingWarming(cold)
         return searcher
@@ -693,7 +693,7 @@ class ServingContext:
         def run():
             try:
                 self.warm()
-            except Exception as exc:  # noqa: BLE001 untriaged
+            except Exception as exc:  # noqa: BLE001 - a failed background warm-up is reported; a later request retries
                 print(f"daecore: recall warm-up failed ({exc})", file=sys.stderr)
 
         self.run_background('daecore-recall-warm', run)

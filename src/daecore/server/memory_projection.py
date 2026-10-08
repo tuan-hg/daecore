@@ -1,6 +1,7 @@
 """Canonical-memory projection into the served index under its generation lease."""
 from __future__ import annotations
 
+from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import connections
 
 
@@ -79,7 +80,7 @@ class MemoryProjection:
             finally:
                 try:
                     conn.close()
-                except Exception:  # noqa: BLE001 untriaged
+                except DB_ERRORS:  # nothing is left to undo after the commit
                     pass
 
     def links(self, record) -> None:
@@ -128,7 +129,7 @@ class MemoryProjection:
             finally:
                 try:
                     conn.close()
-                except Exception:  # noqa: BLE001 untriaged
+                except DB_ERRORS:  # nothing is left to undo after the commit
                     pass
 
     def project(self, record) -> None:

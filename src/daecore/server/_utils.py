@@ -33,5 +33,5 @@ def _memory_health_block() -> MemoryHealth:
             if store is None:
                 return MemoryHealth(posture='unavailable', error='Generated memory has not been initialized.')
             return MemoryHealth(posture='ready', counts=store.backend.health_counts())
-    except Exception as exc:  # noqa: BLE001 untriaged - Health remains useful when memory is unavailable.
+    except Exception as exc:  # noqa: BLE001 - health reports an unavailable store instead of failing
         return MemoryHealth(posture='unavailable', error=f'{type(exc).__name__}: {exc}')

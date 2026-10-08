@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import sys
 
 import anyio
 import pytest
 
 from daecore.server.response_write import ResponseWrite, _StdioRequests, _WrittenStdout
+from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 
 
 def _frame(body="evidence", request_id=7, **extra):
@@ -101,6 +103,22 @@ def test_exact_success_consumes_credit_once(monkeypatch, wire, status, expected)
     asyncio.run(write.finish(status=status))
     asyncio.run(write.finish(status=status))
     assert credits == (["bound evidence"] if expected else [])
+
+
+@BROKEN_STREAM_ERRORS
+def test_a_failed_credit_note_never_fails_the_written_response(monkeypatch, stream_error):
+    from daecore.server import return_credit
+
+    def refuse(_recalled, _serving):
+        raise RuntimeError('credit store unavailable')
+
+    monkeypatch.setattr(return_credit, "record_written", refuse)
+    monkeypatch.setattr(sys, "stderr", BrokenStream(stream_error))
+    write = ResponseWrite()
+    write.prepare(7, "evidence", "bound evidence")
+    write.append(json.dumps(_frame()).encode())
+
+    asyncio.run(write.finish(status=200))
 
 
 def test_split_sse_frame_and_notifications_preserve_the_exact_response(monkeypatch):

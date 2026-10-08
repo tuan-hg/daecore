@@ -15,7 +15,7 @@ async def admin_replace(request):
 
     try:
         payload = await request.json()
-    except Exception:  # noqa: BLE001 untriaged
+    except ValueError:  # a malformed body reads as an empty request
         payload = {}
     if not isinstance(payload, dict):
         payload = {}
@@ -84,7 +84,7 @@ async def maintenance_quiesce(request):
 
     try:
         payload = await request.json()
-    except Exception:  # noqa: BLE001 untriaged
+    except ValueError:  # a malformed body reads as an empty request
         payload = {}
     import asyncio as _asyncio
     loop = _asyncio.get_running_loop()
@@ -115,7 +115,7 @@ async def maintenance_reopen(request):
 
     try:
         payload = await request.json()
-    except Exception:  # noqa: BLE001 untriaged
+    except ValueError:  # a malformed body reads as an empty request
         payload = {}
     import asyncio as _asyncio
     loop = _asyncio.get_running_loop()

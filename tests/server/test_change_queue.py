@@ -1,6 +1,7 @@
 """Bounded watcher queue contract: coalescing, overload recovery, and lifecycle."""
 from __future__ import annotations
 
+import sys
 import threading
 
 import pytest
@@ -10,6 +11,7 @@ from daecore.server.change_queue import (
     QueueOutcome,
     QueueRetry,
 )
+from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 
 
 class _Clock:
@@ -290,6 +292,54 @@ def test_callback_exception_retries_instead_of_dropping_the_change():
 
     assert calls == ['a.md', 'a.md']
     assert errors == [('path', 'a.md', 'RuntimeError')]
+
+
+def test_a_failing_observer_is_noted_and_never_stops_the_queue(capsys):
+    clock = _Clock()
+
+    def _observer(*_args):
+        raise RuntimeError('observer down')
+
+    def _recover(_scope, _payload):
+        raise RuntimeError('recovery failed')
+
+    queue = CoalescingChangeQueue(
+        name='observed', quiet_seconds=1.0, max_wait_seconds=10.0, limit=1,
+        apply=lambda _key, _scope, _payload: QueueOutcome.APPLIED, recover=_recover,
+        on_overflow=_observer, on_error=_observer, on_exhausted=_observer,
+        max_attempts=1, clock=clock, autostart=False,
+    )
+    assert queue.enqueue('a.md', scope='ws-a', payload='A')
+    assert queue.enqueue('b.md', scope='ws-a', payload='A')
+    clock.now = 1.0
+    queue.drain_ready(now=clock.now)
+
+    assert queue.snapshot().blocked_scopes == ('ws-a',)
+    assert capsys.readouterr().err.count('observed queue could not report (RuntimeError: observer down)') == 3
+
+
+@BROKEN_STREAM_ERRORS
+def test_a_broken_stderr_never_costs_a_failed_apply_its_retry(monkeypatch, stream_error):
+    clock = _Clock()
+
+    def _apply(_key, _scope, _payload):
+        raise RuntimeError('apply down')
+
+    def _observer(*_args):
+        raise RuntimeError('observer down')
+
+    queue = CoalescingChangeQueue(
+        name='observed', quiet_seconds=1.0, max_wait_seconds=10.0, limit=4,
+        apply=_apply, recover=lambda _scope, _payload: QueueOutcome.APPLIED,
+        on_error=_observer, clock=clock, autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='A')
+    monkeypatch.setattr(sys, 'stderr', BrokenStream(stream_error))
+
+    clock.now = 1.0
+    assert queue.drain_ready(now=clock.now) == 1
+
+    assert queue.snapshot().pending_paths == 1
 
 
 def test_path_retry_exhaustion_promotes_once_then_scope_failure_blocks():

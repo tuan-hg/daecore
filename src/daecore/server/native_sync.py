@@ -105,7 +105,7 @@ class NativeSync:
                 store=self._serving.memory_store(),
                 mutation_scope=self._mutation_scope,
             )
-        except Exception as e:  # noqa: BLE001 untriaged
+        except Exception as e:  # noqa: BLE001 - a failed sync is reported and recorded, never fatal
             print(f"daecore: native memory startup sync skipped ({e})", file=sys.stderr)
             watch_events._append_reindex_event({
                 'kind': 'error',

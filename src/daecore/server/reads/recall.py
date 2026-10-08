@@ -87,7 +87,7 @@ def search_channels(
                     try:
                         memory_backend = get_context().memory_store().backend
                         memory_backend.has_records()
-                    except Exception:  # noqa: BLE001 untriaged
+                    except Exception:  # noqa: BLE001 - the channel reader reports the unavailable store
                         # Canonical-store failure removes memory eligibility before rank.
                         # The downstream channel reader reports the unavailable store.
                         memory_scope = ChunkSelection.none()

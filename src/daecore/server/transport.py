@@ -42,7 +42,7 @@ def run_stdio() -> None:
         from daecore.enablement import sentinel_state_any
         project_root = Path(os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd())
         state = sentinel_state_any(project_root=project_root)
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - a gate that cannot run fails closed
         # A gate that cannot run is the same ambiguity as an unreadable
         # sentinel: fail CLOSED. This server admits remember/supersede
         # traffic and entry-path forget sweeps, so it must not start against
