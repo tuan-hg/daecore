@@ -4,6 +4,7 @@ import json
 import os
 import pickle
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,7 +30,9 @@ def test_registry_descriptor_hash_is_stable_and_material(
 ) -> None:
     descriptor = descriptor_for("daecore.cli.refresh")
     assert descriptor is not None
-    assert descriptor.descriptor_hash == descriptor.descriptor_hash
+    assert replace(descriptor).descriptor_hash == descriptor.descriptor_hash
+    changed = replace(descriptor, cancellation=f'{descriptor.cancellation}-changed')
+    assert changed.descriptor_hash != descriptor.descriptor_hash
     assert len(registry_generation()) == 64
     assert descriptor.as_dict()["minimum_posture"] == "live"
 

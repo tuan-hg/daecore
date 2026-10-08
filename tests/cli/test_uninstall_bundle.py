@@ -535,12 +535,10 @@ def test_cmd_uninstall_purge_refused_home_is_not_wiped(tmp_path, monkeypatch):
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
     monkeypatch.setattr(daecore, '__version__', '1.2.3')
-    import daecore.cli.setup_commands as _sc
     keychain_calls = []
     monkeypatch.setattr(
-        _sc, 'execute_key_deletion',
+        'daecore.security.key_material.execute_key_deletion',
         lambda plan: keychain_calls.append(1) or None,
-        raising=False,
     )
 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))

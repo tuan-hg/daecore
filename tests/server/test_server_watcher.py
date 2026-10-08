@@ -20,6 +20,7 @@ from daecore.retrieval import delta as delta_module
 from daecore.retrieval import freshness
 from daecore.server import watch_events, watch_queues
 from daecore.workspace.config_transaction import set_workspace_disabled
+from daecore.workspace.registry import load_registry
 from tests._helpers.watching import wait_for
 
 
@@ -283,6 +284,14 @@ def test_move_removes_the_old_path_and_indexes_the_new_path(watched_corpus, delt
 def test_returned_workspace_transition_retries_until_the_rebuild_is_accepted(watched_corpus, callback_fails):
     harness = watched_corpus
     rebuilds = []
+
+    def observed():
+        # The first sample records the root's identity: a revision of its own
+        # that rightly asks for another catch-up, so settle it first.
+        harness.serving.watchers.reconcile_corpus(on_available=None)
+        return bool(load_registry().get('ws-test').root_identity)
+
+    wait_for(observed, timeout=15.0)
     set_workspace_disabled('ws-test', True)
     harness.serving.watchers.reconcile_corpus(on_available=rebuilds.append)
     set_workspace_disabled('ws-test', False)

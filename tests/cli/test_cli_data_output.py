@@ -396,6 +396,8 @@ def test_parent_directory_fsync_uses_directory_descriptor_on_posix(
     fsynced = []
     closed = []
     monkeypatch.setattr(data.os, "name", "posix")
+    # Windows has no O_DIRECTORY; a nonzero stand-in keeps the flag check meaningful.
+    monkeypatch.setattr(data.os, "O_DIRECTORY", 0x10000, raising=False)
     monkeypatch.setattr(
         data.os,
         "open",
@@ -407,7 +409,9 @@ def test_parent_directory_fsync_uses_directory_descriptor_on_posix(
     data._fsync_parent_directory(tmp_path / "report.json")
 
     assert str(opened[0][0]).replace("\\", "/") == str(tmp_path).replace("\\", "/")
-    assert opened[0][1] & data.os.O_RDONLY == data.os.O_RDONLY
+    flags = opened[0][1]
+    assert flags & (data.os.O_WRONLY | data.os.O_RDWR) == 0, 'the directory is opened read-only'
+    assert flags & data.os.O_DIRECTORY, 'the directory is opened as a directory'
     assert fsynced == [91]
     assert closed == [91]
 

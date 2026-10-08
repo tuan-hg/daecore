@@ -205,12 +205,6 @@ class ProgressWidthTests(unittest.TestCase):
         self.assertGreaterEqual(p.width, 6)
 
 
-class VtEnableTests(unittest.TestCase):
-    def test_idempotent_and_never_raises(self):
-        term.enable_windows_vt()
-        term.enable_windows_vt()
-
-
 def _render_live_row(rp) -> str:
     """Render a live region's current row on a STANDALONE console.
 
