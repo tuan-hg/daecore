@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -309,9 +310,11 @@ CI_MARKED_MODULES = frozenset({
     'test_backup_encrypted_cleanup.py',
     'test_contracts_catalog.py',
     'test_deferred_classification.py',
+    'test_dense_codes.py',
     'test_durable_file.py',
     'test_encrypted_open.py',
     'test_encrypted_schema.py',
+    'test_lexical.py',
     'test_meta_store.py',
     'test_projection_outbox_retry_policy.py',
     'test_projection_transactions.py',
@@ -421,11 +424,16 @@ def test_a_native_wheel_set_is_cached_only_after_a_complete_build(core_build_wor
     """A single cache step saves whatever a failed build left behind."""
     steps = core_build_workflow['jobs']['wheels']['steps']
     restore = next(i for i, s in enumerate(steps) if 'actions/cache/restore@' in str(s.get('uses', '')))
+    rust = _index(steps, run='cargo test --locked')
     build = _index(steps, run='cibuildwheel native')
     save = next(i for i, s in enumerate(steps) if 'actions/cache/save@' in str(s.get('uses', '')))
     upload = _index(steps, uses='upload-artifact')
-    assert restore < build < save < upload
+    assert restore < rust < build < save < upload
     assert steps[restore]['id'] == 'wheels'
+    assert steps[rust]['if'] == "matrix.os == 'ubuntu-latest' && steps.wheels.outputs.cache-hit != 'true'"
+    assert steps[rust]['working-directory'] == 'native'
+    metadata = tomllib.loads((REPO / 'native' / 'pyproject.toml').read_text(encoding='utf-8'))
+    assert metadata['tool']['cibuildwheel']['test-command'] == 'python {package}/smoke.py'
     for index in (build, save):
         assert steps[index]['if'] == "steps.wheels.outputs.cache-hit != 'true'"
     assert steps[save]['with']['key'] == '${{ steps.wheels.outputs.cache-primary-key }}'
