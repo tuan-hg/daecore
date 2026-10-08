@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -442,6 +443,68 @@ def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
     assert read_maintenance_intent() is not None
     assert read_maintenance_manifest().phase is MaintenancePhase.RECOVERY_REQUIRED
     assert read_lifecycle_decision().active is False
+
+
+def test_a_failed_recovery_mark_and_log_keep_the_entry_error_and_release_controls(
+    isolated_control: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daecore.operations.lease import acquire_operation_admission_lease
+
+    events: list[str] = []
+    real_transition = fence_module.transition_maintenance_manifest
+
+    @contextlib.contextmanager
+    def daemon_lock():
+        events.append("lock-enter")
+        try:
+            yield object()
+        finally:
+            events.append("lock-exit")
+
+    def unreadable_identity(_config):
+        raise MaintenanceFenceError("installation identity is unreadable")
+
+    def refuse_recovery_mark(**kwargs):
+        if kwargs["target_phase"] is MaintenancePhase.RECOVERY_REQUIRED:
+            raise OSError("the manifest volume went away")
+        return real_transition(**kwargs)
+
+    class BrokenHandler(logging.Handler):
+        def emit(self, record):
+            raise ValueError("I/O operation on closed file")
+
+    monkeypatch.setattr(
+        fence_module,
+        "_quiesce_and_stop_daemon",
+        lambda _intent, *, timeout_sec: DaemonStopResult(was_running=True, detail="stopped"),
+    )
+    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: True)
+    monkeypatch.setattr(fence_module, "_daemon_lock_context", daemon_lock)
+    monkeypatch.setattr(fence_module, "capture_installation_identity", unreadable_identity)
+    monkeypatch.setattr(fence_module, "abort_maintenance_entry", lambda **_kwargs: False)
+    monkeypatch.setattr(fence_module, "transition_maintenance_manifest", refuse_recovery_mark)
+    logger = logging.getLogger(fence_module.__name__)
+    handler = BrokenHandler()
+    logger.addHandler(handler)
+    try:
+        with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+            with pytest.raises(MaintenanceFenceError, match="identity is unreadable"):
+                enter_offline_maintenance(
+                    _config(tmp_path),
+                    operation_context=operation,
+                    operation_journal_kind="store-restore",
+                    operation_journal_id=uuid4().hex,
+                )
+    finally:
+        logger.removeHandler(handler)
+
+    assert events == ["lock-enter", "lock-exit"]
+    assert read_lifecycle_decision().active is False
+    admission = acquire_operation_admission_lease(exclusive=True, timeout_sec=0.0)
+    assert admission is not None, "the fence kept its exclusive admission"
+    admission.release()
 
 
 def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(

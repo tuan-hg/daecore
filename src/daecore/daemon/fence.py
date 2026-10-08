@@ -396,10 +396,8 @@ class OfflineMaintenanceFence:
                     group.release(reason='maintenance completed no release record')
             finally:
                 context.__exit__(None, None, None)
-        except Exception:  # noqa: BLE001 untriaged
-            logging.getLogger(__name__).warning(
-                'Maintenance cleanup bookkeeping remains pending at %s', group.path, exc_info=True,
-            )
+        except Exception:  # noqa: BLE001 - cleanup bookkeeping stays pending and is logged
+            _warn('Maintenance cleanup bookkeeping remains pending at %s', group.path, exc_info=True)
 
     def _assert_held(self) -> None:
         if self._released:
@@ -715,6 +713,14 @@ class OfflineMaintenanceFence:
             self.defer_to_recovery()
 
 
+def _warn(message: str, *args: Any, exc_info: bool = False) -> None:
+    """Log a failure-path warning; a failing log handler never skips the cleanup that follows."""
+    try:
+        logging.getLogger(__name__).warning(message, *args, exc_info=exc_info)
+    except Exception:  # noqa: BLE001 - a log handler's failure must not replace fence cleanup
+        pass
+
+
 def _mark_entry_recovery(
     lease: LifecycleLease,
     manifest: MaintenanceManifest | None,
@@ -727,8 +733,8 @@ def _mark_entry_recovery(
             expected_manifest_hash=manifest.manifest_hash,
             target_phase=MaintenancePhase.RECOVERY_REQUIRED,
         )
-    except Exception:  # noqa: BLE001 untriaged
-        pass
+    except Exception:  # noqa: BLE001 - the entry failure itself is raised; this one is logged
+        _warn('Maintenance entry failed and could not be marked for recovery', exc_info=True)
 
 
 def _abort_provisional_entry(
@@ -866,7 +872,7 @@ def enter_offline_maintenance(
         if clean_abort_allowed and intent is not None:
             try:
                 clean_abort = _abort_provisional_entry(lease, intent)
-            except Exception:  # noqa: BLE001 untriaged
+            except Exception:  # noqa: BLE001 - an unproven abort falls back to marking recovery
                 clean_abort = False
         if not clean_abort:
             _mark_entry_recovery(lease, manifest)
@@ -960,10 +966,8 @@ def _finish_verified_maintenance(fence: OfflineMaintenanceFence) -> None:
                     'Maintenance completed; cleanup remains %s: %s (%s)',
                     result.status, result.path, result.reason,
                 )
-    except Exception:  # noqa: BLE001 untriaged
-        logging.getLogger(__name__).warning(
-            'Maintenance completed; recovery cleanup remains pending at %s', group.path, exc_info=True,
-        )
+    except Exception:  # noqa: BLE001 - completed maintenance stays complete; cleanup is logged pending
+        _warn('Maintenance completed; recovery cleanup remains pending at %s', group.path, exc_info=True)
 
 
 __all__ = [

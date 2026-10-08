@@ -205,7 +205,7 @@ class Scheduler:
             failure: Exception | None = None
             try:
                 callback()
-            except Exception as exc:  # noqa: BLE001 untriaged
+            except Exception as exc:  # noqa: BLE001 - one failing task is logged and recorded, never fatal
                 failure = exc
                 logger.error("daecore scheduler: task %r raised %s", name, type(exc).__name__)
             fired.append(name)

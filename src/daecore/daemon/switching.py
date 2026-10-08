@@ -18,6 +18,7 @@ from pathlib import Path
 from packaging.version import InvalidVersion, Version
 
 from daecore import paths
+from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.operations.contract import Authority, Effect
 
 
@@ -462,18 +463,12 @@ def _emit_flip_event(
     pointer is the durable artifact. ``prior_dir`` surfaces the replaced
     target on the event record.
     """
-    try:
-        from daecore.observability.event_log import append_daemon_event
-
-        append_daemon_event(
-            "update.installed",
-            "info",
-            target_version=target_version,
-            target_dir=str(target_dir),
-            prior_dir=str(prior_dir) if prior_dir is not None else None,
-        )
-    except Exception:  # noqa: BLE001 untriaged
-        pass
+    emit_maintenance_event(
+        "update.installed",
+        target_version=target_version,
+        target_dir=str(target_dir),
+        prior_dir=str(prior_dir) if prior_dir is not None else None,
+    )
 
 
 def _emit_rollback_event(
@@ -492,18 +487,12 @@ def _emit_rollback_event(
     """
     if target_dir is None:
         return
-    try:
-        from daecore.observability.event_log import append_daemon_event
-
-        append_daemon_event(
-            "update.rollback",
-            "info",
-            target_version=None,
-            target_dir=str(target_dir),
-            prior_dir=str(prior_dir) if prior_dir is not None else None,
-        )
-    except Exception:  # noqa: BLE001 untriaged
-        pass
+    emit_maintenance_event(
+        "update.rollback",
+        target_version=None,
+        target_dir=str(target_dir),
+        prior_dir=str(prior_dir) if prior_dir is not None else None,
+    )
 
 
 @dataclass(frozen=True)

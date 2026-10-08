@@ -10,7 +10,7 @@ def emit_maintenance_event(kind: str, level: str = "info", **fields: Any) -> Non
         from daecore.observability.event_log import append_daemon_event
 
         append_daemon_event(kind, level, **fields)
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - maintenance events are best-effort telemetry
         pass
 
 

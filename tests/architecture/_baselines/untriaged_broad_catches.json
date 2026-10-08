@@ -22,12 +22,6 @@
   "RepairEngine._verify: except Exception": 1,
   "RepairEngine.admit: except Exception": 1
  },
- "src/daecore/backup/checkpoint/engine.py": {
-  "CanonicalCheckpointEngine._create: except Exception": 2
- },
- "src/daecore/backup/checkpoint/provider.py": {
-  "RecoverySemanticProvider.observe_deep: except Exception": 1
- },
  "src/daecore/cli/absorb_commands.py": {
   "_cmd_absorb: except Exception as e": 1
  },
@@ -50,52 +44,6 @@
  },
  "src/daecore/cli/workspace_commands.py": {
   "cmd_unregister: except Exception as exc": 1
- },
- "src/daecore/daemon/activation.py": {
-  "run_update_transition: except Exception as exc": 1
- },
- "src/daecore/daemon/assurance_provider.py": {
-  "BackgroundServicesProvider._observe: except Exception": 1
- },
- "src/daecore/daemon/automatic_recovery.py": {
-  "attempt_automatic_maintenance_recovery: except Exception as exc": 1
- },
- "src/daecore/daemon/fence.py": {
-  "OfflineMaintenanceFence._close_completion: except Exception": 1,
-  "_finish_verified_maintenance: except Exception": 1,
-  "_mark_entry_recovery: except Exception": 1,
-  "enter_offline_maintenance: except Exception": 1
- },
- "src/daecore/daemon/maintenance/events.py": {
-  "emit_maintenance_event: except Exception": 1
- },
- "src/daecore/daemon/process_control.py": {
-  "_current_protocol_version: except Exception": 1,
-  "_expected_runtime_fingerprint: except Exception": 1
- },
- "src/daecore/daemon/recovery.py": {
-  "collect_completed_operation_work: except Exception as exc": 1
- },
- "src/daecore/daemon/scheduler.py": {
-  "Scheduler.replay_overdue: except Exception as exc": 1
- },
- "src/daecore/daemon/spawn_guard.py": {
-  "render_daemon_spawn_refusal: except Exception": 1
- },
- "src/daecore/daemon/status.py": {
-  "build_snapshot: except Exception": 1,
-  "build_snapshot: except Exception as exc": 1
- },
- "src/daecore/daemon/switching.py": {
-  "_emit_flip_event: except Exception": 1,
-  "_emit_rollback_event: except Exception": 1
- },
- "src/daecore/daemon/update.py": {
-  "_validation_error: except Exception as exc": 1,
-  "install_side_by_side: except Exception as exc": 1
- },
- "src/daecore/daemon/update_transaction.py": {
-  "_execute: except Exception as exc": 2
  },
  "src/daecore/doctor/deep/identity.py": {
   "DeepSubjectIdentity.capture: except Exception as exc": 1
@@ -151,12 +99,6 @@
  "src/daecore/memory/projection_outbox.py": {
   "OutboxDrainer.drain_once: except Exception as record_exc": 3
  },
- "src/daecore/operations/runtime.py": {
-  "yield_operation_admission: except BaseException as resume_exc": 1
- },
- "src/daecore/relay_support/transport.py": {
-  "_post_jsonrpc_once: except Exception": 1
- },
  "src/daecore/retrieval/assurance_provider.py": {
   "inspect_retrieval_generation_deep: except Exception": 1
  },
@@ -199,14 +141,6 @@
  "src/daecore/setup/install/planning.py": {
   "_resolve_workspace_intake_plan: except Exception as exc": 1
  },
- "src/daecore/sqlite_identity.py": {
-  "read_snapshot: except Exception as cleanup": 1
- },
- "src/daecore/status.py": {
-  "_managed_runtime_status: except Exception as exc": 1,
-  "_served_generation: except Exception as exc": 1,
-  "build_status_snapshot: except Exception": 1
- },
  "src/daecore/storage/assurance_provider.py": {
   "StorageIntegrityProvider.observe_deep: except Exception": 1
  },
@@ -234,9 +168,6 @@
   "_audited: except Exception as exc": 1,
   "_collect_disposable: except Exception as exc": 2,
   "_collect_owners: except Exception as exc": 1
- },
- "src/daecore/subprocesses.py": {
-  "failure_output: except Exception as exc": 1
  },
  "src/daecore/term/_prompt.py": {
   "ask: except Exception": 1,

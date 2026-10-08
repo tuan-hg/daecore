@@ -351,6 +351,21 @@ class CanonicalCheckpointEngine:
         finally:
             store.close()
 
+    def _record_create_failure(self, checkpoint_id: str | None) -> bool:
+        """Record a failed creation in the ledger; False tells the caller it is unrecorded."""
+        if checkpoint_id is None:
+            return False
+        try:
+            self._append_checkpoint_event(
+                AssuranceEventType.CHECKPOINT_FAILED,
+                checkpoint_id=checkpoint_id,
+                state="failed",
+                reason_code="checkpoint_create_failed",
+            )
+        except Exception:  # noqa: BLE001 - the caller learns the failure is unrecorded
+            return False
+        return True
+
     def _append_checkpoint_event(
         self,
         event_type: AssuranceEventType,
@@ -624,35 +639,11 @@ class CanonicalCheckpointEngine:
                     empty=not source.restorable,
                 )
         except CheckpointError as exc:
-            failure_recorded = False
-            if source_verified and resolved_id is not None:
-                try:
-                    self._append_checkpoint_event(
-                        AssuranceEventType.CHECKPOINT_FAILED,
-                        checkpoint_id=resolved_id,
-                        state="failed",
-                        reason_code="checkpoint_create_failed",
-                    )
-                    failure_recorded = True
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
-            exc.failure_recorded = failure_recorded
+            exc.failure_recorded = source_verified and self._record_create_failure(resolved_id)
             raise
         except Exception as exc:
-            failure_recorded = False
-            if source_verified and resolved_id is not None:
-                try:
-                    self._append_checkpoint_event(
-                        AssuranceEventType.CHECKPOINT_FAILED,
-                        checkpoint_id=resolved_id,
-                        state="failed",
-                        reason_code="checkpoint_create_failed",
-                    )
-                    failure_recorded = True
-                except Exception:  # noqa: BLE001 untriaged
-                    pass
             wrapped = CheckpointError(f"checkpoint creation failed: {exc}")
-            wrapped.failure_recorded = failure_recorded
+            wrapped.failure_recorded = source_verified and self._record_create_failure(resolved_id)
             raise wrapped from exc
 
     def create_explicit(

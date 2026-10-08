@@ -4605,6 +4605,7 @@ def _post_jsonrpc_once(
     sessionless surface and raises ``_EndpointChanged``.
     ``_DaemonUnreachable`` on a transport failure.
     """
+    from http.client import HTTPException
     from urllib.error import HTTPError
 
     data = json.dumps(payload).encode("utf-8")
@@ -4617,7 +4618,7 @@ def _post_jsonrpc_once(
     except HTTPError as exc:
         try:
             body = exc.read().decode("utf-8", errors="replace")
-        except Exception:  # noqa: BLE001 untriaged
+        except (OSError, ValueError, HTTPException):
             body = ""
         error_frames = _parse_response_body(body, exc.headers.get("Content-Type", ""))
         if exc.code == 404:

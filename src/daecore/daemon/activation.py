@@ -345,7 +345,7 @@ def run_update_transition(
         notify('stage', 'Starting the update', 'progress follows below')
         outcome = update_transaction.dispatch(update_lock=lock, journal_id=journal_id)
         return replace(outcome, reused_existing=staged.reused_existing)
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - every failure becomes the update's reported outcome
         return switching.ActivationOutcome(
             'restoration-failed' if update_transaction.active_path().exists() else 'failed',
             f'{type(exc).__name__}: {exc}',

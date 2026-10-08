@@ -75,7 +75,7 @@ def build_snapshot(
                 # daemon the pidfile describes, whatever answers the port.
                 health_error = "daemon_credential_unproven"
                 alive = False
-            except Exception as exc:  # noqa: BLE001 untriaged - a stopped daemon is normal status
+            except Exception as exc:  # noqa: BLE001 - a stopped daemon is normal status; the error names its type
                 health_error = type(exc).__name__
             else:
                 if health is None:
@@ -130,7 +130,7 @@ def build_snapshot(
             from daecore.inference.profile import status_snapshot
 
             execution_profile = status_snapshot(home, include_live=False)
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - status leaves out a profile it cannot read
             execution_profile = None
     from daecore.daemon.maintenance.status import read_maintenance_status
 

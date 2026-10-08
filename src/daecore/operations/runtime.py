@@ -188,7 +188,7 @@ def yield_operation_admission(
                 current,
                 timeout_sec=resume_timeout_sec,
             )
-        except BaseException as resume_exc:  # noqa: BLE001 untriaged
+        except BaseException as resume_exc:  # noqa: BLE001 - both failures are raised together below
             # A coordinator that could not regain admission must never remain
             # usable through a suspended context. Preserve both failures: the
             # child explains what happened, and the resumption failure explains

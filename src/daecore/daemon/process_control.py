@@ -379,7 +379,7 @@ def _expected_runtime_fingerprint() -> str | None:
             )
         # No separate target install: this environment IS the runtime.
         return runtime_fingerprint()
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - an unresolvable identity reads unknown, never a wrong value
         return None
 
 
@@ -473,22 +473,12 @@ def _health_claims_current_runtime(payload: dict | None) -> bool:
     )
 
 
-def _current_protocol_version() -> int | None:
-    """This relay's wire-protocol version, or None if unavailable."""
-    try:
-        return protocol.RELAY_PROTOCOL_VERSION
-    except Exception:  # noqa: BLE001 untriaged
-        return None
-
-
 def _protocol_version_matches(value) -> bool:
     """True when ``value`` is this relay's wire-protocol version."""
-    expected = _current_protocol_version()
     return (
-        expected is not None
-        and not isinstance(value, bool)
+        not isinstance(value, bool)
         and isinstance(value, int)
-        and value == expected
+        and value == protocol.RELAY_PROTOCOL_VERSION
     )
 
 

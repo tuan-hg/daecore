@@ -239,7 +239,7 @@ class BackgroundServicesProvider:
             )
         try:
             state = inspect()
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - unreadable state is this provider's FAIL verdict
             return self._result(
                 ObservationVerdict.FAIL,
                 "background_state_unavailable",

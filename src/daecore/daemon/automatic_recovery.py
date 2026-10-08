@@ -89,7 +89,7 @@ def attempt_automatic_maintenance_recovery(
             apply=True,
             restart_daemon=restart_daemon,
         )
-    except Exception as exc:  # noqa: BLE001 untriaged - exact domain errors vary by operation adapter
+    except Exception as exc:  # noqa: BLE001 - any adapter failure blocks recovery with its reason
         return AutomaticRecoveryResult(
             AutomaticRecoveryState.BLOCKED,
             operation=status.operation,
