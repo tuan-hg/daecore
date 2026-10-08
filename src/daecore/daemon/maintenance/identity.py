@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore.daemon.maintenance.manifest import InstallationIdentity
+from daecore.daemon.maintenance.records import InstallationIdentity
 from daecore.file_hash import sha256_file
 from daecore.time_utils import format_time, utc_now
 

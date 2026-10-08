@@ -19,21 +19,21 @@ from daecore.daemon.fence import (
     _restart_daemon,
     release_completed_work,
 )
-from daecore.daemon.maintenance.adjudication import (
+from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery
+from daecore.daemon.maintenance.decisions import (
     MaintenanceRecoveryDecision,
     RecoveryDecisionKind,
-    adjudicate_maintenance_recovery,
     validate_recovery_decision,
 )
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.manifest import (
-    MaintenancePhase,
     abort_provisional_maintenance_recovery,
     adopt_maintenance_manifest,
     clear_intent_only_recovery,
     read_maintenance_manifest,
 )
+from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Initiator, Posture

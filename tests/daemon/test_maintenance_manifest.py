@@ -7,21 +7,16 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon.maintenance import adjudication as adjudication_module
-from daecore.daemon.maintenance.adjudication import (
-    RecoveryDecisionKind,
-    adjudicate_maintenance_recovery,
-)
+from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery
+from daecore.daemon.maintenance.decisions import RecoveryDecisionKind
 from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
     maintenance_intent_path,
 )
 from daecore.daemon.maintenance.manifest import (
-    InstallationIdentity,
     MaintenanceManifestConflictError,
     MaintenanceManifestError,
     MaintenanceManifestIntegrityError,
-    MaintenancePhase,
-    RecoveryDisposition,
     abort_maintenance_entry,
     abort_provisional_maintenance_recovery,
     adopt_maintenance_manifest,
@@ -32,6 +27,11 @@ from daecore.daemon.maintenance.manifest import (
     read_maintenance_manifest,
     resume_adopted_maintenance,
     transition_maintenance_manifest,
+)
+from daecore.daemon.maintenance.records import (
+    InstallationIdentity,
+    MaintenancePhase,
+    RecoveryDisposition,
 )
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION

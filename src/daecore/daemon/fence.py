@@ -20,9 +20,6 @@ from daecore.daemon.maintenance.intent import (
     clear_maintenance_intent,
 )
 from daecore.daemon.maintenance.manifest import (
-    MaintenanceManifest,
-    MaintenancePhase,
-    RecoveryDisposition,
     abort_maintenance_entry,
     begin_maintenance_manifest,
     complete_maintenance_reopen,
@@ -30,6 +27,11 @@ from daecore.daemon.maintenance.manifest import (
     read_maintenance_manifest,
     resume_adopted_maintenance,
     transition_maintenance_manifest,
+)
+from daecore.daemon.maintenance.records import (
+    MaintenanceManifest,
+    MaintenancePhase,
+    RecoveryDisposition,
 )
 from daecore.daemon.maintenance.verification import (
     MaintenanceVerification,

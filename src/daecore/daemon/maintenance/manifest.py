@@ -6,12 +6,18 @@ import json
 import math
 import os
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore.daemon.maintenance.decisions import (
+    MaintenanceRecoveryAdjudicationError,
+    RecoveryDecisionKind,
+    _validate_runtime_decision_integrity,
+    validate_recovery_decision,
+)
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
     _fsync_parent,
@@ -21,6 +27,14 @@ from daecore.daemon.maintenance.intent import (
     read_maintenance_intent,
     validate_maintenance_lease,
 )
+from daecore.daemon.maintenance.records import (
+    MAINTENANCE_MANIFEST_SCHEMA_VERSION,
+    InstallationIdentity,
+    MaintenanceManifest,
+    MaintenancePhase,
+    RecoveryAdoption,
+    RecoveryDisposition,
+)
 from daecore.lifecycle_gate import LifecycleLease, lifecycle_state_dir
 from daecore.operations.contract import OperationPolicyBinding, Posture
 from daecore.relay_support import protocol
@@ -29,30 +43,6 @@ from daecore.relay_support.protocol import canonical_sha256
 from daecore.relay_support.protocol import is_lower_hex as _is_lower_hex
 from daecore.relay_support.protocol import is_unicode_scalar_text as _is_unicode_scalar_text
 from daecore.time_utils import format_time, parse_time, utc_now
-
-# Version 2 added the operation policy binding (operation_type,
-# descriptor_schema_version, descriptor_hash, registry_generation,
-# resource_profile). There is no cross-version reader: a version-1 artifact
-# refuses with the schema diagnostic below, which routes the operator to
-# recover with the runtime that opened maintenance or to the documented
-# manual runbook.
-MAINTENANCE_MANIFEST_SCHEMA_VERSION: Final[int] = 2
-
-
-class MaintenancePhase(str, Enum):
-    ENTERING = "entering"
-    FENCED = "fenced"
-    CUTOVER = "cutover"
-    VERIFYING = "verifying"
-    ROLLBACK = "rollback"
-    REOPENING = "reopening"
-    RECOVERY_REQUIRED = "recovery_required"
-
-
-class RecoveryDisposition(str, Enum):
-    ROLL_FORWARD = "roll_forward"
-    ROLL_BACK = "roll_back"
-    CLEAR_INTENT_ONLY = "clear_intent_only"
 
 
 class MaintenanceManifestError(RuntimeError):
@@ -65,117 +55,6 @@ class MaintenanceManifestIntegrityError(MaintenanceManifestError):
 
 class MaintenanceManifestConflictError(MaintenanceManifestError):
     """Requested maintenance operation conflicts with durable authority."""
-
-
-@dataclass(frozen=True)
-class InstallationIdentity:
-    """Path-free identity and recovery watermarks captured at quiescence."""
-
-    runtime_fingerprint: str
-    store_semantic_sha256: str
-    store_schema_version: str
-    store_record_count: int
-    projection_outbox_count: int
-    projection_outbox_max_seq: int
-    index_generation: int
-    index_pointer_sha256: str | None
-    index_semantic_sha256: str | None
-    index_schema_version: str | None
-    index_config_hash: str | None
-    index_chunk_count: int
-    source_indexed_at_micro: str | None
-    config_sha256: str | None
-    config_index_signature: str | None
-    captured_at: str
-
-    def as_dict(self) -> dict[str, Any]:
-        return {name: getattr(self, name) for name in self.__dataclass_fields__}
-
-
-@dataclass(frozen=True)
-class RecoveryAdoption:
-    sequence: int
-    prior_phase: MaintenancePhase
-    adopter_pid: int
-    adopter_start_identity: str
-    correlation_id: str
-    disposition: RecoveryDisposition
-    resume_phase: MaintenancePhase
-    evidence_sha256: str
-    adopted_at: str
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "sequence": self.sequence,
-            "prior_phase": self.prior_phase.value,
-            "adopter_pid": self.adopter_pid,
-            "adopter_start_identity": self.adopter_start_identity,
-            "correlation_id": self.correlation_id,
-            "disposition": self.disposition.value,
-            "resume_phase": self.resume_phase.value,
-            "evidence_sha256": self.evidence_sha256,
-            "adopted_at": self.adopted_at,
-        }
-
-
-@dataclass(frozen=True)
-class MaintenanceManifest:
-    schema_version: int
-    operation_id: str
-    operation: str
-    operation_type: str
-    descriptor_schema_version: int
-    descriptor_hash: str
-    registry_generation: str
-    posture: str
-    resource_profile: str
-    daemon_was_running: bool
-    intent_hash: str
-    intent_correlation_id: str
-    original_owner_pid: int
-    original_owner_start_identity: str
-    operation_journal_kind: str
-    operation_journal_id: str
-    phase: MaintenancePhase
-    recovery_lineage: tuple[RecoveryAdoption, ...]
-    frozen_identity: InstallationIdentity | None
-    selected_identity: InstallationIdentity | None
-    reopen_verification_sha256: str | None
-    created_at: str
-    updated_at: str
-    manifest_hash: str
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": self.schema_version,
-            "operation_id": self.operation_id,
-            "operation": self.operation,
-            "operation_type": self.operation_type,
-            "descriptor_schema_version": self.descriptor_schema_version,
-            "descriptor_hash": self.descriptor_hash,
-            "registry_generation": self.registry_generation,
-            "posture": self.posture,
-            "resource_profile": self.resource_profile,
-            "daemon_was_running": self.daemon_was_running,
-            "intent_hash": self.intent_hash,
-            "intent_correlation_id": self.intent_correlation_id,
-            "original_owner_pid": self.original_owner_pid,
-            "original_owner_start_identity": self.original_owner_start_identity,
-            "operation_journal_kind": self.operation_journal_kind,
-            "operation_journal_id": self.operation_journal_id,
-            "phase": self.phase.value,
-            "recovery_lineage": [entry.as_dict() for entry in self.recovery_lineage],
-            "frozen_identity": (
-                None if self.frozen_identity is None else self.frozen_identity.as_dict()
-            ),
-            "selected_identity": (
-                None if self.selected_identity is None else self.selected_identity.as_dict()
-            ),
-            "reopen_verification_sha256": self.reopen_verification_sha256,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "manifest_hash": self.manifest_hash,
-        }
 
 
 _MANIFEST_KEYS = frozenset(MaintenanceManifest.__dataclass_fields__)
@@ -680,13 +559,6 @@ def adopt_maintenance_manifest(
     manifest = read_maintenance_manifest()
     if manifest is None:
         raise MaintenanceManifestConflictError("maintenance manifest is missing")
-    from daecore.daemon.maintenance.adjudication import (
-        MaintenanceRecoveryAdjudicationError,
-        RecoveryDecisionKind,
-        _validate_runtime_decision_integrity,
-        validate_recovery_decision,
-    )
-
     try:
         _validate_runtime_decision_integrity(decision)
         if manifest.recovery_lineage:
@@ -1096,12 +968,6 @@ def clear_intent_only_recovery(
     if intent is None:
         raise MaintenanceManifestConflictError("maintenance intent is missing")
     manifest = read_maintenance_manifest()
-    from daecore.daemon.maintenance.adjudication import (
-        MaintenanceRecoveryAdjudicationError,
-        RecoveryDecisionKind,
-        validate_recovery_decision,
-    )
-
     try:
         validate_recovery_decision(decision, intent=intent, manifest=manifest)
     except MaintenanceRecoveryAdjudicationError as exc:
@@ -1142,12 +1008,6 @@ def abort_provisional_maintenance_recovery(
     manifest = read_maintenance_manifest()
     if manifest is None:
         raise MaintenanceManifestConflictError("maintenance manifest is missing")
-    from daecore.daemon.maintenance.adjudication import (
-        MaintenanceRecoveryAdjudicationError,
-        RecoveryDecisionKind,
-        validate_recovery_decision,
-    )
-
     try:
         validate_recovery_decision(decision, intent=intent, manifest=manifest)
     except MaintenanceRecoveryAdjudicationError as exc:
@@ -1188,15 +1048,9 @@ def abort_provisional_maintenance_recovery(
 
 
 __all__ = [
-    "InstallationIdentity",
-    "MAINTENANCE_MANIFEST_SCHEMA_VERSION",
-    "MaintenanceManifest",
     "MaintenanceManifestConflictError",
     "MaintenanceManifestError",
     "MaintenanceManifestIntegrityError",
-    "MaintenancePhase",
-    "RecoveryAdoption",
-    "RecoveryDisposition",
     "abort_maintenance_entry",
     "abort_provisional_maintenance_recovery",
     "adopt_maintenance_manifest",

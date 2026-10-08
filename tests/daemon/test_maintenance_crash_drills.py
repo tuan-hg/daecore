@@ -25,9 +25,8 @@ _CRASH_OWNER = textwrap.dedent(
 
     from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
     from daecore.daemon.maintenance.intent import begin_maintenance_intent
+    from daecore.daemon.maintenance.records import InstallationIdentity, MaintenancePhase
     from daecore.daemon.maintenance.manifest import (
-        InstallationIdentity,
-        MaintenancePhase,
         begin_maintenance_manifest,
         transition_maintenance_manifest,
     )

@@ -15,10 +15,10 @@ from daecore.daemon.fence import (
     enter_offline_maintenance,
 )
 from daecore.daemon.maintenance.intent import read_maintenance_intent
-from daecore.daemon.maintenance.manifest import (
+from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+from daecore.daemon.maintenance.records import (
     InstallationIdentity,
     MaintenancePhase,
-    read_maintenance_manifest,
 )
 from daecore.daemon.maintenance.verification import (
     MaintenanceVerification,
@@ -167,7 +167,7 @@ import contextlib, json, sys
 from pathlib import Path
 from types import SimpleNamespace
 from daecore.daemon import fence
-from daecore.daemon.maintenance.manifest import InstallationIdentity
+from daecore.daemon.maintenance.records import InstallationIdentity
 from daecore.daemon.maintenance.verification import MaintenanceVerification, installation_identity_sha256
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope

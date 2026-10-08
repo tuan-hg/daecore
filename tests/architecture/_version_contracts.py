@@ -491,7 +491,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'daemon.lifecycle-lease',
             'src/daecore/relay_support/protocol.py:MAINTENANCE_INTENT_SCHEMA_VERSION':
                 'daemon.maintenance-intent',
-            'src/daecore/daemon/maintenance/manifest.py:'
+            'src/daecore/daemon/maintenance/records.py:'
             'MAINTENANCE_MANIFEST_SCHEMA_VERSION': 'daemon.maintenance-manifest',
             'src/daecore/daemon/scheduler.py:SCHEDULER_STATE_VERSION':
                 'daemon.scheduler-state',
@@ -733,7 +733,8 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/daemon/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/daemon/assurance_provider.py:default:provider_version='1'": 1,
         "src/daecore/daemon/assurance_provider.py:default:provider_version='2'": 1,
-        'src/daecore/daemon/maintenance/adjudication.py:writer:schema_version=1': 6,
+        'src/daecore/daemon/maintenance/adjudication.py:writer:schema_version=1': 3,
+        'src/daecore/daemon/maintenance/decisions.py:writer:schema_version=1': 3,
         'src/daecore/daemon/continuation.py:writer:schema_version=1': 2,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='absent'": 1,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='locked'": 1,

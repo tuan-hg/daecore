@@ -497,7 +497,7 @@ def _converge_data(config, fence) -> dict:
 
 def _converge(config, request, directory, state, fence) -> None:
     from daecore.daemon import runtime, update_state
-    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
     from daecore.inference.model_preparation import prepare_models
@@ -624,7 +624,7 @@ def _rollback(config, request, directory, state, fence) -> None:
     _progress_stage("Restoring the previous runtime and data")
     from daecore.backup import core
     from daecore.daemon import runtime, update_state
-    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.inference import profile
     from daecore.testing.crashpoints import crashpoint
 

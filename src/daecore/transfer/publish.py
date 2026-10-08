@@ -450,7 +450,7 @@ def publish_received_transfer(
         MaintenanceFenceError,
         enter_offline_maintenance,
     )
-    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.operations.contract import Initiator
     from daecore.operations.errors import OperationAuthorityError, OperationRefusedError

@@ -10,9 +10,9 @@ from daecore.daemon.maintenance.intent import (
 )
 from daecore.daemon.maintenance.manifest import (
     MaintenanceManifestIntegrityError,
-    MaintenancePhase,
     read_maintenance_manifest,
 )
+from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.lifecycle_gate import (
     LifecycleMode,
     MaintenanceDecision,

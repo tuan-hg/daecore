@@ -67,7 +67,7 @@ class _FakeFence:
     """Records the offline-branch calls without a real maintenance fence."""
 
     def __init__(self):
-        from daecore.daemon.maintenance.manifest import MaintenancePhase
+        from daecore.daemon.maintenance.records import MaintenancePhase
 
         self._phase = MaintenancePhase.FENCED
         self.cutover_marked = False
@@ -79,7 +79,7 @@ class _FakeFence:
         return SimpleNamespace(phase=self._phase)
 
     def mark_cutover(self):
-        from daecore.daemon.maintenance.manifest import MaintenancePhase
+        from daecore.daemon.maintenance.records import MaintenancePhase
 
         self.cutover_marked = True
         self._phase = MaintenancePhase.CUTOVER
@@ -463,7 +463,7 @@ def test_live_build_residency_escalation_refuses_without_entering_a_fence(
 
 
 def _identity(seed: str = "a"):
-    from daecore.daemon.maintenance.manifest import InstallationIdentity
+    from daecore.daemon.maintenance.records import InstallationIdentity
 
     return InstallationIdentity(
         runtime_fingerprint=seed * 32,
@@ -520,10 +520,8 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
     # reopens without ever reaching CUTOVER, or leaves the fence armed.
     from daecore.daemon import fence as fence_module
     from daecore.daemon.maintenance.intent import read_maintenance_intent
-    from daecore.daemon.maintenance.manifest import (
-        MaintenancePhase,
-        read_maintenance_manifest,
-    )
+    from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+    from daecore.daemon.maintenance.records import MaintenancePhase
 
     monkeypatch.setattr(
         fence_module, "_quiesce_and_stop_daemon",

@@ -308,10 +308,12 @@ def test_cancel_refuses_after_operation_reaches_fenced_phase(
     isolated_control: Path,
 ) -> None:
     from daecore.daemon.maintenance.manifest import (
-        InstallationIdentity,
-        MaintenancePhase,
         read_maintenance_manifest,
         transition_maintenance_manifest,
+    )
+    from daecore.daemon.maintenance.records import (
+        InstallationIdentity,
+        MaintenancePhase,
     )
 
     lease, intent = _intent()
@@ -366,10 +368,10 @@ def test_cancel_allows_recovery_required_entry_that_never_froze_identity() -> No
     left that daemon serving 503s until a manual restart.
     """
     from daecore.daemon.maintenance.manifest import (
-        MaintenancePhase,
         read_maintenance_manifest,
         transition_maintenance_manifest,
     )
+    from daecore.daemon.maintenance.records import MaintenancePhase
 
     lease, intent = _intent()
     manifest = read_maintenance_manifest()

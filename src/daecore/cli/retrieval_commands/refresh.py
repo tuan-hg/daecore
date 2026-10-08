@@ -1019,7 +1019,7 @@ def _cmd_refresh_offline(
 
     import daecore.cli.retrieval_commands as _pkg
     from daecore.daemon.fence import enter_offline_maintenance
-    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.operations.refresh_recovery import (
         RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND,
     )

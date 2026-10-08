@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import pickle
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,23 +12,26 @@ from daecore.daemon import fence as fence_module
 from daecore.daemon import recovery as recovery_module
 from daecore.daemon.fence import DaemonStopResult, MaintenanceFenceError
 from daecore.daemon.maintenance import adjudication as adjudication_module
-from daecore.daemon.maintenance.adjudication import (
+from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery
+from daecore.daemon.maintenance.decisions import (
     MaintenanceRecoveryAdjudicationError,
     MaintenanceRecoveryDecision,
     RecoveryDecisionKind,
-    adjudicate_maintenance_recovery,
+    validate_recovery_decision,
 )
 from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
     read_maintenance_intent,
 )
 from daecore.daemon.maintenance.manifest import (
-    InstallationIdentity,
-    MaintenancePhase,
-    RecoveryDisposition,
     begin_maintenance_manifest,
     read_maintenance_manifest,
     transition_maintenance_manifest,
+)
+from daecore.daemon.maintenance.records import (
+    InstallationIdentity,
+    MaintenancePhase,
+    RecoveryDisposition,
 )
 from daecore.daemon.maintenance.verification import (
     MaintenanceVerification,
@@ -274,9 +278,18 @@ def test_recovered_reopening_reverifies_then_restores_original_service(
     assert read_maintenance_manifest() is None
 
 
+@pytest.mark.parametrize(('field', 'value'), [
+    ('operation_journal_kind', 'wrong-journal'),
+    ('expected_intent_hash', 'f' * 64),
+    ('expected_manifest_hash', 'f' * 64),
+    ('evidence_sha256', 'f' * 64),
+    ('reason', 'altered reason'),
+])
 def test_recovery_decision_fields_cannot_be_changed_after_adjudication(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: str,
 ) -> None:
     intent, _original = _crashed_fence()
     before = read_maintenance_manifest()
@@ -286,7 +299,7 @@ def test_recovery_decision_fields_cannot_be_changed_after_adjudication(
         MaintenanceRecoveryAdjudicationError,
         match="decision integrity",
     ):
-        replace(decision, operation_journal_kind="wrong-journal")
+        replace(decision, **{field: value})
 
     assert read_lifecycle_decision().active is False
     assert read_maintenance_manifest() == before
@@ -675,3 +688,25 @@ def test_recovery_decision_cannot_be_forged_by_shape(
             operation_verification_sha256="e" * 64,
             reason="forged",
         )
+
+
+def test_minted_decision_rejects_serialization_and_bypassed_field_freezing(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intent, _original = _crashed_fence()
+    manifest = read_maintenance_manifest()
+    decision = _decision(monkeypatch, intent)
+    validate_recovery_decision(decision, intent=intent, manifest=manifest)
+
+    with pytest.raises(TypeError, match="cannot be serialized"):
+        pickle.dumps(decision)
+    with pytest.raises(MaintenanceRecoveryAdjudicationError, match="not runtime-minted"):
+        validate_recovery_decision(
+            SimpleNamespace(**decision.as_dict()), intent=intent, manifest=manifest,
+        )
+
+    object.__setattr__(decision, 'reason', 'changed after construction')
+    with pytest.raises(MaintenanceRecoveryAdjudicationError, match="decision integrity"):
+        validate_recovery_decision(decision, intent=intent, manifest=manifest)
+    assert read_maintenance_manifest() == manifest

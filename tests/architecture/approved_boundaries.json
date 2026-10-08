@@ -30,19 +30,6 @@
         ]
       ]
     },
-    "daemon": {
-      "owner": "maintenance records",
-      "reason": "Maintenance validation stays inside the record layer.",
-      "remove_when": "Remove when these record validators no longer depend on each other.",
-      "groups": [
-        [
-          "daecore.daemon.maintenance.adjudication",
-          "daecore.daemon.maintenance.identity",
-          "daecore.daemon.maintenance.manifest",
-          "daecore.daemon.maintenance.verification"
-        ]
-      ]
-    },
     "memory": {
       "owner": "memory erasure convergence",
       "reason": "Store exposure requires convergence of pending memory erasures.",

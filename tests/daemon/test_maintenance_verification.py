@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.daemon.maintenance import verification as verification_module
-from daecore.daemon.maintenance.manifest import InstallationIdentity
+from daecore.daemon.maintenance.records import InstallationIdentity
 from daecore.daemon.maintenance.verification import (
     MaintenanceVerificationError,
     installation_identity_sha256,

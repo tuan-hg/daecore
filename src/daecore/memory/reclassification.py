@@ -537,7 +537,7 @@ def execute_classifier_transition(
     same owned work then returns without reopening that caller's transaction.
     """
     from daecore.daemon.fence import enter_offline_maintenance
-    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.held_lock import acquire_held_lock
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.operations.runtime import domain_operation_scope
@@ -743,7 +743,7 @@ def _execute_classifier_transition_locked(
         nonlocal cutover_started
         if cutover_started:
             return
-        from daecore.daemon.maintenance.manifest import MaintenancePhase
+        from daecore.daemon.maintenance.records import MaintenancePhase
 
         if fence.manifest.phase is MaintenancePhase.FENCED:
             fence.mark_cutover()

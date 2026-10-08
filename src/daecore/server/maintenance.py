@@ -87,9 +87,9 @@ def _quiesce_for_maintenance_unlocked(
     )
     from daecore.daemon.maintenance.manifest import (
         MaintenanceManifestIntegrityError,
-        MaintenancePhase,
         read_maintenance_manifest,
     )
+    from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.daemon.quiescence import get_quiescence_controller
 
     drain = controller or get_controller()
@@ -230,9 +230,9 @@ def _reopen_after_failed_maintenance_unlocked(
     )
     from daecore.daemon.maintenance.manifest import (
         MaintenanceManifestIntegrityError,
-        MaintenancePhase,
         read_maintenance_manifest,
     )
+    from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.daemon.quiescence import get_quiescence_controller
 
     drain = controller or get_controller()
