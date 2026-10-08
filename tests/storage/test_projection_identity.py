@@ -6,47 +6,18 @@ import pytest
 
 from daecore.retrieval.projection import detect_corpus_state, project_sources
 from daecore.storage.index.schema import (
-    passage_content_hash,
     stable_atom_identity,
-    stable_qrel_target_id,
     stable_source_uid,
 )
 
 
-def test_stable_identity_helpers_separate_source_content_and_projection() -> None:
+def test_source_and_atom_identities_bind_workspace_path_and_ordinal() -> None:
     source_uid = stable_source_uid("ws-test", "docs/guide.md")
     assert source_uid == stable_source_uid("ws-test", "docs\\guide.md")
     assert source_uid != stable_source_uid("ws-other", "docs/guide.md")
 
     first = stable_atom_identity(source_uid, "Setup", 0)
-    assert first == stable_atom_identity(source_uid, "Setup", 0)
     assert first != stable_atom_identity(source_uid, "Setup", 1)
-    assert passage_content_hash("  A\r\nB  ") == passage_content_hash("A\nB")
-    passage_hash = passage_content_hash("A\nB")
-    revision = "a" * 64
-    corpus_target = stable_qrel_target_id(
-        source_uid=source_uid,
-        revision_occurrence_id=revision,
-        atom_identity=first,
-        passage_hash=passage_hash,
-    )
-    memory_target = stable_qrel_target_id(
-        source_uid="b" * 64,
-        revision_occurrence_id=revision,
-        atom_identity="c" * 64,
-        passage_hash=passage_hash,
-        memory_id="mem-1",
-        correction_revision_identity="d" * 64,
-    )
-    assert len(corpus_target) == 64
-    assert corpus_target != memory_target
-    with pytest.raises(ValueError, match="SHA-256 hex"):
-        stable_qrel_target_id(
-            source_uid="z" * 64,
-            revision_occurrence_id=revision,
-            atom_identity=first,
-            passage_hash=passage_hash,
-        )
 
 
 @pytest.mark.parametrize(

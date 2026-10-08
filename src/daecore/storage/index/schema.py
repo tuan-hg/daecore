@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 import sqlite3
 from dataclasses import dataclass
 
+from daecore.chunk_identity import (
+    canonical_json,
+    normalize_content,
+    sha256_text,
+    stable_qrel_target_id,
+)
 from daecore.documents.identity import normalize_path
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 from daecore.schema_versions import INDEX_SCHEMA_VERSION as SCHEMA_VERSION
@@ -409,18 +413,6 @@ def chunk_column_diff(
     )
 
 
-def canonical_json(value: object) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def sha256_text(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def normalize_content(value: str) -> str:
-    return str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
-
-
 def stable_source_uid(workspace_id: str | None, source_path: str) -> str:
     return sha256_text(
         "source_uid.v1\n"
@@ -481,10 +473,6 @@ def stable_atom_identity(source_uid: str, section_path: str | None, ordinal: int
     )
 
 
-def passage_content_hash(content: str) -> str:
-    return sha256_text(normalize_content(content))
-
-
 def memory_projection_identity(
     *,
     memory_id: str,
@@ -535,58 +523,6 @@ def memory_projection_identity(
     )
 
 
-def stable_qrel_target_id(
-    *,
-    source_uid: str,
-    revision_occurrence_id: str,
-    atom_identity: str,
-    passage_hash: str,
-    passage_ordinal: int | None = None,
-    memory_id: str | None = None,
-    correction_revision_identity: str | None = None,
-) -> str:
-    """Return the projection-independent retrieval-judgment identity."""
-
-    for label, value in (
-        ("source_uid", source_uid),
-        ("revision_occurrence_id", revision_occurrence_id),
-        ("atom_identity", atom_identity),
-        ("passage_hash", passage_hash),
-    ):
-        if re.fullmatch(r"[0-9a-f]{64}", str(value or "")) is None:
-            raise ValueError(f"{label} must be a SHA-256 hex digest")
-    if memory_id is None:
-        if correction_revision_identity is not None:
-            raise ValueError("corpus identity cannot carry a correction identity")
-        payload = {
-            "identity_schema": "qrel-target.corpus.v1",
-            "source_uid": source_uid,
-            "revision_occurrence_id": revision_occurrence_id,
-            "atom_identity": atom_identity,
-            "passage_content_hash": passage_hash,
-        }
-        if passage_ordinal is not None:
-            if passage_ordinal < 0:
-                raise ValueError("passage_ordinal must be non-negative")
-            payload = {
-                **payload,
-                "identity_schema": "qrel-target.corpus-passage.v1",
-                "passage_ordinal": passage_ordinal,
-            }
-    else:
-        if passage_ordinal is not None:
-            raise ValueError("memory identity cannot carry a passage ordinal")
-        if not memory_id.strip() or not str(correction_revision_identity or "").strip():
-            raise ValueError("memory identity requires memory and correction identities")
-        payload = {
-            "identity_schema": "qrel-target.memory.v1",
-            "memory_id": memory_id,
-            "correction_revision_identity": correction_revision_identity,
-            "passage_content_hash": passage_hash,
-        }
-    return sha256_text(canonical_json(payload))
-
-
 __all__ = [
     "CHUNK_COLUMNS",
     "CHUNK_DIGEST_COLUMNS",
@@ -604,19 +540,14 @@ __all__ = [
     "PROJECTION_IDENTITY_SCHEMA",
     "PROJECTION_VERSION",
     "SCHEMA_VERSION",
-    "canonical_json",
     "chunk_column_diff",
     "chunks_ddl",
     "corpus_revision_identity",
     "digest_bytes",
     "digest_column",
     "drop_digest_storage",
-    "normalize_content",
     "normalized_source_projection",
-    "passage_content_hash",
     "memory_projection_identity",
-    "sha256_text",
     "stable_atom_identity",
-    "stable_qrel_target_id",
     "stable_source_uid",
 ]

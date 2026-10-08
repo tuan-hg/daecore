@@ -12,15 +12,17 @@ import fnmatch
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from daecore.chunk_identity import (
+    passage_content_hash,
+    stable_qrel_target_id,
+)
 from daecore.config import ArchiveConfig
 from daecore.documents.identity import normalize_path
 from daecore.storage.index.schema import (
     CorpusRevisionIdentity,
     corpus_revision_identity,
     normalized_source_projection,
-    passage_content_hash,
     stable_atom_identity,
-    stable_qrel_target_id,
     stable_source_uid,
 )
 

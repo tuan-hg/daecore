@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Protocol
 
-from daecore.chunk_identity import canonical_parent_id, passage_id
+from daecore.chunk_identity import (
+    canonical_parent_id,
+    passage_content_hash,
+    passage_id,
+    stable_qrel_target_id,
+)
 from daecore.chunking.contract import (
     BOUNDED_CANONICAL_SUFFIXES,
     GEOMETRY_VERSION,
@@ -17,7 +22,6 @@ from daecore.chunking.structural import (
     split_body_parts,
     validate_header_length,
 )
-from daecore.storage.index.schema import passage_content_hash, stable_qrel_target_id
 
 _FRAMED_RECORD_SUFFIXES = frozenset({".csv", ".json", ".jsonl", ".ndjson"})
 

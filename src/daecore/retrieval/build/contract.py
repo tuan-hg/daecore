@@ -7,10 +7,10 @@ semantics change.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+
+from daecore.chunk_identity import canonical_json, sha256_text
 
 BUILD_STATE_VERSION = 5
 
@@ -21,14 +21,6 @@ def _is_sha256(value: str) -> bool:
         and value == value.lower()
         and all(ch in "0123456789abcdef" for ch in value)
     )
-
-
-def _canonical_json(value: object) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def _sha256_text(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def embedding_semantic_sha256(
@@ -51,8 +43,8 @@ def embedding_semantic_sha256(
     in the reuse identity: a profile switch rebuilds corpus vectors instead of
     mixing old and new realizations in one generation.
     """
-    return _sha256_text(
-        _canonical_json(
+    return sha256_text(
+        canonical_json(
             {
                 "artifacts": [asdict(item) for item in artifacts],
                 "contract_version": contract_version,
@@ -165,11 +157,11 @@ class BuildSemanticContract:
 
     @property
     def canonical_json(self) -> str:
-        return _canonical_json(asdict(self))
+        return canonical_json(asdict(self))
 
     @property
     def sha256(self) -> str:
-        return _sha256_text(self.canonical_json)
+        return sha256_text(self.canonical_json)
 
     @property
     def embedding_sha256(self) -> str:
@@ -189,8 +181,8 @@ class BuildSemanticContract:
     @property
     def facet_sha256(self) -> str:
         """Exact classifier and deterministic-stamping semantics."""
-        return _sha256_text(
-            _canonical_json(
+        return sha256_text(
+            canonical_json(
                 {
                     "contract_version": self.facet_contract_version,
                     "classifier_version": self.classifier_version,
@@ -249,11 +241,11 @@ class SourceRevision:
 
     @property
     def canonical_json(self) -> str:
-        return _canonical_json({"items": [asdict(item) for item in self.items]})
+        return canonical_json({"items": [asdict(item) for item in self.items]})
 
     @property
     def sha256(self) -> str:
-        return _sha256_text(self.canonical_json)
+        return sha256_text(self.canonical_json)
 
 
 __all__ = [

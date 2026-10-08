@@ -7,6 +7,10 @@ projected identity without loading the chunking package.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
+
 from daecore.evidence_identity import EvidenceKind, derive
 
 
@@ -56,4 +60,81 @@ def passage_id(
     return derive(EvidenceKind.CORPUS, raw)
 
 
-__all__ = ["canonical_parent_id", "chunk_id", "passage_id"]
+def canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def normalize_content(value: str) -> str:
+    return str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def passage_content_hash(content: str) -> str:
+    return sha256_text(normalize_content(content))
+
+
+def stable_qrel_target_id(
+    *,
+    source_uid: str,
+    revision_occurrence_id: str,
+    atom_identity: str,
+    passage_hash: str,
+    passage_ordinal: int | None = None,
+    memory_id: str | None = None,
+    correction_revision_identity: str | None = None,
+) -> str:
+    """Return the projection-independent retrieval-judgment identity."""
+
+    for label, value in (
+        ("source_uid", source_uid),
+        ("revision_occurrence_id", revision_occurrence_id),
+        ("atom_identity", atom_identity),
+        ("passage_hash", passage_hash),
+    ):
+        if re.fullmatch(r"[0-9a-f]{64}", str(value or "")) is None:
+            raise ValueError(f"{label} must be a SHA-256 hex digest")
+    if memory_id is None:
+        if correction_revision_identity is not None:
+            raise ValueError("corpus identity cannot carry a correction identity")
+        payload = {
+            "identity_schema": "qrel-target.corpus.v1",
+            "source_uid": source_uid,
+            "revision_occurrence_id": revision_occurrence_id,
+            "atom_identity": atom_identity,
+            "passage_content_hash": passage_hash,
+        }
+        if passage_ordinal is not None:
+            if passage_ordinal < 0:
+                raise ValueError("passage_ordinal must be non-negative")
+            payload = {
+                **payload,
+                "identity_schema": "qrel-target.corpus-passage.v1",
+                "passage_ordinal": passage_ordinal,
+            }
+    else:
+        if passage_ordinal is not None:
+            raise ValueError("memory identity cannot carry a passage ordinal")
+        if not memory_id.strip() or not str(correction_revision_identity or "").strip():
+            raise ValueError("memory identity requires memory and correction identities")
+        payload = {
+            "identity_schema": "qrel-target.memory.v1",
+            "memory_id": memory_id,
+            "correction_revision_identity": correction_revision_identity,
+            "passage_content_hash": passage_hash,
+        }
+    return sha256_text(canonical_json(payload))
+
+
+__all__ = [
+    "canonical_json",
+    "canonical_parent_id",
+    "chunk_id",
+    "normalize_content",
+    "passage_content_hash",
+    "passage_id",
+    "sha256_text",
+    "stable_qrel_target_id",
+]

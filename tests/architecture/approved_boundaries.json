@@ -164,7 +164,6 @@
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "admission",
-        "chunking",
         "inference",
         "observability",
         "reconcile",
@@ -234,7 +233,6 @@
         "backup",
         "daemon",
         "inference",
-        "parsers",
         "reconcile",
         "retrieval",
         "security"
@@ -290,7 +288,6 @@
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "admission",
-        "chunking",
         "security",
         "server",
         "workspace"
@@ -356,7 +353,6 @@
       "reason": "These existing calls run after import and participate in package-level cycles.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
-        "chunking",
         "security"
       ]
     },

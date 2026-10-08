@@ -99,9 +99,5 @@
   "setup/install/apply.py",
   "setup/install/planning.py",
   "setup/install/readiness.py"
- ],
- "storage->chunking": [
-  "storage/index/chunk_projection.py",
-  "storage/index/profiles.py"
  ]
 }

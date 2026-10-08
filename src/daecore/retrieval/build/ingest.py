@@ -6,6 +6,7 @@ import dataclasses
 import hashlib
 from pathlib import Path
 
+from daecore.chunk_identity import canonical_json
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path, resolved_logical_path
 from daecore.parsers import expand_paths
@@ -13,7 +14,6 @@ from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.workspace_resolution import sources_to_manifest_data
-from daecore.storage.index.schema import canonical_json
 
 
 def _collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:

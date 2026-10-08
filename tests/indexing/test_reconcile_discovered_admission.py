@@ -12,13 +12,13 @@ import pytest
 
 import daecore.admission.cascade as admission
 from daecore.admission.prototypes import RELEASE_BANDS
+from daecore.chunk_identity import canonical_json
 from daecore.config import load_config
 from daecore.retrieval import delta as delta_module
 from daecore.retrieval import embedders, workspace_resolution
 from daecore.retrieval.build import discovery, global_build
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.storage.index import connections, ingestion_reports
-from daecore.storage.index.schema import canonical_json
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,

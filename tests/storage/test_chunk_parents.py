@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore.chunk_identity import stable_qrel_target_id
 from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
 from daecore.retrieval.searcher import SemanticSearcher, embedding_compatibility_evidence
 from daecore.storage.index import (
@@ -14,7 +15,6 @@ from daecore.storage.index import (
     model_policy,
     profiles,
 )
-from daecore.storage.index.schema import stable_qrel_target_id
 
 
 @pytest.mark.parametrize('table', ['chunks', 'chunk_parents'])

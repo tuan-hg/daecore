@@ -378,8 +378,6 @@ retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                                         geometry)
               memory   ─→ chunking     (native passages share the pure
                                         header-boundary validator)
-              chunking ─→ storage      (geometry identity anchors to
-                                        storage.index.schema hash primitives)
               admission ─→ config, inference
                                        (configured discovery rules and the
                                         deterministic model realization fingerprint)

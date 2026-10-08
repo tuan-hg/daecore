@@ -7,7 +7,8 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from daecore.storage.index.schema import INGESTION_REPORT_SCHEMA, canonical_json
+from daecore.chunk_identity import canonical_json, sha256_text
+from daecore.storage.index.schema import INGESTION_REPORT_SCHEMA
 
 EntryKind = Literal["admission", "walker", "parser"]
 
@@ -102,19 +103,17 @@ def _entry_payload(values) -> dict[str, object]:
 
 
 def _entry_sha256(values) -> str:
-    return hashlib.sha256(
-        canonical_json(_entry_payload(values)).encode("utf-8")
-    ).hexdigest()
+    return sha256_text(canonical_json(_entry_payload(values)))
 
 
 def _source_sha256(values) -> str | None:
     if values["entry_kind"] != "parser":
         return None
-    return hashlib.sha256(canonical_json([
+    return sha256_text(canonical_json([
         values["source_name"],
         values["source_path"],
         values["input_content_sha256"],
-    ]).encode("utf-8")).hexdigest()
+    ]))
 
 
 def _accumulator_add(accumulator: int, digest: str) -> int:
