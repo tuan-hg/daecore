@@ -5,7 +5,7 @@ import sys
 
 from daecore import exit_codes, term
 from daecore.cli import machine
-from daecore.reports import (
+from daecore.reports.snapshots import (
     MEMORY_REPORT_SCHEMA_VERSION,
     SOURCES_REPORT_SCHEMA_VERSION,
     STATS_REPORT_SCHEMA_VERSION,

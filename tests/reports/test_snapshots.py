@@ -6,14 +6,14 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.records.coordinates import Origin
-from daecore.reports import (
+from daecore.reports.snapshots import (
     ReportError,
+    _index_memory_facts,
     build_memory_snapshot,
     build_sources_snapshot,
     build_stats_snapshot,
     build_telemetry_snapshot,
 )
-from daecore.reports.snapshots import _index_memory_facts
 from daecore.storage.index import chunk_projection, connections, ingestion_reports, metadata, schema
 from daecore.storage.index.ingestion_reports import IngestionReportEntry
 from tests._helpers.annotations import make_annotation

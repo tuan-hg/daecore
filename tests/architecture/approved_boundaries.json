@@ -395,11 +395,6 @@
       "reason": "This is the approved public interface of one deep module.",
       "remove_when": "Remove if this package ceases to be a published deep-module interface."
     },
-    "daecore.reports": {
-      "owner": "reports module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
     "daecore.storage.database": {
       "owner": "storage public interface",
       "reason": "This is the approved public interface of one deep module.",
