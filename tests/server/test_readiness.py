@@ -782,8 +782,6 @@ def test_unlimited_tool_deadline_uses_a_finite_transport_safe_readiness_budget(m
 
 
 def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.10')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
@@ -791,19 +789,11 @@ def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
     budgets: list[float] = []
     clock = [10.0]
     release = threading.Event()
+    wait_for_worker = tool_runtime.wait
 
-    class BudgetExecutor(ThreadPoolExecutor):
-        def submit(self, fn, /, *args, **kwargs):
-            future = super().submit(fn, *args, **kwargs)
-            result = future.result
-
-            def observe_budget(timeout=None):
-                if timeout is not None:
-                    budgets.append(timeout)
-                return result(timeout=timeout)
-
-            monkeypatch.setattr(future, 'result', observe_budget)
-            return future
+    def observe_budget(futures, timeout=None):
+        budgets.append(timeout)
+        return wait_for_worker(futures, timeout=timeout)
 
     def _wait(timeout_sec: float) -> None:
         waits.append(timeout_sec)
@@ -811,7 +801,7 @@ def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
 
     monkeypatch.setattr(content_access, 'wait_content_path_ready', _wait)
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
-    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', BudgetExecutor)
+    monkeypatch.setattr(tool_runtime, 'wait', observe_budget)
     try:
         with pytest.raises(MCPError) as exc_info:
             tool_runtime.run_mcp_tool('health', None, lambda: release.wait(timeout=2), content_readiness=True)

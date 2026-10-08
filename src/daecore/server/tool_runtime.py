@@ -16,8 +16,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TypeVar
@@ -275,9 +274,25 @@ def run_mcp_tool(
             executor.shutdown(wait=False, cancel_futures=True)
         _release_worker_slot()
         raise
+    # A worker that raises TimeoutError itself has finished: since Python 3.11 that class is also the futures
+    # timeout, so the deadline is decided by whether the future is done, never by the exception type.
     try:
-        result = future.result(timeout=remaining_sec)
-    except FutureTimeout as exc:
+        finished = future in wait((future,), timeout=remaining_sec).done
+        result = future.result() if finished else None
+    except Exception as exc:
+        executor.shutdown(wait=False, cancel_futures=True)
+        _release_worker_slot()
+        if isinstance(exc, MCPError):
+            raise
+        known_error = content_access.content_error(tool_name, client_id, exc)
+        if known_error is not None:
+            raise known_error from exc
+        raise
+    except BaseException:
+        executor.shutdown(wait=False, cancel_futures=True)
+        _release_worker_slot()
+        raise
+    if not finished:
         elapsed_ms = (time.perf_counter() - deadline_started) * 1000
         # A future that never reached the worker can be cancelled cleanly and
         # owns no late native work. Only a genuinely running callable needs
@@ -301,7 +316,7 @@ def run_mcp_tool(
             _release_worker_slot()
             raise _timeout_error(
                 tool_name, client_id, timeout_sec, elapsed_ms,
-            ) from exc
+            )
         hard_exit_cancel = _schedule_timeout_hard_exit(
             tool_name,
             client_id,
@@ -314,20 +329,7 @@ def run_mcp_tool(
             execution_started_at,
             hard_exit_cancel=hard_exit_cancel,
         )
-        raise _timeout_error(tool_name, client_id, timeout_sec, elapsed_ms) from exc
-    except Exception as exc:
-        executor.shutdown(wait=False, cancel_futures=True)
-        _release_worker_slot()
-        if isinstance(exc, MCPError):
-            raise
-        known_error = content_access.content_error(tool_name, client_id, exc)
-        if known_error is not None:
-            raise known_error from exc
-        raise
-    except BaseException:
-        executor.shutdown(wait=False, cancel_futures=True)
-        _release_worker_slot()
-        raise
+        raise _timeout_error(tool_name, client_id, timeout_sec, elapsed_ms)
 
     executor.shutdown(wait=False, cancel_futures=True)
     _release_worker_slot()

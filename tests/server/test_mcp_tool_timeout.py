@@ -412,3 +412,34 @@ def test_worker_start_failure_releases_the_reserved_slot(monkeypatch):
         tool_runtime.run_mcp_tool('health', None, lambda: 'never ran')
 
     assert tool_runtime._active_worker_count() == 0
+
+
+def test_a_timeout_raised_inside_the_tool_is_the_tools_own_error(monkeypatch, tmp_path):
+    """Since Python 3.11 a worker's TimeoutError is the futures timeout class; it is not the server deadline."""
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '5')
+    monkeypatch.setattr(tool_runtime, '_schedule_timeout_hard_exit',
+                        lambda *_args: pytest.fail('the tool\'s own TimeoutError armed the hard-exit watchdog'))
+
+    def _upstream_timeout(ctx=None):
+        raise TimeoutError('upstream read timed out')
+
+    with pytest.raises(TimeoutError, match='upstream read timed out'):
+        tool_runtime.mcp_tool_guard('recall')(_upstream_timeout)()
+    assert not any(event['kind'] == 'mcp_tool_timed_out' for event in _events(tmp_path))
+    assert tool_runtime._active_worker_count() == 0
+
+
+def test_a_wait_that_fails_releases_the_worker_slot(monkeypatch):
+    """A timeout beyond the platform's wait limit makes the wait raise OverflowError; the slot is not lost."""
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
+    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_args, **_kwargs: None)
+
+    def _overflow(*_args, **_kwargs):
+        raise OverflowError('timeout value is too large')
+
+    monkeypatch.setattr(tool_runtime, 'wait', _overflow)
+
+    with pytest.raises(OverflowError):
+        tool_runtime.run_mcp_tool('health', None, lambda: 'done')
+    assert tool_runtime._active_worker_count() == 0
