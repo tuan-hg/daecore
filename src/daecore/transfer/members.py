@@ -26,11 +26,14 @@ from daecore.memory.canonical.reference_cleanup import (
     map_record_metadata_references,
 )
 from daecore.transfer.contracts import (
+    CONTINUITY_NATIVE_RECORDS_KEY,
     MAX_CHUNK_BYTES,
     MAX_MEMBER_BYTES,
     MAX_VALIDATION_FACTS,
     TransferRefusal,
+    absorbed_native_event_id,
     bounded_json_loads,
+    converted_creation_event_id,
 )
 
 MEMBER_RECORD = 'record'
@@ -510,11 +513,6 @@ class MemberValidator:
         """Account for one request-bound conversion event from its exact identity."""
 
         from daecore.memory.records.schema import MemoryEventType
-        from daecore.transfer.convert import (
-            CONTINUITY_NATIVE_RECORDS_KEY,
-            absorbed_native_event_id,
-            converted_creation_event_id,
-        )
 
         raw_count = (event.metadata or {}).get(CONTINUITY_NATIVE_RECORDS_KEY)
         if raw_count is None:

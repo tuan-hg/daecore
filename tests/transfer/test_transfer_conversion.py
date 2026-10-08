@@ -280,7 +280,7 @@ def test_a_native_duplicate_of_an_owned_memory_keeps_the_owned_record(homes) -> 
         CONTINUITY_TRANSFER_SUBTYPE,
     )
     from daecore.memory.records.schema import memory_id
-    from daecore.transfer.convert import absorbed_native_event_id
+    from daecore.transfer.contracts import absorbed_native_event_id
 
     seeded = homes.seed_source()
     owned_body = OWNED_CONTENTS[0]

@@ -132,13 +132,9 @@
     },
     "transfer": {
       "owner": "transfer conversion and recovery",
-      "reason": "Conversion and recovery keep their separate existing groups.",
-      "remove_when": "Remove each group when its shared member or publication helpers move below both callers.",
+      "reason": "Publication and recovery share fresh-process verification through the publication module.",
+      "remove_when": "Remove when fresh-process verification is shared below publication and recovery.",
       "groups": [
-        [
-          "daecore.transfer.convert",
-          "daecore.transfer.members"
-        ],
         [
           "daecore.transfer.publish",
           "daecore.transfer.recovery"

@@ -34,6 +34,15 @@ PUBLICATION_RECEIPT_SCHEMA_VERSION = 1
 PUBLICATION_JOURNAL_KIND = 'continuity-transfer-publication-v1'
 """Maintenance journal kind owned by destination publication recovery."""
 
+CONVERTED_CREATION_DOMAIN = 'daecore.transfer.converted-creation.v1'
+"""Domain for the one owned creation event each converted memory receives."""
+
+ABSORBED_NATIVE_DOMAIN = 'daecore.transfer.absorbed-native.v1'
+"""Domain for the non-qualifying event an owned record gets when it absorbs history."""
+
+CONTINUITY_NATIVE_RECORDS_KEY = 'continuity_native_records'
+"""Request-local native-row count carried by a synthesized transfer event."""
+
 REQUEST_LIFETIME = timedelta(hours=24)
 
 MAX_FRAME_BYTES = 8 * 1024 * 1024
@@ -66,6 +75,47 @@ class TransferError(RuntimeError):
 
 class TransferRecoveryRequired(TransferError):
     """Publication failed and its journal-bound rollback could not complete."""
+
+
+def converted_creation_event_id(
+    request_id: str,
+    target_id: str,
+    native_records: int,
+) -> str:
+    """Stable identity for this request's synthesized creation occurrence."""
+
+    from daecore.evidence_identity import EvidenceKind, derive
+
+    return derive(
+        EvidenceKind.EVENT,
+        f'{CONVERTED_CREATION_DOMAIN}\n{request_id}\n{target_id}\n'
+        f'{int(native_records)}',
+    )
+
+
+def absorbed_native_event_id(
+    request_id: str,
+    target_id: str,
+    native_records: int,
+) -> str:
+    """One identity per absorption, not per absorbing record.
+
+    An owned memory can absorb native duplicates on every move it makes. The
+    receive-request identity separates those transfer occurrences without
+    assuming that a new device has the same native sources or paths. The
+    target and request-local native-record count bind the event to the exact
+    absorption. A retry reproduces the identity exactly. Source identities do
+    not travel merely to prove an accounting value.
+    """
+    from daecore.evidence_identity import EvidenceKind, derive
+
+    framed = '\n'.join([
+        ABSORBED_NATIVE_DOMAIN,
+        request_id,
+        target_id,
+        str(int(native_records)),
+    ])
+    return derive(EvidenceKind.EVENT, framed)
 
 
 def canonical_json(value: Any) -> bytes:
@@ -447,6 +497,9 @@ class TransferOutcome:
 
 
 __all__ = [
+    'ABSORBED_NATIVE_DOMAIN',
+    'CONTINUITY_NATIVE_RECORDS_KEY',
+    'CONVERTED_CREATION_DOMAIN',
     'DISK_SAFETY_MARGIN_BYTES',
     'MAX_CHUNKS',
     'MAX_CHUNK_BYTES',
@@ -474,8 +527,10 @@ __all__ = [
     'TransferOutcome',
     'TransferRecoveryRequired',
     'TransferRefusal',
+    'absorbed_native_event_id',
     'bounded_json_loads',
     'canonical_json',
+    'converted_creation_event_id',
     'format_utc',
     'is_hex64',
     'parse_utc',
