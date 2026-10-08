@@ -193,7 +193,7 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
             check=True,
             **no_window_kwargs(),
         )
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - dating is best-effort; a failed walk takes the per-file lookup
         _REPO_DATES_CACHE[key] = None
         return None
     dates: dict[str, str] = {}
@@ -223,7 +223,7 @@ def _git_commit_date_single(source_path: str, root: Path, head: str) -> str | No
             check=True,
             **no_window_kwargs(),
         )
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - dating is best-effort; any git failure reads undated
         return None
     return utc_instant(result.stdout.strip())
 

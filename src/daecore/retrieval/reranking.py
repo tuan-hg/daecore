@@ -218,7 +218,7 @@ class RerankerLifetime:
             )
             self._warmed = False
             self._failed = False
-        except Exception as e:  # noqa: BLE001 untriaged
+        except Exception as e:  # noqa: BLE001 - logged and recorded once; recall degrades to fusion
             # Log once instead of swallowing silently. Without the log,
             # a failed reranker init is invisible — fusion-only recall
             # measurably degrades but the failure mode is subtle.

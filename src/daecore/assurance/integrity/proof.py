@@ -127,7 +127,7 @@ class AssuranceIntegrityOwner:
                 IntegrityProofVerdict.FAIL,
                 "assurance_integrity_failed",
             )
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - any other read failure makes the proof unavailable, never passed
             return IntegrityProof(
                 IntegrityProofLevel.BOUNDED,
                 IntegrityProofVerdict.UNAVAILABLE,
@@ -166,7 +166,7 @@ class AssuranceIntegrityOwner:
                 failure_head = self._ledger.verify_integrity()
             except LedgerIntegrityError:
                 reason = "assurance_integrity_failed"
-            except Exception:  # noqa: BLE001 untriaged
+            except Exception:  # noqa: BLE001 - any other read failure makes the proof unavailable, never passed
                 return IntegrityProof(
                     IntegrityProofLevel.CONSISTENCY,
                     IntegrityProofVerdict.UNAVAILABLE,
@@ -181,7 +181,7 @@ class AssuranceIntegrityOwner:
                 ledger_sequence=(0 if failure_head is None else failure_head.sequence),
                 ledger_hash=(None if failure_head is None else failure_head.event_hash),
             )
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - any other read failure makes the proof unavailable, never passed
             return IntegrityProof(
                 IntegrityProofLevel.CONSISTENCY,
                 IntegrityProofVerdict.UNAVAILABLE,
@@ -244,7 +244,7 @@ class AssuranceIntegrityOwner:
             except LedgerIntegrityError:
                 reason = "assurance_integrity_failed"
                 failure_head = None
-            except Exception:  # noqa: BLE001 untriaged
+            except Exception:  # noqa: BLE001 - any other read failure makes the proof unavailable, never passed
                 return IntegrityProof(
                     IntegrityProofLevel.FULL,
                     IntegrityProofVerdict.UNAVAILABLE,
@@ -263,7 +263,7 @@ class AssuranceIntegrityOwner:
                     None if failure_head is None else failure_head.event_hash
                 ),
             )
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - any other read failure makes the proof unavailable, never passed
             return IntegrityProof(
                 IntegrityProofLevel.FULL,
                 IntegrityProofVerdict.UNAVAILABLE,
@@ -272,7 +272,7 @@ class AssuranceIntegrityOwner:
         try:
             checkpoints = self._meta_store.read_checkpoints()
             root_row = self._meta_store.read_merkle_root(LEDGER_SEGMENT_ID)
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - any other read failure makes the proof unavailable, never passed
             return IntegrityProof(
                 IntegrityProofLevel.FULL,
                 IntegrityProofVerdict.UNAVAILABLE,
@@ -440,7 +440,7 @@ class AssuranceIntegrityOwner:
                 correlation_id=f"BR-{identity}",
                 event_id=f"BE-{identity}",
             )
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - the external sentinel stays the fail-closed authority
             # The external sentinel is the durable fail-closed authority until
             # a trusted restore makes the ledger writable and verifiable again.
             return

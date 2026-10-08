@@ -318,7 +318,7 @@ def inspect_retrieval_generation_deep(
         report_faults = 0
         try:
             reports = read_ingestion_report_summaries(connection, verify=True)
-        except Exception:  # noqa: BLE001 untriaged - report code exposes several version-specific errors
+        except Exception:  # noqa: BLE001 - any report failure counts as a report fault
             reports = []
             report_faults = 1
         source_faults = _source_coverage_faults(connection)

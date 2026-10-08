@@ -19,6 +19,7 @@ from daecore.retrieval.workspace_resolution import (
     _workspace_manifest_payload,
     _ws_source_manifest_key,
 )
+from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import (
     chunk_projection,
     connections,
@@ -429,7 +430,7 @@ def delta_update_for_file(
     finally:
         try:
             conn.close()
-        except Exception:  # noqa: BLE001 untriaged
+        except DB_ERRORS:
             pass
     return result
 
@@ -926,7 +927,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     finally:
         try:
             conn.close()
-        except Exception:  # noqa: BLE001 untriaged
+        except DB_ERRORS:
             pass
     return {
         'action': 'no_chunks',
@@ -1039,7 +1040,7 @@ def _bump_index_watermark(config: Config) -> None:
     finally:
         try:
             conn.close()
-        except Exception:  # noqa: BLE001 untriaged
+        except DB_ERRORS:
             pass
 
 

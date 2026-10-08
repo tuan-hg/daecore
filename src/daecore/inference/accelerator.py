@@ -155,7 +155,7 @@ def available_provider_names() -> tuple[str, ...]:
         from daecore.inference.vulkan import registered_devices
 
         registered_devices()
-    except Exception:  # noqa: BLE001 untriaged - diagnostics name an installed but unavailable plugin below
+    except Exception:  # noqa: BLE001 - diagnostics name an installed but unavailable plugin below
         pass
     else:
         if VULKAN_PROVIDER not in providers:
@@ -189,7 +189,7 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
             pass  # fall through to the in-process read
     try:
         return available_provider_names(), None
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - an unreadable provider list is reported as the error
         return (), f"{type(exc).__name__}: {exc}"
 
 

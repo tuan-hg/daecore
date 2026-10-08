@@ -327,7 +327,7 @@ class AssuranceMonitor:
             overdue = age > health.freshness.max_age_seconds + health.freshness.grace_seconds
             verdict = ObservationVerdict.FAIL if overdue else ObservationVerdict.WARN
             reason = "evidence_recheck_overdue" if overdue else "evidence_changed"
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - a subject that cannot be evaluated is a FAIL verdict
             verdict = ObservationVerdict.FAIL
             reason = "evidence_subject_unavailable"
         return replace(
@@ -442,7 +442,7 @@ class AssuranceMonitor:
                 result = provider.observe(health)
                 if not isinstance(result, ProviderResult):
                     raise TypeError("provider returned an unsupported result")
-            except Exception:  # noqa: BLE001 untriaged
+            except Exception:  # noqa: BLE001 - a crashing provider is a FAIL verdict
                 result = self._synthetic_result(
                     health,
                     ObservationVerdict.FAIL,

@@ -88,7 +88,7 @@ def _verify(invocation: RepairInvocation) -> VerificationResult:
         finding = _finding(invocation)
         applied = finding['status'] == 'OK'
         digest = _digest(finding)
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - an unavailable verifier is inconclusive, never a pass
         return VerificationResult(
             VerificationVerdict.INCONCLUSIVE,
             hashlib.sha256(b"runtime-pointer-verifier-unavailable").hexdigest(),

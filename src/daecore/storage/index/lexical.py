@@ -391,8 +391,8 @@ def connection_factory(connection_class, cursor_class):
             except BaseException:
                 try:
                     self.rollback()
-                except Exception:  # noqa: BLE001 untriaged
-                    pass  # Preserve the publication failure; this connection must be retired.
+                except Exception:  # noqa: BLE001 - the publication failure is raised; the connection is retired
+                    pass
                 raise
 
         def rollback(self):

@@ -42,7 +42,7 @@ class LockedSession:
         self._retry_pressure = False
         try:
             providers = list(session.get_providers())
-        except Exception:  # noqa: BLE001 untriaged - an unknown provider remains serialized
+        except Exception:  # noqa: BLE001 - an unknown provider remains serialized
             providers = []
         self._provider = providers[0] if providers else 'unknown'
         # Remote proxies dispatch tickets; the worker owns their native lease.

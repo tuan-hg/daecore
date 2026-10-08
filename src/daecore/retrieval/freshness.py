@@ -15,7 +15,9 @@ from daecore.config import Config
 from daecore.parsers import expand_paths
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
+from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import chunk_projection, connections, metadata, model_policy
+from daecore.storage.index.errors import SchemaMismatchError
 
 
 def _publication_drift_notes(
@@ -276,7 +278,7 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     finally:
         try:
             conn.close()
-        except Exception:  # noqa: BLE001 untriaged
+        except DB_ERRORS:
             pass
     compare_ms = (time.perf_counter() - t_compare) * 1000.0
 
@@ -491,7 +493,7 @@ def _read_existing_embeddings(
         old_model = metadata.get_meta(conn, 'embedder_model')
         old_dim = metadata.get_meta(conn, 'embedder_dim')
         old_max_seq = metadata.get_meta(conn, 'embedder_max_seq')
-    except Exception:  # noqa: BLE001 untriaged
+    except DB_ERRORS:  # an unreadable old index reuses nothing
         return {}
     if (
         old_model != eff_model
@@ -517,7 +519,7 @@ def _read_existing_embeddings(
             "SELECT chunks.id, v.embedding_ref "
             f"FROM chunks JOIN {relation} v ON chunks.rowid = v.rowid"
         ).fetchall()
-    except Exception:  # noqa: BLE001 untriaged
+    except (SchemaMismatchError, *DB_ERRORS):
         return {}
     from daecore.storage.index.payloads import payloads
 

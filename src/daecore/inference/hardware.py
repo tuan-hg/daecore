@@ -181,7 +181,7 @@ def _pynvml_vram_mb() -> tuple[float, float] | None:
         return None
     try:
         pynvml.nvmlInit()
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - the probe never raises; None reads unknown
         return None
     try:
         handle = pynvml.nvmlDeviceGetHandleByIndex(0)
@@ -189,12 +189,12 @@ def _pynvml_vram_mb() -> tuple[float, float] | None:
         total = float(info.total) / (1024.0 ** 2)
         free = float(info.free) / (1024.0 ** 2)
         return (total, free) if total > 0 else None
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - the probe never raises; None reads unknown
         return None
     finally:
         try:
             pynvml.nvmlShutdown()
-        except Exception:  # noqa: BLE001 untriaged
+        except Exception:  # noqa: BLE001 - shutdown is reference-counted; nothing is left to undo
             pass
 
 

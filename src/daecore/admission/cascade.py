@@ -1252,7 +1252,7 @@ def classify_workspace(
                 embedder_fingerprint=embedder_fingerprint,
                 bands=bands,
             )
-        except Exception as exc:  # noqa: BLE001 untriaged
+        except Exception as exc:  # noqa: BLE001 - the gate fails open and names the error in each verdict
             stage3_verdicts = [
                 FileVerdict(
                     candidate.rel_path,

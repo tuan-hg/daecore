@@ -209,7 +209,7 @@ def placement_failure(
             return _execute_probe_graph(ort, np, path, chain)
     except AcceleratorError:
         raise  # admission was unavailable; no placement proof ran
-    except Exception as exc:  # noqa: BLE001 untriaged - runtime/provider exceptions are the failed proof
+    except Exception as exc:  # noqa: BLE001 - runtime and provider exceptions are the failed proof
         return f'the probe could not run: {type(exc).__name__}: {exc}'
 
 
@@ -344,7 +344,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
             if session is not None and options is not None and profile_path is None:
                 try:
                     session.end_profiling()
-                except Exception:  # noqa: BLE001 untriaged
+                except Exception:  # noqa: BLE001 - releasing the profile is best-effort; the verdict stands
                     pass
             session = None
             memory.released()

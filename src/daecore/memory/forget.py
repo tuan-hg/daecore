@@ -31,6 +31,7 @@ from daecore.memory.canonical.erasure_ledger import (
     erasure_ledger_path,
 )
 from daecore.memory.records.schema import origin_workspaces
+from daecore.storage.database import DB_ERRORS
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord
@@ -167,6 +168,14 @@ def _ledger_stamp(path: Path) -> tuple[tuple[int, int, int], ...]:
 def _invalidate_watermark(config) -> None:
     with _watermark_lock:
         _watermark_cache.pop(str(erasure_ledger_path(_home(config))), None)
+
+
+def _record_request_error(authority, request_id: str, exc: Exception) -> None:
+    """Note a request's failure on its ledger row unless the ledger itself is failing."""
+    try:
+        authority.set_request_error(request_id, exc)
+    except DB_ERRORS:
+        pass
 
 
 def _resolve_workspace_selector(token: str) -> tuple[str, str]:
@@ -553,12 +562,9 @@ def execute_due_forgets(
                             raise ForgetError(
                                 f'{request.request_id} has no erasure generation'
                             )
-                    except Exception as exc:  # noqa: BLE001 untriaged
-                        try:
-                            authority.set_request_error(request.request_id, exc)
-                            _invalidate_watermark(config)
-                        except Exception:  # noqa: BLE001 untriaged
-                            pass
+                    except Exception as exc:  # noqa: BLE001 - the sweep raises its first failure after the rest run
+                        _record_request_error(authority, request.request_id, exc)
+                        _invalidate_watermark(config)
                         if first_error is None:
                             first_error = exc
                         continue
@@ -570,26 +576,20 @@ def execute_due_forgets(
                             },
                             erasure_generation=executing.generation,
                         )
-                    except Exception as exc:  # noqa: BLE001 untriaged
-                        try:
-                            authority.set_request_error(request.request_id, exc)
-                            _invalidate_watermark(config)
-                        except Exception:  # noqa: BLE001 untriaged
-                            pass
+                    except Exception as exc:  # noqa: BLE001 - the sweep raises its first failure after the rest run
+                        _record_request_error(authority, request.request_id, exc)
+                        _invalidate_watermark(config)
                         if first_error is None:
                             first_error = exc
                         continue
                     try:
                         authority.complete_request(request.request_id, at=at)
-                    except Exception as exc:  # noqa: BLE001 untriaged
+                    except Exception as exc:  # noqa: BLE001 - erasure is committed; its receipt is retried
                         # The irreversible marker and canonical deletion are
                         # already committed. A receipt-finalization failure is
                         # retryable housekeeping, not grounds to expose a
                         # deleted incarnation or wedge every unrelated read.
-                        try:
-                            authority.set_request_error(request.request_id, exc)
-                        except Exception:  # noqa: BLE001 untriaged
-                            pass
+                        _record_request_error(authority, request.request_id, exc)
                         _invalidate_watermark(config)
                         continue
                     _invalidate_watermark(config)

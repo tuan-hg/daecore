@@ -843,7 +843,7 @@ def _record_last_index_duration(db_path: str, duration_ms: float) -> None:
             conn.commit()
         finally:
             conn.close()
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - the duration is metadata; a failure is warned, never fatal
         from daecore.term import emit_line
         emit_line(
             f"  WARNING: could not record last index duration: {exc}",

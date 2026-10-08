@@ -76,7 +76,7 @@ def inspect_page_integrity(
             return resolve_master(home=Path(home))
     try:
         master = master_supplier()
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - an unavailable key leaves the report unverified
         return PageIntegrityReport(len(stores), 0, 0, 0, False, False)
     master_key = getattr(master, "key", None)
     strong = bool(getattr(master, "strong", False))
@@ -86,7 +86,7 @@ def inspect_page_integrity(
         return PageIntegrityReport(len(stores), 0, 0, 0, True, False)
 
     from daecore.security.key_material import derive_project_key
-    from daecore.storage.database import open_encrypted_db, verify_page_integrity
+    from daecore.storage.database import DB_ERRORS, open_encrypted_db, verify_page_integrity
 
     verified = 0
     breaches = 0
@@ -100,7 +100,7 @@ def inspect_page_integrity(
                 verified += 1
             else:
                 breaches += 1
-        except Exception as exc:  # noqa: BLE001 untriaged - driver exception classes vary by platform
+        except Exception as exc:  # noqa: BLE001 - driver exception classes vary by platform
             if _is_breach_exception(exc):
                 breaches += 1
             else:
@@ -109,7 +109,7 @@ def inspect_page_integrity(
             if connection is not None:
                 try:
                     connection.close()
-                except Exception:  # noqa: BLE001 untriaged
+                except DB_ERRORS:
                     pass
     return PageIntegrityReport(
         len(stores),
@@ -140,7 +140,7 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
         from daecore.storage.index.pointer import resolve_index_path
 
         resolved = resolve_index_path(Path(index_path))
-    except Exception:  # noqa: BLE001 untriaged - pointer failure is reported as an unverifiable subject
+    except Exception:  # noqa: BLE001 - a pointer failure is reported as an unverifiable subject
         resolved = Path(index_path)
     bearing = content_bearing_state(resolved)
     if bearing == "no":
@@ -156,7 +156,7 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
         from daecore.storage.index.connections import open_db_readonly
 
         connection = open_db_readonly(resolved, allow_wal=True)
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - an index that cannot be opened is reported unverified
         return (
             "unknown",
             f"serving index could not be opened: {resolved} ({type(exc).__name__})",
@@ -207,7 +207,7 @@ def plaintext_index_residue_paths(config: Any) -> tuple[Path, ...]:
     base = Path(getattr(config, "_doctor_index_base", index_path))
     try:
         active = resolve_index_path(base).resolve(strict=False)
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - an unresolvable pointer falls back to the base path
         active = base.resolve(strict=False)
     return tuple(
         [*superseded_plaintext_index_artifacts(base, active=active)]
@@ -255,7 +255,7 @@ def inspect_plaintext_residue(
             if candidates_supplier is not None
             else plaintext_residue_paths(home, config)
         )
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - unresolved paths are reported as unverified
         candidates = ()
         unverified.append(f"plaintext artifact paths unresolved ({type(exc).__name__})")
     for path in candidates:

@@ -44,6 +44,7 @@ from daecore.retrieval.build.state import (
 from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.recall_policy import FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE
+from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import chunk_projection, metadata
 from daecore.storage.index.schema import (
     CORPUS_DATE_BASIS_KEY,
@@ -144,7 +145,7 @@ def facet_cache_for_window(
                 f"AND id IN ({placeholders})",
                 ids,
             ).fetchall()
-        except Exception:  # noqa: BLE001 untriaged
+        except DB_ERRORS:  # an unreadable source index is not reused
             continue
         fitting_rows = ()
         parent_rows = ()
@@ -166,7 +167,7 @@ def facet_cache_for_window(
                     f"AND parent_content_hash_bytes IN ({parent_placeholders})",
                     (workspace_id, *parent_hashes),
                 ).fetchall()
-            except Exception:  # noqa: BLE001 untriaged
+            except DB_ERRORS:
                 fitting_rows = parent_rows = ()
         for row in rows:
             out[str(row[0])] = FacetStamps(
