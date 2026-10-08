@@ -24,6 +24,17 @@ RELAY_PROTOCOL_VERSION = 1
 
 DEFAULT_DAEMON_HOST = "127.0.0.1"
 DEFAULT_DAEMON_PORT = 7424
+# The longest per-tool deadline the daemon enforces and the relay outwaits: the relay reads 15 seconds past
+# it, within the 1e6-second wait Daecore supports on every platform. A longer, non-finite or non-positive
+# value sets no deadline on either side.
+MAX_TOOL_TIMEOUT_SEC = 999_985.0
+
+
+def enforced_tool_timeout(seconds: float) -> float:
+    """The per-tool deadline a configured value sets on both sides, or 0.0 for none."""
+    return seconds if 0 < seconds <= MAX_TOOL_TIMEOUT_SEC else 0.0
+
+
 MCP_ROUTE = "/mcp"
 HEALTH_ROUTE = "/health"
 ATTACH_ROUTE_ACQUIRE = "/attach"

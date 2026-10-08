@@ -204,7 +204,8 @@ def test_attachment_thread_start_failure_does_not_kill_the_pump(
         hold_conversation=True,
     )
 
-    assert "conversation attachment unavailable" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "conversation attachment unavailable" in err and "reconnect this MCP server" in err
 
 
 def test_without_its_worker_a_relay_refuses_a_handshake_it_cannot_serve(relay, monkeypatch):

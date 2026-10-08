@@ -74,6 +74,17 @@ RELAY_PROTOCOL_VERSION = 1
 
 DEFAULT_DAEMON_HOST = "127.0.0.1"
 DEFAULT_DAEMON_PORT = 7424
+# The longest per-tool deadline the daemon enforces and the relay outwaits: the relay reads 15 seconds past
+# it, within the 1e6-second wait Daecore supports on every platform. A longer, non-finite or non-positive
+# value sets no deadline on either side.
+MAX_TOOL_TIMEOUT_SEC = 999_985.0
+
+
+def enforced_tool_timeout(seconds: float) -> float:
+    """The per-tool deadline a configured value sets on both sides, or 0.0 for none."""
+    return seconds if 0 < seconds <= MAX_TOOL_TIMEOUT_SEC else 0.0
+
+
 MCP_ROUTE = "/mcp"
 HEALTH_ROUTE = "/health"
 ATTACH_ROUTE_ACQUIRE = "/attach"
@@ -3433,6 +3444,11 @@ _DAEMON_SPAWN_ELECTION = threading.Lock()
 _DAEMON_SPAWN_POLL_SEC = 0.1
 
 
+def spawn_in_flight() -> bool:
+    """Whether a thread of this process is starting or awaiting the daemon now."""
+    return _DAEMON_SPAWN_ELECTION.locked()
+
+
 def take_spawn_lock(fd: int) -> bool:
     """Take the user-wide spawn lock on an open descriptor without waiting: whether it was won.
 
@@ -3567,16 +3583,21 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
     return _local_daemon_identity(host, port)
 
 
-def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
+def _maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: bool = True) -> bool | None:
     """Elect across threads and processes, then start or attach within a budget.
 
     Losers observe identity without taking the lifecycle lease. The elected
     relay owns spawn.lock through child refusal, failure, publication, or its
     deadline. Serve's startup and lifetime leases remain authoritative if a
     relay dies between creating a child and that child's startup acquisition.
+    Without ``wait_for_peer``, a start another thread of this process is
+    running returns None at once: the caller made no attempt of its own.
     """
     deadline = time.monotonic() + min(max(0.0, timeout), _MAX_WAIT_SEC)
-    if not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
+    if not wait_for_peer:
+        if not _DAEMON_SPAWN_ELECTION.acquire(blocking=False):
+            return None
+    elif not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
         return _local_daemon_identity(host, port)
     try:
         while True:
@@ -4093,26 +4114,36 @@ class _ConversationAttachment:
         if (
             _native_lifecycle_disabled()
             or _update_in_progress()
+            # Another start in this relay, such as the handshake's, is still
+            # running: waiting behind it must not spend this worker's budget.
+            or spawn_in_flight()
             or tcp_alive(self._host, self._port, timeout=0.4)
         ):
             return
         if self._spawn_attempts >= _ATTACH_SPAWN_ATTEMPT_LIMIT:
             self._report_spawn_give_up()
             return
-        now = time.monotonic()
-        if self._spawn_budget_started_at is None:
-            self._spawn_budget_started_at = now
-        remaining = self._spawn_budget_sec - (now - self._spawn_budget_started_at)
+        # The budget is the recovery episode's wall clock from this worker's
+        # first own attempt; a peer's start running meanwhile counts as time,
+        # never as one of its attempts.
+        started_at = self._spawn_budget_started_at
+        if started_at is None:
+            started_at = time.monotonic()
+        remaining = self._spawn_budget_sec - (time.monotonic() - started_at)
         if remaining <= 0:
             self._report_spawn_give_up()
             return
-        self._spawn_attempts += 1
         started = _maybe_spawn_daemon(
             self._host,
             self._port,
             min(self._spawn_timeout, remaining),
+            wait_for_peer=False,
         )
-        elapsed = time.monotonic() - self._spawn_budget_started_at
+        if started is None:
+            return  # a peer took the election after the check above
+        self._spawn_budget_started_at = started_at
+        self._spawn_attempts += 1
+        elapsed = time.monotonic() - started_at
         if not started and (
             self._spawn_attempts >= _ATTACH_SPAWN_ATTEMPT_LIMIT
             or elapsed >= self._spawn_budget_sec
@@ -4272,17 +4303,16 @@ def _read_timeout_from_pidfile() -> float:
     Re-readable on demand so the reconnect path can refresh it after a daemon
     swap: the relay is built to OUTLIVE ``daecore update``, and a swap can change
     mcp.tool_timeout_sec. Resolving once at startup would leave the surviving
-    relay racing a daemon that now enforces a LARGER cap (the very Finding-1
-    divergence, re-surfaced across the swap). The reconnect path therefore
-    re-reads the now-current pidfile value here.
+    relay racing a daemon that now enforces a LARGER cap. The reconnect path
+    therefore re-reads the now-current pidfile value here.
 
-    A non-positive effective timeout means the daemon enforces no per-tool cap;
-    the relay then uses a fixed generous read timeout rather than blocking
-    unbounded on a single POST. A non-finite cap, or one no socket can wait
-    for, enforces nothing usable and is treated the same way.
+    A value that sets no deadline (``protocol.enforced_tool_timeout``, the rule
+    the daemon applies too) leaves the daemon without a per-tool cap; the relay
+    then uses a fixed generous read timeout rather than blocking unbounded on a
+    single POST.
     """
-    tool_timeout = _resolve_tool_timeout()
-    if 0 < tool_timeout <= _MAX_WAIT_SEC - _READ_TIMEOUT_BUFFER_SEC:
+    tool_timeout = enforced_tool_timeout(_resolve_tool_timeout())
+    if tool_timeout:
         return tool_timeout + _READ_TIMEOUT_BUFFER_SEC
     return _DISABLED_TIMEOUT_READ_SEC
 
@@ -5127,8 +5157,9 @@ def _refresh_session_timeout(session: dict) -> None:
     DIFFERENT effective tool timeout (e.g. the operator raised
     mcp.tool_timeout_sec in the same update). Without this re-read the surviving
     relay would keep its startup-cached timeout and race the new, slower daemon
-    -- the Finding-1 divergence re-surfacing across exactly the swap the relay is
-    built to span. Tests pass an explicit timeout, which this leaves untouched.
+    across exactly the swap the relay is built to span. The first attach re-reads
+    too, because the pump can start before any daemon has published its value.
+    Tests pass an explicit timeout, which this leaves untouched.
     """
     if session.get("explicit_timeout"):
         return
@@ -5153,6 +5184,8 @@ def _preflight_attach(
     if not session.get("attached"):
         _discover(url, state, session)
         session["daemon_generation"] = _daemon_generation_from_pidfile(url)
+        # The pump may have started before this daemon published its timeout.
+        _refresh_session_timeout(session)
         return True
     current = _daemon_generation_from_pidfile(url)
     recorded = session.get("daemon_generation")
@@ -5639,7 +5672,8 @@ def run_relay(
             # Request spans and demand-start recovery remain available, even
             # though quiet-session residency is degraded for this relay.
             print(
-                f"daecore relay: conversation attachment unavailable ({exc}).",
+                f"daecore relay: conversation attachment unavailable ({exc}); tools cannot appear later "
+                "in this session, so reconnect this MCP server once Daecore is running.",
                 file=sys.stderr,
             )
             attachment = None

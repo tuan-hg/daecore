@@ -12,6 +12,7 @@ hard exit. The request screen lives in ``tool_requests``, the content gates in
 from __future__ import annotations
 
 import functools
+import math
 import os
 import threading
 import time
@@ -24,6 +25,7 @@ from typing import Any, TypeVar
 from mcp.shared.exceptions import MCPError
 
 from daecore import envconf
+from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import (
@@ -275,18 +277,16 @@ def run_mcp_tool(
         _release_worker_slot()
         raise
     # A worker that raises TimeoutError itself has finished: since Python 3.11 that class is also the futures
-    # timeout, so the deadline is decided by whether the future is done, never by the exception type. A wait
-    # beyond threading.TIMEOUT_MAX raises OverflowError, so a longer deadline is waited out in slices.
+    # timeout, so the deadline is decided by whether the future is done, never by the exception type.
     try:
-        finished = False
-        while not finished and remaining_sec > 0:
-            step = min(remaining_sec, threading.TIMEOUT_MAX)
-            finished = future in wait((future,), timeout=step).done
-            remaining_sec -= step
+        finished = future in wait((future,), timeout=remaining_sec).done
         result = future.result() if finished else None
     except Exception as exc:
         executor.shutdown(wait=False, cancel_futures=True)
-        _release_slot_once_stopped(future)
+        _release_slot_once_stopped(
+            future, tool_name, client_id, execution_started_at,
+            timeout_sec - (time.perf_counter() - deadline_started),
+        )
         if isinstance(exc, MCPError):
             raise
         known_error = content_access.content_error(tool_name, client_id, exc)
@@ -295,7 +295,10 @@ def run_mcp_tool(
         raise
     except BaseException:
         executor.shutdown(wait=False, cancel_futures=True)
-        _release_slot_once_stopped(future)
+        _release_slot_once_stopped(
+            future, tool_name, client_id, execution_started_at,
+            timeout_sec - (time.perf_counter() - deadline_started),
+        )
         raise
     if not finished:
         elapsed_ms = (time.perf_counter() - deadline_started) * 1000
@@ -322,18 +325,7 @@ def run_mcp_tool(
             raise _timeout_error(
                 tool_name, client_id, timeout_sec, elapsed_ms,
             )
-        hard_exit_cancel = _schedule_timeout_hard_exit(
-            tool_name,
-            client_id,
-            hard_exit_after_sec,
-        )
-        _release_slot_when_done(
-            future,
-            tool_name,
-            client_id,
-            execution_started_at,
-            hard_exit_cancel=hard_exit_cancel,
-        )
+        _contain_running_body(future, tool_name, client_id, execution_started_at, hard_exit_after_sec)
         raise _timeout_error(tool_name, client_id, timeout_sec, elapsed_ms)
 
     executor.shutdown(wait=False, cancel_futures=True)
@@ -393,22 +385,29 @@ def _operation_refusal_error(exc) -> MCPError:
 
 
 def resolve_tool_timeout_seconds() -> float:
-    """Resolve timeout with env > config > default precedence."""
+    """Resolve timeout with env > config > default precedence; 0.0 sets no deadline.
+
+    A value the relay could not outwait sets none either (``protocol.enforced_tool_timeout``), so the
+    daemon publishes, and both sides hold, the same deadline.
+    """
+    default = float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
+    configured = default
     if 'DAECORE_MCP_TOOL_TIMEOUT_SEC' in os.environ:
         try:
-            return max(0.0, float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')))
+            configured = float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC'))
         except Exception:  # noqa: BLE001 - a malformed override falls back to the default
-            return float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
-
-    try:
-        config = get_context().config()
-        mcp_section = getattr(config, 'mcp', None)
-        cfg_timeout = getattr(mcp_section, 'tool_timeout_sec', None)
-        if cfg_timeout is not None:
-            return max(0.0, float(cfg_timeout))
-    except Exception:  # noqa: BLE001 - no readable served config: the default applies
-        pass
-    return float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
+            return default
+    else:
+        try:
+            config = get_context().config()
+            mcp_section = getattr(config, 'mcp', None)
+            cfg_timeout = getattr(mcp_section, 'tool_timeout_sec', None)
+            if cfg_timeout is not None:
+                configured = float(cfg_timeout)
+        except Exception:  # noqa: BLE001 - no readable served config: the default applies
+            pass
+    # A NaN is malformed, not a request for no deadline.
+    return default if math.isnan(configured) else protocol.enforced_tool_timeout(configured)
 
 
 def _resolve_timeout_hard_exit_seconds() -> float:
@@ -420,10 +419,11 @@ def _resolve_timeout_hard_exit_seconds() -> float:
     grace period and then lets the OS terminate the process.
     """
     try:
-        return max(
-            0.0,
-            float(envconf.get('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC')),
-        )
+        grace = float(envconf.get('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'))
+        if math.isnan(grace):
+            raise ValueError('the hard-exit grace is not a number')
+        # Bounded by the longest deadline the server holds, so one platform wait covers it.
+        return min(max(0.0, grace), protocol.MAX_TOOL_TIMEOUT_SEC)
     except Exception:  # noqa: BLE001 untriaged
         return float(
             envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'].default
@@ -454,12 +454,38 @@ def _release_worker_slot() -> None:
         _ACTIVE_TIMED_WORKERS = max(0, _ACTIVE_TIMED_WORKERS - 1)
 
 
-def _release_slot_once_stopped(future: Future) -> None:
-    """Release a slot whose wait failed; a body still running keeps it until it ends."""
+def _release_slot_once_stopped(
+    future: Future, tool_name: str, client_id: str, execution_started_at: list[float], deadline_left: float,
+) -> None:
+    """Release a slot whose wait failed; a body still running keeps its deadline, then is contained.
+
+    The one exception: when the containment watchdog itself cannot be created, the daemon exits at
+    once, as it does for a timed-out body, rather than leave the body unbounded.
+    """
     if future.done() or future.cancel():
         _release_worker_slot()
-    else:
-        future.add_done_callback(lambda _future: _release_worker_slot())
+        return
+    _contain_running_body(
+        future, tool_name, client_id, execution_started_at,
+        max(0.0, deadline_left) + _resolve_timeout_hard_exit_seconds(),
+    )
+
+
+def _contain_running_body(
+    future: Future,
+    tool_name: str,
+    client_id: str,
+    execution_started_at: list[float],
+    hard_exit_after_sec: float,
+) -> None:
+    """Hold a running body's slot until it ends, and exit the daemon if it outlives the grace.
+
+    Completion is wired to the watchdog's cancel event before the watchdog starts, so a body that
+    ends in between never triggers an exit.
+    """
+    cancel = threading.Event()
+    _release_slot_when_done(future, tool_name, client_id, execution_started_at, hard_exit_cancel=cancel)
+    _schedule_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec, cancel)
 
 
 def _release_slot_when_done(
@@ -495,22 +521,15 @@ def _schedule_timeout_hard_exit(
     tool_name: str,
     client_id: str,
     hard_exit_after_sec: float,
-) -> threading.Event:
-    cancel = threading.Event()
+    cancel: threading.Event,
+) -> None:
+    """Exit the daemon once the grace passes unless ``cancel``, set when the body ends, arrives first."""
 
     def _watchdog() -> None:
-        # A wait beyond threading.TIMEOUT_MAX raises OverflowError, so a longer
-        # grace is waited out in slices.
-        remaining = hard_exit_after_sec
-        while True:
-            step = min(remaining, threading.TIMEOUT_MAX)
-            if cancel.wait(timeout=step):
-                return
-            remaining -= step
-            if remaining <= 0:
-                tool_audit.emit_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec)
-                _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
-                return
+        if cancel.wait(timeout=hard_exit_after_sec):
+            return
+        tool_audit.emit_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec)
+        _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
 
     watchdog = threading.Thread(
         target=_watchdog,
@@ -520,16 +539,18 @@ def _schedule_timeout_hard_exit(
     try:
         watchdog.start()
     except RuntimeError:
-        # A timed-out native worker is already outside cancellation. If the
-        # containment watchdog cannot be created, failing open would leave the
-        # daemon running unbounded and the reserved worker slot occupied. Exit
-        # immediately; tests replace `_hard_exit` so the caller can still
-        # observe and release the future normally.
+        # A running native worker is outside cancellation. If the containment
+        # watchdog cannot be created, failing open would leave the daemon
+        # running unbounded and the reserved worker slot occupied. Exit
+        # immediately unless the body has already ended, even inside a failed
+        # wait's deadline; tests replace `_hard_exit` so the caller can still
+        # observe and release the future.
+        if cancel.is_set():
+            return
         tool_audit.emit_timeout_hard_exit(
             tool_name, client_id, hard_exit_after_sec,
         )
         _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
-    return cancel
 
 
 def _hard_exit(code: int) -> None:

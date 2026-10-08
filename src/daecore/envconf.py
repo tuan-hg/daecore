@@ -367,13 +367,14 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_MCP_TOOL_TIMEOUT_SEC': EnvVar(
         'DAECORE_MCP_TOOL_TIMEOUT_SEC', float, 30.0,
-        'Native per-tool MCP execution timeout in seconds; 0 disables',
+        'Native per-tool MCP execution timeout in seconds; 0, or a value above 999985, disables',
         OwnerCategory.SERVER,
     ),
     'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC': EnvVar(
         'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', float, 5.0,
         'Grace period after a tool timeout before Daecore terminates a worker '
-        'process that is still running; 0 exits immediately',
+        'process that is still running; 0 exits immediately, and a value above '
+        '999985 is capped there',
         OwnerCategory.SERVER,
     ),
 

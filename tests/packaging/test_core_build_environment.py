@@ -177,8 +177,12 @@ def staged_build(backend, monkeypatch, tmp_path):
     return build
 
 
-def _completed_build(backend, cache, number, *, completed=None):
-    root = cache / f'cpython-312-AMD64-{number:016x}'
+_CURRENT_TAG = f'{sys.implementation.cache_tag}-{platform.machine()}'
+
+
+def _completed_build(backend, cache, number, *, completed=None, tag=_CURRENT_TAG):
+    # The running interpreter's builds share one retention group with the build under test.
+    root = cache / f'{tag}-{number:016x}'
     root.mkdir(parents=True)
     (root / 'retained.txt').write_text('build fixture', encoding='utf-8')
     marker = root / backend._COMPLETED
@@ -205,6 +209,16 @@ def test_wheel_prunes_by_completion_and_preserves_other_cache_entries(backend, s
     assert [root.exists() for root in old] == [False, False, False, True, True]
     assert (current / backend._COMPLETED).is_file()
     assert all((root / 'keep').read_bytes() == b'unchanged' for root in unrelated)
+
+
+def test_each_interpreter_keeps_its_own_newest_builds(backend, staged_build, tmp_path):
+    cache = tmp_path / 'build/storage-build'
+    other = [_completed_build(backend, cache, i, tag='cpython-399-other') for i in range(1, 4)]
+    same = [_completed_build(backend, cache, i) for i in range(4, 7)]
+    staged_build()
+    # Three builds per interpreter survive: the other interpreter's are not evicted by this one's.
+    assert all(root.exists() for root in other)
+    assert [root.exists() for root in same] == [False, True, True]
 
 
 def test_retention_orders_equal_completion_times_by_identity(backend, staged_build, tmp_path):
@@ -293,15 +307,22 @@ def test_pruning_errors_are_reported_without_losing_the_finished_wheel(
     old = [_completed_build(backend, cache, i) for i in range(1, 5)]
     remove = backend.shutil.rmtree
 
-    def locked(root):
-        if root == old[0]:
+    def stops_partway(root):
+        if Path(root).name.startswith(f'{backend._TOMBSTONE}{old[0].name}-'):
+            (Path(root) / backend._COMPLETED).unlink()
             raise PermissionError('fixture file held open')
         remove(root)
 
-    monkeypatch.setattr(backend.shutil, 'rmtree', locked)
+    monkeypatch.setattr(backend.shutil, 'rmtree', stops_partway)
     staged_build()
-    assert old[0].is_dir() and not old[1].exists()
-    assert 'Could not prune native build' in capsys.readouterr().err
+    tombstones = [root for root in cache.iterdir() if root.name.startswith(backend._TOMBSTONE)]
+    # The identity left its path before removal began, so no later build of it can reuse a partial tree.
+    assert not old[0].exists() and not old[1].exists() and len(tombstones) == 1
+    assert 'Could not remove pruned native build' in capsys.readouterr().err
+
+    monkeypatch.setattr(backend.shutil, 'rmtree', remove)
+    staged_build('second')
+    assert not any(root.name.startswith(backend._TOMBSTONE) for root in cache.iterdir())
 
 
 @pytest.mark.parametrize('placement', ['root', 'nested'])
@@ -309,7 +330,7 @@ def test_pruning_does_not_follow_directory_links(backend, staged_build, tmp_path
     cache = tmp_path / 'build/storage-build'
     outside = _completed_build(backend, tmp_path / 'outside', 1)
     cache.mkdir(parents=True)
-    linked = cache / 'cpython-312-AMD64-0000000000000001'
+    linked = cache / f'{_CURRENT_TAG}-0000000000000001'
     if placement == 'nested':
         linked = _completed_build(backend, cache, 1) / 'external'
     if sys.platform == 'win32':

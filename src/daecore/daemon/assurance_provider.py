@@ -82,26 +82,16 @@ def _task_state(home: Path) -> BackgroundStateInspection:
 
 def inspect_background_state(home: Path | str) -> BackgroundStateInspection:
     """Validate durable watcher and scheduler state without repairing either."""
+    from daecore.corpus_pause import inspect_pause_file
+
     root = Path(home)
     faults = 0
     paused = 0
-
-    watcher_path = root / "watcher-state.json"
-    if watcher_path.exists():
-        try:
-            from daecore.corpus_pause import SCHEMA_VERSION
-
-            payload = json.loads(watcher_path.read_text(encoding="utf-8"))
-            pauses = payload.get("corpus_pauses")
-            if payload.get("schema_version") != SCHEMA_VERSION or not isinstance(
-                pauses, dict
-            ):
-                raise ValueError("watcher state schema is invalid")
-            if any(not isinstance(value, dict) for value in pauses.values()):
-                raise ValueError("watcher pause is invalid")
-            paused = len(pauses)
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
-            faults += 1
+    try:
+        # Serving's own reader, so Doctor faults exactly the state serving cannot read.
+        paused = inspect_pause_file(root / "watcher-state.json")
+    except (OSError, ValueError):
+        faults += 1
 
     state = _task_state(root)
     return replace(state, paused_scopes=paused, state_faults=state.state_faults + faults)

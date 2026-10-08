@@ -313,7 +313,7 @@ def test_read_timeout_for_the_largest_honoured_cap_fits_a_socket(monkeypatch, tm
     relay = _load_relay()
     home = tmp_path / "home"
     home.mkdir()
-    largest = relay._MAX_WAIT_SEC - relay._READ_TIMEOUT_BUFFER_SEC
+    largest = relay.MAX_TOOL_TIMEOUT_SEC
     (home / "daemon.pid").write_text(
         json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": largest}),
         encoding="utf-8",
@@ -370,6 +370,41 @@ def test_run_relay_read_timeout_tracks_pidfile_tool_timeout(monkeypatch, tmp_pat
     )
 
 
+def test_first_attach_reads_a_timeout_published_after_the_relay_started(monkeypatch, tmp_path):
+    """The pump can start before any daemon has published its timeout; the first
+    attach re-reads it, so a slow tool is not cut at the default's read limit."""
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.delenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", raising=False)
+    seen: list[tuple[str, float]] = []
+
+    def _capture(url, payload, *, timeout, explicit=None):
+        seen.append((payload.get("method"), timeout))
+        if payload.get("method") == "server/discover":
+            # The daemon publishes its value while starting, after the relay resolved one.
+            (home / "daemon.pid").write_text(json.dumps(
+                {"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0},
+            ), encoding="utf-8")
+        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {}}]
+
+    saved = relay._post_jsonrpc
+    relay._post_jsonrpc = _capture
+    try:
+        relay.run_relay(
+            io.StringIO(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}}) + "\n"),
+            io.StringIO(), url="http://x/mcp", host="127.0.0.1", port=7424,
+        )
+    finally:
+        relay._post_jsonrpc = saved
+
+    assert seen == [
+        ("server/discover", relay._DEFAULT_TOOL_TIMEOUT_SEC + relay._READ_TIMEOUT_BUFFER_SEC),
+        ("tools/call", 120.0 + relay._READ_TIMEOUT_BUFFER_SEC),
+    ]
+
+
 def test_read_timeout_refreshes_across_daemon_swap(monkeypatch, tmp_path):
     """The relay survives ``daecore update``; if the swapped daemon enforces a
     LARGER tool timeout (operator raised mcp.tool_timeout_sec in the same
@@ -377,8 +412,8 @@ def test_read_timeout_refreshes_across_daemon_swap(monkeypatch, tmp_path):
     timeout to the NEW value -- not keep its startup-cached one.
 
     Without the reconnect-path re-read, a long-but-alive tool on the new daemon
-    would trip the relay at the old (smaller) timeout: the Finding-1 divergence
-    re-surfacing across exactly the swap the relay is built to span."""
+    would trip the relay at the old (smaller) timeout across exactly the swap
+    the relay is built to span."""
     relay = _load_relay()
     home = tmp_path / "home"
     home.mkdir()

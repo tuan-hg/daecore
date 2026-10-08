@@ -50,6 +50,50 @@ def _unreadable_pause(detail: str) -> CorpusWatcherPause:
     )
 
 
+def _parse_pause_map(raw: str) -> dict[str, CorpusWatcherPause]:
+    """Parse watcher state; unreadable state raises KeyError, TypeError or ValueError."""
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise TypeError('watcher state must be an object')
+    if payload.get('schema_version') != SCHEMA_VERSION:
+        # Any other version fails closed through the unreadable wildcard;
+        # `daecore refresh --all` clears the file either way.
+        raise ValueError('unsupported schema version')
+    pauses = payload.get('corpus_pauses', {})
+    if not isinstance(pauses, dict):
+        raise TypeError('corpus_pauses must be an object')
+    out: dict[str, CorpusWatcherPause] = {}
+    for key, raw_pause in pauses.items():
+        if not isinstance(raw_pause, dict):
+            raise TypeError('corpus pause must be an object')
+        scope = str(raw_pause.get('scope') or key).strip()
+        if not scope:
+            raise ValueError('corpus pause scope must be non-empty')
+        out[scope] = CorpusWatcherPause(
+            scope=scope,
+            reason=str(raw_pause['reason']),
+            detail=str(raw_pause['detail']),
+            required_action=str(raw_pause['required_action']),
+            latched_at=str(raw_pause['latched_at']),
+        )
+    return out
+
+
+def inspect_pause_file(path: Path) -> int:
+    """Count the pauses in one watcher state file without repairing it; absent state holds none.
+
+    Raises ``OSError`` or ``ValueError`` when the state is unreadable, as serving reads it.
+    """
+    try:
+        raw = path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return 0
+    try:
+        return len(_parse_pause_map(raw))
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f'watcher state is unreadable: {exc}') from exc
+
+
 def _read_pause_map(*, strict: bool = False) -> dict[str, CorpusWatcherPause]:
     """Read all scoped pauses; optionally raise when state is unreadable.
 
@@ -86,30 +130,7 @@ def _read_pause_map(*, strict: bool = False) -> dict[str, CorpusWatcherPause]:
         pause = _unreadable_pause(f'{type(exc).__name__}: {exc}')
         return {pause.scope: pause}
     try:
-        payload = json.loads(raw)
-        if not isinstance(payload, dict):
-            raise TypeError('watcher state must be an object')
-        if payload.get('schema_version') != SCHEMA_VERSION:
-            # Any other version fails closed through the unreadable wildcard
-            # below; `daecore refresh --all` clears the file either way.
-            raise ValueError('unsupported schema version')
-        pauses = payload.get('corpus_pauses', {})
-        if not isinstance(pauses, dict):
-            raise TypeError('corpus_pauses must be an object')
-        out: dict[str, CorpusWatcherPause] = {}
-        for key, raw_pause in pauses.items():
-            if not isinstance(raw_pause, dict):
-                raise TypeError('corpus pause must be an object')
-            scope = str(raw_pause.get('scope') or key).strip()
-            if not scope:
-                raise ValueError('corpus pause scope must be non-empty')
-            out[scope] = CorpusWatcherPause(
-                scope=scope,
-                reason=str(raw_pause['reason']),
-                detail=str(raw_pause['detail']),
-                required_action=str(raw_pause['required_action']),
-                latched_at=str(raw_pause['latched_at']),
-            )
+        out = _parse_pause_map(raw)
         if not strict and identity is not None:
             # Stamp with the PRE-read identity: if the file mutated between
             # the stat and the read, the stale identity forces a re-parse on
@@ -239,6 +260,7 @@ def clear_corpus_pause(*, scope: str | None = None) -> bool:
 __all__ = [
     'CorpusWatcherPause',
     'clear_corpus_pause',
+    'inspect_pause_file',
     'latch_corpus_pause',
     'read_corpus_pause',
     'read_corpus_pauses',

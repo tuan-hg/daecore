@@ -1756,6 +1756,11 @@ _DAEMON_SPAWN_ELECTION = threading.Lock()
 _DAEMON_SPAWN_POLL_SEC = 0.1
 
 
+def spawn_in_flight() -> bool:
+    """Whether a thread of this process is starting or awaiting the daemon now."""
+    return _DAEMON_SPAWN_ELECTION.locked()
+
+
 def take_spawn_lock(fd: int) -> bool:
     """Take the user-wide spawn lock on an open descriptor without waiting: whether it was won.
 
@@ -1890,16 +1895,21 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
     return identity._local_daemon_identity(host, port)
 
 
-def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
+def _maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: bool = True) -> bool | None:
     """Elect across threads and processes, then start or attach within a budget.
 
     Losers observe identity without taking the lifecycle lease. The elected
     relay owns spawn.lock through child refusal, failure, publication, or its
     deadline. Serve's startup and lifetime leases remain authoritative if a
     relay dies between creating a child and that child's startup acquisition.
+    Without ``wait_for_peer``, a start another thread of this process is
+    running returns None at once: the caller made no attempt of its own.
     """
     deadline = time.monotonic() + min(max(0.0, timeout), _MAX_WAIT_SEC)
-    if not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
+    if not wait_for_peer:
+        if not _DAEMON_SPAWN_ELECTION.acquire(blocking=False):
+            return None
+    elif not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
         return identity._local_daemon_identity(host, port)
     try:
         while True:

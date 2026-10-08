@@ -271,6 +271,7 @@ def _licenses(wrapper, cipher, crypto, package):
 # idle: a compiler can outlive a killed backend, so they remain untouched.
 _COMPLETED = '.build-complete'
 _RETAIN_BUILDS = 3
+_TOMBSTONE = '.pruning-'
 
 
 @contextmanager
@@ -299,9 +300,9 @@ def _build_lock(root):
 
 
 def _completed_at(root):
+    if not _real_directory(root):
+        return None
     try:
-        if not stat.S_ISDIR(root.lstat().st_mode) or root.is_junction():
-            return None
         marker = (root / _COMPLETED).lstat()
         if stat.S_ISREG(marker.st_mode) and marker.st_size == 0:
             return marker.st_mtime_ns
@@ -312,23 +313,47 @@ def _completed_at(root):
 
 def _prune_builds(cache):
     try:
-        completed = [(stamp, root.name, root) for root in cache.iterdir()
-                     if re.fullmatch(r'.+-[0-9a-f]{16}', root.name)
-                     and (stamp := _completed_at(root)) is not None]
+        entries = list(cache.iterdir())
     except OSError as exc:
         print(f'Could not inspect native build retention: {exc}', file=sys.stderr)
         return
-    for stamp, _name, root in sorted(completed, reverse=True)[_RETAIN_BUILDS:]:
-        try:
-            with _build_lock(root) as acquired:
-                # A build may have started or completed since the census. The
-                # held lease prevents a new start until removal is finished.
-                if (not acquired or _completed_at(root) != stamp
-                        or root.resolve().parent != cache.resolve()):
-                    continue
-                shutil.rmtree(root)
-        except OSError as exc:
-            print(f'Could not prune native build {root.name}: {exc}', file=sys.stderr)
+    # Each interpreter and machine keeps its own newest builds.
+    completed = {}
+    for root in entries:
+        if root.name.startswith(_TOMBSTONE) and _real_directory(root):
+            _remove(root)  # proven idle when it was renamed; an earlier removal stopped partway
+        elif (match := re.fullmatch(r'(.+)-[0-9a-f]{16}', root.name)) and (stamp := _completed_at(root)) is not None:
+            completed.setdefault(match.group(1), []).append((stamp, root.name, root))
+    for builds in completed.values():
+        for stamp, _name, root in sorted(builds, reverse=True)[_RETAIN_BUILDS:]:
+            try:
+                with _build_lock(root) as acquired:
+                    # A build may have started or completed since the census. The
+                    # held lease prevents a new start until it has moved away.
+                    if (not acquired or _completed_at(root) != stamp
+                            or root.resolve().parent != cache.resolve()):
+                        continue
+                    # A removal that fails partway must leave a tombstone, never a
+                    # half-deleted tree that a later build of this identity reuses.
+                    tombstone = root.rename(root.with_name(f'{_TOMBSTONE}{root.name}-{os.urandom(4).hex()}'))
+            except OSError as exc:
+                print(f'Could not prune native build {root.name}: {exc}', file=sys.stderr)
+                continue
+            _remove(tombstone)
+
+
+def _real_directory(root):
+    try:
+        return stat.S_ISDIR(root.lstat().st_mode) and not root.is_junction()
+    except OSError:
+        return False
+
+
+def _remove(tombstone):
+    try:
+        shutil.rmtree(tombstone)
+    except OSError as exc:
+        print(f'Could not remove pruned native build {tombstone.name}: {exc}', file=sys.stderr)
 
 
 @contextmanager

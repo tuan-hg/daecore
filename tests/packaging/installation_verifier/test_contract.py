@@ -526,7 +526,8 @@ def test_an_operator_root_never_stands_for_a_sibling_that_extends_its_name(tmp_p
 
 @pytest.mark.parametrize('sentence', [
     '{root}', '{root}{sep}pip', 'it ended at {root}.', 'failed ({root}).', 'failed [{root}]; retry',
-    '"{root}", then',
+    '"{root}", then', 'PATH={root};elsewhere', '{root}>daecore update', 'HOME={root}|more', 'cd {root}&& run',
+    'at {root}.;next', '{root}=value', '{root}<input', '{root}*.log', 'is it {root}?',
 ])
 def test_an_operator_root_is_named_wherever_its_name_ends(tmp_path, sentence) -> None:
     root = str(tmp_path / 'checkout')
@@ -552,6 +553,7 @@ def test_a_trusted_root_never_exempts_a_path_beside_it(tmp_path, suffix) -> None
 
 @pytest.mark.parametrize('sentence', [
     '{trusted}{sep}x', '{trusted}', 'removed {trusted}.', '{trusted} was removed', '(see {trusted}).',
+    'PATH={trusted};C:{sep}Windows',
 ])
 def test_a_trusted_root_exempts_its_own_paths(tmp_path, sentence) -> None:
     operator = str(tmp_path / 'operator')
@@ -560,6 +562,19 @@ def test_a_trusted_root_exempts_its_own_paths(tmp_path, sentence) -> None:
 
     for form in (text, json.dumps(text)):
         assert receipt._operator_paths_in(form, roots=(operator,), trusted_roots=(trusted,)) == set(), form
+
+
+@pytest.mark.parametrize('steps', [
+    ('..', '..'), ('child', '..', '..'), ('.', '..'), ('', '..'),
+])
+@pytest.mark.parametrize('sep', ['\\', '/'])
+def test_a_trusted_root_never_exempts_a_path_that_steps_out_of_it(tmp_path, steps, sep) -> None:
+    operator = str(tmp_path / 'operator')
+    trusted = f'{operator}{os.sep}sandbox'
+    named = trusted + sep + sep.join((*steps, 'Documents', 'notes.txt'))
+
+    for text in (named, json.dumps(named)):
+        assert receipt._operator_paths_in(text, roots=(operator,), trusted_roots=(trusted,)) == {operator}, text
 
 
 def test_a_leaking_receipt_cannot_finish_as_passed(tmp_path) -> None:

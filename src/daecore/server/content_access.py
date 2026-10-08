@@ -8,7 +8,6 @@ refusal.
 from __future__ import annotations
 
 import asyncio
-import threading
 
 from mcp.shared.exceptions import MCPError
 
@@ -74,9 +73,7 @@ def wait_content_path_ready(tool_timeout_sec: float) -> None:
         pending = _pending_readiness(serving, tool_timeout_sec)
         if pending is not None:
             coordinator, _snap, budget = pending
-            # Parking beyond the platform's wait limit would raise; the call's
-            # own deadline still holds once parking ends.
-            coordinator.wait(min(budget, threading.TIMEOUT_MAX))
+            coordinator.wait(budget)
     except Exception:  # noqa: BLE001 — fail-open availability gate
         return
 

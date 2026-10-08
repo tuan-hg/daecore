@@ -7,6 +7,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler
 
@@ -361,7 +362,7 @@ def test_attachment_auto_spawn_stops_after_one_bounded_recovery_episode(
     monkeypatch.setattr(
         startup,
         "_maybe_spawn_daemon",
-        lambda _host, _port, timeout: attempts.append(timeout) or False,
+        lambda _host, _port, timeout, **_kwargs: attempts.append(timeout) or False,
     )
 
     for _ in range(10):
@@ -370,6 +371,62 @@ def test_attachment_auto_spawn_stops_after_one_bounded_recovery_episode(
     assert len(attempts) == 3
     assert all(timeout <= attachment._spawn_budget_sec for timeout in attempts)
     assert capsys.readouterr().err.count("automatic daemon restart stopped") == 1
+
+
+def test_a_peers_start_is_never_charged_as_the_workers_own_attempt(monkeypatch, capsys):
+    """Waiting behind another start in this relay, such as the handshake's, must
+    not count as the worker's attempt, nor report a give-up while it runs."""
+    attempts: list[float] = []
+    in_flight, peer_holds_election = [True], [False]
+    monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "30")
+    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 60.0)
+    monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(startup, "_native_lifecycle_disabled", lambda: False)
+    monkeypatch.setattr(startup, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(startup, "spawn_in_flight", lambda: in_flight[0])
+
+    def _spawn(_host, _port, timeout, *, wait_for_peer=True):
+        assert wait_for_peer is False
+        if peer_holds_election[0]:
+            return None
+        attempts.append(timeout)
+        return False
+
+    monkeypatch.setattr(startup, "_maybe_spawn_daemon", _spawn)
+
+    for _ in range(10):
+        attachment._ensure_daemon()
+    # A peer takes the election between the worker's check and its own acquisition.
+    in_flight[0], peer_holds_election[0] = False, True
+    attachment._ensure_daemon()
+    assert attempts == []
+    assert "automatic daemon restart stopped" not in capsys.readouterr().err
+
+    peer_holds_election[0] = False
+    attachment._ensure_daemon()
+    assert len(attempts) == 1 and attempts[0] > 29.0
+
+
+def test_a_start_running_on_another_thread_is_not_waited_for_when_asked(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    @contextlib.contextmanager
+    def _held_election(_home):
+        entered.set()
+        release.wait(5)
+        yield False
+
+    monkeypatch.setattr(startup, "_native_uninstall_spawn_refusal", lambda: None)
+    monkeypatch.setattr(startup, "daemon_spawn_election", _held_election)
+    peer = threading.Thread(target=startup._maybe_spawn_daemon, args=("127.0.0.1", 1, 1.0), daemon=True)
+    peer.start()
+    try:
+        assert entered.wait(5)
+        assert startup.spawn_in_flight()
+        assert startup._maybe_spawn_daemon("127.0.0.1", 1, 5.0, wait_for_peer=False) is None
+    finally:
+        release.set()
+        peer.join(10)
 
 
 def test_successful_attachment_reopens_the_budget_for_a_later_outage(monkeypatch):
@@ -384,7 +441,7 @@ def test_successful_attachment_reopens_the_budget_for_a_later_outage(monkeypatch
     monkeypatch.setattr(
         startup,
         "_maybe_spawn_daemon",
-        lambda _host, _port, timeout: attempts.append(timeout) or False,
+        lambda _host, _port, timeout, **_kwargs: attempts.append(timeout) or False,
     )
 
     for _ in range(4):

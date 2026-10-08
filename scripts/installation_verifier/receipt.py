@@ -89,18 +89,27 @@ def _path_spellings(path: str | Path) -> tuple[str, ...]:
     return tuple(sorted(spellings, key=len, reverse=True))
 
 
-# A root's name ends at a separator, a quote, whitespace or the end of the text, or at
-# closing punctuation that ends a sentence: `C:\tmp\x` names `C:\tmp\x\pip` and the root
-# in "failed (C:\tmp\x).", never the siblings `x-run`, `x.old` or `x+old`.
-_NAME_END = r'(?=$|[\\/"\'\s]|[.,;:!?)\]}>]+(?:$|[\\/"\'\s]))'
-# An exemption asks more: a separator that does not start an escaped character, or a
-# space, quote or closing punctuation with no path in the word after it, so
-# `...\sandbox old\private.txt` is not inside `...\sandbox`. A sibling whose name has
-# further spaces still reads as prose; only path-valued evidence could tell them apart.
+# A root's name ends at a separator, a quote, whitespace or the end of the text, at a list,
+# assignment, redirection or pipe mark, or at closing punctuation that ends a sentence:
+# `C:\tmp\x` names `C:\tmp\x\pip`, the root in "failed (C:\tmp\x)." and in
+# `PATH=C:\tmp\x;C:\bin`, never the siblings `x-run`, `x.old` or `x+old`. Detection fails
+# closed: a POSIX sibling such as `x;old` is reported too, never a leak missed.
+_NAME_END = r'(?=$|[\\/"\'\s;=<>|&*?]|[.,:!)\]}]+(?:$|[\\/"\'\s;=<>|&*?]))'
+# An exemption asks more: a separator that does not start an escaped character, a Windows
+# path-list `;` before another drive, or a space, quote or closing punctuation with no path
+# in the word after it, so `...\sandbox old\private.txt` is not inside `...\sandbox`. A
+# sibling whose name has further spaces still reads as prose; only path-valued evidence
+# could tell them apart.
 _TRUSTED_END = (
-    r'(?=$|[\\/](?!u[0-9a-fA-F]{4})'
+    r'(?=$|[\\/](?!u[0-9a-fA-F]{4})|;(?=[A-Za-z]:[\\/])'
     r'|(?:[\s"\']|[.,;:!?)\]}>]+(?=$|[\s"\']))(?![^\s\\/"\']*[\\/]))'
 )
+# A trusted path that steps back out through `..` anywhere covers nothing it names.
+_PARENT_STEP = re.compile(r'(?:^|[\\/])\.\.(?=[\\/]|$)')
+
+
+def _climbs_out(text: str, start: int) -> bool:
+    return _PARENT_STEP.search(re.match(r'[^\s"\';]*', text[start:]).group()) is not None
 
 
 def _path_pattern(spelling: str, end: str = _NAME_END) -> re.Pattern[str]:
@@ -151,6 +160,7 @@ def _operator_paths_in(
     trusted = [
         match.span() for root in trusted_roots for spelling in _path_spellings(root)
         for match in _path_pattern(spelling, _TRUSTED_END).finditer(text)
+        if not _climbs_out(text, match.end())
     ]
     found = set()
     for root in roots or _operator_surfaces():
