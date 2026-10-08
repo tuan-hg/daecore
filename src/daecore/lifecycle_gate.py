@@ -134,7 +134,7 @@ def spawn_lock_path() -> Path:
     non-removable control namespace means home overrides cannot create
     parallel spawn domains.
     """
-    return lifecycle_control_dir() / protocol.SPAWN_LOCK_NAME
+    return _external_dir(startup.spawn_lock_path)
 
 
 def host_config_lock_path() -> Path:

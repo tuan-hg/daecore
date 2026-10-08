@@ -89,9 +89,7 @@ def _authority_config_lock():
 @contextmanager
 def configuration_writer_locks(*, recover: bool = False):
     """Hold the sole lock order for registry/authority coordinated writes."""
-    from daecore.workspace.registry import _registry_writer_lock
-
-    with _registry_writer_lock(), _authority_config_lock():
+    with workspace_registry._registry_writer_lock(), _authority_config_lock():
         if recover:
             outcome = _recover_config_transaction_unlocked()
             if outcome.status == 'corrupt':
@@ -192,8 +190,6 @@ def _entry_payload(entry) -> dict:
 
 
 def _entry_from_payload(payload: dict):
-    from daecore.workspace.registry import WorkspaceEntry
-
     if (not isinstance(payload, dict) or not _ENTRY_KEYS <= set(payload)
             or set(payload) - (_ENTRY_KEYS | _OBSERVATION_KEYS)):
         raise ValueError('workspace journal entry fields do not match the current schema')
@@ -208,7 +204,7 @@ def _entry_from_payload(payload: dict):
         raise ValueError('workspace journal entry git_remote must be a string or null')
     if type(payload.get('disabled')) is not bool:
         raise ValueError('workspace journal entry disabled must be true or false')
-    return WorkspaceEntry(
+    return workspace_registry.WorkspaceEntry(
         workspace_id=payload['workspace_id'],
         display_name=payload['display_name'],
         root_path=payload['root_path'],
@@ -270,11 +266,6 @@ def _run_membership_transaction(
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
-    from daecore.workspace.registry import (
-        _save_registry_unlocked,
-        load_registry,
-        project_registry_with_entry,
-    )
 
     with domain_authority_scope(
         internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
@@ -292,7 +283,7 @@ def _run_membership_transaction(
                     f'{config_transaction_path()}: a prior intake journal is '
                     'unreadable; resolve it before absorbing'
                 )
-            current = load_registry()
+            current = workspace_registry.load_registry()
             if expected_registry is not None and current != expected_registry:
                 raise ValueError(
                     'workspace registry changed after action-plan resolution; '
@@ -306,7 +297,7 @@ def _run_membership_transaction(
                     item for item in current.workspaces if item.workspace_id != workspace_id
                 ))
             else:
-                updated, entry = project_registry_with_entry(current, entry)
+                updated, entry = workspace_registry.project_registry_with_entry(current, entry)
             active_path = authority_config_path()
             try:
                 preimage: bytes | None = active_path.read_bytes()
@@ -351,7 +342,7 @@ def _run_membership_transaction(
                 raise OSError(f'could not write {active_path}')
             record['phase'] = 'stanza_appended'
             _write_record(record)
-            _save_registry_unlocked(updated)
+            workspace_registry._save_registry_unlocked(updated)
             record['phase'] = 'registered'
             _write_record(record)
             update_recovery_copy(new_payload, recovery_copy_path())
@@ -376,7 +367,6 @@ def provision_authority(payload: bytes) -> None:
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
-    from daecore.workspace.registry import load_registry
 
     with domain_authority_scope(
         internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
@@ -403,7 +393,7 @@ def provision_authority(payload: bytes) -> None:
                 update_recovery_copy(payload, recovery_copy_path())
                 return
             doc = parse_authority_document(payload, source=active)
-            validate_authority_document(doc, load_registry())
+            validate_authority_document(doc, workspace_registry.load_registry())
             from daecore._atomic_file import atomic_write_bytes
 
             active.parent.mkdir(parents=True, exist_ok=True)
@@ -460,12 +450,6 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
         update_recovery_copy,
         validate_authority_document,
     )
-    from daecore.workspace.registry import (
-        _save_registry_unlocked,
-        load_registry,
-        project_registry_with_entry,
-        workspace_entries_equivalent,
-    )
 
     active_path = authority_config_path()
     try:
@@ -502,7 +486,7 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
                 'configuration authority changed after the stanza write',
             )
         try:
-            registry = load_registry()
+            registry = workspace_registry.load_registry()
         except (OSError, ValueError) as exc:
             return RecoveryOutcome('corrupt', f'registry unreadable: {exc}')
         try:
@@ -519,7 +503,7 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
         registered = registry.get(workspace_id)
         postimage_matches = registered is None if entry is None else registered is not None
         if postimage_matches:
-            if entry is not None and not workspace_entries_equivalent(registered, entry):
+            if entry is not None and not workspace_registry.workspace_entries_equivalent(registered, entry):
                 return RecoveryOutcome(
                     'corrupt',
                     'registry entry differs from the journaled intake entry',
@@ -537,10 +521,10 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
                     item for item in registry.workspaces if item.workspace_id != workspace_id
                 ))
             else:
-                updated, _ = project_registry_with_entry(registry, entry)
+                updated, _ = workspace_registry.project_registry_with_entry(registry, entry)
             try:
                 validate_authority_document(doc, updated)
-                _save_registry_unlocked(updated)
+                workspace_registry._save_registry_unlocked(updated)
                 record = dict(record)
                 record['phase'] = 'registered'
                 _write_record(record)
@@ -584,12 +568,12 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
 
     if phase == 'registered':
         try:
-            registry = load_registry()
+            registry = workspace_registry.load_registry()
             entry = _entry_from_payload(record['entry']) if record.get('entry') is not None else None
             registered = registry.get(record['workspace_id'])
             if entry is None and registered is not None:
                 raise ValueError('removed phase still has a registry entry')
-            if entry is not None and (registered is None or not workspace_entries_equivalent(registered, entry)):
+            if entry is not None and (registered is None or not workspace_registry.workspace_entries_equivalent(registered, entry)):
                 raise ValueError(
                     'registered phase entry differs from the journaled intake entry'
                 )

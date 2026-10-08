@@ -137,12 +137,20 @@ def acquire_exclusive(
     lock_path: Path,
     *,
     contention_message: str = "exclusive lock held by another process",
+    lock: Callable[[int], bool] | None = None,
 ) -> Iterator[IO]:
-    """Acquire a non-blocking OS lock and hold it through the file handle."""
+    """Acquire a non-blocking OS lock and hold it through the file handle.
+
+    ``lock`` replaces the platform lock with a caller's kernel that takes a descriptor and returns
+    whether it won; the record and the release stay the same.
+    """
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(lock_path, "a+")
     try:
-        if sys.platform == "win32":
+        if lock is not None:
+            if not lock(fh.fileno()):
+                raise LockHeldError(contention_message)
+        elif sys.platform == "win32":
             import msvcrt
 
             try:

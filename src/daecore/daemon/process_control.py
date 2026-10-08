@@ -20,7 +20,6 @@ and are called through it so one stub covers every caller.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import os
 import signal
 import subprocess
@@ -1091,34 +1090,6 @@ def wait_for_daemon(
 
 
 @contextlib.contextmanager
-def _recorded_spawn_lock(lockfile: Path) -> Iterator[None]:
-    """Win the shared spawn-lock kernel, then record this process as the package always has.
-
-    The text-mode record (pid, then UTC time) is diagnostic, never ownership
-    evidence. A loss raises ``LockHeldError``; the handle closes either way.
-    """
-    from daecore._exclusive_lock import LockHeldError
-
-    lockfile.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(lockfile, 'a+')
-    try:
-        if not startup.take_spawn_lock(fh.fileno()):
-            raise LockHeldError('exclusive lock held by another process')
-        timestamp = datetime.datetime.now(datetime.UTC).isoformat()
-        fh.seek(0)
-        fh.truncate()
-        fh.write(f'{os.getpid()}\n{timestamp}\n')
-        fh.flush()
-        with contextlib.suppress(OSError):
-            os.fsync(fh.fileno())
-        yield
-    finally:
-        # Closing releases the lock; a failing close never replaces the block's outcome.
-        with contextlib.suppress(Exception):
-            fh.close()
-
-
-@contextlib.contextmanager
 def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
     """Hold the user-wide spawn lock for the block; yield whether it was won.
 
@@ -1128,7 +1099,7 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
     lock the same inode. Its bytes are diagnostic, not ownership evidence.
     A caller that cannot acquire it waits for the peer daemon instead.
     """
-    from daecore._exclusive_lock import LockHeldError
+    from daecore._exclusive_lock import LockHeldError, acquire_exclusive
     from daecore.lifecycle_gate import spawn_lock_path
 
     lockfile = spawn_lock_path()
@@ -1137,7 +1108,8 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
     with contextlib.ExitStack() as held:
         while time.monotonic() < deadline:
             try:
-                held.enter_context(_recorded_spawn_lock(lockfile))
+                # The relay's kernel elects; the package's record (pid, then UTC time) is diagnostic only.
+                held.enter_context(acquire_exclusive(lockfile, lock=startup.take_spawn_lock))
             except (LockHeldError, PermissionError) as exc:
                 if isinstance(exc, PermissionError):
                     last_permission_error = exc

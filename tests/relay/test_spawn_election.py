@@ -11,7 +11,6 @@ import socket
 import subprocess
 import sys
 import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -314,20 +313,26 @@ def test_a_record_fault_or_failed_settlement_releases_the_lock(monkeypatch, caps
     relay = load_relay()
     real_open, opened = builtins.open, []
 
+    class RecordFails:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+        def write(self, _text):
+            raise OSError(errno.EIO, 'record unavailable')
+
     def keep(path, *args, **kwargs):
         handle = real_open(path, *args, **kwargs)
         if os.path.basename(path) == 'spawn.lock':
             opened.append(handle)  # held here, so only an explicit close closes it
+            return RecordFails(handle)
         return handle
 
-    def fault(_zone):
-        raise OSError(errno.EIO, 'clock unavailable')
-
     # The lock is already held when its record cannot be written.
-    clock = SimpleNamespace(datetime=SimpleNamespace(now=fault), UTC=None)
     with monkeypatch.context() as patched:
         patched.setattr(builtins, 'open', keep)
-        patched.setattr(process_control, 'datetime', clock)
         with process_control.spawn_lock(timeout_sec=1.0) as held:
             assert held is False
     assert 'cannot acquire spawn lock' in capsys.readouterr().err
