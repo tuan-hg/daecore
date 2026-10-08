@@ -429,6 +429,8 @@ operator      doctor ─→ assurance, backup
                                         filesystem virtualization probe)
               setup ─→ config           (setup parses its plane through the
                                         configuration interface)
+              setup ─→ observability    (host-integration health reads the
+                                        write audit's model evidence)
 
 evaluation    eval ─→ memory, retrieval
 

@@ -156,12 +156,49 @@ def tail_errors(path: Path, n: int = 500) -> list[dict]:
     return results
 
 
+# MCP client names (as telemetry spells them) of hosts that send their model
+# with every tool call.
+_MODEL_EVIDENCE_CLIENT_PREFIXES = ("codex",)
+# The audit log's most recent rows; writes are a small share of tool calls.
+_EVIDENCE_TAIL_LINES = 4_096
+
+
+def sends_model_evidence(agent_runtime: object) -> bool:
+    """Whether a host's calls carry their model, so a write without it is a fault."""
+    return isinstance(agent_runtime, str) and agent_runtime.startswith(_MODEL_EVIDENCE_CLIENT_PREFIXES)
+
+
+def recent_model_evidence(home: Path) -> list[bool]:
+    """Whether each recent write from a host that sends its model carried it, oldest first.
+
+    Read from the write audit rows in ``home``'s plaintext event log. Rows
+    written before writes recorded their attribution say nothing and are skipped.
+    """
+    try:
+        lines = read_rotated_lines(home / _MCP_EVENTS, tail=_EVIDENCE_TAIL_LINES, errors="replace")
+    except OSError:
+        return []
+    reported: list[bool] = []
+    for _path, _number, line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(row, dict) and row.get("kind") == "write_audit"
+                and isinstance(row.get("attribution_source"), str)
+                and sends_model_evidence(row.get("requester"))):
+            reported.append(row["attribution_source"] == "host_reported")
+    return reported
+
+
 __all__ = [
     "append_event",
     "append_mcp_event",
     "append_daemon_event",
     "append_reindex_event",
     "tail_errors",
+    "recent_model_evidence",
+    "sends_model_evidence",
     "_MCP_EVENTS",
     "_DAEMON_EVENTS",
     "_REINDEX_EVENTS",

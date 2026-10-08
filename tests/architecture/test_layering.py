@@ -163,6 +163,7 @@ ALLOWED: dict[str, set[str]] = {
         "config",  # Setup parses its plane through the configuration interface.
         "memory",
         "work",  # Frozen approved sources hold reader leases until apply/cancel.
+        "observability",  # Host-integration health reads write-audit model evidence.
         "operations",
         "security",
         "sentinel",

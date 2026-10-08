@@ -97,11 +97,11 @@ def _engine_for(artifact: ArtifactSpec) -> MergeEngine:
     if artifact.kind == 'json-patch':
         return JsonPatchEngine()
     if artifact.kind == 'toml-block':
-        from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+        from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
 
         # A tool table under Daecore's own MCP server configures a tool only
         # while that tool is in production.
-        return TomlBlockEngine(production_tools=PUBLIC_MCP_TOOL_NAMES)
+        return TomlBlockEngine(production_tools=frozenset(MCP_ENTRYPOINT_OPERATION_TYPES))
     if artifact.kind == 'whole-file-js':
         return WholeFileSentinelEngine('.js')
     raise SetupError(f'unknown artifact kind {artifact.kind!r}')

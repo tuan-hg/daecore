@@ -153,44 +153,6 @@ def declared_model(model: object) -> str | None:
 # Codex sends its turn's metadata, the model among it, with every tool call.
 CODEX_TURN_META_KEY = 'x-codex-turn-metadata'
 CODEX_CALL_META_KEY = 'callId'
-# MCP client names (as telemetry spells them) of hosts that send that evidence.
-_MODEL_EVIDENCE_CLIENT_PREFIXES = ('codex',)
-
-
-# The audit log's most recent rows; writes are a small share of tool calls.
-_EVIDENCE_TAIL_LINES = 4_096
-
-
-def sends_model_evidence(agent_runtime: object) -> bool:
-    """Whether a host's calls carry their model, so a write without it is a fault."""
-    return isinstance(agent_runtime, str) and agent_runtime.startswith(_MODEL_EVIDENCE_CLIENT_PREFIXES)
-
-
-def recent_model_evidence(home) -> list[bool]:
-    """Whether each recent write from a host that sends its model carried it, oldest first.
-
-    Read from the write audit rows in ``home``'s plaintext event log. Rows
-    written before writes recorded their attribution say nothing and are skipped.
-    """
-    import json
-
-    from daecore.observability.rotate import read_rotated_lines
-
-    try:
-        lines = read_rotated_lines(home / 'mcp_events.jsonl', tail=_EVIDENCE_TAIL_LINES, errors='replace')
-    except OSError:
-        return []
-    reported: list[bool] = []
-    for _path, _number, line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if (isinstance(row, dict) and row.get('kind') == 'write_audit'
-                and isinstance(row.get('attribution_source'), str)
-                and sends_model_evidence(row.get('requester'))):
-            reported.append(row['attribution_source'] == 'host_reported')
-    return reported
 
 
 def _host_report(meta: dict) -> dict | None:

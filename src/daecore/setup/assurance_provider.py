@@ -12,6 +12,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
+from daecore.observability.event_log import recent_model_evidence
 from daecore.time_utils import utc_now
 
 
@@ -164,7 +165,6 @@ def inspect_model_evidence(home: Path | None = None) -> ModelEvidenceInspection:
     it; the write then fell back to the agent's declaration.
     """
     from daecore.paths import home as daecore_home
-    from daecore.server.attribution import recent_model_evidence
 
     reported = recent_model_evidence(home or daecore_home())
     return ModelEvidenceInspection(

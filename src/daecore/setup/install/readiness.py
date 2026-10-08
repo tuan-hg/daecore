@@ -117,7 +117,9 @@ def _ensure_install_daemon(
 def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
     """Initialize MCP, list tools, and call health over one live session."""
     from daecore.health_readiness import HEALTH_READINESS_META_KEY, parse_health_readiness
-    from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+    from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
+
+    public_tools = frozenset(MCP_ENTRYPOINT_OPERATION_TYPES)
 
     async def _probe() -> McpReadinessProbe:
         import anyio
@@ -148,8 +150,8 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
                 listed = await session.list_tools()
                 names = tuple(sorted(tool.name for tool in listed.tools))
                 actual = set(names)
-                missing = tuple(sorted(PUBLIC_MCP_TOOL_NAMES.difference(actual)))
-                unexpected = tuple(sorted(actual.difference(PUBLIC_MCP_TOOL_NAMES)))
+                missing = tuple(sorted(public_tools.difference(actual)))
+                unexpected = tuple(sorted(actual.difference(public_tools)))
                 if 'health' in missing:
                     return McpReadinessProbe(
                         initialized=True,
