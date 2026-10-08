@@ -104,10 +104,13 @@ def test_mutation_reads_fresh_under_the_lock_even_when_the_stat_memo_matches():
     assert [pause.scope for pause in corpus_pause.read_corpus_pauses()] == ['ws-b', 'ws-c']
 
 
-def test_malformed_state_stays_paused_until_a_global_clear():
+@pytest.mark.parametrize('malformed', [
+    b'{malformed', b'[]', b'null', b'{"schema_version": 2, "corpus_pauses": []}',
+])
+def test_malformed_state_stays_paused_until_a_global_clear(malformed):
     path = corpus_pause.watcher_state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b'{malformed')
+    path.write_bytes(malformed)
 
     pause = corpus_pause.read_corpus_pause(scope='ws-a')
     assert pause.scope == '*'
@@ -115,7 +118,7 @@ def test_malformed_state_stays_paused_until_a_global_clear():
     assert pause.required_action == 'daecore refresh --all'
     with pytest.raises(OSError, match='watcher state is unreadable'):
         corpus_pause.clear_corpus_pause(scope='ws-a')
-    assert path.read_bytes() == b'{malformed'
+    assert path.read_bytes() == malformed
     assert corpus_pause.clear_corpus_pause()
     assert corpus_pause.read_corpus_pauses() == ()
 

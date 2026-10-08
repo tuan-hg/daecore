@@ -1776,8 +1776,15 @@ def _exercise_forced_rollbacks(
         restore_restart = None
         if not restore_wait['reached'] and _relay_named_restart_remedy(restore_outcome):
             restore_restart = drive.run('restart', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC)
+        if not restore_wait['ended']:
+            # A remedy's recovery, or a server that took the lock after the
+            # first look, ends before the predecessor is asked to serve.
+            _await_recovery(drive, predecessor, journal_id)
         served_outcome, served_payload = _host_request(drive, host)
         served = _mcp_probe_passed(served_outcome, served_payload)
+        # The restore is judged by a look taken after the last request, which
+        # may itself have started the server that recovers.
+        recovery_ended = _await_recovery(drive, predecessor, journal_id)['ended']
         result = _update_journal(drive, journal_id, 'result') or {}
         detail = result.get('detail')
         # The result must answer this request, for the injected cause: the
@@ -1794,7 +1801,7 @@ def _exercise_forced_rollbacks(
             'detail_sha256': hashlib.sha256(detail.encode()).hexdigest() if isinstance(detail, str) else None,
         }
         restored = bool(
-            held_closed and recovery['status'] == 'failed-restored'
+            held_closed and recovery_ended and recovery['status'] == 'failed-restored'
             and recovery['bound_to_request'] and recovery['names_configuration_change']
             and (restore_restart is None or restore_restart.ok)
         )
@@ -1849,7 +1856,7 @@ def _exercise_forced_rollbacks(
                 'recovery_with_exact_configuration': {
                     'host_request': _host_request_evidence(restore_outcome, restore_payload),
                     'restart': restore_restart.receipt_evidence() if restore_restart else None,
-                    'recovery_ended': restore_wait['ended'],
+                    'recovery_ended': recovery_ended,
                     'recovered_through': (
                         ('restart' if restore_restart else 'host_relay') if restored else None
                     ),

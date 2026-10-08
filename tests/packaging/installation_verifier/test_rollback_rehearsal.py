@@ -71,7 +71,10 @@ class _Drive:
     and ``answers_early`` lets the relay answer while that server still
     runs: it decides at once, or with ``acquires_late`` only once it takes
     the lock, and finishes against the configuration it reads when the
-    drill next waits. ``host_changed_outcome`` is what such a server reaches
+    drill next waits. With ``restore_late`` the relay reports an update in
+    progress, naming no remedy, while the server a restore request starts
+    takes the lock only after the drill's next looks and finishes during the
+    request after them. ``host_changed_outcome`` is what such a server reaches
     with the configuration changed, where that differs from the restart.
     While the configuration differs from the bytes frozen at the crash,
     recovery decides rollback but cannot finish: it writes no result, the
@@ -101,6 +104,8 @@ class _Drive:
         self.answers_early = False
         self.acquires_late = False
         self.late = False
+        self.restore_late = False
+        self.pending = False
         self.recovering = False
         self.serve_while_changed = False
         self.serve_after_recovery = True
@@ -201,6 +206,13 @@ class _Drive:
         self.servers.append((kwargs.get('server'), kwargs.get('server_env'), kwargs.get('spawn_timeout')))
         if self.recovering:
             return _outcome(returncode=1, stderr=UPDATING), {'initialized': False, 'first_call_started': 0}
+        if self.restore_late and exact:
+            if self.pending:
+                self.pending = False
+                self._recover(host=True)
+            elif not self._journal('result').exists():
+                self.pending = True
+                return _outcome(returncode=1, stderr=UPDATING), {'initialized': False, 'first_call_started': 0}
         if self.answers_early and not self._journal('result').exists():
             if self.acquires_late and not exact:
                 self.late = True
@@ -287,8 +299,8 @@ def test_every_switch_boundary_rolls_back_to_a_serving_unchanged_predecessor(reh
     # request is served.
     assert [call for call in drive.calls if call[0] in {'probe_mcp', 'await_quiet', 'await_recovery', 'restart'}] == [
         ('probe_mcp', 'health', False), ('await_quiet', False), ('restart', False), ('await_quiet', False),
-        ('probe_mcp', 'health', True), ('await_recovery', True), ('restart', True),
-        ('probe_mcp', 'health', True),
+        ('probe_mcp', 'health', True), ('await_recovery', True), ('restart', True), ('await_recovery', True),
+        ('probe_mcp', 'health', True), ('await_recovery', True),
     ] * 4
     # Each request runs the host's configured relay, not the launcher, with
     # the host's environment and a longer spawn wait.
@@ -346,12 +358,26 @@ def test_a_recovery_the_relay_leaves_running_ends_before_it_is_judged(rehearsal)
     assert [call for call in drive.calls if call[0] in {'probe_mcp', 'await_quiet', 'await_recovery', 'restart'}] == [
         ('probe_mcp', 'health', False), ('await_quiet', False),
         ('probe_mcp', 'health', True), ('await_recovery', True), ('probe_mcp', 'health', True),
+        ('await_recovery', True),
     ] * 4
     drills = [fields['data'] for name, fields in drive.rows if name.startswith('candidate_rollback')]
     for data in drills:
         decided, recovered = data['decision_with_changed_configuration'], data['recovery_with_exact_configuration']
         assert decided['sandbox_quiet'] is True and decided['held_closed'] is True
         assert recovered['recovery_ended'] is True and recovered['recovered_through'] == 'host_relay'
+
+
+def test_a_restore_that_ends_during_the_next_request_is_judged_after_it(rehearsal):
+    drive = rehearsal.drive
+    drive.restore_late = True
+
+    assert _rehearse(rehearsal) == _predecessor_state()
+
+    assert all(fields['status'] == STATUS_PASSED for _name, fields in drive.rows)
+    # Both looks before the request miss the late server; the look after it sees it end.
+    drills = [fields['data'] for name, fields in drive.rows if name.startswith('candidate_rollback')]
+    assert [data['recovery_with_exact_configuration']['recovery_ended'] for data in drills] == [True] * 4
+    assert ('restart', True) not in drive.calls
 
 
 def test_a_server_that_takes_the_lock_after_the_first_look_is_seen_to_end(rehearsal):
@@ -503,7 +529,7 @@ def test_the_configuration_is_restored_when_a_host_request_raises(rehearsal):
     'served_while_changed',
     'remedy_succeeded_while_changed', 'never_decided', 'recovery_outlived_the_change',
     'relay_failed_otherwise_while_changed', 'relay_failed_otherwise_once_exact',
-    'rolled_forward', 'remedy_failed', 'not_served', 'result_for_another_request', 'result_for_another_id',
+    'rolled_forward', 'remedy_failed', 'recovery_never_ended', 'not_served', 'result_for_another_request', 'result_for_another_id',
     'rolled_back_for_another_cause', 'rolled_back_at_preparation',
     'candidate_still_active', 'pointer_deleted', 'another_runtime_selected',
     'payload_mismatch', 'no_expected_payload', 'state_changed', 'candidate_daemon', 'stale_relay',
@@ -551,6 +577,19 @@ def test_a_drill_fails_unless_the_predecessor_is_fully_restored(rehearsal, monke
     elif defect == 'remedy_failed':
         # The restart restored the predecessor but did not bring it up.
         drive.restart_returncode = 1
+    elif defect == 'recovery_never_ended':
+        # The recovery the relay left running wrote its result but still
+        # holds the update lock.
+        drive.answers_early = True
+        original = drive.probe_python
+
+        def probe_python(script, *, python=None, timeout=120.0):
+            outcome = original(script, python=python, timeout=timeout)
+            if 'update_in_progress' in script:
+                return _outcome(json.dumps({'reached': True, 'ended': False}))
+            return outcome
+
+        drive.probe_python = probe_python
     elif defect == 'not_served':
         drive.serve_after_recovery = False
     elif defect == 'no_host_command':

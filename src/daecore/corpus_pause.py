@@ -87,11 +87,13 @@ def _read_pause_map(*, strict: bool = False) -> dict[str, CorpusWatcherPause]:
         return {pause.scope: pause}
     try:
         payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise TypeError('watcher state must be an object')
         if payload.get('schema_version') != SCHEMA_VERSION:
             # Any other version fails closed through the unreadable wildcard
             # below; `daecore refresh --all` clears the file either way.
             raise ValueError('unsupported schema version')
-        pauses = payload.get('corpus_pauses') or {}
+        pauses = payload.get('corpus_pauses', {})
         if not isinstance(pauses, dict):
             raise TypeError('corpus_pauses must be an object')
         out: dict[str, CorpusWatcherPause] = {}

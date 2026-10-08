@@ -89,12 +89,28 @@ def _path_spellings(path: str | Path) -> tuple[str, ...]:
     return tuple(sorted(spellings, key=len, reverse=True))
 
 
+# A root's name ends at a separator, a quote, whitespace or the end of the text, or at
+# closing punctuation that ends a sentence: `C:\tmp\x` names `C:\tmp\x\pip` and the root
+# in "failed (C:\tmp\x).", never the siblings `x-run`, `x.old` or `x+old`.
+_NAME_END = r'(?=$|[\\/"\'\s]|[.,;:!?)\]}>]+(?:$|[\\/"\'\s]))'
+# An exemption asks more: a separator that does not start an escaped character, or a
+# space, quote or closing punctuation with no path in the word after it, so
+# `...\sandbox old\private.txt` is not inside `...\sandbox`. A sibling whose name has
+# further spaces still reads as prose; only path-valued evidence could tell them apart.
+_TRUSTED_END = (
+    r'(?=$|[\\/](?!u[0-9a-fA-F]{4})'
+    r'|(?:[\s"\']|[.,;:!?)\]}>]+(?=$|[\s"\']))(?![^\s\\/"\']*[\\/]))'
+)
+
+
+def _path_pattern(spelling: str, end: str = _NAME_END) -> re.Pattern[str]:
+    boundary = '' if spelling.endswith(('\\', '/')) else end
+    return re.compile(re.escape(spelling) + boundary, re.IGNORECASE if os.name == 'nt' else 0)
+
+
 def _replace_path(text: str, path: str | Path, replacement: str) -> str:
-    flags = re.IGNORECASE if os.name == 'nt' else 0
     for spelling in _path_spellings(path):
-        text = re.sub(
-            re.escape(spelling), lambda _match: replacement, text, flags=flags,
-        )
+        text = _path_pattern(spelling).sub(lambda _match: replacement, text)
     return text
 
 
@@ -130,17 +146,18 @@ def _operator_paths_in(
     backslashes doubled, so matching only the raw form would report a clean
     receipt for a leaking one.
     """
-    searchable = text
-    for trusted in trusted_roots:
-        searchable = _replace_path(searchable, trusted, '<trusted_verifier_root>')
+    # A trusted root exempts only the operator path it covers, and only where its own
+    # name plainly ends, so a longer operator path never hides behind it.
+    trusted = [
+        match.span() for root in trusted_roots for spelling in _path_spellings(root)
+        for match in _path_pattern(spelling, _TRUSTED_END).finditer(text)
+    ]
     found = set()
     for root in roots or _operator_surfaces():
-        if not root:
-            continue
-        flags = re.IGNORECASE if os.name == 'nt' else 0
-        if any(
-            re.search(re.escape(spelling), searchable, flags=flags)
+        if root and any(
+            not any(start <= match.start() and match.end() <= end for start, end in trusted)
             for spelling in _path_spellings(root)
+            for match in _path_pattern(spelling).finditer(text)
         ):
             found.add(root)
     return found

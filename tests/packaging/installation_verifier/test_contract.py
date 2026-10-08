@@ -514,6 +514,54 @@ def test_a_path_inside_the_checkout_is_reported_as_a_leak(tmp_path) -> None:
     assert str(sandbox.repository_root()) in book.operator_path_leaks()
 
 
+@pytest.mark.parametrize('suffix', ['-run', '_old', '.old', '+old'])
+def test_an_operator_root_never_stands_for_a_sibling_that_extends_its_name(tmp_path, suffix) -> None:
+    root = str(tmp_path / 'checkout')
+    named = f'{root}{suffix}{os.sep}private.txt'
+
+    for text in (named, json.dumps(named)):
+        assert receipt._operator_paths_in(text, roots=(root,)) == set(), text
+    assert receipt._redact_operator_paths(named, roots=(root,)) == named
+
+
+@pytest.mark.parametrize('sentence', [
+    '{root}', '{root}{sep}pip', 'it ended at {root}.', 'failed ({root}).', 'failed [{root}]; retry',
+    '"{root}", then',
+])
+def test_an_operator_root_is_named_wherever_its_name_ends(tmp_path, sentence) -> None:
+    root = str(tmp_path / 'checkout')
+    text = sentence.format(root=root, sep=os.sep)
+
+    for form in (text, json.dumps(text)):
+        assert receipt._operator_paths_in(form, roots=(root,)) == {root}, form
+    assert root not in receipt._redact_operator_paths(text, roots=(root,))
+
+
+@pytest.mark.parametrize('suffix', ['-run', '_old', '.old', '+old', ' old', "'old", 'é'])
+def test_a_trusted_root_never_exempts_a_path_beside_it(tmp_path, suffix) -> None:
+    operator = str(tmp_path / 'operator')
+    trusted = f'{operator}{os.sep}sandbox'
+    beside = f'{trusted}{suffix}'
+    named = f'{beside}{os.sep}private.txt'
+
+    for text in (named, json.dumps(named)):
+        # Neither the operator root it lies in nor a root of its own is hidden.
+        assert receipt._operator_paths_in(text, roots=(operator,), trusted_roots=(trusted,)) == {operator}, text
+        assert receipt._operator_paths_in(text, roots=(beside,), trusted_roots=(trusted,)) == {beside}, text
+
+
+@pytest.mark.parametrize('sentence', [
+    '{trusted}{sep}x', '{trusted}', 'removed {trusted}.', '{trusted} was removed', '(see {trusted}).',
+])
+def test_a_trusted_root_exempts_its_own_paths(tmp_path, sentence) -> None:
+    operator = str(tmp_path / 'operator')
+    trusted = f'{operator}{os.sep}sandbox'
+    text = sentence.format(trusted=trusted, sep=os.sep)
+
+    for form in (text, json.dumps(text)):
+        assert receipt._operator_paths_in(form, roots=(operator,), trusted_roots=(trusted,)) == set(), form
+
+
 def test_a_leaking_receipt_cannot_finish_as_passed(tmp_path) -> None:
     book = _receipt(tmp_path)
     book.step(receipt.Step(name='ok', status=receipt.STATUS_PASSED))
