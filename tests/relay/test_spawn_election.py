@@ -2,17 +2,21 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import errno
+import importlib
 import json
 import os
 import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from daecore.daemon import process_control
+from daecore.relay_support import startup
 from tests._helpers.processes import kill_process_tree
 from tests.relay._support import RELAY_FILE, load_relay
 
@@ -249,6 +253,128 @@ def test_relay_and_process_control_share_the_same_lock_in_both_directions():
         assert elected
         with process_control.spawn_lock(timeout_sec=.01) as held:
             assert not held
+
+
+def test_each_spawner_leaves_the_bytes_it_always_wrote():
+    relay = load_relay()
+    home = relay.daecore_home()
+    path = relay.spawn_lock_path(home)
+    # The relay records nothing, in a new file or over the package's record.
+    with relay.daemon_spawn_election(home) as elected:
+        assert elected
+    assert path.read_bytes() == b''
+    with process_control.spawn_lock(timeout_sec=.1) as held:
+        assert held
+    assert path.stat().st_size < 64, 'the record is written at the start of the file'
+    record = path.read_bytes()
+    pid, stamp, end = record.decode().split(os.linesep)
+    assert (int(pid), end) == (os.getpid(), '')
+    assert datetime.datetime.fromisoformat(stamp).utcoffset() == datetime.timedelta(0)
+    with relay.daemon_spawn_election(home) as elected:
+        assert elected
+    assert path.read_bytes() == record
+
+
+def test_a_refused_settlement_is_never_retried_as_contention(monkeypatch):
+    relay = load_relay()
+    attempts = []
+
+    def refuse(_home):
+        # Settlement runs under the held lock: the relay cannot win meanwhile.
+        with relay.daemon_spawn_election(relay.daecore_home()) as elected:
+            attempts.append(elected)
+        return False
+
+    monkeypatch.setattr(startup, 'settle_pending_spawn', refuse)
+    with process_control.spawn_lock(timeout_sec=1.0) as held:
+        assert held is False
+    assert attempts == [False]
+
+
+def test_only_contention_reads_as_a_lost_election(monkeypatch, tmp_path):
+    platform_lock = importlib.import_module('msvcrt' if os.name == 'nt' else 'fcntl')
+    refusals = iter([OSError(errno.EACCES, 'held'), OSError(errno.EIO, 'cannot lock filesystem')])
+
+    def refuse(*_args):
+        raise next(refusals)
+
+    monkeypatch.setattr(platform_lock, 'locking' if os.name == 'nt' else 'flock', refuse)
+    fd = os.open(tmp_path / 'spawn.lock', os.O_RDWR | os.O_CREAT)
+    try:
+        assert startup.take_spawn_lock(fd) is False
+        with pytest.raises(OSError, match='cannot lock filesystem'):
+            startup.take_spawn_lock(fd)
+    finally:
+        os.close(fd)
+
+
+def test_a_record_fault_or_failed_settlement_releases_the_lock(monkeypatch, capsys):
+    import builtins
+
+    relay = load_relay()
+    real_open, opened = builtins.open, []
+
+    def keep(path, *args, **kwargs):
+        handle = real_open(path, *args, **kwargs)
+        if os.path.basename(path) == 'spawn.lock':
+            opened.append(handle)  # held here, so only an explicit close closes it
+        return handle
+
+    def fault(_zone):
+        raise OSError(errno.EIO, 'clock unavailable')
+
+    # The lock is already held when its record cannot be written.
+    clock = SimpleNamespace(datetime=SimpleNamespace(now=fault), UTC=None)
+    with monkeypatch.context() as patched:
+        patched.setattr(builtins, 'open', keep)
+        patched.setattr(process_control, 'datetime', clock)
+        with process_control.spawn_lock(timeout_sec=1.0) as held:
+            assert held is False
+    assert 'cannot acquire spawn lock' in capsys.readouterr().err
+    assert opened and all(handle.closed for handle in opened)
+    with relay.daemon_spawn_election(relay.daecore_home()) as elected:
+        assert elected
+
+    def broken(_home):
+        raise RuntimeError('settlement failed')
+
+    with monkeypatch.context() as patched:
+        patched.setattr(startup, 'settle_pending_spawn', broken)
+        with pytest.raises(RuntimeError, match='settlement failed'), process_control.spawn_lock(timeout_sec=1.0):
+            pass
+    with relay.daemon_spawn_election(relay.daecore_home()) as elected:
+        assert elected
+
+
+def test_a_failing_close_never_replaces_the_election_outcome(monkeypatch):
+    import builtins
+
+    real_open = builtins.open
+
+    class CloseFails:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+
+        def close(self):
+            self.handle.close()
+            raise OSError(errno.EIO, 'close failed')
+
+    def spawn_lock_open(path, *args, **kwargs):
+        handle = real_open(path, *args, **kwargs)
+        return CloseFails(handle) if os.path.basename(path) == 'spawn.lock' else handle
+
+    monkeypatch.setattr(builtins, 'open', spawn_lock_open)
+    with process_control.spawn_lock(timeout_sec=1.0) as held:
+        assert held is True
 
 
 def test_losing_relay_never_probes_the_lifecycle_lock(monkeypatch):

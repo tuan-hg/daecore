@@ -1756,35 +1756,44 @@ _DAEMON_SPAWN_ELECTION = threading.Lock()
 _DAEMON_SPAWN_POLL_SEC = 0.1
 
 
+def take_spawn_lock(fd: int) -> bool:
+    """Take the user-wide spawn lock on an open descriptor without waiting: whether it was won.
+
+    Both spawners elect through this, the relay and ``process_control.spawn_lock``.
+    On Windows it locks the past-EOF byte ``_exclusive_lock`` uses; elsewhere the
+    whole file. Only contention reads as a loss; any other fault is raised.
+    Closing the descriptor, including on process death, releases ownership, and
+    the persistent file must never be unlinked or replaced by a contender.
+    """
+    try:
+        if os.name == 'nt':
+            import msvcrt
+
+            os.lseek(fd, 0xFFFFFFFE, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}:
+            raise
+        return False
+    return True
+
+
 @contextlib.contextmanager
 def daemon_spawn_election(home: Path):
-    """Try the same user-wide OS lock as process_control.spawn_lock.
+    """The relay's one attempt at the spawn lock, settled once when won.
 
-    The Windows byte matches _exclusive_lock's past-EOF byte. Interoperability
-    tests cover both directions; the relay cannot import the package helper.
-    Closing the handle, including on process death, releases ownership. The
-    persistent file must never be unlinked or replaced by a contender.
+    The relay writes nothing into the file; the package's diagnostic record,
+    if any, stays as it was.
     """
     path = spawn_lock_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
     try:
-        try:
-            if os.name == 'nt':
-                import msvcrt
-
-                os.lseek(fd, 0xFFFFFFFE, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}:
-                raise
-            yield False
-            return
-        yield settle_pending_spawn(home)
+        yield take_spawn_lock(fd) and settle_pending_spawn(home)
     finally:
         os.close(fd)
 
