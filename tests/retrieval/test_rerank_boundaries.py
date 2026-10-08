@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import io
-import threading
 from unittest import mock
 
 import pytest
 
 from daecore.inference.sequence_budget import RerankQueryOverflow
 from daecore.storage.index import chunk_projection, connections
+from tests._helpers.reranking import serving_reranker
 from tests.retrieval.test_searcher import searcher
 
 
@@ -20,9 +20,6 @@ class RegisteredRerankerBoundaryTests:
 
     def _searcher_with_overflow(self, action: str):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
-        instance._reranker_lock = threading.RLock()
-        instance._reranker_warm_lock = threading.Lock()
-        instance._reranker_active = 0
 
         class _Bounded:
             def rerank(self, query, passages, batch_size=16):
@@ -32,7 +29,6 @@ class RegisteredRerankerBoundaryTests:
                     action=action,
                 )
 
-        instance._reranker = _Bounded()
         instance.conn = connections.open_db(self.db_path, encryption_key=b'x' * 32)
         chunk_projection.init_schema(instance.conn, embed_dim=3)
         atom, digest = instance.conn.payloads.text_atom('passage body')
@@ -40,13 +36,9 @@ class RegisteredRerankerBoundaryTests:
         assert digest == hashlib.sha256(b'passage body').hexdigest()
         instance.conn.execute('INSERT INTO search_atoms VALUES(?, ?, ?)', (atom, bytes.fromhex(digest), len('passage body')))
         instance.conn.commit()
-        return instance
+        return instance, _Bounded()
 
-    def test_registered_warmup_inputs_reach_the_searcher_probe(self):
-        instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
-        instance._reranker_lock = threading.RLock()
-        instance._reranker_warm_lock = threading.Lock()
-        instance._reranker_active = 0
+    def test_registered_warmup_inputs_reach_the_warmup_probe(self, monkeypatch):
         calls = []
 
         class _Registered:
@@ -63,23 +55,19 @@ class RegisteredRerankerBoundaryTests:
                 calls.append((query, passages, batch_size))
                 return [0.0] * len(passages)
 
-        instance._reranker = _Registered()
-        instance._reranker_warmed = False
-        instance.prepare_reranker = lambda: None
-
-        assert instance.warm_reranker()
+        assert serving_reranker(monkeypatch, _Registered()).warm()
         query, passages, batch_size = calls[0]
         assert query == 'registered long-shape query'
         assert passages == ['registered long-shape passage'] * 4
         assert batch_size == 4
 
     def test_query_overflow_bypasses_only_the_reranker(self, request):
-        instance = self._searcher_with_overflow('bypass')
+        instance, session = self._searcher_with_overflow('bypass')
         request.addfinalizer(instance.close)
         with mock.patch.object(searcher, '_profile_recall') as profile, \
                 mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
             scores, degradation = instance._score_passages(
-                'private query body', [1], reranker=instance._reranker,
+                'private query body', [1], reranker=session,
             )
 
         assert scores is None
@@ -91,7 +79,7 @@ class RegisteredRerankerBoundaryTests:
         assert 'private query body' not in message
 
     def test_query_overflow_refusal_is_not_converted_to_bypass(self, request):
-        instance = self._searcher_with_overflow('refuse')
+        instance, session = self._searcher_with_overflow('refuse')
         request.addfinalizer(instance.close)
         with pytest.raises(RerankQueryOverflow):
-            instance._score_passages('private query body', [1], reranker=instance._reranker)
+            instance._score_passages('private query body', [1], reranker=session)

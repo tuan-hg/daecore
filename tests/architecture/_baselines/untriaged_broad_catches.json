@@ -182,8 +182,8 @@
  "src/daecore/retrieval/ingest_governor.py": {
   "_ingest_ram_cap_pct: except Exception": 1
  },
- "src/daecore/retrieval/searcher.py": {
-  "SemanticSearcher._init_reranker_locked: except Exception as e": 1
+ "src/daecore/retrieval/reranking.py": {
+  "RerankerLifetime._init_locked: except Exception as e": 1
  },
  "src/daecore/scripts/mcp_launcher.py": {
   "_RelayTelemetry._record_continuity: except Exception": 1,

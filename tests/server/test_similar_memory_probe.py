@@ -148,7 +148,7 @@ def test_write_suggests_a_match_while_only_the_reranker_is_cold(duplicate_contex
             embedded.set()
         return [[1.0] + [0.0] * 767 for _ in texts]
 
-    def prepare_reranker(_searcher, *, cache_wait=False):
+    def prepare(_lifetime, *, cache_wait=False):
         assert cache_wait is True
         entered.set()
         assert release.wait(5)
@@ -156,9 +156,9 @@ def test_write_suggests_a_match_while_only_the_reranker_is_cold(duplicate_contex
     searcher = context.searcher(allow_build=False)
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
-    monkeypatch.setattr(type(searcher), 'prepare_reranker', prepare_reranker)
-    monkeypatch.setattr(type(searcher), 'warm_reranker', lambda _self: None)
-    monkeypatch.setattr(type(searcher), 'reranker_status', property(lambda _self: 'cold'))
+    monkeypatch.setattr(type(searcher.reranker), 'prepare', prepare)
+    monkeypatch.setattr(type(searcher.reranker), 'warm', lambda _self: None)
+    monkeypatch.setattr(type(searcher.reranker), 'status', property(lambda _self: 'cold'))
     context.readiness.begin()
     try:
         assert entered.wait(5) and embedded.wait(5)

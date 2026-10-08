@@ -1,0 +1,346 @@
+"""Reranking distinguishes designed absence from runtime degradation, and one lifetime owns each session."""
+import io
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
+
+import pytest
+
+from daecore.inference import execution
+from daecore.inference import profile as execution_profile
+from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES, AcceleratorError
+from daecore.inference.profile import ModelRole
+from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
+from daecore.retrieval.reranking import RerankerLifetime, resolve_rerank_mode
+from tests._helpers.reranking import serving_reranker
+
+CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE = (
+    execution_profile.profile_for_mode(mode) for mode in ('cpu', 'cuda', 'vulkan')
+)
+MODEL_ID = 'daecore/ettin-150m-memory-reranker-ft-v1'
+
+
+@pytest.mark.parametrize('mode,expected', [(None, 'replace'), ('off', 'off'), ('replace', 'replace'),
+                                           ('REPLACE', 'replace')])
+def test_rerank_mode_uses_the_shared_public_rule(monkeypatch, mode, expected):
+    if mode is None:
+        monkeypatch.delenv('DAECORE_RERANK_MODE', raising=False)
+    else:
+        monkeypatch.setenv('DAECORE_RERANK_MODE', mode)
+    assert resolve_rerank_mode() == expected
+
+
+def test_an_unknown_rerank_mode_is_refused_not_served(monkeypatch):
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'merge')
+    with pytest.raises(ValueError, match='must be `replace` or `off`'):
+        resolve_rerank_mode()
+
+
+@pytest.mark.parametrize('profile', [CUDA_PROFILE, VULKAN_PROFILE], ids=lambda profile: profile.mode)
+def test_provider_failure_warns_and_keeps_fusion_order(profile, monkeypatch):
+    monkeypatch.setattr('daecore.inference.profile.placement', profile.placement)
+    monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker',
+                        mock.Mock(side_effect=RerankerProviderUnavailable('CUDAExecutionProvider is unavailable')))
+    lifetime = RerankerLifetime(MODEL_ID)
+    with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
+        lifetime.prepare()
+
+    # A served role that failed to load: fallback, not the designed fusion-only posture.
+    assert lifetime.status == 'fallback'
+    assert 'reranker skipped' in stderr.getvalue()
+    assert 'fusion-only' in stderr.getvalue()
+    assert lifetime.degradation.code == 'rerank-failed'
+
+
+def test_cpu_fusion_only_profile_is_designed_posture_not_degradation(monkeypatch):
+    factory = mock.Mock()
+    monkeypatch.setattr('daecore.inference.profile.placement', CPU_PROFILE.placement)
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', factory)
+    lifetime = RerankerLifetime(MODEL_ID)
+    with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
+        lifetime.prepare()
+
+    # The warm-admission gate reads this: an unserved role is off, not a
+    # session that never primes.
+    assert lifetime.status == 'off'
+    assert 'not served by the active execution profile' in stderr.getvalue()
+    assert lifetime.degradation is None
+    assert execution_profile.breaker_snapshots() == {}
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize('profile', [CUDA_PROFILE, VULKAN_PROFILE], ids=lambda profile: profile.mode)
+def test_a_new_lifetime_reads_the_rerank_placement_from_the_profile(profile, monkeypatch):
+    """A searcher republished after an index swap has not prepared its
+    reranker; it must still answer the warm-admission gate."""
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    assert RerankerLifetime().status == 'off'
+    monkeypatch.setattr('daecore.inference.profile.placement', profile.placement)
+    assert RerankerLifetime().status == 'cold'
+
+
+def test_an_unreadable_profile_reads_as_served(monkeypatch):
+    """The gate then refuses once and the background warm's `prepare`
+    reports the profile fault on its own path."""
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    monkeypatch.setattr('daecore.inference.profile.placement',
+                        mock.Mock(side_effect=RuntimeError('profile record unreadable')))
+    assert RerankerLifetime().status == 'cold'
+
+
+def test_recall_loads_the_reranker_without_waiting_for_a_download(monkeypatch):
+    """Recall never queues behind another process's model download."""
+    calls = []
+    sentinel = object()
+    # The active profile must SERVE reranking for construction to happen at
+    # all; CUDA is the release's qualified reranker placement.
+    monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
+    monkeypatch.setattr('daecore.inference.providers.rerank_providers',
+                        lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider'])
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker',
+                        lambda **kwargs: calls.append(kwargs) or sentinel)
+
+    with RerankerLifetime(MODEL_ID).session() as (session, degradation):
+        assert session is sentinel and degradation is None
+    assert calls[0]['wait'] is False
+    assert calls[0]['cache_wait'] is False
+    assert calls[0]['model_id'] == MODEL_ID
+    assert calls[0]['providers'] == ['CUDAExecutionProvider', 'CPUExecutionProvider']
+
+
+def test_warm_executes_one_representative_batch(monkeypatch):
+    calls = []
+
+    class Session:
+        def rerank(self, query, passages, batch_size=16):
+            passages = list(passages)
+            calls.append((query, passages, batch_size))
+            return [0.0] * len(passages)
+
+    lifetime = serving_reranker(monkeypatch, Session())
+    assert lifetime.status == 'cold'
+    assert lifetime.warm()
+    assert lifetime.status == 'warm'
+    assert len(calls) == 1
+    query, passages, batch_size = calls[0]
+    assert (query, len(passages), batch_size) == ('warmup retrieval query', 16, 16)
+
+
+@pytest.mark.parametrize('probe', [
+    pytest.param(lambda passages: (_ for _ in ()).throw(RuntimeError('probe failed')), id='raises'),
+    pytest.param(lambda passages: [0.0], id='wrong-shape'),
+])
+def test_a_failed_warmup_probe_tears_the_session_down_into_backoff(monkeypatch, probe):
+    """A session whose probe failed must not stay installed: recall invokes
+    any installed session, so the next recall would pay the deferred
+    first-inference work inline. The failed/backoff state also reads as
+    serve-fusion-only to the warm-admission gate."""
+    session = mock.Mock(batch_size=16, warmup_inputs=None)
+    session.rerank.side_effect = lambda _query, passages, batch_size: probe(passages)
+    lifetime = serving_reranker(monkeypatch, session)
+
+    assert lifetime.warm() is False
+    assert lifetime.status == 'fallback'
+    assert lifetime.degradation.reason.startswith('warmup probe failed: ')
+    assert lifetime.succeeded(session) is False, 'the failed session was retired'
+
+
+@pytest.mark.parametrize('code', sorted(TEMPORARY_ACCELERATOR_CODES))
+def test_temporary_pressure_keeps_the_session_but_reports_fallback_until_success(code, monkeypatch, capsys):
+    session = object()
+    lifetime = serving_reranker(monkeypatch, session)
+    assert lifetime.succeeded(session)
+    lifetime.failed(session, AcceleratorError(code, provider='CUDAExecutionProvider'), context='warmup probe failed')
+    assert lifetime.status == 'fallback'
+    assert 'warmup probe failed: AcceleratorError:' in capsys.readouterr().err
+    assert lifetime.succeeded(session), 'temporary pressure retains the session'
+    assert lifetime.status == 'warm'
+    assert lifetime.degradation is None
+
+
+def test_warmup_rechecks_a_retained_session_after_pressure_cools(monkeypatch):
+    session = mock.Mock(batch_size=1, warmup_inputs=None)
+    session.rerank.return_value = [.9]
+    lifetime = serving_reranker(monkeypatch, session)
+    assert lifetime.succeeded(session)
+    lifetime.failed(session, AcceleratorError('gpu_queue_timeout'))
+    allowed = [False]
+    monkeypatch.setattr(execution_profile, 'should_attempt', lambda role: allowed[0])
+    assert lifetime.warm() is False
+    session.rerank.assert_not_called()
+    allowed[0] = True
+    assert lifetime.warm() is True
+    session.rerank.assert_called_once()
+    assert lifetime.status == 'warm' and lifetime.degradation is None
+
+
+def test_served_session_does_not_reread_profile_placement(monkeypatch):
+    session = mock.Mock(_provider='CUDAExecutionProvider')
+    lifetime = serving_reranker(monkeypatch, session)
+    monkeypatch.setattr('daecore.inference.profile.placement',
+                        mock.Mock(side_effect=AssertionError('a warm session reread profile state')))
+    with lifetime.session() as (actual, degradation):
+        assert actual is session and degradation is None
+
+
+def test_shared_cooldown_cannot_silently_disable_an_existing_session(monkeypatch):
+    lifetime = serving_reranker(monkeypatch, mock.Mock())
+    execution_profile.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
+    with lifetime.session() as (session, degradation):
+        assert session is None and degradation.code == 'gpu_cooling'
+
+
+def test_new_lifetime_preserves_the_temporary_nature_of_a_shared_cooldown(monkeypatch):
+    execution_profile.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
+    monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
+    lifetime = RerankerLifetime(MODEL_ID)
+    lifetime.prepare()
+    assert lifetime.degradation.code == 'gpu_cooling'
+
+
+def test_warmup_cannot_block_request_completion_or_revive_a_retired_session(monkeypatch):
+    running, finish = threading.Event(), threading.Event()
+
+    def warm(*args, **kwargs):
+        running.set()
+        assert finish.wait(2)
+        return [.9]
+
+    session = mock.Mock(batch_size=1, warmup_inputs=None, rerank=warm)
+    lifetime = serving_reranker(monkeypatch, session)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        warming = pool.submit(lifetime.warm)
+        try:
+            assert running.wait(1)
+            failure = pool.submit(lifetime.failed, session, RuntimeError('device lost'))
+            assert failure.result(timeout=.5).code == 'rerank-failed'
+        finally:
+            finish.set()
+        assert warming.result(timeout=1) is False
+    assert lifetime.status == 'fallback'
+    assert lifetime.succeeded(session) is False, 'a retired session cannot be revived'
+
+
+def test_vulkan_allocation_failure_retires_a_poisoned_session_without_a_provider_incident(monkeypatch):
+    session = mock.Mock(_provider='WebGpuExecutionProvider')
+    lifetime = serving_reranker(monkeypatch, session)
+    lifetime.failed(session, AcceleratorError('gpu_allocation_failed', fault_kind='capacity'))
+    snapshot = execution_profile.breaker_snapshot(ModelRole.RERANKING)
+    assert snapshot.temporary and snapshot.consecutive_failures == 0
+    assert lifetime.succeeded(session) is False, 'the poisoned session was retired'
+
+
+def test_concurrent_warmers_construct_and_probe_one_session(monkeypatch):
+    competing = threading.Event()
+    first = threading.Event()
+    real_request_lock = execution.request_lock
+
+    def observed_request_lock(lock, **kwargs):
+        if first.is_set() and threading.current_thread().name.endswith('_1'):
+            competing.set()
+        return real_request_lock(lock, **kwargs)
+
+    session = mock.Mock(batch_size=1, warmup_inputs=None)
+    session.rerank.return_value = [0.5]
+
+    def construct(**_kwargs):
+        first.set()
+        assert competing.wait(5), 'the second warmer did not reach the transition'
+        return session
+
+    factory = mock.Mock(side_effect=construct)
+    monkeypatch.setattr(execution, 'request_lock', observed_request_lock)
+    monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
+    monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', factory)
+    lifetime = RerankerLifetime(MODEL_ID)
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='warm') as pool:
+        one = pool.submit(lifetime.warm)
+        assert first.wait(5)
+        two = pool.submit(lifetime.warm)
+        assert one.result(5) is True
+        assert two.result(5) is True
+    assert factory.call_count == session.rerank.call_count == 1
+
+
+def test_pressure_is_visible_in_attempts_without_recording_a_provider_fault(native_text_searcher, monkeypatch):
+    from daecore.observability import rolling
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    instance = native_text_searcher
+    _put(instance, 'pressure.md', 'query passage')
+    session = mock.Mock()
+    session.rerank.side_effect = AcceleratorError('gpu_queue_timeout')
+    instance.reranker = serving_reranker(monkeypatch, session)
+    monkeypatch.setattr(rolling, 'RERANK_ATTEMPTS', rolling.RollingWindow())
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    result = instance.hybrid_search('query', [1., 0., 0.])
+    assert result.rerank_degradation.code == 'gpu_queue_timeout'
+    assert rolling.rerank_degraded_count(rolling.RERANK_ATTEMPTS.snapshot()) == 1
+    assert rolling.FAULTS.snapshot()['count'] == 0
+
+
+def test_mid_rerank_execution_failure_returns_the_existing_fusion_order(native_text_searcher, monkeypatch):
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    instance = native_text_searcher
+    _put(instance, 'first.md', 'query first')
+    _put(instance, 'second.md', 'query second')
+    session = mock.Mock()
+    session.rerank.side_effect = RuntimeError('CUDA execution failed')
+    instance.reranker = serving_reranker(monkeypatch, session)
+    with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
+        result = instance.hybrid_search('query', [1.0, 0.0, 0.0])
+    assert len(result) == 2
+    assert all('fused_rank' not in row for row in result)
+    assert instance.reranker.degradation.code == 'rerank-failed'
+    assert instance.reranker.succeeded(session) is False, 'the failed session was retired'
+    assert 'returning fusion-order candidates' in stderr.getvalue()
+
+
+def test_failure_does_not_replace_an_active_session_or_relabel_another_call(native_text_searcher, monkeypatch):
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    instance = native_text_searcher
+    _put(instance, 'first.md', 'query passage')
+    running = threading.Event()
+    finish = threading.Event()
+
+    class Session:
+        model_manifest_sha256 = 'a' * 64
+        serving_realization_sha256 = 'b' * 64
+        ranking_contract_sha256 = 'c' * 64
+
+        def rerank(self, query, passages):
+            if query == 'failing query':
+                assert running.wait(5)
+                raise RuntimeError('device reset')
+            running.set()
+            assert finish.wait(5)
+            return [0.9] * len(passages)
+
+    instance.reranker = serving_reranker(monkeypatch, Session())
+    instance._embedder_model = None
+    factory = mock.Mock(return_value=object())
+    monkeypatch.setattr('daecore.inference.profile.should_attempt', lambda _role: True)
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', factory)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        success = pool.submit(instance.hybrid_search, 'query', [1., 0., 0.])
+        try:
+            failed = pool.submit(instance.hybrid_search, 'failing query', [1., 0., 0.]).result(5)
+            assert failed.rerank_degradation.code == 'rerank-failed'
+            assert failed.calibration_binding is None
+            # The retired session is still in use: a replacement would double device memory.
+            instance.reranker.prepare()
+            factory.assert_not_called()
+            failure_state = execution_profile.breaker_snapshot(ModelRole.RERANKING)
+        finally:
+            finish.set()
+        succeeded = success.result(5)
+    assert succeeded[0]['rerank_score'] == 0.9
+    assert succeeded.calibration_binding.model_sha256 == 'a' * 64
+    assert succeeded.rerank_degradation is None
+    assert execution_profile.breaker_snapshot(ModelRole.RERANKING) == failure_state
+    instance.reranker.prepare()
+    factory.assert_called_once()

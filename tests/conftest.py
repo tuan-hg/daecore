@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import os
 import sys
-import threading
 from pathlib import Path
 
 import pytest
@@ -661,6 +660,7 @@ def pytest_collection_modifyitems(config, items):
 
 @pytest.fixture
 def native_text_searcher(tmp_path):
+    from daecore.retrieval.reranking import RerankerLifetime
     from daecore.retrieval.searcher import SemanticSearcher
     from daecore.storage.index import chunk_projection, connections
 
@@ -668,13 +668,11 @@ def native_text_searcher(tmp_path):
     conn = connections.open_db(path)
     chunk_projection.init_schema(conn, embed_dim=3)
     instance = SemanticSearcher.__new__(SemanticSearcher)
-    instance._reranker_lock = threading.RLock()
-    instance._reranker_active = 0
+    # The test home's profile serves no reranking, so recall keeps fusion order until a test serves a session.
+    instance.reranker = RerankerLifetime()
     instance.conn = conn
     instance.resolved_db_path = str(path)
     instance._drift = None
-    instance._reranker = None
-    instance.prepare_reranker = lambda: None
     yield instance
     instance.close()
 

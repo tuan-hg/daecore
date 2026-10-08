@@ -145,7 +145,7 @@ class ServingContext:
             self._started_mono, self._started_wall,
             Path(config.index_path) if config is not None else None,
             self._model_residency.model is not None, searcher is not None,
-            searcher is not None and searcher.reranker_status == 'warm',
+            searcher is not None and searcher.reranker.status == 'warm',
             self._work.stopping.is_set(),
         )
 
@@ -156,15 +156,13 @@ class ServingContext:
         return searcher.capacity() if searcher is not None else capacity_snapshot(None)
 
     def rerank_degradation(self):
-        return getattr(self._searcher, 'rerank_degradation', None)
+        searcher = self._searcher
+        return searcher.reranker.degradation if searcher is not None else None
 
     def warmed_posture(self) -> str:
         from daecore.server.readiness import POSTURE_FULL, POSTURE_RERANKER_FALLBACK
 
-        searcher = self._searcher
-        if searcher is not None and searcher.rerank_degradation is not None:
-            return POSTURE_RERANKER_FALLBACK
-        return POSTURE_FULL
+        return POSTURE_RERANKER_FALLBACK if self.rerank_degradation() is not None else POSTURE_FULL
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -661,13 +659,13 @@ class ServingContext:
             rerank realization, and the session is neither primed nor in the
             failed/backoff state. This covers BOTH the construct-inline hazard
             (no init attempt yet) and the first-inference hazard: a
-            constructed-but-unprimed session is invoked by ``_rerank``, and on
+            constructed-but-unprimed session is invoked by recall, and on
             accelerator providers the first inference pays the deferred
             graph/kernel work — the same multi-second cost as construction.
-            A FAILED reranker (``_reranker_failed_at`` set) admits recall: the
-            search path serves fusion-only (its designed fallback) and
-            ``prepare_reranker``'s own backoff governs the retry. A profile that
-            registers no rerank realization (``_reranker_unserved``) is warm:
+            A FAILED reranker (status ``fallback``) admits recall: the
+            search path serves fusion-only (its designed fallback) and the
+            reranker lifetime's own backoff governs the retry. A profile that
+            registers no rerank realization (status ``off``) is warm:
             fusion order is what it serves, and there is no session to prime.
 
         Never loads anything itself (None checks + attribute reads only), and any
@@ -683,7 +681,7 @@ class ServingContext:
         if model is None or searcher is None or not self._model_residency.primed:
             return 'recall-path'
         try:
-            if searcher.reranker_status == 'cold':
+            if searcher.reranker.status == 'cold':
                 return 'reranker'
         except Exception:  # noqa: BLE001 — availability gate; unknown state reads warm
             return None

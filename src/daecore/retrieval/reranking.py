@@ -1,0 +1,344 @@
+"""Query-time reranking: the operator's posture and one searcher's reranker session lifetime.
+
+`resolve_rerank_mode` reads the validated posture. A `RerankerLifetime` owns one searcher's session: lazy
+construction under the shared circuit breaker, retention by in-flight calls, failure and success accounting, and
+the warm-up probe. A degraded reranker leaves recall in fusion order, and `RerankDegradation` says why.
+"""
+from __future__ import annotations
+
+import math
+import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any
+
+from daecore import envconf
+from daecore.storage.index import model_policy
+
+_RERANK_MODES = frozenset({'replace', 'off'})
+
+
+def resolve_rerank_mode() -> str:
+    """Return the one validated query-time reranker posture."""
+    mode = str(envconf.get('DAECORE_RERANK_MODE')).strip().lower()
+    if mode not in _RERANK_MODES:
+        raise ValueError(
+            'DAECORE_RERANK_MODE must be `replace` or `off`; '
+            f'got {mode!r}'
+        )
+    return mode
+
+
+def rerank_requested() -> bool:
+    """Whether the operator's posture asks recall to rerank."""
+    return resolve_rerank_mode() == 'replace'
+
+
+@dataclass(frozen=True)
+class RerankDegradation:
+    """A recall that served fusion order because the reranker is degraded.
+
+    Distinct from the designed fusion-only posture (a profile with no rerank
+    realization is not degraded — it is the registered serving behavior):
+    this records a realization that SHOULD serve but failed, with the shared
+    circuit breaker's live state. Exposed as `rerank_degradation` so the
+    response, health, and Doctor can mark the degradation instead of leaving
+    it to a stderr line.
+    """
+
+    code: str  # generic reranker state or a specific accelerator cause
+    reason: str
+
+    @property
+    def message(self) -> str:
+        from daecore.inference.execution import accelerator_message
+
+        cause = accelerator_message(self.code)
+        if cause is not None:
+            return f'{cause} Results keep hybrid fusion order.'
+        return (
+            f'{self.code}: reranking is degraded ({self.reason}); results '
+            'keep hybrid fusion order.'
+        )
+
+
+def _reranking_unserved() -> bool:
+    """Whether the active execution profile registers no rerank realization.
+
+    An unreadable profile reads as served: the searcher then looks cold to
+    the warm-admission gate, which refuses once and starts the background
+    warm whose `prepare` owns the profile's own error path.
+    """
+    try:
+        from daecore.inference.profile import ModelRole, placement
+
+        return not placement(ModelRole.RERANKING).served
+    except Exception:  # noqa: BLE001 - the init path reports the profile fault
+        return False
+
+
+def _breaker_degradation() -> RerankDegradation:
+    """The shared breaker's refusal, as this searcher's degradation."""
+    from daecore.inference.profile import ModelRole, breaker_snapshot
+
+    snapshot = breaker_snapshot(ModelRole.RERANKING)
+    return RerankDegradation(
+        code='gpu_cooling' if snapshot.temporary else 'rerank-suspended',
+        reason=snapshot.last_failure_reason or snapshot.state,
+    )
+
+
+def _is_finite_score(value) -> bool:
+    """Reject absent or non-finite native model scores before ordering."""
+    if value is None:
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+class RerankerLifetime:
+    """One searcher's reranker session, from lazy construction to retirement.
+
+    Retry pacing after a failure belongs to the ONE shared circuit-breaker
+    policy (`daecore.inference.profile`): bounded cooldown between attempts,
+    latched suspect after repeated consecutive failures — never a
+    caller-specific constant, and never a permanent silent disable after one
+    transient blip. Each call holds its session through `session()`, so a
+    session retired by a failure stays resident until its last call returns.
+    """
+
+    def __init__(self, model_id: str | None = None) -> None:
+        # `None` falls back to the env-time `model_policy.RERANKER_MODEL` for
+        # callers that construct a searcher without a resolved Config.
+        self._model_id = model_id
+        self._session: Any = None
+        self._lock = threading.RLock()
+        self._warm_lock = threading.Lock()
+        self._active = 0
+        # True only after one successful inference, not merely session
+        # construction. Vulkan can defer substantial graph/provider work to
+        # the first run, so object residency alone is not a truthful warmth
+        # signal.
+        self._warmed = False
+        self._attempted = False
+        self._failed = False
+        # True when the active execution profile registers no rerank
+        # realization: fusion order is then the served behavior, not a cold
+        # or failed reranker. Read from the profile authority at construction
+        # so a searcher republished after an index swap carries the answer
+        # before `prepare` has run on it; that method refreshes it.
+        # The answer cannot go stale inside one process: the activation
+        # transaction stops the daemon before the profile record moves, so
+        # no serving process outlives a profile change.
+        self._unserved = _reranking_unserved()
+        self._fusion_only_noted = False
+        self._degradation: RerankDegradation | None = None
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id or model_policy.RERANKER_MODEL
+
+    @property
+    def degradation(self) -> RerankDegradation | None:
+        """The live rerank degradation, or None when reranking is healthy or
+        fusion-only is the profile's designed posture. Sticky while the shared
+        breaker holds failures; cleared by the next successful rerank."""
+        return self._degradation
+
+    @property
+    def status(self) -> str:
+        """Observe warm, cold, fallback, or off without waiting for model work."""
+        if self._failed:
+            return 'fallback'
+        if self._warmed:
+            return 'warm'
+        if self._unserved or not rerank_requested():
+            return 'off'
+        return 'cold'
+
+    def prepare(self, *, cache_wait: bool = False) -> None:
+        from daecore.inference.execution import request_lock
+
+        with request_lock(self._lock, provider='GPU', availability_wait=False):
+            # Retired sessions remain resident until their last in-flight call
+            # returns. Loading a replacement sooner can double device memory.
+            if self._session is None and self._active:
+                return
+            self._init_locked(cache_wait=cache_wait)
+
+    def _init_locked(self, *, cache_wait: bool) -> None:
+        # Retry pacing and suspect latching live in the shared breaker; this
+        # method only distinguishes the DESIGNED fusion-only posture (the
+        # active profile registers no rerank realization) from a degraded one.
+        from daecore.inference.profile import ModelRole, note_failure, placement, should_attempt
+
+        if self._attempted and (self._session is not None or self._unserved
+                                or not should_attempt(ModelRole.RERANKING)):
+            return
+        self._attempted = True
+        rerank_placement = placement(ModelRole.RERANKING)
+        self._unserved = not rerank_placement.served
+        if self._unserved:
+            # The registered serving behavior, not a failure: no breaker
+            # accounting, no retry churn, no degradation record.
+            if not self._fusion_only_noted:
+                self._fusion_only_noted = True
+                print(
+                    f"daecore: reranking is not served by the active "
+                    f"execution profile ({rerank_placement.detail}); serving fusion order",
+                    file=sys.stderr,
+                )
+            self._session = None
+            self._warmed = False
+            self._failed = False
+            return
+        if not should_attempt(ModelRole.RERANKING):
+            self._session = None
+            self._warmed = False
+            self._failed = True
+            self._degradation = _breaker_degradation()
+            return
+        try:
+            # Use fully-qualified `daecore.*` imports. Bare `from indexer
+            # import ...` works in editable / source-tree mode (cwd is on
+            # sys.path) but silently fails under `pip install daecore`
+            # — the `ModuleNotFoundError` would be swallowed by the
+            # broad `except` below, leaving rerank invisibly disabled.
+            from daecore.inference.providers import rerank_providers
+            from daecore.inference.roles.lora_reranker import make_reranker
+            self._session = make_reranker(
+                providers=rerank_providers(),
+                model_id=self.model_id,
+                wait=False,
+                cache_wait=cache_wait,
+            )
+            self._warmed = False
+            self._failed = False
+        except Exception as e:  # noqa: BLE001 untriaged
+            # Log once instead of swallowing silently. Without the log,
+            # a failed reranker init is invisible — fusion-only recall
+            # measurably degrades but the failure mode is subtle.
+            reason = f'{type(e).__name__}: {e}'
+            snapshot = note_failure(ModelRole.RERANKING, e)
+            from daecore.inference.execution import accelerator_failure
+
+            fault = accelerator_failure(e)
+            if getattr(e, 'degradation_code', None) == (
+                'reranker-provider-unavailable'
+            ):
+                print(
+                    f"daecore: reranker skipped ({e}); serving fusion-only "
+                    f"retrieval (breaker {snapshot.state})",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"daecore: reranker init failed ({reason}); "
+                    f"falling back to fusion-only retrieval "
+                    f"(breaker {snapshot.state})",
+                    file=sys.stderr,
+                )
+            self._session = None
+            self._warmed = False
+            self._failed = True
+            self._degradation = RerankDegradation(
+                code=fault.code if fault else 'rerank-failed', reason=reason,
+            )
+
+    @contextmanager
+    def session(self) -> Iterator[tuple[Any, RerankDegradation | None]]:
+        """Retain one session for a call without locking native inference."""
+        from daecore.inference.execution import AcceleratorError, request_lock
+        from daecore.inference.profile import ModelRole, should_attempt
+
+        session = None
+        try:
+            with request_lock(self._lock, provider='GPU', availability_wait=False):
+                self.prepare()
+                session = self._session
+                if session is not None and not should_attempt(ModelRole.RERANKING):
+                    session = None
+                    self._degradation = _breaker_degradation()
+                degradation = self._degradation if session is None else None
+                if session is not None:
+                    self._active += 1
+        except AcceleratorError as exc:
+            degradation = RerankDegradation(code=exc.code, reason=str(exc))
+        try:
+            yield session, degradation
+        finally:
+            if session is not None:
+                with self._lock:
+                    self._active -= 1
+
+    def failed(self, session, error: BaseException, *, context: str | None = None) -> RerankDegradation:
+        """Count a failed session once, even when several active calls fail."""
+        from daecore.inference.execution import accelerator_failure
+        from daecore.inference.profile import ModelRole, note_failure
+        from daecore.inference.sessions.accelerator_worker import needs_session_rebuild
+
+        fault = accelerator_failure(error)
+        detail = f'{type(error).__name__}: {error}'
+        if context:
+            detail = f'{context}: {detail}'
+        degradation = RerankDegradation(code=fault.code if fault else 'rerank-failed', reason=detail)
+        with self._lock:
+            if self._session is session:
+                note_failure(ModelRole.RERANKING, error, context=context)
+                self._warmed = False
+                if (fault is None or not fault.temporary
+                        or needs_session_rebuild(fault, getattr(session, '_provider', None))):
+                    self._session = None
+                self._failed = True
+                self._degradation = degradation
+                print(
+                    f'daecore: reranker failed ({detail}); returning fusion-order candidates',
+                    file=sys.stderr,
+                )
+        return degradation
+
+    def succeeded(self, session) -> bool:
+        from daecore.inference.profile import ModelRole, note_success
+
+        with self._lock:
+            # A late success cannot resurrect a session retired by another call.
+            if self._session is session:
+                note_success(ModelRole.RERANKING)
+                self._warmed = True
+                self._failed = False
+                self._degradation = None
+                return True
+            return False
+
+    def warm(self) -> bool:
+        """Warm once without holding the status lock during native execution."""
+        from daecore.inference.execution import request_lock
+
+        with (request_lock(self._warm_lock, provider='GPU', availability_wait=False),
+              self.session() as (session, _degradation)):
+            if session is None:
+                return False
+            if self._warmed:
+                return True
+            try:
+                batch_size = int(getattr(session, 'batch_size', 16))
+                warmup_inputs = getattr(session, 'warmup_inputs', None)
+                if callable(warmup_inputs):
+                    query, passages = warmup_inputs(batch_size=batch_size)
+                else:
+                    query = 'warmup retrieval query'
+                    passages = ['Warmup context passage for local retrieval inference.'] * batch_size
+                scores = list(session.rerank(query, passages, batch_size=batch_size))
+                if len(scores) != len(passages) or any(not _is_finite_score(score) for score in scores):
+                    raise ValueError('warmup probe returned invalid scores')
+            except Exception as exc:  # noqa: BLE001 - model faults preserve fusion retrieval
+                self.failed(session, exc, context='warmup probe failed')
+                return False
+            return self.succeeded(session)
+
+
+__all__ = ['RerankDegradation', 'RerankerLifetime', 'rerank_requested', 'resolve_rerank_mode']

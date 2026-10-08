@@ -8,6 +8,7 @@ import pytest
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import chunk_projection, connections, vector_encoding
 from tests._helpers.chunks import make_chunk, project_chunks
+from tests._helpers.reranking import serving_reranker
 
 
 def _put(native_text_searcher, path, text, *, workspace='a', state='live', vector=(1.0, 0.0, 0.0), commit=True):
@@ -27,7 +28,7 @@ def _search(native_text_searcher, selection=None):
 
 
 @pytest.mark.parametrize('provider', ['CUDAExecutionProvider', 'WebGpuExecutionProvider'])
-def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher, provider):
+def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher, provider, monkeypatch):
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
     from daecore.retrieval.prefix_selection import registered_calibration, select_prefix
@@ -46,7 +47,7 @@ def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher,
     for number in range(4):
         _put(native_text_searcher, f'{number}.md', f'anchor evidence {number}')
     native_text_searcher._embedder_model = EMBEDDER_MODEL_ID
-    native_text_searcher._reranker = Reranker()
+    native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     ranked = _search(native_text_searcher)
     calibration = registered_calibration(ranked.calibration_binding)
     assert calibration is not None, 'release ranking has no matching packaged score mapping'
@@ -229,7 +230,7 @@ def test_restrictive_eligibility_changes_invalidate_old_snapshots(native_text_se
         assert searcher.conn.execute(f'SELECT {field} FROM search_occurrences').fetchone()[0] == value
 
 
-def test_reranker_gets_one_unique_top_50_and_keeps_full_precision(native_text_searcher):
+def test_reranker_gets_one_unique_top_50_and_keeps_full_precision(native_text_searcher, monkeypatch):
     for number in range(70):
         _put(native_text_searcher, f'{number}.md', f'anchor passage {number}')
     calls = []
@@ -239,7 +240,7 @@ def test_reranker_gets_one_unique_top_50_and_keeps_full_precision(native_text_se
             calls.append((query, list(passages)))
             return [1.0 + position * 1e-8 for position in range(len(passages))]
 
-    native_text_searcher._reranker = Reranker()
+    native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     result = _search(native_text_searcher)
     assert len(calls) == 1
     assert calls[0][0] == 'anchor'
@@ -249,7 +250,7 @@ def test_reranker_gets_one_unique_top_50_and_keeps_full_precision(native_text_se
     assert result[0]['rerank_score'] > result[-1]['rerank_score']
 
 
-def test_fused_query_preserves_original_and_both_decomposed_forms(native_text_searcher):
+def test_fused_query_preserves_original_and_both_decomposed_forms(native_text_searcher, monkeypatch):
     from daecore.retrieval.channel_fusion import RerankChannel
 
     searcher = native_text_searcher
@@ -263,7 +264,7 @@ def test_fused_query_preserves_original_and_both_decomposed_forms(native_text_se
             calls.append((query, passages))
             return [1.] * len(passages)
 
-    searcher._reranker = Reranker()
+    searcher.reranker = serving_reranker(monkeypatch, Reranker())
     statements = []
     with searcher.read_snapshot():
         searcher.conn.set_trace_callback(statements.append)
@@ -282,7 +283,7 @@ def test_fused_query_preserves_original_and_both_decomposed_forms(native_text_se
     assert all(word in term_reads[0] for word in ('original', 'second', 'third'))
 
 
-def test_deletion_during_reranking_retries_without_returning_deleted_text(native_text_searcher):
+def test_deletion_during_reranking_retries_without_returning_deleted_text(native_text_searcher, monkeypatch):
     victim = _put(native_text_searcher, 'delete.md', 'anchor deleted')
     _put(native_text_searcher, 'keep.md', 'anchor retained')
     calls = []
@@ -299,13 +300,13 @@ def test_deletion_during_reranking_retries_without_returning_deleted_text(native
                     writer.close()
             return [1.0] * len(passages)
 
-    native_text_searcher._reranker = Reranker()
+    native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     result = _search(native_text_searcher)
     assert len(calls) == 2
     assert [row['text'] for row in result] == ['anchor retained']
 
 
-def test_concurrent_recalls_have_independent_read_transactions(native_text_searcher):
+def test_concurrent_recalls_have_independent_read_transactions(native_text_searcher, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
@@ -317,7 +318,7 @@ def test_concurrent_recalls_have_independent_read_transactions(native_text_searc
             rendezvous.wait(timeout=5)
             return [1.0] * len(passages)
 
-    native_text_searcher._reranker = Reranker()
+    native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(_search, native_text_searcher) for _ in range(2)]
         results = [future.result(timeout=10) for future in futures]
@@ -332,7 +333,7 @@ def test_lexical_recall_sees_new_terms_without_a_stale_vocabulary_gate(native_te
 
 
 @pytest.mark.parametrize('scores', [[1.0], [1.0, float('nan')], [1.0, float('inf')]])
-def test_incomplete_or_nonfinite_reranking_discards_every_pair_score(native_text_searcher, scores):
+def test_incomplete_or_nonfinite_reranking_discards_every_pair_score(native_text_searcher, scores, monkeypatch):
     _put(native_text_searcher, 'a.md', 'anchor first')
     _put(native_text_searcher, 'b.md', 'anchor second')
     original = [row['search_text_id'] for row in _search(native_text_searcher)]
@@ -341,11 +342,11 @@ def test_incomplete_or_nonfinite_reranking_discards_every_pair_score(native_text
         def rerank(self, _query, _passages):
             return scores
 
-    native_text_searcher._reranker = Reranker()
+    native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     result = _search(native_text_searcher)
     assert [row['search_text_id'] for row in result] == original
     assert all('rerank_score' not in row and 'fused_rank' not in row for row in result)
-    assert native_text_searcher.rerank_degradation.code == 'rerank-failed'
+    assert native_text_searcher.reranker.degradation.code == 'rerank-failed'
 
 
 def test_close_inside_snapshot_closes_only_the_base_handle(native_text_searcher):

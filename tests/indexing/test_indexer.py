@@ -177,7 +177,7 @@ def _stored_vector_bytes(conn):
 class RerankerImportPathTests:
     """Reranker module path uses `daecore.<name>`, not bare `<name>`.
 
-    `searcher.prepare_reranker` (and adjacent paths) once used bare
+    The searcher's reranker load (and adjacent paths) once used bare
     `from indexer import ...` and `from lora_reranker import ...`
     imports. That works in source-tree dev runs (where the package
     dir is on `sys.path`) and silently fails under
@@ -201,12 +201,12 @@ class RerankerImportPathTests:
         # bare `embedders`) for installed-package mode to work.
         assert hasattr(embedders, 'make_embedder')
 
-    def test_searcher_imports_use_qualified_paths(self):
-        """Read searcher.py source and require all internal-module
-        imports use the `daecore.` prefix. Cheap regression guard against
-        a future re-introduction of the bare-import bug."""
-        from daecore.retrieval import searcher
-        src = Path(searcher.__file__).read_text(encoding='utf-8')
+    def test_retrieval_imports_use_qualified_paths(self):
+        """Read the searcher and reranker lifetime sources and require all
+        internal-module imports use the `daecore.` prefix. Cheap regression
+        guard against a future re-introduction of the bare-import bug."""
+        from daecore.retrieval import reranking, searcher
+        src = ''.join(Path(module.__file__).read_text(encoding='utf-8') for module in (searcher, reranking))
         # Negative match: bare `from indexer import` or `from
         # lora_reranker import` must not appear at the top of the file.
         bad_patterns = (
@@ -216,7 +216,7 @@ class RerankerImportPathTests:
             'from storage import',
         )
         for pattern in bad_patterns:
-            assert pattern not in src, (f'searcher.py imports {pattern!r} without the daecore. '
+            assert pattern not in src, (f'retrieval imports {pattern!r} without the daecore. '
                 f'prefix; will break in installed-package mode')
 
 

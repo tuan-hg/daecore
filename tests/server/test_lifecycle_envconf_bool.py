@@ -185,7 +185,7 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
             other = pool.submit(cache.record_runtime_lease, (), runtime_path=other_runtime)
             try:
                 assert held.wait(5), 'the other cache writer did not acquire its guard'
-                work = pool.submit(searcher.prepare_reranker if mode == 'request' else warm_context.warm)
+                work = pool.submit(searcher.reranker.prepare if mode == 'request' else warm_context.warm)
                 assert claiming.wait(5), 'reranker did not attempt its cache claim'
                 if mode == 'startup':
                     with pytest.raises(FutureTimeout):
@@ -193,16 +193,15 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
                     assert not executed.is_set()
                 else:
                     work.result(timeout=2)
-                    assert searcher._reranker is None
-                    assert searcher.rerank_degradation is not None
-                    assert 'model cache lock timed out' in searcher.rerank_degradation.reason
+                    assert searcher.reranker.status == 'fallback'
+                    assert 'model cache lock timed out' in searcher.reranker.degradation.reason
             finally:
                 release.set()
                 other.result(timeout=5)
             work.result(timeout=5)
         if mode == 'startup':
             assert executed.is_set()
-            assert searcher.rerank_degradation is None
+            assert searcher.reranker.degradation is None
             assert warm_context.cold_component() is None
         else:
             assert not executed.is_set()

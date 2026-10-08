@@ -196,6 +196,7 @@ PUBLIC_MODULES = {
         'daecore.retrieval.presentation',
         'daecore.retrieval.query_cache',
         'daecore.retrieval.rebuild',
+        'daecore.retrieval.reranking',
         'daecore.retrieval.resource_posture',
         'daecore.retrieval.searcher',
         'daecore.retrieval.selection',

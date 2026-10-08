@@ -11,6 +11,7 @@ from typing import Any
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
+from daecore.retrieval.reranking import rerank_requested
 from daecore.server.lifecycle import ServingWarming, get_context
 from daecore.server.reads.clamps import validate_query
 from daecore.server.reads.degradation import (
@@ -63,12 +64,6 @@ class RetrievalExecution:
     rerank_degradation: object | None = None
     elapsed_ms: float = 0.0
     stages: dict[str, Any] | None = None
-
-
-def _rerank_requested() -> bool:
-    from daecore.retrieval.searcher import resolve_rerank_mode
-
-    return resolve_rerank_mode() == 'replace'
 
 
 def _memory_unavailable(reason: str, detail: str, exc: Exception) -> dict[str, Any]:
@@ -235,7 +230,7 @@ def _ranking_identity(
         reranker_state = 'served'
     elif not items:
         reranker_state = 'not_run_no_candidates'
-    elif not _rerank_requested():
+    elif not rerank_requested():
         reranker_state = 'operator_off'
     else:
         reranker_state = 'unavailable'
@@ -418,7 +413,7 @@ def _execute_search(
     # A successful rerank is the strongest evidence about this request. A
     # sticky breaker record from an earlier request must not overwrite it,
     # and an explicit operator-off posture is not a model degradation.
-    if rerank_served or not _rerank_requested():
+    if rerank_served or not rerank_requested():
         rerank_degradation = None
     memory_context = _memory_context(
         request,

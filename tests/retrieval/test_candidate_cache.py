@@ -277,21 +277,21 @@ def test_health_distinguishes_cache_hits_from_native_reranking(native_text_searc
     from contextlib import nullcontext
 
     from daecore.observability import rolling
-    from daecore.retrieval.searcher import RerankDegradation
+    from daecore.retrieval.reranking import RerankDegradation
 
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'cache aware ranking')
     reranker = _Reranker()
     monkeypatch.setattr(rolling, 'RERANK_ATTEMPTS', rolling.RollingWindow())
     monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
-    monkeypatch.setattr(searcher, '_reranker_session', lambda: nullcontext((reranker, None)))
+    monkeypatch.setattr(searcher.reranker, 'session', lambda: nullcontext((reranker, None)))
     monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v2')
     successes = []
-    monkeypatch.setattr(searcher, '_reranker_succeeded', successes.append)
+    monkeypatch.setattr(searcher.reranker, 'succeeded', successes.append)
     for _ in range(2):
         searcher.hybrid_search('q', [1., 0., 0.])
     failure = RerankDegradation(code='rerank-failed', reason='load refused')
-    monkeypatch.setattr(searcher, '_reranker_session', lambda: nullcontext((None, failure)))
+    monkeypatch.setattr(searcher.reranker, 'session', lambda: nullcontext((None, failure)))
     searcher.hybrid_search('q', [1., 0., 0.])
     window = rolling.health_windows()['rerank_attempts']
     assert window['by_outcome'] == {'cached': 1, 'served': 1, 'rerank-failed': 1}
@@ -307,9 +307,9 @@ def test_a_changed_dense_head_requires_a_new_calibration_binding(native_text_sea
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'unchanged scoring pair')
     reranker = _Reranker()
-    monkeypatch.setattr(searcher, '_reranker_session', lambda: nullcontext((reranker, None)))
+    monkeypatch.setattr(searcher.reranker, 'session', lambda: nullcontext((reranker, None)))
     monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v2')
-    monkeypatch.setattr(searcher, '_reranker_succeeded', lambda _session: None)
+    monkeypatch.setattr(searcher.reranker, 'succeeded', lambda _session: None)
     before = searcher.hybrid_search('q', [1., 0., 0.]).calibration_binding
     monkeypatch.setattr(dense, '_HEAD_LADDER', ((250_000, 1600),))
     after = searcher.hybrid_search('q', [1., 0., 0.]).calibration_binding
@@ -331,9 +331,9 @@ def test_concurrent_index_writes_do_not_repeat_or_starve_reranking(native_text_s
             return list(super().rerank(query, passages))
 
     reranker = WritingReranker()
-    monkeypatch.setattr(searcher, '_reranker_session', lambda: nullcontext((reranker, None)))
+    monkeypatch.setattr(searcher.reranker, 'session', lambda: nullcontext((reranker, None)))
     monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v2')
-    monkeypatch.setattr(searcher, '_reranker_succeeded', lambda _session: None)
+    monkeypatch.setattr(searcher.reranker, 'succeeded', lambda _session: None)
     assert len(searcher.hybrid_search('anchor', [1., 0., 0.])) == 1
     assert len(searcher.hybrid_search('anchor', [1., 0., 0.])) == 2
     assert len(reranker.calls) == 2, 'one consistent snapshot and native pass per call during ongoing writes'

@@ -1,5 +1,4 @@
 """searcher.py — fusion math, helpers, _build_results filter-then-slice contract."""
-import threading
 import unittest
 from pathlib import Path
 
@@ -9,9 +8,6 @@ from daecore.retrieval import searcher  # noqa: E402
 class SearcherLifecycleTests(unittest.TestCase):
     def test_missing_index_reload_clears_prior_drift_report(self):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
-        instance._reranker_lock = threading.RLock()
-        instance._reranker_warm_lock = threading.Lock()
-        instance._reranker_active = 0
         instance.db_path = str(Path("definitely-missing-index.db"))
         instance.conn = None
         instance._drift = object()
@@ -91,86 +87,6 @@ class QueryVariantTests(unittest.TestCase):
     def test_does_not_duplicate_original_when_only_punctuation_differs(self):
         q = "How did we patch the directory escape vulnerability when storing files?"
         self.assertEqual(searcher.query_variants(q), [q])
-
-
-
-
-
-
-
-class RerankerWarmupTests(unittest.TestCase):
-    def test_warm_reranker_executes_representative_batch(self):
-        s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
-        s._reranker_lock = threading.RLock()
-        s._reranker_warm_lock = threading.Lock()
-        s._reranker_active = 0
-        calls = []
-
-        class _Stub:
-            def rerank(self, query, passages, batch_size=16):
-                passages = list(passages)
-                calls.append((query, passages, batch_size))
-                return [0.0] * len(passages)
-
-        s._reranker = _Stub()
-        s._reranker_warmed = False
-        s.prepare_reranker = lambda: None
-
-        self.assertTrue(s.warm_reranker())
-        self.assertTrue(s._reranker_warmed)
-        self.assertEqual(len(calls), 1)
-        query, passages, batch_size = calls[0]
-        self.assertEqual(query, 'warmup retrieval query')
-        self.assertEqual(len(passages), 16)
-        self.assertEqual(batch_size, 16)
-
-    def test_warm_reranker_failure_tears_down_into_backoff(self):
-        """A session whose probe failed must not stay installed: `_rerank`
-        invokes any non-None session, so the next recall would pay the
-        deferred first-inference work inline. The failed/backoff state also
-        reads as serve-fusion-only to the warm-admission gate."""
-        s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
-        s._reranker_lock = threading.RLock()
-        s._reranker_warm_lock = threading.Lock()
-        s._reranker_active = 0
-
-        class _Broken:
-            def rerank(self, query, passages, batch_size=16):
-                raise RuntimeError('probe failed')
-
-        s._reranker = _Broken()
-        s._reranker_warmed = False
-        s._reranker_failed_at = None
-        s.prepare_reranker = lambda: None
-
-        self.assertFalse(s.warm_reranker())
-        self.assertFalse(s._reranker_warmed)
-        self.assertIsNone(s._reranker)
-        self.assertIsNotNone(s._reranker_failed_at)
-
-    def test_warm_reranker_wrong_shape_probe_is_a_failed_probe(self):
-        s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
-        s._reranker_lock = threading.RLock()
-        s._reranker_warm_lock = threading.Lock()
-        s._reranker_active = 0
-
-        class _Truncated:
-            def rerank(self, query, passages, batch_size=16):
-                return [0.0]  # wrong shape: one score for sixteen passages
-
-        s._reranker = _Truncated()
-        s._reranker_warmed = False
-        s._reranker_failed_at = None
-        s.prepare_reranker = lambda: None
-
-        self.assertFalse(s.warm_reranker())
-        self.assertFalse(s._reranker_warmed)
-        self.assertIsNone(s._reranker)
-        self.assertIsNotNone(s._reranker_failed_at)
-
-
-
-
 
 
 if __name__ == '__main__':

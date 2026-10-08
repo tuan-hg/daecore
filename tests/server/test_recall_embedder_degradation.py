@@ -134,16 +134,20 @@ def test_a_degraded_recall_is_not_cached(recall_boundary, monkeypatch):
     """Caching a lexical-only body would outlive the outage.
 
     Recall reads the mutable memory store and so bypasses the result cache
-    outright — a degraded answer can never be written to it, which is the
-    strongest form of this guarantee rather than a weaker branch of it.
+    outright: every call reaches retrieval, so neither a healthy answer
+    during the outage nor the degraded one after recovery is replayed.
     """
     tool, seen = recall_boundary
-    monkeypatch.setattr(serving_context(), 'embed', lambda _q: [(_q, [0.1])])
-    tool("deployment rollback", ctx=None)
+    healthy = [('deployment rollback', [0.1])]
+    monkeypatch.setattr(serving_context(), 'embed', lambda _q: healthy)
+    assert "corpus_embedder_unavailable" not in tool("deployment rollback", ctx=None)
 
     _break_embedder(monkeypatch)
-    tool("deployment rollback", ctx=None)
+    assert "corpus_embedder_unavailable" in tool("deployment rollback", ctx=None)
 
+    monkeypatch.setattr(serving_context(), 'embed', lambda _q: healthy)
+    assert "corpus_embedder_unavailable" not in tool("deployment rollback", ctx=None)
+    assert seen["embeddings"] == [healthy, [('deployment rollback', None)], healthy]
 
 
 def test_healthy_embedder_is_unchanged(recall_boundary, monkeypatch):

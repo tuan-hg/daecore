@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from daecore import envconf
 from daecore.retrieval.freshness import index_is_stale
-from daecore.retrieval.searcher import resolve_rerank_mode
+from daecore.retrieval.reranking import resolve_rerank_mode
 from daecore.server import boot_profile
 from daecore.server.work import ServingClosed
 from daecore.storage.index import errors
@@ -160,7 +160,7 @@ class Warmup:
                 if searcher is not None:
                     # The embedder can briefly own the shared cache guard.
                     # Wait for that update, not for a competing bundle download.
-                    searcher.prepare_reranker(cache_wait=True)
+                    searcher.reranker.prepare(cache_wait=True)
             except BaseException as e:  # noqa: BLE001 untriaged
                 rerank_err.append(e)
             rerank_dt[0] = (time.perf_counter() - t0) * 1000
@@ -191,7 +191,7 @@ class Warmup:
                 # synthetic representative batch after embedder warmup so eager
                 # load removes the first-real-recall penalty without competing
                 # accelerator work.
-                searcher.warm_reranker()
+                searcher.reranker.warm()
             except BaseException as e:  # noqa: BLE001 untriaged
                 rerank_err.append(e)
             rerank_prime_dt = (time.perf_counter() - t0) * 1000

@@ -8,7 +8,7 @@ import pytest
 
 from daecore.inference.model import registry
 from daecore.retrieval import dense
-from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
+from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import lifecycle, model_residency
 from daecore.server.warmup import Warmup
 from daecore.storage.index import chunk_projection, connections, errors
@@ -180,18 +180,3 @@ def test_recall_records_real_ranking_stages_with_an_independent_stderr_gate(prof
     assert re.search(r'daecore recall profile: search_dense \d+\.\dms', output)
     assert re.search(r'daecore recall profile: search_bm25 \d+\.\dms', output)
     assert ('daecore recall profile:' in capsys.readouterr().err) is (gate == '1')
-
-
-@pytest.mark.parametrize('mode,expected', [(None, 'replace'), ('off', 'off'), ('replace', 'replace'), ('REPLACE', 'replace')])
-def test_rerank_mode_uses_the_shared_public_rule(monkeypatch, mode, expected):
-    if mode is None:
-        monkeypatch.delenv('DAECORE_RERANK_MODE', raising=False)
-    else:
-        monkeypatch.setenv('DAECORE_RERANK_MODE', mode)
-    assert resolve_rerank_mode() == expected
-
-
-def test_invalid_rerank_mode_is_refused(monkeypatch):
-    monkeypatch.setenv('DAECORE_RERANK_MODE', 'merge')
-    with pytest.raises(ValueError, match='must be `replace` or `off`'):
-        resolve_rerank_mode()

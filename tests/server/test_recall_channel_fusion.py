@@ -18,14 +18,13 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.server.reads.recall as server_search_corpus
 import daecore.server.reads.recall as server_search_recall
 import daecore.server.tools.recall as server_tools_recall
 from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
 from daecore.retrieval.selection import ChunkSelection
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection  # noqa: E402
-from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
+from tests._helpers.evidence_ids import shown
 from tests._helpers.replies import internal_packet, shown_packet
 from tests._helpers.search_membership import membership_connection, memory_store_stub
 from tests._server_test_helpers import configured_server
@@ -153,72 +152,6 @@ def test_memory_channel_stays_workspace_invariant_and_coordinate_exempt(
     # posture field through which it could return.
     assert not hasattr(memory, 'oci_config')
     assert not hasattr(memory, 'oci_context')
-
-
-
-
-def test_unprojected_memory_index_reports_absence_not_emptiness(channel_boundary):
-    """`[]` would claim the channel ran; the lexical fallback needs None."""
-    channel_boundary(
-        sources=[_source('docs')],
-        memory_rowids=frozenset(),
-        ranked={'corpus': [{'chunk_id': corp_ref('boundary-c1')}], 'memory': []},
-    )
-
-    corpus, memory_hits, rank_metadata = server_search_recall.search_channels(
-        'anything', [('anything', [0.1])],
-    )
-
-    assert corpus == [{'chunk_id': corp_ref('boundary-c1')}]
-    assert memory_hits is None
-    assert rank_metadata == {}
-
-
-def test_projected_rows_with_no_hits_report_an_empty_channel(
-    channel_boundary, monkeypatch,
-):
-    channel_boundary(
-        sources=[_source('docs')],
-        ranked={'corpus': [{'chunk_id': corp_ref('boundary-c1')}], 'memory': []},
-    )
-    monkeypatch.setattr(
-        serving_context(), 'memory_store', lambda: memory_store_stub(get=lambda _id: None),
-    )
-
-    _corpus, memory_hits, _rank_metadata = server_search_recall.search_channels(
-        'anything', [('anything', [0.1])],
-    )
-
-    assert memory_hits == [], 'the channel ran; it simply matched nothing'
-
-
-def test_a_broken_memory_store_never_takes_the_corpus_channel_down(
-    channel_boundary, monkeypatch,
-):
-    """The store fault keeps its own identity: a distinct sentinel, not the
-    `None` that means 'nothing projected'. Sharing `None` let a transient
-    store fault surface downstream as `no_memory_index_rows` — a false
-    'run refresh' claim."""
-    channel_boundary(
-        sources=[_source('docs')],
-        ranked={
-            'corpus': [{'chunk_id': corp_ref('boundary-c1')}],
-            'memory': [{'memory_id': mem_ref('boundary-m1')}],
-        },
-    )
-
-    def _broken():
-        raise RuntimeError('store is locked')
-
-    monkeypatch.setattr(serving_context(), 'memory_store', _broken)
-
-    corpus, memory_hits, _rank_metadata = server_search_recall.search_channels(
-        'anything', [('anything', [0.1])],
-    )
-
-    assert corpus == [{'chunk_id': corp_ref('boundary-c1')}]
-    assert memory_hits is server_search_corpus.MEMORY_STORE_UNAVAILABLE
-    assert memory_hits is not None, 'a store fault must not read as absence'
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import chunk_projection, connections, metadata, vector_encoding
 from daecore.time_utils import utc_now
 from tests._helpers.records import commit_test_records, make_record
+from tests._helpers.reranking import serving_reranker
 from tests.retrieval.test_unique_text_ranking import _put
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -144,7 +145,7 @@ def test_query_snapshot_reopens_after_backend_resources_are_released(backend):
         assert second.get_record(record.id).content == record.content
 
 
-def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(native_text_searcher, backend):
+def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(native_text_searcher, backend, monkeypatch):
     record = make_record('anchor deleted while scoring')
     commit_test_records(backend, [record])
     _project(native_text_searcher, record)
@@ -159,13 +160,13 @@ def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(nati
                 commit_test_records(backend, [record])
             return [1.0] * len(passages)
 
-    native_text_searcher._reranker = Reranker()
+    native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     result = native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], memory_backend=backend)
     assert len(calls) == 2
     assert [row['text'] for row in result] == ['anchor corpus survives']
 
 
-def test_a_correction_during_scoring_retries_without_returning_the_retired_body(native_text_searcher, tmp_path):
+def test_a_correction_during_scoring_retries_without_returning_the_retired_body(native_text_searcher, tmp_path, monkeypatch):
     from contextlib import closing
 
     from daecore.memory.correction import supersede_record
@@ -185,7 +186,7 @@ def test_a_correction_during_scoring_retries_without_returning_the_retired_body(
                     supersede_record(store, old.id, reason='The interval changed.', winner=winner)
                 return [1.0] * len(passages)
 
-        native_text_searcher._reranker = Reranker()
+        native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
         result = native_text_searcher.hybrid_search('anchor', [1., 0., 0.], memory_backend=store.backend)
         assert len(calls) == 2 and set(calls[0]) == {old.content, winner.content}
         assert calls[1] == [winner.content]
@@ -289,7 +290,7 @@ def test_repeated_queries_reuse_independent_validated_read_handles(
                     commit_test_records(backend, [record])
                 return [1.] * len(passages)
 
-        native_text_searcher._reranker = Reranker()
+        native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     index_opens, memory_opens = [], []
     open_index = connections.open_db_readonly
     open_memory = SqlcipherBackend._open_validated
@@ -364,7 +365,7 @@ def test_canonical_change_before_attachment_retries_before_reranking(native_text
             return [1.0] * len(passages)
 
     monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', raced_attach)
-    native_text_searcher._reranker = Reranker()
+    native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     result = native_text_searcher.hybrid_search('anchor', None, memory_backend=backend)
     assert len(attachments) == 2
     assert attachments[0] is attachments[1]
@@ -436,7 +437,7 @@ def test_canonical_reader_failure_preserves_native_corpus_recall(
             connection.execute('PRAGMA database_list')
 
 
-def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_text_searcher, backend):
+def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_text_searcher, backend, monkeypatch):
     record = make_record('anchor memory remains current')
     commit_test_records(backend, [record])
     _project(native_text_searcher, record)
@@ -455,7 +456,7 @@ def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_t
             index_writer.commit()
             return [1.0] * len(passages)
 
-    native_text_searcher._reranker = Reranker()
+    native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     result = native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], memory_backend=backend)
     assert len(calls) == 1
     assert len(result) == 2
