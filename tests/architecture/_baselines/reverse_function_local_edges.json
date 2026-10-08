@@ -48,11 +48,7 @@
  "memory->daemon": [
   "memory/canonical/record_holds.py",
   "memory/forget.py",
-  "memory/projection_outbox.py",
-  "memory/reclassification.py"
- ],
- "memory->retrieval": [
-  "memory/reclassification.py"
+  "memory/projection_outbox.py"
  ],
  "operations->backup": [
   "operations/recovery.py"

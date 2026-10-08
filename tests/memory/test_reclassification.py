@@ -256,7 +256,7 @@ def _allow_current_test_workspace_configs(args, monkeypatch) -> None:
     from dataclasses import replace
 
     from daecore.config import SourceConfig
-    from daecore.memory import reclassification
+    from daecore.daemon import classifier_transition
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
     from tests._authority_fixtures import sync_authority_with_registry
 
@@ -275,7 +275,7 @@ def _allow_current_test_workspace_configs(args, monkeypatch) -> None:
     ))
     sync_authority_with_registry()
     monkeypatch.setattr(
-        reclassification,
+        classifier_transition,
         "_resolve_corpus_reclassify_configs",
         lambda _config, rows: {
             str(row["workspace_id"]): config
@@ -321,8 +321,8 @@ def _index_meta(args, key: str):
 def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_sides(
     tmp_path, monkeypatch,
 ) -> None:
+    from daecore.daemon import classifier_transition
     from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-    from daecore.memory import reclassification
     from daecore.memory.facet_restamp import read_store_meta
     from daecore.memory.index_projection import project_record
     from daecore.storage.index import connections, generations, model_policy
@@ -347,7 +347,7 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
 
     lease_held = False
     real_lease = generations.generation_lease
-    real_scope = reclassification._corpus_reclassify_scope
+    real_scope = classifier_transition._corpus_reclassify_scope
 
     @contextmanager
     def tracked_lease(index_path):
@@ -365,7 +365,7 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
 
     monkeypatch.setattr(generations, 'generation_lease', tracked_lease)
     monkeypatch.setattr(
-        reclassification,
+        classifier_transition,
         '_corpus_reclassify_scope',
         checked_scope,
     )
@@ -401,7 +401,7 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
 
 
 def test_all_workspace_corpus_restamp_uses_each_workspace_config(tmp_path, monkeypatch) -> None:
-    from daecore.memory import reclassification
+    from daecore.daemon import classifier_transition
 
     args = _args(tmp_path, monkeypatch)
     first_id = _seed_corpus_chunk(
@@ -427,7 +427,7 @@ def test_all_workspace_corpus_restamp_uses_each_workspace_config(tmp_path, monke
             disabled_workspaces=lambda: [],
         ),
     )
-    rows, _ = reclassification._corpus_reclassify_scope(config)
+    rows, _ = classifier_transition._corpus_reclassify_scope(config)
     seen: dict[str, str] = {}
 
     def _capture(workspace_config, group, **_kwargs):
@@ -447,7 +447,7 @@ def test_all_workspace_corpus_restamp_uses_each_workspace_config(tmp_path, monke
         "daecore.retrieval.build.facets.classify_and_stamp_facets",
         _capture,
     )
-    reclassification._restamp_corpus_chunks(
+    classifier_transition._restamp_corpus_chunks(
         config,
         rows,
         classifier=_Classifier(),
@@ -464,7 +464,7 @@ def test_all_workspace_corpus_restamp_uses_each_workspace_config(tmp_path, monke
 def test_unregistered_corpus_rows_refuse_before_anchor_publication(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.memory import reclassification
+    from daecore.daemon import classifier_transition
 
     args = _args(tmp_path, monkeypatch)
     current_id = _seed_corpus_chunk(
@@ -489,18 +489,18 @@ def test_unregistered_corpus_rows_refuse_before_anchor_publication(
         lambda: registry,
     )
 
-    rows, out_of_scope = reclassification._corpus_reclassify_scope(config)
+    rows, out_of_scope = classifier_transition._corpus_reclassify_scope(config)
 
     assert {row['id'] for row in rows} == {current_id, orphaned_id}
     assert out_of_scope == 0
     with pytest.raises(ValueError, match='unregistered workspace.*ws-removed'):
-        reclassification._resolve_corpus_reclassify_configs(config, rows)
+        classifier_transition._resolve_corpus_reclassify_configs(config, rows)
 
 
 def test_populated_corpus_read_failure_is_not_mislabeled_as_empty(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.memory import reclassification
+    from daecore.daemon import classifier_transition
     from daecore.storage.index import connections
 
     args = _args(tmp_path, monkeypatch)
@@ -530,7 +530,7 @@ def test_populated_corpus_read_failure_is_not_mislabeled_as_empty(
     monkeypatch.setattr(connections, 'open_db_readonly', _broken_open)
 
     with pytest.raises(RuntimeError, match='chunk-parent read failure'):
-        reclassification._corpus_reclassify_scope(_config(args))
+        classifier_transition._corpus_reclassify_scope(_config(args))
 
 
 def test_current_anchor_plus_incomplete_record_is_journaled_stamp_debt(
@@ -581,7 +581,7 @@ def test_current_anchor_plus_incomplete_record_is_journaled_stamp_debt(
 def test_corpus_scope_refuses_noncurrent_rows_before_reclassification(
     tmp_path, monkeypatch, defect,
 ) -> None:
-    from daecore.memory import reclassification
+    from daecore.daemon import classifier_transition
     from daecore.storage.index import connections
 
     args = _args(tmp_path, monkeypatch)
@@ -615,7 +615,7 @@ def test_corpus_scope_refuses_noncurrent_rows_before_reclassification(
         conn.close()
 
     with pytest.raises(ValueError, match=match):
-        reclassification._corpus_reclassify_scope(_config(args))
+        classifier_transition._corpus_reclassify_scope(_config(args))
 
 
 def test_incomplete_write_invalidates_a_current_classifier_anchor(
@@ -759,6 +759,7 @@ def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(
 def test_dry_run_store_failure_stays_inside_the_contracted_json_boundary(
     tmp_path, monkeypatch, capsys,
 ) -> None:
+    from daecore.daemon import classifier_transition
     from daecore.memory import reclassification
     from daecore.memory.store import StoreNotProvisionedError
 
@@ -772,7 +773,7 @@ def test_dry_run_store_failure_stays_inside_the_contracted_json_boundary(
         lambda _config: transition,
     )
     monkeypatch.setattr(
-        reclassification,
+        classifier_transition,
         'preview_classifier_transition',
         lambda *_args: (_ for _ in ()).throw(
             StoreNotProvisionedError('store is not provisioned')
@@ -962,13 +963,14 @@ def test_repeated_backup_publication_needs_no_hardlinks_and_preserves_name_colli
 def test_anchor_failure_remains_owed_and_an_idempotent_retry_converges(
     tmp_path, monkeypatch,
 ) -> None:
+    from daecore.daemon import classifier_transition
     from daecore.memory import facet_restamp, reclassification
 
     args = _args(tmp_path, monkeypatch)
     record_id = _seed_unstamped(args, label='anchor_retry')
     _install_classifier(monkeypatch)
     monkeypatch.setattr(facet_restamp, 'backup_store', lambda *_args, **_kwargs: None)
-    real_anchor = reclassification._anchor_classifier_version
+    real_anchor = classifier_transition._anchor_classifier_version
     attempts = 0
 
     def _fail_once(config, store):
@@ -978,7 +980,7 @@ def test_anchor_failure_remains_owed_and_an_idempotent_retry_converges(
             raise OSError('anchor write failed')
         return real_anchor(config, store)
 
-    monkeypatch.setattr(reclassification, '_anchor_classifier_version', _fail_once)
+    monkeypatch.setattr(classifier_transition, '_anchor_classifier_version', _fail_once)
 
     assert run_classifier_transition(args) == 1
     assert _read_record(args, record_id).classifier_version == _Classifier.version
@@ -1020,8 +1022,8 @@ import sys
 from dataclasses import replace
 from types import SimpleNamespace
 from daecore.config import SourceConfig
+from daecore.daemon import classifier_transition
 from daecore.inference.roles import classifier
-from daecore.memory import reclassification
 from daecore.security import key_material
 from tests.memory.test_reclassification import _Classifier, _config, run_classifier_transition
 key_material.provisioning_order = tuple
@@ -1029,7 +1031,7 @@ classifier.load_default = lambda: _Classifier()
 args = SimpleNamespace(dry_run=False, json=False)
 config = _config(args)
 workspace = replace(config, sources=(SourceConfig(name='docs', path='docs'),))
-reclassification._resolve_corpus_reclassify_configs = lambda _config, rows: {'ws-test': workspace}
+classifier_transition._resolve_corpus_reclassify_configs = lambda _config, rows: {'ws-test': workspace}
 if sys.argv[1] == 'recover':
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     result = attempt_automatic_maintenance_recovery(config_override=config)
@@ -1094,6 +1096,7 @@ def test_held_reclassification_lock_refuses_before_loading_the_classifier(
 def test_locked_transition_is_a_noop_when_another_writer_already_converged(
     tmp_path, monkeypatch,
 ) -> None:
+    from daecore.daemon import classifier_transition
     from daecore.memory import reclassification
 
     expected = ClassifierTransitionPlan('old', 'new', 'classifier-expected')
@@ -1114,7 +1117,7 @@ def test_locked_transition_is_a_noop_when_another_writer_already_converged(
         lambda _config: None,
     )
 
-    result = reclassification._execute_classifier_transition_locked(
+    result = classifier_transition._execute_classifier_transition_locked(
         config=SimpleNamespace(index_path=tmp_path / 'index.db'),
         store=store,
         expected_transition=expected,
@@ -1123,13 +1126,14 @@ def test_locked_transition_is_a_noop_when_another_writer_already_converged(
         stream=None,
     )
 
-    assert result is reclassification.ClassifierTransitionStatus.COMPLETED
+    assert result is classifier_transition.ClassifierTransitionStatus.COMPLETED
     assert events == [('stage', 'verify'), ('finish', 'complete')]
 
 
 def test_locked_transition_refuses_a_changed_obligation_before_cutover(
     tmp_path, monkeypatch,
 ) -> None:
+    from daecore.daemon import classifier_transition
     from daecore.memory import reclassification
 
     expected = ClassifierTransitionPlan('old', 'new', 'classifier-expected')
@@ -1151,7 +1155,7 @@ def test_locked_transition_refuses_a_changed_obligation_before_cutover(
         lambda _config: current,
     )
 
-    result = reclassification._execute_classifier_transition_locked(
+    result = classifier_transition._execute_classifier_transition_locked(
         config=SimpleNamespace(index_path=tmp_path / 'index.db'),
         store=store,
         expected_transition=expected,
@@ -1160,5 +1164,5 @@ def test_locked_transition_refuses_a_changed_obligation_before_cutover(
         stream=None,
     )
 
-    assert result is reclassification.ClassifierTransitionStatus.FAILED
+    assert result is classifier_transition.ClassifierTransitionStatus.FAILED
     assert events == [('finish', 'failed')]

@@ -127,7 +127,6 @@
         "backup",
         "config",
         "inference",
-        "memory",
         "reconcile",
         "security",
         "enablement",
@@ -167,7 +166,6 @@
         "daemon",
         "inference",
         "reconcile",
-        "retrieval",
         "security"
       ]
     },

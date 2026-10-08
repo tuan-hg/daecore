@@ -819,7 +819,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         disposition='current-digest-input',
         test_owner='tests/memory/test_reclassification.py',
         rows={
-            'src/daecore/memory/reclassification.py:writer:schema_version=1': 5,
+            'src/daecore/daemon/classifier_transition.py:writer:schema_version=1': 5,
         },
     ),
 }

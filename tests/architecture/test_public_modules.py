@@ -65,6 +65,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.activation',
         'daecore.daemon.attachments',
         'daecore.daemon.automatic_recovery',
+        'daecore.daemon.classifier_transition',
         'daecore.daemon.continuation',
         'daecore.daemon.convergence',
         'daecore.daemon.drain',

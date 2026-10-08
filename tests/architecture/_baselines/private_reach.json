@@ -202,6 +202,13 @@
  "daecore.daemon.automatic_recovery": [
   "_recovery_config"
  ],
+ "daecore.daemon.classifier_transition": [
+  "_anchor_classifier_version",
+  "_corpus_reclassify_scope",
+  "_execute_classifier_transition_locked",
+  "_resolve_corpus_reclassify_configs",
+  "_restamp_corpus_chunks"
+ ],
  "daecore.daemon.drain": [
   "_global_controller"
  ],
@@ -406,13 +413,6 @@
  ],
  "daecore.memory.projection_outbox": [
   "_decode_query_withdrawal"
- ],
- "daecore.memory.reclassification": [
-  "_anchor_classifier_version",
-  "_corpus_reclassify_scope",
-  "_execute_classifier_transition_locked",
-  "_resolve_corpus_reclassify_configs",
-  "_restamp_corpus_chunks"
  ],
  "daecore.memory.search": [
   "_tokens"

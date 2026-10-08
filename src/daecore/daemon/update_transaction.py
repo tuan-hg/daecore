@@ -416,7 +416,8 @@ def _capture_preimage(config, request, directory, state, fence) -> None:
 
 def _converge_data(config, fence) -> dict:
     from daecore import term
-    from daecore.memory import reclassification as restamp
+    from daecore.daemon import classifier_transition
+    from daecore.memory import reclassification
     from daecore.memory.index_projection import converge_projection
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.retrieval.embedders import make_embedder
@@ -442,16 +443,16 @@ def _converge_data(config, fence) -> dict:
             rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
         elif command == ("memory", "reclassify"):
             _progress_stage("Updating memory and document classifications")
-            transition = restamp.owed_classifier_transition(config)
+            transition = reclassification.owed_classifier_transition(config)
             if transition is None:
                 raise RuntimeError("classifier drift has no applicable transition")
             flow_context = (
                 term.ChildFlow(stream=sys.stdout)
                 if sys.stdout.isatty() and term.use_color(sys.stdout) and term.use_unicode(sys.stdout)
-                else contextlib.nullcontext(restamp.RecoveryFlow())
+                else contextlib.nullcontext(classifier_transition.RecoveryFlow())
             )
             with flow_context as flow:
-                result = restamp.execute_classifier_transition(
+                result = classifier_transition.execute_classifier_transition(
                     config,
                     transition=transition,
                     operation_type=OPERATION,
@@ -459,11 +460,11 @@ def _converge_data(config, fence) -> dict:
                     stream=sys.stdout,
                     fence=fence,
                 )
-            if result != restamp.ClassifierTransitionStatus.COMPLETED:
+            if result != classifier_transition.ClassifierTransitionStatus.COMPLETED:
                 raise RuntimeError("classifier transition did not complete")
         else:
             raise RuntimeError(f"update has no owned implementation for migration {command}")
-    store = restamp.existing_transition_store(config)
+    store = reclassification.existing_transition_store(config)
     try:
         if (
             not index_exists(config.index_path)

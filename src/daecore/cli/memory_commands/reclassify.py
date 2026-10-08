@@ -24,11 +24,13 @@ def cmd_reclassify(args) -> int:
     from daecore import exit_codes, term
     from daecore.cli import machine
     from daecore.cli.common import _load_config
+    from daecore.daemon.classifier_transition import (
+        execute_classifier_transition,
+        preview_classifier_transition,
+    )
     from daecore.memory.reclassification import (
         classifier_transition_payload,
-        execute_classifier_transition,
         owed_classifier_transition,
-        preview_classifier_transition,
     )
 
     json_mode = bool(getattr(args, 'json', False))

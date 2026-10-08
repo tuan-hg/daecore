@@ -400,11 +400,11 @@ serving       server ─→ retrieval, memory, storage, workspace,
                         daemon, mcp, config, observability
               server ─→ inference       (the query-embedder warmup selects the
                                         query path's execution providers)
-              daemon ─→ retrieval, observability, workspace
-                                        (the retrieval client, health
-                                        evidence, and offline refresh
-                                        recovery over the registered
-                                        workspaces)
+              daemon ─→ memory, retrieval, observability, workspace
+                                        (the classifier transition, the
+                                        retrieval client, health evidence,
+                                        and offline refresh recovery over
+                                        the registered workspaces)
 
 operator      doctor ─→ assurance, backup
                                         (standard reads bounded evidence;

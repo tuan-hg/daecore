@@ -108,6 +108,7 @@ ALLOWED: dict[str, set[str]] = {
     "daemon": {
         "_atomic_file",
         "assurance",
+        "memory",  # The classifier transition executes memory's owed-transition plan.
         "observability",
         "operations",
         "retrieval",

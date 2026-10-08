@@ -67,7 +67,7 @@ class _ClassifierContinuationAdapter:
             raise OperationRecoveryError(
                 'continuation recovery context belongs to another operation'
             )
-        from daecore.memory.reclassification import recover_classifier_transition
+        from daecore.daemon.classifier_transition import recover_classifier_transition
 
         try:
             recover_classifier_transition(

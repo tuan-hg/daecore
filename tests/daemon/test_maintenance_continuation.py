@@ -72,7 +72,7 @@ def test_apply_finishes_the_exact_classifier_journal(monkeypatch) -> None:
     )
     fence = object()
     monkeypatch.setattr(
-        "daecore.memory.reclassification.recover_classifier_transition",
+        "daecore.daemon.classifier_transition.recover_classifier_transition",
         lambda config, journal_id, *, fence: calls.append(
             (config, journal_id, fence)
         ),

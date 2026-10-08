@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes
+from daecore.daemon import classifier_transition
 from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.memory import reclassification as memory
 
@@ -71,7 +72,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
             journal_id='classifier-test',
         ),
     )
-    monkeypatch.setattr(memory, '_corpus_reclassify_scope', lambda *_a, **_k: ([], 0))
+    monkeypatch.setattr(classifier_transition, '_corpus_reclassify_scope', lambda *_a, **_k: ([], 0))
     monkeypatch.setattr(
         'daecore.held_lock.acquire_held_lock',
         lambda _path: nullcontext(),
@@ -141,9 +142,9 @@ def test_recovery_refuses_an_obligation_that_reappears_before_return(
     store = SimpleNamespace(memory_dir=tmp_path, close=lambda: None)
     monkeypatch.setattr(memory, "owed_classifier_transition", lambda _cfg: next(obligations))
     monkeypatch.setattr(
-        memory,
+        classifier_transition,
         "_execute_classifier_transition_locked",
-        lambda **_kwargs: memory.ClassifierTransitionStatus.COMPLETED,
+        lambda **_kwargs: classifier_transition.ClassifierTransitionStatus.COMPLETED,
     )
     monkeypatch.setattr("daecore.memory.store.MemoryStore", lambda _cfg, **_kwargs: store)
     monkeypatch.setattr(
@@ -156,7 +157,7 @@ def test_recovery_refuses_an_obligation_that_reappears_before_return(
     )
 
     with pytest.raises(RuntimeError, match="outstanding obligation"):
-        memory.recover_classifier_transition(
+        classifier_transition.recover_classifier_transition(
             SimpleNamespace(index_path=tmp_path / "index.db", memory_root=tmp_path / 'projects'),
             "classifier-test",
             fence=SimpleNamespace(operation_context=current_operation_context()),
