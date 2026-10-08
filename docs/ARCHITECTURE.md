@@ -895,21 +895,24 @@ top-level help and hidden eval/curation verbs in `daecore memory --help`.
 ## Performance and scale status
 
 The shipped indexer is single-process and batched. It reuses unchanged
-inference by content identity, while dense retrieval is an exact linear
-vector scan. Classification, embedding, query encoding, exact scan,
-hybrid merge, and optional reranking are distinct costs and are measured
-separately; a small-corpus timing is not extrapolated into a supported scale
-claim.
+inference by content identity. Dense retrieval scans a compact sign code for
+every eligible text and rescores a bounded head with the stored vectors; both
+stages are approximate. Classification, embedding, query encoding, the dense
+scan and rescore, hybrid merge, and optional reranking are distinct costs and
+are measured separately; a small-corpus timing is not extrapolated into a
+supported scale claim.
 
-There is not yet decision-grade 100k-corpus evidence. The scale gate must bank
-current-corpus and deterministic synthetic-100k cold, warm, delta, and
-reclassification runs. Evidence includes per-stage p50/p95, total throughput,
-peak process-tree RSS, available/peak VRAM, encrypted bytes per row, and work
-reused versus repeated after injected interruption. Full-path recall p95 is
-measured against a 3-second target, while machine resource and restart-waste
-budgets are recorded by the operator before the run. The latency target is not
-an index-build-kernel release blocker: a miss opens the scheduled retrieval
-redesign before the next schema-shadow stage.
+Physical storage and component receipts exist: million-row storage, rebuild,
+interruption and recovery checks, and ten-million-row search components (see
+[`../LIMITATIONS.md`](../LIMITATIONS.md)). Decision-grade full-path evidence does
+not exist yet. The scale gate must bank current-corpus and deterministic
+synthetic-100k cold, warm, delta, and reclassification runs. Evidence includes
+per-stage p50/p95, total throughput, peak process-tree RSS, available/peak
+VRAM, encrypted bytes per row, and work reused versus repeated after injected
+interruption. Full-path recall p95 is measured against a 3-second target, while
+machine resource and restart-waste budgets are recorded by the operator before
+the run. The latency target is not an index-build-kernel release blocker: a miss
+opens the scheduled retrieval redesign before the next schema-shadow stage.
 
 `retrieval/capacity.py` therefore names the one dense strategy that exists
 (`sign-code-coarse-rescore`) and reports its capacity state against the passed
@@ -923,8 +926,8 @@ consistent recall, while withdrawals still force a retry. Rerank caching preserv
 whole ordered batches because batch padding can change individual scores.
 Full builds save vector batches in an unpublished generation. Inference runs
 outside write transactions; the serving index changes only after complete coverage
-and a final source check. The interrupted-build benchmark has not yet run, so
-recoverability at scale remains unmeasured.
+and a final source check. Recovery has million-row receipts; an interrupted
+build within the full-path gate above has not yet run.
 
 ## Trust boundaries
 
