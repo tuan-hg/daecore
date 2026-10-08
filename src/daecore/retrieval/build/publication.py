@@ -468,7 +468,7 @@ def complete_interrupted_publication(config: Config, registry):
 def _clear_corpus_watcher_pause(*, scope: str | None = None) -> None:
     """Clear only pause state repaired by a completed publication."""
     try:
-        from daecore.server.watcher_state import clear_corpus_pause
+        from daecore.corpus_pause import clear_corpus_pause
 
         clear_corpus_pause(scope=scope)
     except OSError as exc:

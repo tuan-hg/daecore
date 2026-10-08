@@ -186,7 +186,7 @@ def _latch_corpus_pause_guarded(
     surface as a bounded queue retry with a visible receipt, never as an
     exception escaping the drain path.
     """
-    from daecore.server.watcher_state import latch_corpus_pause
+    from daecore.corpus_pause import latch_corpus_pause
 
     try:
         return latch_corpus_pause(

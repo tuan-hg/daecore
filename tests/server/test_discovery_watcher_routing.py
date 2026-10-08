@@ -244,9 +244,9 @@ def test_repo_policy_file_is_not_a_corpus_event_candidate():
 @pytest.mark.parametrize('operation', ['workspace', 'all'])
 @pytest.mark.parametrize('outcome', ['scoped', 'global', 'withheld', 'preempted', 'failed'])
 def test_policy_rebuild_reports_the_actual_publication_outcome(watched_corpus, monkeypatch, operation, outcome):
+    from daecore.corpus_pause import latch_corpus_pause, read_corpus_pause
     from daecore.retrieval import rebuild
     from daecore.retrieval.build.vectors import BuildCancelled
-    from daecore.server.watcher_state import latch_corpus_pause, read_corpus_pause
 
     harness = watched_corpus
     latch_corpus_pause(scope='ws-test', reason='global_config_invalid', detail='policy pending', required_action='repair policy')

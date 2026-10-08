@@ -383,7 +383,7 @@ class ConfigObserver:
         must remain unconsumed. An already-existing wildcard pause is still a
         durable success even though ``latch_corpus_pause`` returns ``False``.
         """
-        from daecore.server.watcher_state import latch_corpus_pause
+        from daecore.corpus_pause import latch_corpus_pause
 
         try:
             latched = latch_corpus_pause(
@@ -411,7 +411,7 @@ class ConfigObserver:
 
     def _clear_config_pause(self) -> bool:
         """Clear a config-owned wildcard pause before applying a valid save."""
-        from daecore.server.watcher_state import (
+        from daecore.corpus_pause import (
             clear_corpus_pause,
             read_corpus_pause,
         )
@@ -445,7 +445,7 @@ class ConfigObserver:
 
     def _automatic_rebuild_is_paused(self) -> bool:
         """Honor every wildcard corpus pause before starting automatic work."""
-        from daecore.server.watcher_state import read_corpus_pause
+        from daecore.corpus_pause import read_corpus_pause
 
         try:
             pause = read_corpus_pause(scope='*')
@@ -454,7 +454,7 @@ class ConfigObserver:
         return pause is not None
 
     def _latch_rebuild_failure_pause(self, scope: str, attempts: int) -> bool:
-        from daecore.server.watcher_state import (
+        from daecore.corpus_pause import (
             latch_corpus_pause,
             read_corpus_pause,
         )

@@ -47,10 +47,9 @@ LEAF_IMPORTABLE_LEAVES = {"_exclusive_lock", "document_formats", "evidence_ident
 # justified by a live edge (the reverse check enforces it); the comment names
 # the load-bearing dependency, not every file.
 ALLOWED: dict[str, set[str]] = {
-    # Two root modules are not leaves because they reach `work` at call time:
-    # `_atomic_file` (crash-safe file writes) and `subprocesses` (child-process
-    # options and failure logs). Every package that imports them at module
-    # level is listed.
+    # Shared root helpers that reach managed work are not leaves. Every
+    # module-level caller declares the dependency below.
+    "(root):corpus_pause": {"_atomic_file"},
     # The installer runs pip without a console window and reports its output.
     "(root):package_install": {"subprocesses"},
     # The root package exposes only lightweight version metadata.
@@ -143,7 +142,6 @@ ALLOWED: dict[str, set[str]] = {
         "subprocesses",
     },
     "server": {
-        "_atomic_file",
         "config",
         "daemon",
         "inference",  # The query-embedder warmup selects the query path's execution providers.

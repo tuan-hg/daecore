@@ -15,10 +15,10 @@ from watchdog.events import (
     FileMovedEvent,
 )
 
+from daecore.corpus_pause import clear_corpus_pause, latch_corpus_pause
 from daecore.retrieval import delta as delta_module
 from daecore.retrieval import freshness
 from daecore.server import watch_events, watch_queues
-from daecore.server.watcher_state import clear_corpus_pause, latch_corpus_pause
 from daecore.workspace.config_transaction import set_workspace_disabled
 from tests._helpers.watching import wait_for
 

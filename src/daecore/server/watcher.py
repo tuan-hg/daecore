@@ -326,7 +326,7 @@ class WatcherService:
         """Cheap JSON-ready watcher coverage, backlog, and durable pause state."""
         from dataclasses import asdict
 
-        from daecore.server.watcher_state import read_corpus_pauses
+        from daecore.corpus_pause import read_corpus_pauses
 
         enabled, policy_error = watch_routing._automatic_sync_state()
         pauses = read_corpus_pauses()

@@ -48,9 +48,6 @@
  "daemon->backup": [
   "daemon/update_transaction.py"
  ],
- "daemon->server": [
-  "daemon/assurance_provider.py"
- ],
  "inference->daemon": [
   "inference/model/cache.py"
  ],
@@ -89,9 +86,6 @@
  ],
  "operations->transfer": [
   "operations/recovery.py"
- ],
- "retrieval->server": [
-  "retrieval/build/publication.py"
  ],
  "setup->cli": [
   "setup/cli.py",

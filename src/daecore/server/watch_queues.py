@@ -231,8 +231,8 @@ class WatchQueues:
 
     def _apply_corpus_queued_event(self, abs_path: str, scope: str, config: Config):
         """Apply one corpus path under the workspace config resolved at enqueue."""
+        from daecore.corpus_pause import read_corpus_pause
         from daecore.server.change_queue import QueueOutcome
-        from daecore.server.watcher_state import read_corpus_pause
 
         if self._scope_workspace_disabled(scope):
             self.consume_replay_claim(abs_path)
@@ -274,9 +274,9 @@ class WatchQueues:
             )
 
     def _recover_corpus_scope(self, scope: str, payload: Config | watch_routing._CorpusRecoveryRequest):
+        from daecore.corpus_pause import read_corpus_pause
         from daecore.daemon.quiescence import background_mutation_unit
         from daecore.server.change_queue import QueueOutcome, QueueRetry
-        from daecore.server.watcher_state import read_corpus_pause
 
         if self._scope_workspace_disabled(scope):
             self._release_replay_claims(scope)

@@ -19,6 +19,7 @@ from daecore.config import (
     runtime_config_stamp_payload,
     write_runtime_config_stamp,
 )
+from daecore.corpus_pause import read_corpus_pause
 from daecore.paths import home
 from daecore.server import watch_events, watch_routing
 from daecore.server.config_observer import (
@@ -30,7 +31,6 @@ from daecore.server.config_observer import (
     start_config_observer,
 )
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.server.watcher_state import read_corpus_pause
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._authority_fixtures import write_authority
 
@@ -510,13 +510,13 @@ def test_invalid_save_pauses_wildcard_and_valid_save_auto_resumes():
 def test_invalid_save_retries_when_pause_cannot_be_persisted(
     monkeypatch,
 ):
-    from daecore.server import watcher_state
+    from daecore import corpus_pause
 
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
     recorder = _Recorder()
     observer = _observer(recorder)
-    real_latch = watcher_state.latch_corpus_pause
+    real_latch = corpus_pause.latch_corpus_pause
     attempts = 0
 
     def flaky_latch(**kwargs):
@@ -526,7 +526,7 @@ def test_invalid_save_retries_when_pause_cannot_be_persisted(
             raise OSError('state store unavailable')
         return real_latch(**kwargs)
 
-    monkeypatch.setattr(watcher_state, 'latch_corpus_pause', flaky_latch)
+    monkeypatch.setattr(corpus_pause, 'latch_corpus_pause', flaky_latch)
     (home() / 'daecore.toml').write_bytes(
         b'schema_version = 2\nthis is [not toml'
     )
@@ -548,7 +548,7 @@ def test_invalid_save_retries_when_pause_cannot_be_persisted(
 def test_valid_repair_retries_when_pause_cannot_be_cleared(
     monkeypatch,
 ):
-    from daecore.server import watcher_state
+    from daecore import corpus_pause
 
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
@@ -560,7 +560,7 @@ def test_valid_repair_retries_when_pause_cannot_be_cleared(
     _settle(observer)
     assert read_corpus_pause(scope='*') is not None
 
-    real_clear = watcher_state.clear_corpus_pause
+    real_clear = corpus_pause.clear_corpus_pause
     attempts = 0
 
     def flaky_clear(**kwargs):
@@ -570,7 +570,7 @@ def test_valid_repair_retries_when_pause_cannot_be_cleared(
             raise OSError('state store unavailable')
         return real_clear(**kwargs)
 
-    monkeypatch.setattr(watcher_state, 'clear_corpus_pause', flaky_clear)
+    monkeypatch.setattr(corpus_pause, 'clear_corpus_pause', flaky_clear)
     _authority_bytes(
         workspace_ids=('ws-a',),
         stanza_bodies={

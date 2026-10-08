@@ -184,10 +184,6 @@ def _write_state(pauses: dict[str, CorpusWatcherPause]) -> None:
     _CACHE_IDENTITY = None
 
 
-def _write_pause_map(pauses: dict[str, CorpusWatcherPause]) -> None:
-    _write_state(pauses)
-
-
 def latch_corpus_pause(
     *,
     scope: str,
@@ -211,7 +207,7 @@ def latch_corpus_pause(
             latched_at=datetime.now(UTC).isoformat(),
         )
         pauses[normalized_scope] = pause
-        _write_pause_map(pauses)
+        _write_state(pauses)
         return True
 
 

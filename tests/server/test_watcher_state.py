@@ -1,77 +1,14 @@
-"""Durable pause storage and the full-build publication boundary."""
-import json
+"""Corpus pause publication and watcher admission."""
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from daecore.server import watch_routing
 
 
-def test_corpus_pause_is_durable_idempotent_and_clearable(monkeypatch, tmp_path):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.server.watcher_state import (
-        clear_corpus_pause,
-        latch_corpus_pause,
-        read_corpus_pause,
-    )
-
-    assert latch_corpus_pause(
-        scope='ws-a',
-        reason='passage_geometry_drift',
-        detail='old geometry',
-        required_action='daecore refresh --all',
-    ) is True
-    first = read_corpus_pause(scope='ws-a')
-    assert first is not None
-    assert first.scope == 'ws-a'
-    assert first.reason == 'passage_geometry_drift'
-    assert first.required_action == 'daecore refresh --all'
-
-    assert latch_corpus_pause(
-        scope='ws-a',
-        reason='passage_geometry_drift',
-        detail='new duplicate detail',
-        required_action='daecore refresh --all',
-    ) is False
-    assert read_corpus_pause(scope='ws-a') == first
-    assert json.loads((tmp_path / 'watcher-state.json').read_text())['schema_version'] == 2
-
-    assert clear_corpus_pause(scope='ws-a') is True
-    assert read_corpus_pause(scope='ws-a') is None
-    assert clear_corpus_pause(scope='ws-a') is False
-
-
-def test_corpus_pauses_are_isolated_by_workspace_scope(monkeypatch, tmp_path):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.server.watcher_state import (
-        clear_corpus_pause,
-        latch_corpus_pause,
-        read_corpus_pause,
-        read_corpus_pauses,
-    )
-
-    for scope in ('ws-a', 'ws-b'):
-        assert latch_corpus_pause(
-            scope=scope,
-            reason='passage_geometry_drift',
-            detail=f'{scope} geometry changed',
-            required_action='daecore refresh --all',
-        )
-
-    assert read_corpus_pause(scope='ws-a').scope == 'ws-a'
-    assert read_corpus_pause(scope='ws-b').scope == 'ws-b'
-    assert tuple(pause.scope for pause in read_corpus_pauses()) == ('ws-a', 'ws-b')
-
-    assert clear_corpus_pause(scope='ws-a') is True
-    assert read_corpus_pause(scope='ws-a') is None
-    assert read_corpus_pause(scope='ws-b') is not None
-    assert clear_corpus_pause() is True
-    assert read_corpus_pauses() == ()
-
-
 def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.corpus_pause import latch_corpus_pause, read_corpus_pause
     from daecore.retrieval.build import global_build
-    from daecore.server.watcher_state import latch_corpus_pause, read_corpus_pause
 
     latch_corpus_pause(
         scope='ws-a',
@@ -100,8 +37,8 @@ def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path
 
 def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.corpus_pause import latch_corpus_pause, read_corpus_pause
     from daecore.retrieval.build import global_build
-    from daecore.server.watcher_state import latch_corpus_pause, read_corpus_pause
 
     latch_corpus_pause(
         scope='ws-a',

@@ -89,7 +89,7 @@ def inspect_background_state(home: Path | str) -> BackgroundStateInspection:
     watcher_path = root / "watcher-state.json"
     if watcher_path.exists():
         try:
-            from daecore.server.watcher_state import SCHEMA_VERSION
+            from daecore.corpus_pause import SCHEMA_VERSION
 
             payload = json.loads(watcher_path.read_text(encoding="utf-8"))
             pauses = payload.get("corpus_pauses")

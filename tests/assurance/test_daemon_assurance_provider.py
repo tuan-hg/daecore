@@ -17,8 +17,8 @@ def test_background_state_inspection_rejects_malformed_scheduler_state(tmp_path)
 
 
 def test_background_state_inspection_counts_valid_pauses_and_tasks(tmp_path) -> None:
+    from daecore.corpus_pause import SCHEMA_VERSION
     from daecore.daemon.assurance_provider import inspect_background_state
-    from daecore.server.watcher_state import SCHEMA_VERSION
 
     (tmp_path / "watcher-state.json").write_text(
         json.dumps(

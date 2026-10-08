@@ -9,9 +9,9 @@ from contextlib import closing
 import pytest
 from watchdog.events import FileCreatedEvent, FileModifiedEvent
 
+from daecore.corpus_pause import read_corpus_pause
 from daecore.retrieval import delta as delta_module
 from daecore.server import watch_queues
-from daecore.server.watcher_state import read_corpus_pause
 from daecore.storage.index import connections, errors, metadata, pointer
 from tests._helpers.serving_index import publish_index
 from tests._helpers.watching import wait_for

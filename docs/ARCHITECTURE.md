@@ -312,14 +312,17 @@ root leaves   relay_support · paths · envconf · classifier_facets · cpu_capa
               package shares sit at the root: the exclusive and daemon locks,
               the held-handle lock, the lifecycle gate and the path lock)
 
-root helpers  _atomic_file · subprocesses
-              (crash-safe file writes; child-process options and failure
-              logs. Both reach work at call time, so they are not leaves;
-              the packages that import them at module level:)
-              cli · config · daemon · inference · server · setup · storage
+root helpers  _atomic_file · subprocesses · corpus_pause
+              (crash-safe writes, child-process options and failure logs,
+              and durable corpus pauses. They reach managed work through
+              atomic publication, so they are not leaves. Module-level callers:)
+              cli · config · daemon · inference · setup · storage
               · sync ─→ _atomic_file
               daemon · inference · retrieval · workspace · package_install
               ─→ subprocesses
+              corpus_pause ─→ _atomic_file
+              (shared durable corpus pauses; serving, publication and
+              assurance read the same state independently)
 
 file lifetime work                    (shared disposable files and publication)
               backup · daemon · inference · setup · storage ─→ work

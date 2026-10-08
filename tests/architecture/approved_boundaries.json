@@ -184,7 +184,6 @@
         "reconcile",
         "security",
         "enablement",
-        "server",
         "setup",
         "storage"
       ]
@@ -277,7 +276,6 @@
       "targets": [
         "admission",
         "security",
-        "server",
         "workspace"
       ]
     },
