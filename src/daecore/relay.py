@@ -331,6 +331,7 @@ PIDFILE_KNOWN_STATES = frozenset({
 # Durable external lifecycle records, kept outside every removable home
 # (path builders and validators in the startup section).
 LIFECYCLE_LOCK_NAME = "lifecycle.lock"
+SPAWN_LOCK_NAME = "spawn.lock"
 UNINSTALL_JOURNAL_NAME = "uninstall-transaction.json"
 MAINTENANCE_INTENT_NAME = "maintenance-intent.json"
 MAINTENANCE_MANIFEST_NAME = "maintenance-operation.json"
@@ -1885,6 +1886,10 @@ def lifecycle_lock_path(home: Path) -> Path:
     return lifecycle_control_dir(home) / LIFECYCLE_LOCK_NAME
 
 
+def spawn_lock_path(home: Path) -> Path:
+    return lifecycle_control_dir(home) / SPAWN_LOCK_NAME
+
+
 def uninstall_journal_path(home: Path) -> Path:
     return lifecycle_state_dir(home) / UNINSTALL_JOURNAL_NAME
 
@@ -3437,7 +3442,7 @@ def daemon_spawn_election(home: Path):
     Closing the handle, including on process death, releases ownership. The
     persistent file must never be unlinked or replaced by a contender.
     """
-    path = lifecycle_control_dir(home) / 'spawn.lock'
+    path = spawn_lock_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
     try:

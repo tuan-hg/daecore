@@ -125,17 +125,6 @@ def daemon_health(
     return identity.read_daemon_health(host, port, timeout=timeout, secret=secret)
 
 
-def _spawn_lock_path() -> Path:
-    # The launch race is user-wide, just like the lifecycle lease. Keeping
-    # this lock outside DAECORE_HOME lets a post-purge client recreate the
-    # home before the external uninstall tombstone refuses its child, and the
-    # non-removable control namespace means home overrides cannot create
-    # parallel spawn domains.
-    from daecore.lifecycle_gate import lifecycle_control_dir
-
-    return lifecycle_control_dir() / "spawn.lock"
-
-
 def _env_get(name: str):
     return envconf.get(name)
 
@@ -1111,8 +1100,9 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
     A caller that cannot acquire it waits for the peer daemon instead.
     """
     from daecore._exclusive_lock import LockHeldError, acquire_exclusive
+    from daecore.lifecycle_gate import spawn_lock_path
 
-    lockfile = _spawn_lock_path()
+    lockfile = spawn_lock_path()
     deadline = time.monotonic() + timeout_sec
     last_permission_error: PermissionError | None = None
     with contextlib.ExitStack() as held:

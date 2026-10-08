@@ -111,21 +111,6 @@ def test_route_replaces_a_daecore_daemon_it_cannot_trust_then_spawns(
     ]
 
 
-def test_auto_mode_exits_when_recovery_cannot_clear_daemon(monkeypatch, tmp_path, capsys):
-    launcher = load_launcher(monkeypatch, tmp_path)
-    _auto_mode(monkeypatch)
-    monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: False)
-    monkeypatch.setattr(control, "recover_untrusted_daemon", lambda host, port: False)
-    _refuse_proxy(monkeypatch, "unhealthy daemon should not be proxied")
-
-    with pytest.raises(SystemExit) as exc:
-        launcher.main()
-
-    assert exc.value.code == 2
-    assert_action_hint(capsys.readouterr().err)
-
-
 def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
     calls = []

@@ -281,6 +281,7 @@ PIDFILE_KNOWN_STATES = frozenset({
 # Durable external lifecycle records, kept outside every removable home
 # (path builders and validators in the startup section).
 LIFECYCLE_LOCK_NAME = "lifecycle.lock"
+SPAWN_LOCK_NAME = "spawn.lock"
 UNINSTALL_JOURNAL_NAME = "uninstall-transaction.json"
 MAINTENANCE_INTENT_NAME = "maintenance-intent.json"
 MAINTENANCE_MANIFEST_NAME = "maintenance-operation.json"

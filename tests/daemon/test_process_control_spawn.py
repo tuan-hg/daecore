@@ -216,20 +216,20 @@ class SpawnDetachedTests:
 
 class SpawnLockTests:
     def test_a_slow_live_owner_keeps_the_spawn_lock(self, home):
-        from daecore.lifecycle_gate import lifecycle_control_dir
+        from daecore.lifecycle_gate import spawn_lock_path
 
         with control.spawn_lock(timeout_sec=0.1) as held:
             assert held
-            lockfile = lifecycle_control_dir() / "spawn.lock"
+            lockfile = spawn_lock_path()
             old = time.time() - 120
             os.utime(lockfile, (old, old))
             with control.spawn_lock(timeout_sec=0.1) as second:
                 assert not second, "elapsed startup time cannot revoke a live owner's lock"
 
     def test_a_crashed_owner_leaves_no_lock_to_wait_out(self, home):
-        from daecore.lifecycle_gate import lifecycle_control_dir
+        from daecore.lifecycle_gate import spawn_lock_path
 
-        lockfile = lifecycle_control_dir() / "spawn.lock"
+        lockfile = spawn_lock_path()
         lockfile.parent.mkdir(parents=True, exist_ok=True)
         lockfile.write_text("abandoned diagnostic record\n", encoding="utf-8")
 
@@ -257,11 +257,11 @@ class SpawnLockTests:
             assert held is True
 
     def test_lock_lives_in_one_user_wide_control_namespace(self, home, monkeypatch, tmp_path):
-        from daecore.lifecycle_gate import lifecycle_control_dir
+        from daecore.lifecycle_gate import spawn_lock_path
 
         with control.spawn_lock(timeout_sec=0.1) as held:
             assert held is True
-            lockfile = lifecycle_control_dir() / "spawn.lock"
+            lockfile = spawn_lock_path()
             assert lockfile.exists()
             assert home not in lockfile.parents
             # The same user-wide lock is contended from any other home.
@@ -493,11 +493,12 @@ class SpawnAndWaitBackoffTests:
         assert probes.call_count == 2
         assert spawn.call_count == (0 if already_listening else 1)
 
-    def test_timeout_doubles_on_each_attempt(self, monkeypatch):
-        recorded = []
+    def test_three_doubling_wait_intervals_then_give_up_without_respawning(self, monkeypatch):
+        # A slow or unobservable child remains the sole accepted start.
+        recorded, spawn_calls = [], []
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "2")
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-        monkeypatch.setattr(control, "spawn_detached", lambda h, p, **_k: None)
+        monkeypatch.setattr(control, "spawn_detached", lambda h, p, **_k: spawn_calls.append((h, p)))
         monkeypatch.setattr(
             control, "wait_for_daemon",
             lambda host, port, timeout_sec, **_k: recorded.append(timeout_sec) or False,
@@ -505,15 +506,6 @@ class SpawnAndWaitBackoffTests:
 
         assert control.spawn_and_wait(HOST, PORT, False) is False
         assert recorded == pytest.approx([2.0, 4.0, 8.0])
-
-    def test_three_wait_intervals_then_give_up_without_respawning(self, monkeypatch):
-        # A slow or unobservable child remains the sole accepted start.
-        result, spawn_calls = self._run(
-            monkeypatch, tcp_alive_values=[False] * 5, wait_results=[False] * 3,
-            base_timeout="1",
-        )
-
-        assert result is False
         assert len(spawn_calls) == 1
 
     def test_an_exited_spawn_is_not_retried_as_a_slow_start(self, monkeypatch):
@@ -634,12 +626,8 @@ class SpawnAndWaitBackoffTests:
 
 
 @contextlib.contextmanager
-def _fake_lock(held: bool, released: list | None = None):
-    try:
-        yield held
-    finally:
-        if released is not None:
-            released.append(held)
+def _fake_lock(held: bool):
+    yield held
 
 
 class DemandStartTests:

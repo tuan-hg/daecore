@@ -125,6 +125,18 @@ def lifecycle_lock_path() -> Path:
     return lifecycle_control_dir() / protocol.LIFECYCLE_LOCK_NAME
 
 
+def spawn_lock_path() -> Path:
+    """Return the user-wide daemon spawn election lock.
+
+    The launch race is user-wide, just like the lifecycle lease. Keeping
+    this lock outside DAECORE_HOME lets a post-purge client recreate the
+    home before the external uninstall tombstone refuses its child, and the
+    non-removable control namespace means home overrides cannot create
+    parallel spawn domains.
+    """
+    return lifecycle_control_dir() / protocol.SPAWN_LOCK_NAME
+
+
 def host_config_lock_path() -> Path:
     """Return the independent user-wide host-configuration writer lease."""
     return lifecycle_control_dir() / 'host-config.lock'
@@ -516,4 +528,5 @@ __all__ = [
     'process_start_identity',
     'read_host_config_decision',
     'read_lifecycle_decision',
+    'spawn_lock_path',
 ]
