@@ -106,6 +106,21 @@ class TomlBlockEngine:
         # including a server only an earlier template's blocks named.
         self._assert_host_safe(new_text, owned_servers | _servers_from_sentinels(existing_blocks))
 
+        # Only content equal to the template is provably Daecore's, whether or
+        # not the host can load the file, so no heal replaces anything else.
+        unproven = _unproven_collisions(_lines(existing_text), template_blocks)
+        if unproven:
+            return MergePlan(
+                action=MergeAction.CUSTOMIZED,
+                target_path=Path('<unbound>'),
+                payload=new_text,
+                diff_preview=render_diff(existing_text, new_text),
+                rationale=(
+                    f'Unmarked {", ".join(unproven)} differs from the Daecore template, so it is not '
+                    'provably Daecore\'s. Run `daecore setup --refresh-templates` to replace it (prompts first).'
+                ),
+            )
+
         # If the CURRENT on-disk config already cannot launch the host — a
         # Daecore MCP server has sub-tables but no transport (e.g. the base
         # [mcp_servers.daecore] table went missing while .env / .tools remain) —
@@ -248,9 +263,11 @@ class TomlBlockEngine:
         blocks = _scan_sentinel_blocks(existing_text)
         servers = _servers_from_sentinels([*sentinels, *(block.sentinel for block in blocks)])
 
+        lines = _lines(existing_text)
+        _refuse_reassigning_removal(lines, [_block_span(block) for block in blocks])
         result = existing_text
         if blocks:
-            result = ''.join(_drop_spans(_lines(existing_text), [(b.start_line, b.end_line) for b in blocks]))
+            result = ''.join(_drop_spans(lines, [(b.start_line, b.end_line) for b in blocks]))
         broken = _mcp_servers_without_transport(result, servers)
         if broken:
             result = _strip_mcp_server_tables(result, set(broken))
@@ -404,13 +421,15 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
     """Return every `# _daecore_owned: ...` block in file order.
 
     An ordinary block is its ownership comment, its one table and that
-    table's keys: it ends at a blank line, the next ownership comment or the
-    next table header, so a table a host or user adds right after it, child
-    or not, stays theirs. An owned array element also owns its child tables
-    across formatting blanks until the next sentinel or sibling/non-child
-    table; its trailing blank/comment lines stay outside ownership so a
-    following user group keeps its preface. A line that continues a value
-    belongs to the block it is in.
+    table's keys: as in TOML, the table runs past blank lines to the next
+    table header or ownership comment. A table a host or user adds right
+    after it, child or not, stays theirs, and no key of the owned table is
+    left behind to join the table before it on removal. An owned array
+    element also owns its child tables until the next sentinel or
+    sibling/non-child table. Trailing blank/comment lines stay outside
+    ownership so a following user group keeps its preface, except that an
+    ordinary table keeps the comments attached to its last line. A line that
+    continues a value belongs to the block it is in.
     """
     lines = _lines(text)
     values = _value_lines(lines)
@@ -429,8 +448,8 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
             if j in values:
                 j += 1
                 continue
-            if not lines[j].strip() and owned_array_path is None:
-                break
+            if not lines[j].strip() and not owned_table:
+                break  # an ownership comment that no table follows owns nothing more
             if _OWNERSHIP_COMMENT_RE.match(lines[j]):
                 break  # next ownership comment, well-formed or not
             header = _header(lines[j])
@@ -447,10 +466,16 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
                         owned_array_path = path
             j += 1
         end = j
-        while owned_array_path is not None and end > start + 1 and end - 1 not in values and (
+        while owned_table and end > start + 1 and end - 1 not in values and (
             not lines[end - 1].strip() or lines[end - 1].lstrip().startswith('#')
         ):
             end -= 1
+        if owned_array_path is None:
+            # Comments on the lines right after an ordinary table's last statement
+            # stay with it up to the first blank, as they always have, so an
+            # unchanged block keeps the owned-content hash recorded at install.
+            while end < j and lines[end].strip():
+                end += 1
         block_text = ''.join(lines[start:end])
         if not block_text.endswith('\n'):
             block_text += '\n'
@@ -464,6 +489,50 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
         )
         i = j
     return blocks
+
+
+def _removal_reassigns(
+    lines: list[str], values: frozenset[int], end: int, array_path: tuple[str, ...] | None = None,
+) -> bool:
+    """Whether deleting a span that ends at ``end`` would hand what follows it to another table.
+
+    To TOML every comment, an ownership comment included, is only a comment, so the first
+    statement after the span must be a header or the end of the file. A removed array element's
+    descendants, up to the array's next element, would join the element before it.
+    """
+    statements = (
+        line_no for line_no in range(end, len(lines))
+        if line_no in values or (lines[line_no].strip() and not lines[line_no].lstrip().startswith('#'))
+    )
+    for position, line_no in enumerate(statements):
+        header = None if line_no in values else _header(lines[line_no])
+        if header is None:
+            if position == 0:
+                return True
+            continue
+        if array_path is None:
+            return False
+        path, is_array = header
+        if is_array and path == array_path:
+            return False
+        if path[:len(array_path)] == array_path:
+            return True
+    return False
+
+
+def _refuse_reassigning_removal(lines: list[str], spans: list[tuple[int, int, tuple[str, ...] | None]]) -> None:
+    values = _value_lines(lines)
+    if any(_removal_reassigns(lines, values, end, array_path) for _start, end, array_path in spans):
+        raise SetupError(
+            'Removing Daecore content here would move settings it does not own into another '
+            'TOML table; nothing was changed.',
+        )
+
+
+def _block_span(block: SentinelBlock) -> tuple[int, int, tuple[str, ...] | None]:
+    headers = _headers(block.text)
+    array_path = headers[0][1] if headers and headers[0][2] else None
+    return block.start_line, block.end_line, array_path
 
 
 def _template_blocks(template: str) -> list[SentinelBlock]:
@@ -613,37 +682,62 @@ def _replace_legacy_table_collisions(
     `[mcp_servers.daecore]` without an ownership comment. Appending the
     modern sentinel block would produce duplicate TOML tables, so exact
     table-name collisions are replaced before the normal sentinel splice
-    runs. Unrelated user tables remain untouched.
+    runs. Planning does that silently only for content equal to the template;
+    any other collision needs an approved refresh (``_unproven_collisions``).
+    Unrelated user tables remain untouched.
     """
+    replacements = _unmarked_collisions(lines, template_blocks)
+    if not replacements:
+        return lines
+
+    updated = list(lines)
+    for _path, start, end, block in sorted(replacements, key=lambda item: item[1], reverse=True):
+        updated[start:end] = _lines(block.text)
+    return updated
+
+
+def _unmarked_collisions(
+    lines: list[str],
+    template_blocks: list[SentinelBlock],
+) -> list[tuple[tuple[str, ...], int, int, SentinelBlock]]:
+    """Each unowned MCP server table the template also ships: its path, span and template block."""
     template_by_path: dict[tuple[str, ...], SentinelBlock] = {}
     for block in template_blocks:
         headers = _headers(block.text)
         if headers and headers[0][1][0] == 'mcp_servers':
             template_by_path[headers[0][1]] = block
     if not template_by_path:
-        return lines
+        return []
 
     values = _value_lines(lines)
     owned_ranges = [
         range(block.start_line, block.end_line)
         for block in _scan_sentinel_blocks(''.join(lines))
     ]
-    replacements: list[tuple[int, int, SentinelBlock]] = []
+    collisions = []
     for idx, raw in enumerate(lines):
         header = None if idx in values else _header(raw)
         if header is None or header[1] or header[0] not in template_by_path:
             continue
         if any(idx in owned_range for owned_range in owned_ranges):
             continue
-        replacements.append((*_table_span(lines, idx, values), template_by_path[header[0]]))
+        collisions.append((header[0], *_table_span(lines, idx, values), template_by_path[header[0]]))
+    return collisions
 
-    if not replacements:
-        return lines
 
-    updated = list(lines)
-    for start, end, block in sorted(replacements, key=lambda item: item[0], reverse=True):
-        updated[start:end] = _lines(block.text)
-    return updated
+def _unproven_collisions(lines: list[str], template_blocks: list[SentinelBlock]) -> list[str]:
+    """Unowned tables that a migration would replace but that differ from the template.
+
+    Only content equal to the template is provably Daecore's. A tool-approval table
+    the host writes under the server stays the documented exception.
+    """
+    unproven = []
+    for path, start, end, block in _unmarked_collisions(lines, template_blocks):
+        if len(path) == 4 and path[2] == 'tools':
+            continue
+        if tomllib.loads(''.join(lines[start:end])) != tomllib.loads(block.text):
+            unproven.append('[' + '.'.join(path) + ']')
+    return unproven
 
 
 def _table_span(lines: list[str], start: int, values: frozenset[int]) -> tuple[int, int]:
@@ -825,7 +919,7 @@ def _prune_stale(
     blocks = _scan_sentinel_blocks(''.join(lines))
     shipped = {block.sentinel for block in template_blocks}
     stale = [block for block in blocks if block.sentinel not in shipped]
-    spans = [(block.start_line, block.end_line) for block in stale]
+    spans = [_block_span(block) for block in stale]
     servers = _owned_mcp_server_names(template_blocks)
     if production_tools is not None:
         values = _value_lines(lines)
@@ -834,10 +928,11 @@ def _prune_stale(
             if (not is_array and not any(index in block_range for block_range in owned)
                     and len(path) >= 4 and path[0] == 'mcp_servers' and path[1] in servers
                     and path[2] == 'tools' and path[3] not in production_tools):
-                spans.append(_table_span(lines, index, values))
+                spans.append((*_table_span(lines, index, values), None))
     if not spans:
         return lines
-    pruned = ''.join(_drop_spans(lines, spans))
+    _refuse_reassigning_removal(lines, spans)
+    pruned = ''.join(_drop_spans(lines, [(start, end) for start, end, _array_path in spans]))
     retired = _servers_from_sentinels(block.sentinel for block in stale) - servers
     broken = _mcp_servers_without_transport(pruned, retired)
     return _lines(_strip_mcp_server_tables(pruned, set(broken)) if broken else pruned)

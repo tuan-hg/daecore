@@ -80,6 +80,65 @@ def test_toml_server_table_without_the_owned_comment_survives(fake_home):
     assert target.read_text(encoding='utf-8') == original
 
 
+def test_removing_an_owned_toml_table_never_moves_its_keys_into_a_neighbour(fake_home):
+    """A blank line does not end a TOML table: every key of the owned table goes
+    with it, and the servers around it parse exactly as before."""
+    import tomllib
+
+    codex = fake_home / '.codex'
+    codex.mkdir()
+    target = codex / 'config.toml'
+    target.write_text(
+        '[mcp_servers.other]\n'
+        'command = "other-server"\n'
+        '\n'
+        '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+        '[mcp_servers.daecore]\n'
+        'command = "daecore-mcp"\n'
+        '\n'
+        '# kept with the owned table\n'
+        'args = [\n'
+        '  "--daecore-only-flag",\n'
+        ']\n'
+        '\n'
+        '# preface for the next table\n'
+        '[mcp_servers."after"]\n'
+        'command = "after-server"\n',
+        encoding='utf-8',
+    )
+
+    _unwire()
+
+    text = target.read_text(encoding='utf-8')
+    assert tomllib.loads(text) == {'mcp_servers': {
+        'other': {'command': 'other-server'}, 'after': {'command': 'after-server'},
+    }}
+    assert '# preface for the next table\n[mcp_servers."after"]' in text
+
+
+def test_removal_refuses_when_a_marker_inside_the_owned_table_hides_its_keys(fake_home):
+    """A malformed marker ends ownership but not the TOML table: deleting the owned
+    block would move `args` into the server before it, so nothing changes."""
+    codex = fake_home / '.codex'
+    codex.mkdir()
+    target = codex / 'config.toml'
+    original = (
+        '[mcp_servers.other]\n'
+        'command = "other"\n'
+        '\n'
+        '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+        '[mcp_servers.daecore]\n'
+        'command = "py"\n'
+        '# _daecore_owned: missing-version\n'
+        'args = ["--daecore-only"]\n'
+    )
+    target.write_text(original, encoding='utf-8')
+
+    _unwire()
+
+    assert target.read_text(encoding='utf-8') == original
+
+
 def test_markdown_section_under_a_retired_name_is_not_stripped(fake_home):
     """The remover is bound to the continuity section. A leftover section
     from a retired surface is operator-visible content, not Daecore payload

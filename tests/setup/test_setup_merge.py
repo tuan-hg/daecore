@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import tomllib
 
 import pytest
 
@@ -1007,25 +1008,20 @@ class TomlBlockTests:
         assert 'mcp_servers.other' in plan.payload
         assert 'mcp_servers.daecore' in plan.payload
 
-    def test_merge_replaces_legacy_daecore_table_without_sentinel(self):
-        existing = (
-            "[mcp_servers.other]\n"
-            "command = 'other'\n"
-            "\n"
-            "[mcp_servers.daecore]\n"
-            "command = 'old-python'\n"
-            "args = ['old-launcher.py']\n"
-        )
+    @pytest.mark.parametrize('legacy', [
+        "[mcp_servers.daecore]\ncommand = 'old-python'\nargs = ['old-launcher.py']\n",
+        '[mcp_servers.daecore]\nurl = "https://example.invalid/mcp"\nhttp_headers = { Authorization = "Bearer fixture" }\n',
+    ], ids=['old-launcher', 'custom-transport'])
+    def test_an_unmarked_server_table_unlike_the_template_is_reported_not_replaced(self, legacy):
+        existing = "[mcp_servers.other]\ncommand = 'other'\n\n" + legacy
         plan = TomlBlockEngine().plan(existing, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        assert plan.action == MergeAction.MERGE_KEYS
-        assert "[mcp_servers.other]" in plan.payload
-        assert "command = 'other'" in plan.payload
+        # Ordinary setup skips CUSTOMIZED; only an approved refresh writes this payload.
+        assert plan.action is MergeAction.CUSTOMIZED
+        assert '[mcp_servers.daecore]' in plan.rationale
         assert plan.payload.count('[mcp_servers.daecore]') == 1
-        assert "command = 'old-python'" not in plan.payload
-        assert "args = ['old-launcher.py']" not in plan.payload
-        assert "command = 'py'" in plan.payload
+        assert "command = 'py'" in plan.payload and "command = 'other'" in plan.payload
 
-    def test_merge_replaces_legacy_daecore_child_tables_without_sentinel(self):
+    def test_an_unmarked_child_table_unlike_the_template_is_reported_too(self):
         template = (
             TOML_TEMPLATE
             + '\n'
@@ -1035,7 +1031,8 @@ class TomlBlockTests:
         )
         existing = (
             "[mcp_servers.daecore]\n"
-            "command = 'old-python'\n"
+            "command = 'py'\n"
+            "args = ['x.py']\n"
             "\n"
             "[mcp_servers.daecore.env]\n"
             "DAECORE_EMBED_MODEL = 'old-model'\n"
@@ -1044,13 +1041,98 @@ class TomlBlockTests:
             "command = 'other'\n"
         )
         plan = TomlBlockEngine().plan(existing, template, '1.0.0', template_hash='aa11bb22')
-        assert plan.action == MergeAction.MERGE_KEYS
+        assert plan.action is MergeAction.CUSTOMIZED
+        assert '[mcp_servers.daecore.env]' in plan.rationale
+        assert '[mcp_servers.daecore]' not in plan.rationale.replace('[mcp_servers.daecore.env]', '')
+
+    def test_an_unmarked_table_equal_to_the_template_is_adopted_once(self, tmp_path):
+        existing = "[mcp_servers.daecore]\ncommand = 'py'\nargs = ['x.py']\n\n[mcp_servers.other]\ncommand = 'other'\n"
+        eng = TomlBlockEngine()
+        plan = eng.plan(existing, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action is MergeAction.MERGE_KEYS
         assert plan.payload.count('[mcp_servers.daecore]') == 1
-        assert plan.payload.count('[mcp_servers.daecore.env]') == 1
-        assert "old-python" not in plan.payload
-        assert "old-model" not in plan.payload
-        assert "new-model" in plan.payload
-        assert "[mcp_servers.other]" in plan.payload
+        target = tmp_path / 'config.toml'
+        target.write_text(existing, encoding='utf-8')
+        eng.apply(target, plan, preimage=on_disk(target))
+        again = eng.plan(target.read_text(encoding='utf-8'), TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert again.action is MergeAction.NOOP
+
+    def test_a_host_written_tool_approval_table_still_migrates(self):
+        template = (
+            TOML_TEMPLATE
+            + '\n'
+            + '# _daecore_owned: codex.mcp_servers.daecore.tools.recall@1\n'
+            + '[mcp_servers.daecore.tools.recall]\n'
+            + 'approval_mode = "approve"\n'
+        )
+        existing = (
+            "[mcp_servers.daecore]\n"
+            "command = 'py'\n"
+            "args = ['x.py']\n"
+            "\n"
+            '[mcp_servers.daecore.tools.recall]\n'
+            'approval_mode = "auto"\n'
+        )
+        plan = TomlBlockEngine().plan(existing, template, '1.0.0', template_hash='aa11bb22')
+        assert plan.action is MergeAction.MERGE_KEYS
+        assert plan.payload.count('[mcp_servers.daecore.tools.recall]') == 1
+        assert tomllib.loads(plan.payload)['mcp_servers']['daecore']['tools']['recall'] == {'approval_mode': 'approve'}
+
+    def test_a_key_added_after_a_blank_line_in_an_owned_table_is_an_edit_to_it(self, tmp_path):
+        eng = TomlBlockEngine()
+        target = tmp_path / 'config.toml'
+        eng.apply(target, eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22'), preimage=on_disk(target))
+        edited = target.read_text(encoding='utf-8').rstrip('\n') + '\n\nstartup_timeout_sec = 90\n'
+        plan = eng.plan(edited, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action is MergeAction.CUSTOMIZED
+
+    @pytest.mark.parametrize('owned, stranded', [
+        (
+            "# _daecore_owned: codex.mcp_servers.old@1\n[mcp_servers.old]\ncommand = 'old'\n",
+            "# _daecore_owned: malformed\nargs = ['--old-only']\n",
+        ),
+        (
+            "# _daecore_owned: codex.hooks.SessionStart.old@1\n[[hooks.SessionStart]]\nmatcher = 'old'\n"
+            "[[hooks.SessionStart.hooks]]\ncommand = 'old-hook'\n",
+            "# _daecore_owned: malformed\n[[hooks.SessionStart.hooks]]\ncommand = 'user-hook'\n",
+        ),
+    ], ids=['key-after-marker', 'array-descendant'])
+    def test_pruning_never_hands_a_stale_blocks_settings_to_another_table(self, owned, stranded):
+        existing = (
+            "[mcp_servers.other]\ncommand = 'other'\n\n"
+            "[[hooks.SessionStart]]\nmatcher = 'user'\n[[hooks.SessionStart.hooks]]\ncommand = 'user-hook-0'\n\n"
+            + owned + stranded
+        )
+        tomllib.loads(existing)
+        with pytest.raises(SetupError, match='does not own'):
+            TomlBlockEngine().plan(existing, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        with pytest.raises(SetupError, match='does not own'):
+            TomlBlockEngine().remove(existing, sentinels=[])
+
+    def test_healing_a_missing_transport_never_overwrites_a_different_unmarked_sibling(self):
+        existing = '[mcp_servers.daecore.env]\nKEEP = "user value"\n'
+        plan = TomlBlockEngine().plan(existing, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22')
+        assert plan.action is MergeAction.CUSTOMIZED
+        assert '[mcp_servers.daecore.env]' in plan.rationale
+
+    @pytest.mark.parametrize('template', [
+        "# _daecore_owned: codex.mcp_servers.daecore@1\n[mcp_servers.daecore]\ncommand = 'py'\n"
+        "# kept beside the transport\n"
+        "# _daecore_owned: codex.mcp_servers.daecore.env@1\n[mcp_servers.daecore.env]\nDAECORE_DAEMON_PORT = '7424'\n",
+        "# _daecore_owned: codex.mcp_servers.daecore@1\n[mcp_servers.daecore]\ncommand = 'py'\n"
+        "# kept beside the transport\n\n# preface of the next block\n"
+        "# _daecore_owned: codex.mcp_servers.daecore.env@1\n[mcp_servers.daecore.env]\nDAECORE_DAEMON_PORT = '7424'\n",
+    ], ids=['attached-comment', 'attached-then-preface'])
+    def test_an_install_recorded_under_the_old_boundary_still_matches(self, template):
+        """Minted by the engine whose ordinary blocks ended at a blank line: unchanged, it stays NOOP."""
+        installed = (
+            '# daecore-setup-template: v1.0.0 sha:aa11bb22 content_hash:56901541\n\n'
+            "# _daecore_owned: codex.mcp_servers.daecore@1\n[mcp_servers.daecore]\ncommand = 'py'\n"
+            "# kept beside the transport\n"
+            "# _daecore_owned: codex.mcp_servers.daecore.env@1\n[mcp_servers.daecore.env]\nDAECORE_DAEMON_PORT = '7424'\n"
+        )
+        plan = TomlBlockEngine().plan(installed, template, '1.0.0', template_hash='aa11bb22')
+        assert plan.action is MergeAction.NOOP
 
     def test_noop_round_trip(self, tmp_path):
         eng = TomlBlockEngine()
@@ -1162,9 +1244,9 @@ class TomlBlockTests:
     def test_prune_of_retired_block_above_a_shipped_one_does_not_corrupt(self):
         """Regression guard: a retired sentinel-marked tool table ORDERED ABOVE
         a still-shipped one must prune cleanly — the sentinel-marked prune's
-        block boundaries stop at the blank line / next sentinel, so it can never
-        eat the following block's `# _daecore_owned:` comment and produce a
-        duplicate table that fails TOML validation."""
+        block boundaries stop at the next sentinel or table header, so it can
+        never eat the following block's `# _daecore_owned:` comment and produce
+        a duplicate table that fails TOML validation."""
         template = (
             '# _daecore_owned: codex.mcp_servers.daecore@1\n'
             '[mcp_servers.daecore]\n'

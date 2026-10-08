@@ -117,17 +117,21 @@ serves.
 
 ## Handling an existing non-sentinel block
 
-If `config.toml` already has a hand-written `[mcp_servers.daecore]`
-table without the `# _daecore_owned: codex.mcp_servers.daecore@1` comment,
-`daecore setup` replaces the matching Daecore tables in place. Unrelated
-MCP server entries are preserved, and the replacement tables receive the
-sentinel comments required for future idempotent refreshes.
+If `config.toml` already has a `[mcp_servers.daecore]` table without the
+`# _daecore_owned: codex.mcp_servers.daecore@1` comment, `daecore setup`
+adopts it only when its content equals setup's own table; it then gains the
+sentinel comment required for future idempotent refreshes. Any other such
+table is yours: setup reports it as customized and leaves it alone until
+`daecore setup --refresh-templates` replaces it, after asking. Unrelated MCP
+server entries are always preserved.
 
 Setup also refuses to publish a payload that would leave a Daecore MCP server
 without a transport, and heals a config already in that state — a
 `[mcp_servers.daecore.env]` or tool table surviving without its base table —
 by restoring the missing block. Healthy sibling blocks you edited by hand are
-left as they are and surfaced as customized on the next refresh.
+left as they are and surfaced as customized on the next refresh, and an
+unmarked sibling that differs from setup's own makes the whole file
+customized rather than being healed over.
 
 ## Troubleshooting
 
