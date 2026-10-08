@@ -60,10 +60,6 @@
       "remove_when": "Remove each group when its record validation or operation interface no longer requires the reverse import.",
       "groups": [
         [
-          "daecore.memory.deferred_classification",
-          "daecore.memory.engine"
-        ],
-        [
           "daecore.memory.forget",
           "daecore.memory.store"
         ],

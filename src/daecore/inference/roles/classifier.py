@@ -2164,7 +2164,7 @@ def load_default(
 
     `providers` pins the ONNX execution providers; None uses the placement of
     `role` (bulk classification unless the caller serves the asynchronous
-    write role, see `engine._get_write_classifier`). The role also selects
+    write role, see `memory.write_classifier.get_write_classifier`). The role also selects
     the incident circuits and fallback tiers the instance answers to.
 
     Resident callers reuse a role's prepared classifier and share compatible

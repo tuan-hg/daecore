@@ -56,9 +56,9 @@ def classify_obligation(
         )
     ):
         if classifier is _PROCESS_CLASSIFIER:
-            from daecore.memory.engine import _get_write_classifier
+            from daecore.memory.write_classifier import get_write_classifier
 
-            classifier = _get_write_classifier()
+            classifier = get_write_classifier()
         if classifier is not None:
             stamps = classifier.classify(record.content)
     return store.complete_classification(item, stamps, worker_backend=worker_backend)

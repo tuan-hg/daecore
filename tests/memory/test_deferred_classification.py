@@ -98,7 +98,7 @@ def test_a_free_form_write_commits_unstamped_with_one_bound_stage_and_no_model_p
     def never():
         raise AssertionError('the write path must not touch the classifier')
 
-    monkeypatch.setattr('daecore.memory.engine._get_write_classifier', never)
+    monkeypatch.setattr('daecore.memory.write_classifier.get_write_classifier', never)
 
     result = store.remember('the pool size is ten', now=NOW)
 
@@ -255,7 +255,7 @@ def test_a_bundle_mid_staging_leaves_the_stage_and_its_budget_untouched(store, m
         def classify(self, _content):
             return staging()
 
-    monkeypatch.setattr('daecore.memory.engine._get_write_classifier',
+    monkeypatch.setattr('daecore.memory.write_classifier.get_write_classifier',
                         (lambda: StagingClassifier()) if during_inference else staging)
     worker = store.backend.projection_worker_backend()
     try:

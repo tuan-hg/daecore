@@ -168,11 +168,11 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
     """A fresh write is recalled at once, labelled as unknown rather than as
     lacking the role; recall neither loads a classifier nor waits for one."""
     from daecore.inference.roles import classifier as classifier_module
-    from daecore.memory import engine
+    from daecore.memory import write_classifier
     from daecore.memory.index_projection import record_to_chunk
 
     classifier_calls = []
-    get_classifier = engine._get_write_classifier
+    get_classifier = write_classifier.get_write_classifier
 
     def observed_get_classifier():
         classifier_calls.append('classifier getter')
@@ -185,7 +185,7 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
         raise AssertionError('recall must not load or run the classifier')
 
     monkeypatch.setattr(classifier_module, 'load_default', no_model)
-    monkeypatch.setattr(engine, '_get_write_classifier', observed_get_classifier)
+    monkeypatch.setattr(write_classifier, 'get_write_classifier', observed_get_classifier)
     # Suppressing notify leaves the periodic poll active. This test owns the
     # pending stage, so prevent the worker from starting before opening memory.
     monkeypatch.setattr(OutboxDrainer, 'start', lambda _drainer: None)

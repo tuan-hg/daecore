@@ -328,10 +328,7 @@ class BareDeclaredTypesProvenanceTests(_IsolatedHome):
         from daecore.memory.store import MemoryStore
 
         store = MemoryStore(self._config)
-        with patch(
-            'daecore.memory.engine._get_write_classifier', return_value=None,
-        ):
-            rec = store.remember('a free-form body', content_types=['trap']).record
+        rec = store.remember('a free-form body', content_types=['trap']).record
         assert rec.content_types == ['observation']
         assert rec.declared_types == ['trap']
 
@@ -339,11 +336,8 @@ class BareDeclaredTypesProvenanceTests(_IsolatedHome):
         from daecore.memory.store import MemoryStore
 
         store = MemoryStore(self._config)
-        with patch(
-            'daecore.memory.engine._get_write_classifier', return_value=None,
-        ):
-            rec = store.remember(
-                'a free-form body', content_types=['trap'],
-                declared_types=['legacy-label'],
-            ).record
+        rec = store.remember(
+            'a free-form body', content_types=['trap'],
+            declared_types=['legacy-label'],
+        ).record
         assert rec.declared_types == ['legacy-label']

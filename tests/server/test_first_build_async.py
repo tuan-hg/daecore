@@ -25,7 +25,7 @@ def _settle_build(serving):
 def _prepared_models(monkeypatch):
     from daecore.inference import profile as execution_profile
     from daecore.inference.model import registry
-    from daecore.memory import engine
+    from daecore.memory import write_classifier
 
     class Model:
         def embed(self, texts, **_kwargs):
@@ -37,7 +37,7 @@ def _prepared_models(monkeypatch):
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: Model())
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
 
 
 @pytest.mark.parametrize('failure', [False, RuntimeError('build interrupted')])

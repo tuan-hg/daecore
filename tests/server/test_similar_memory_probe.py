@@ -10,7 +10,7 @@ import pytest
 
 from daecore.inference import profile as execution_profile
 from daecore.inference.model import registry
-from daecore.memory import engine
+from daecore.memory import write_classifier
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.store import MemoryStore
 from daecore.server import lifecycle, model_residency
@@ -64,7 +64,7 @@ def duplicate_context(tmp_path, monkeypatch):
         execution_profile.FLOOR_PROFILE, 'record', None, None,
     ))
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     yield prepare
     for context in contexts:
         context.close()

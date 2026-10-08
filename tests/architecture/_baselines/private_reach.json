@@ -396,11 +396,6 @@
  "daecore.memory.canonical.erasure_ledger": [
   "_resolve_master_key"
  ],
- "daecore.memory.engine": [
-  "_get_write_classifier",
-  "_write_classifier",
-  "_write_classifier_loaded"
- ],
  "daecore.memory.evidence_inspection": [
   "_delivered_queries_payload",
   "_record_payload"

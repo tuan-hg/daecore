@@ -76,7 +76,7 @@ def _call(action: str, *, payload=None, token: str | None = _TOKEN):
 def _pin_ready(monkeypatch) -> None:
     """Settle readiness on the model-free posture: no model assets touched."""
     from daecore.inference import profile as execution_profile
-    from daecore.memory import engine
+    from daecore.memory import write_classifier
 
     monkeypatch.setattr(
         execution_profile,
@@ -84,7 +84,7 @@ def _pin_ready(monkeypatch) -> None:
         lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, 'unconfigured', None, None),
     )
     monkeypatch.setattr(serving_context(), 'warm', lambda: None)
-    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     serving_context().readiness.begin()
 
 
@@ -93,7 +93,7 @@ def _pin_failed(monkeypatch) -> None:
     from daecore.inference import profile as execution_profile
     from daecore.inference.model import assets
     from daecore.inference.model import registry as model_registry
-    from daecore.memory import engine
+    from daecore.memory import write_classifier
 
     monkeypatch.setattr(
         execution_profile,
@@ -107,7 +107,7 @@ def _pin_failed(monkeypatch) -> None:
     )
     monkeypatch.setattr(model_registry, 'embed_bundle', lambda _model: object())
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: False)
-    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     serving_context().readiness.begin()
     assert serving_context().readiness.wait(5).failure_class == 'models-missing'
 
@@ -117,7 +117,7 @@ def _pin_warming(monkeypatch, request) -> None:
     from daecore.inference import profile as execution_profile
     from daecore.inference.model import assets
     from daecore.inference.model import registry as model_registry
-    from daecore.memory import engine
+    from daecore.memory import write_classifier
 
     started = threading.Event()
     release = threading.Event()
@@ -139,7 +139,7 @@ def _pin_warming(monkeypatch, request) -> None:
     monkeypatch.setattr(model_registry, 'embed_bundle', lambda _model: object())
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(serving_context(), 'warm', _warmup)
-    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     # A parked warm thread must never outlive its test.
     request.addfinalizer(release.set)
     serving_context().readiness.begin()

@@ -168,6 +168,7 @@ PUBLIC_MODULES = {
         'daecore.memory.reference',
         'daecore.memory.search',
         'daecore.memory.store',
+        'daecore.memory.write_classifier',
     }),
     'daecore.memory.native_import': frozenset({'daecore.memory.native_import'}),
     'daecore.retrieval': frozenset({

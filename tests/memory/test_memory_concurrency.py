@@ -13,7 +13,6 @@ import threading
 import types
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from daecore.memory.store import MemoryStore
 
@@ -54,10 +53,6 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                     # Each content string is globally unique → 200 distinct records.
                     content = f"thread-{thread_idx}-record-{i:03d}"
                     try:
-                        # The classifier is patched off around the workers:
-                        # this is a file-lock contention test, not a
-                        # classifier-throughput test. Concurrent classifier
-                        # inference has dedicated coverage elsewhere.
                         record = store.remember(
                             content,
                             content_types=["observation"],
@@ -68,16 +63,12 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                         with id_lock:
                             errors.append(exc)
 
-            with mock.patch(
-                'daecore.memory.engine._get_write_classifier',
-                return_value=None,
-            ):
-                t0 = threading.Thread(target=worker, args=(0,))
-                t1 = threading.Thread(target=worker, args=(1,))
-                t0.start()
-                t1.start()
-                t0.join(timeout=30)
-                t1.join(timeout=30)
+            t0 = threading.Thread(target=worker, args=(0,))
+            t1 = threading.Thread(target=worker, args=(1,))
+            t0.start()
+            t1.start()
+            t0.join(timeout=30)
+            t1.join(timeout=30)
 
             self.assertFalse(t0.is_alive() or t1.is_alive(), 'worker join timed out')
             self.assertFalse(errors, f"Worker exceptions: {errors}")

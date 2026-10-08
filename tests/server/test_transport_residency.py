@@ -41,7 +41,7 @@ def classifier_probe(outcome):
     from daecore.daemon.attachments import AttachmentRegistry, install_registry
     from daecore.inference import providers
     from daecore.inference.roles import classifier
-    from daecore.memory import engine
+    from daecore.memory import write_classifier
     from daecore.server import application
     from tests.server._auth_support import ticket_header
 
@@ -65,7 +65,7 @@ def classifier_probe(outcome):
     classifier.load_default = lambda **_kwargs: None if outcome == 'unavailable' else Classifier()
     providers.write_classifier_providers = lambda: ['CPUExecutionProvider']
     before = asyncio.run(read())
-    engine.warm_write_classifier()
+    write_classifier.warm_write_classifier()
     after = asyncio.run(read())
     lifecycle.close_serving()
     print(json.dumps({'before': before, 'after': after, 'attempts': attempts}))

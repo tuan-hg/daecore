@@ -413,8 +413,8 @@ def _model_residency(serving) -> dict:
     except Exception:  # noqa: BLE001 — /health must stay serializable if state is broken
         _embedder_resident = _reranker_resident = _searcher_resident = False
     try:
-        from daecore.memory import engine as _mem_engine
-        _write_classifier_resident = _mem_engine.write_classifier_resident()
+        from daecore.memory import write_classifier
+        _write_classifier_resident = write_classifier.write_classifier_resident()
     except Exception:  # noqa: BLE001 — independent path; a broken read degrades to False
         _write_classifier_resident = False
     return {

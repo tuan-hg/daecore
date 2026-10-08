@@ -342,7 +342,7 @@ class ReadinessCoordinator:
             # Noncritical warm work continues after the boundary settles and
             # never holds recall readiness open.
             try:
-                from daecore.memory.engine import warm_write_classifier
+                from daecore.memory.write_classifier import warm_write_classifier
 
                 warm_write_classifier()
             except Exception:  # noqa: BLE001 — classifier warmth is best-effort

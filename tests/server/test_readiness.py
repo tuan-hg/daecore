@@ -109,7 +109,7 @@ def test_required_readiness_settles_if_warm_worker_cannot_start(monkeypatch):
 @pytest.fixture
 def warm(monkeypatch, request):
     """Replace the warm thread's real work with a test-driven harness."""
-    from daecore.memory import engine
+    from daecore.memory import write_classifier
 
     harness = _Warm()
     monkeypatch.setattr(serving_context(), 'warm', harness.warmup)
@@ -119,7 +119,7 @@ def warm(monkeypatch, request):
     monkeypatch.setattr(serving_context(), 'warmed_posture', lambda: readiness.POSTURE_FULL)
     # Classifier warmth is deliberately noncritical background work; keeping it
     # out means no test pays for (or hangs on) a real ONNX session open.
-    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     # A parked warm thread must never outlive its test.
     request.addfinalizer(harness.release.set)
     return harness

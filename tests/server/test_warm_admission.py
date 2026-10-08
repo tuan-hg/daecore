@@ -21,7 +21,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
     from daecore.inference import profile, providers
     from daecore.inference.model import assets, registry
     from daecore.inference.roles import lora_reranker
-    from daecore.memory import engine
+    from daecore.memory import write_classifier
 
     base = tmp_path / 'index.db'
     configured_server(_BASIC_TOML + f'\n[index]\npath = "{base.as_posix()}"\n')
@@ -61,7 +61,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kwargs: Reranker())
-    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     if blocked_component == 'completion':
         warm = serving.warm
 

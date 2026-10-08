@@ -122,7 +122,7 @@ def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypat
 
     from daecore.inference import profile as execution_profile
     from daecore.inference.model import registry as model_registry
-    from daecore.memory import engine
+    from daecore.memory import write_classifier
     from daecore.server.lifecycle import get_context
     from daecore.server.reads import service
     from tests._helpers.evidence_ids import mem_ref
@@ -144,7 +144,7 @@ def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypat
 
     monkeypatch.setattr(execution_profile, 'active_profile', lambda *_a, **_k: execution_profile.ActiveProfile(execution_profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(model_registry, 'embed_bundle', lambda _model: None)
-    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     monkeypatch.setattr(serving, 'warm', warm)
     monkeypatch.setattr(
         serving, 'cold_component', lambda: None if release.is_set() else 'recall-path',
