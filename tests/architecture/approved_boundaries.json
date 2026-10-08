@@ -21,8 +21,7 @@
         ],
         [
           "daecore.cli.relocate_commands",
-          "daecore.cli.relocate_commands.move",
-          "daecore.cli.relocate_commands.recovery"
+          "daecore.cli.relocate_commands.move"
         ],
         [
           "daecore.cli.retrieval_commands",
@@ -110,20 +109,6 @@
         "workspace"
       ]
     },
-    "cli": {
-      "owner": "cli module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
-      "targets": [
-        "admission",
-        "inference",
-        "observability",
-        "reconcile",
-        "enablement",
-        "server",
-        "workspace"
-      ]
-    },
     "config": {
       "owner": "config module interfaces",
       "reason": "These existing calls run after import and participate in package-level cycles.",
@@ -200,7 +185,6 @@
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "backup",
-        "cli",
         "daemon",
         "observability",
         "retrieval",
@@ -217,16 +201,6 @@
         "config",
         "inference",
         "memory",
-        "storage"
-      ]
-    },
-    "reports": {
-      "owner": "reports module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
-      "targets": [
-        "memory",
-        "observability",
         "storage"
       ]
     },
@@ -278,19 +252,6 @@
         "security",
         "server",
         "sync",
-        "workspace"
-      ]
-    },
-    "status": {
-      "owner": "status module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
-      "targets": [
-        "daemon",
-        "inference",
-        "retrieval",
-        "enablement",
-        "storage",
         "workspace"
       ]
     },

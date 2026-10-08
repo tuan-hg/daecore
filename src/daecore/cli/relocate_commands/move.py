@@ -58,7 +58,7 @@ from daecore.cli.relocate_commands.activation import (
     plan_activation,
     restore_activation,
 )
-from daecore.cli.relocation_state import (
+from daecore.daemon.relocation_state import (
     RelocationResidual,
     RelocationStateError,
     classify_relocation_residual,

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore.cli.relocation_state import (
+from daecore.daemon.relocation_state import (
     RelocationStateError,
     classify_relocation_residual,
     normalize_relocation_path,
@@ -20,8 +20,8 @@ from daecore.cli.relocation_state import (
     read_relocation_marker,
     relocation_paths_equal,
     relocation_staging_path,
+    remove_relocation_residual,
 )
-from daecore.storage.database import invalidate_path
 
 
 def _journal_bound_backups(source: Path, journal_id: str) -> list[Path]:
@@ -445,6 +445,8 @@ def _reactivate_restored_source(
         or not relocation_paths_equal(record.target, target)
     ):
         raise RuntimeError("relocation recovery source marker belongs to another operation")
+    from daecore.storage.database import invalidate_path
+
     marker.unlink()
     invalidate_path(source)
 
@@ -589,7 +591,6 @@ class _HomeRelocationRecoveryAdapter:
         recovery_fence=None,
     ) -> None:
         del recovery_fence
-        import daecore.cli.relocate_commands as _pkg
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
         from daecore.operations.recovery_contracts import OperationRecoveryError
@@ -651,7 +652,7 @@ class _HomeRelocationRecoveryAdapter:
             from daecore.memory.canonical.access_lock import store_access
 
             with store_access(source, operation="store relocate recovery"):
-                _pkg._restore_backup_if_absent(backup, source)
+                _restore_backup_if_absent(backup, source)
                 _reactivate_restored_source(
                     source,
                     target=target,
@@ -664,7 +665,6 @@ class _HomeRelocationRecoveryAdapter:
 
     @classmethod
     def finalize(cls, config, plan, *, operation_context) -> None:
-        import daecore.cli.relocate_commands as _pkg
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
         from daecore.operations.recovery_contracts import OperationRecoveryError
@@ -692,7 +692,7 @@ class _HomeRelocationRecoveryAdapter:
                 residual = classify_relocation_residual(source, target)
                 if residual is None or residual.path != target_state.path:
                     raise OperationRecoveryError("relocation target is not inert at finalize")
-                _pkg.remove_relocation_residual(
+                remove_relocation_residual(
                     residual,
                     source=source,
                     target=target,

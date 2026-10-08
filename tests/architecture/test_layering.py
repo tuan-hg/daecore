@@ -87,7 +87,6 @@ ALLOWED: dict[str, set[str]] = {
         "daemon",
         "doctor",
         "memory",
-        "operations",
         "package_install",
         "reports",
         "retrieval",

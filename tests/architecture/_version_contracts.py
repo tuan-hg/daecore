@@ -510,7 +510,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner=None, rows={
             'src/daecore/backup/checkpoint/contracts.py:CHECKPOINT_SCHEMA_VERSION':
                 'backup.checkpoint',
-            'src/daecore/cli/relocation_state.py:RELOCATION_STATE_SCHEMA_VERSION':
+            'src/daecore/daemon/relocation_state.py:RELOCATION_STATE_SCHEMA_VERSION':
                 'backup.relocation-state',
             'src/daecore/setup/uninstall.py:MANIFEST_SCHEMA': 'setup.uninstall-manifest',
         },
@@ -764,9 +764,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,
         'src/daecore/backup/core.py:writer:schema_version=1': 1,
         'src/daecore/cli/relocate_commands/move.py:writer:schema_version=1': 3,
-        'src/daecore/cli/relocate_commands/recovery.py:reader:schema_version=1': 3,
-        'src/daecore/cli/relocate_commands/recovery.py:writer:schema_version=1': 1,
-        'src/daecore/cli/relocation_state.py:reader:schema_version=1': 2,
+        'src/daecore/daemon/relocation_recovery.py:reader:schema_version=1': 3,
+        'src/daecore/daemon/relocation_recovery.py:writer:schema_version=1': 1,
+        'src/daecore/daemon/relocation_state.py:reader:schema_version=1': 2,
         'src/daecore/operations/rollback_snapshot.py:reader:schema_version=1': 1,
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,

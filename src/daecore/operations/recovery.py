@@ -38,7 +38,7 @@ _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
     (
         "daecore.cli.store.relocate.apply",
         "home-relocation-v1",
-    ): ("daecore.cli.relocate_commands", "HOME_RELOCATION_RECOVERY_ADAPTER"),
+    ): ("daecore.daemon.relocation_recovery", "HOME_RELOCATION_RECOVERY_ADAPTER"),
     (
         "daecore.internal.continuity.transfer.publication",
         "continuity-transfer-publication-v1",

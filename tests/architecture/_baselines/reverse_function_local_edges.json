@@ -57,9 +57,6 @@
  "operations->backup": [
   "operations/recovery.py"
  ],
- "operations->cli": [
-  "operations/recovery.py"
- ],
  "operations->daemon": [
   "operations/admission.py",
   "operations/recovery.py",

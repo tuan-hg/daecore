@@ -117,10 +117,8 @@
   "_SuggestiveParser"
  ],
  "daecore.cli.relocate_commands": [
-  "_journal_bound_backups",
   "_relocate_home_fenced",
   "_relocation_identity_config",
-  "_restore_backup_if_absent",
   "_same_filesystem",
   "_write_retired_marker"
  ],
@@ -247,6 +245,10 @@
   "_daemon_lock_context",
   "_quiesce_and_stop_daemon",
   "_restart_daemon"
+ ],
+ "daecore.daemon.relocation_recovery": [
+  "_journal_bound_backups",
+  "_restore_backup_if_absent"
  ],
  "daecore.daemon.retrieval_client": [
   "_credentials",

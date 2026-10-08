@@ -209,7 +209,7 @@ def test_relocate_plan_reports_exact_sealed_residual_without_deleting_it(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.cli.relocation_state import (
+    from daecore.daemon.relocation_state import (
         publish_relocation_marker,
         relocation_staging_path,
     )
@@ -249,7 +249,7 @@ def test_relocate_rerun_refuses_when_promoted_target_is_the_only_live_copy(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.cli.relocation_state import (
+    from daecore.daemon.relocation_state import (
         payload_tree_sha256,
         publish_relocation_marker,
     )
@@ -311,7 +311,7 @@ def test_relocate_plan_refuses_overlapping_source_and_target(monkeypatch, tmp_pa
 
 def test_relocate_plan_refuses_an_inert_source_home(monkeypatch, tmp_path):
     from daecore.cli import relocate_commands
-    from daecore.cli.relocation_state import publish_relocation_marker
+    from daecore.daemon.relocation_state import publish_relocation_marker
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
@@ -432,7 +432,7 @@ def test_relocate_home_live_move_stops_and_restarts_daemon(tmp_path):
     assert "DAECORE_HOME" in marker_data["instruction"]
     assert len(marker_data["receipt_hash"]) == 64
     assert not (target / "daecore.retired.json").exists()
-    from daecore.cli.relocation_state import relocation_staging_path
+    from daecore.daemon.relocation_state import relocation_staging_path
 
     assert not relocation_staging_path(target).exists()
 
@@ -515,7 +515,7 @@ def test_sealed_residual_cleanup_runs_after_cutover_callback(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.cli.relocation_state import publish_relocation_marker
+    from daecore.daemon.relocation_state import publish_relocation_marker
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
@@ -572,7 +572,7 @@ def test_relative_target_rerun_uses_the_normalized_plan_path(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.cli.relocation_state import (
+    from daecore.daemon.relocation_state import (
         publish_relocation_marker,
         relocation_staging_path,
     )
@@ -619,7 +619,7 @@ def test_staging_residual_rerun_removes_an_allowed_empty_target_shell(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.cli.relocation_state import (
+    from daecore.daemon.relocation_state import (
         publish_relocation_marker,
         relocation_staging_path,
     )
@@ -664,7 +664,7 @@ def test_empty_markerless_staging_rerun_completes_without_a_superseded_journal(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.cli.relocation_state import relocation_staging_path
+    from daecore.daemon.relocation_state import relocation_staging_path
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
@@ -697,7 +697,7 @@ def test_sealed_residual_changed_at_cutover_is_preserved(
     tmp_path,
 ):
     from daecore.cli import relocate_commands
-    from daecore.cli.relocation_state import (
+    from daecore.daemon.relocation_state import (
         RelocationStateError,
         publish_relocation_marker,
     )
@@ -1145,7 +1145,7 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
     happy-path end state.
     """
     from daecore.cli import relocate_commands
-    from daecore.cli.relocation_state import normalize_relocation_path
+    from daecore.daemon.relocation_state import normalize_relocation_path
     from daecore.storage import database
 
     source = tmp_path / "source-home"

@@ -1,17 +1,17 @@
 """Relocation CLI commands.
 
 Package facade: the implementation lives in ``move`` (the live relocation
-sequence) and ``recovery`` (the crash-recovery adapter), and every consumed
-module-level name from the pre-split module is re-exported here.
+sequence), whose consumed module-level names are re-exported here. The
+sealed relocation state and the crash-recovery adapter are the daemon's
+(``daecore.daemon.relocation_state`` and ``daecore.daemon.relocation_recovery``).
 
 Patching through this namespace is honored for the routed collaborator
 seams -- the names the domain modules resolve back through the package at
 call time: ``probe_path_safety``, ``copy_relocation_payload``,
 ``remove_relocation_residual``, ``plan_relocate_home``, ``relocate_home``,
-``_relocate_home_fenced``, ``_same_filesystem``, ``restart_daemon``, and
-``_restore_backup_if_absent``. Any other name binds submodule-locally at
-import time, so rebinding it here does not reach internal callers -- patch
-the owning submodule instead.
+``_relocate_home_fenced``, ``_same_filesystem`` and ``restart_daemon``. Any
+other name binds submodule-locally at import time, so rebinding it here does
+not reach internal callers -- patch the owning module instead.
 """
 from __future__ import annotations
 
@@ -49,26 +49,12 @@ from daecore.cli.relocate_commands.move import (  # noqa: F401
     restart_daemon,
     stop_daemon,
 )
-from daecore.cli.relocate_commands.recovery import (  # noqa: F401
-    HOME_RELOCATION_RECOVERY_ADAPTER,
-    _backup_relocation_target,
-    _HomeRelocationRecoveryAdapter,
-    _journal_bound_backups,
-    _legacy_receipt_matches,
-    _reactivate_restored_source,
-    _recovery_target_state,
-    _relocation_preserved_path,
-    _relocation_recovery_artifact,
-    _RelocationRecoveryTarget,
-    _restore_backup_if_absent,
-    _target_payload_is_subset_of_backup,
-)
 
 # Collaborator bindings owned by this namespace: tests patch the first two
 # here and the domain modules call them back through the package at call
 # time; ``relocation_staging_path`` is a read-only re-export tests use to
 # compute expected staging paths.
-from daecore.cli.relocation_state import (  # noqa: F401
+from daecore.daemon.relocation_state import (  # noqa: F401
     copy_relocation_payload,
     relocation_staging_path,
     remove_relocation_residual,
@@ -76,7 +62,6 @@ from daecore.cli.relocation_state import (  # noqa: F401
 from daecore.storage.database import probe_path_safety  # noqa: F401
 
 __all__ = [
-    "HOME_RELOCATION_RECOVERY_ADAPTER",
     "RELOCATE_SCHEMA_VERSION",
     "ActivationError",
     "ActivationPlan",

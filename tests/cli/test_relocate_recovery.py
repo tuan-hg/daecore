@@ -10,13 +10,13 @@ from pathlib import Path
 import pytest
 
 from daecore.cli.relocate_commands import (
-    HOME_RELOCATION_RECOVERY_ADAPTER as ADAPTER,
-)
-from daecore.cli.relocate_commands import (
-    _journal_bound_backups,
     _relocation_identity_config,
     _write_retired_marker,
 )
+from daecore.daemon.relocation_recovery import (
+    HOME_RELOCATION_RECOVERY_ADAPTER as ADAPTER,
+)
+from daecore.daemon.relocation_recovery import _journal_bound_backups
 from daecore.operations.context import current_operation_context
 from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
@@ -151,12 +151,12 @@ class HomeRelocationRecoveryTests:
         interrupted_move,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from daecore.cli import relocate_commands
-        from daecore.cli.relocation_state import read_relocation_marker
+        from daecore.daemon import relocation_recovery
+        from daecore.daemon.relocation_state import read_relocation_marker
 
         config, source, _backup, target = interrupted_move
         plan = ADAPTER.inspect(config, _request())
-        real_restore = relocate_commands._restore_backup_if_absent
+        real_restore = relocation_recovery._restore_backup_if_absent
         restores: list[Path] = []
 
         def observe_restore(backup: Path, restore_source: Path) -> None:
@@ -168,7 +168,7 @@ class HomeRelocationRecoveryTests:
             real_restore(backup, restore_source)
 
         monkeypatch.setattr(
-            relocate_commands,
+            relocation_recovery,
             "_restore_backup_if_absent",
             observe_restore,
         )
@@ -213,7 +213,7 @@ class HomeRelocationRecoveryTests:
         relocate_authority: None,
         interrupted_move,
     ) -> None:
-        from daecore.cli.relocation_state import (
+        from daecore.daemon.relocation_state import (
             payload_tree_sha256,
             publish_final_receipt,
         )
@@ -260,7 +260,7 @@ class HomeRelocationRecoveryTests:
         relocate_authority: None,
         interrupted_move,
     ) -> None:
-        from daecore.cli.relocation_state import (
+        from daecore.daemon.relocation_state import (
             payload_tree_sha256,
             publish_relocation_marker,
         )
@@ -354,7 +354,7 @@ class HomeRelocationRecoveryTests:
         relocate_authority: None,
         interrupted_move,
     ) -> None:
-        from daecore.cli.relocation_state import relocation_staging_path
+        from daecore.daemon.relocation_state import relocation_staging_path
 
         config, source, _backup, target = interrupted_move
         shutil.rmtree(target)
@@ -381,7 +381,7 @@ class HomeRelocationRecoveryTests:
         relocate_authority: None,
         interrupted_move,
     ) -> None:
-        from daecore.cli.relocation_state import publish_relocation_marker
+        from daecore.daemon.relocation_state import publish_relocation_marker
 
         config, source, backup, target = interrupted_move
         shutil.rmtree(target)
@@ -537,7 +537,7 @@ class HomeRelocationRecoveryTests:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A sealed target receipt resolves the journal-bound source home."""
-        from daecore.cli.relocation_state import (
+        from daecore.daemon.relocation_state import (
             payload_tree_sha256,
             publish_final_receipt,
         )

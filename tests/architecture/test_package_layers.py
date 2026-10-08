@@ -21,12 +21,12 @@ the build-time placement decision; the sessions that run models; the three
 model roles; and the flows above them: model preparation, status and progress,
 and the assurance plug-ins.
 
-Daemon: the pidfile, daemon identity, drain, the update state record and the
-version helpers; the maintenance records, runtime custody and the uninstall
-transaction, whose loops stay inside them; the runtime switch steps, the update's
-staging, status and the spawn guard; process control; the maintenance drivers
-above it (the fence, recovery, quiescence and the continuation adapter); the
-update transaction; the flows that start it, activation and automatic recovery;
+Daemon: the pidfile, daemon identity, drain, the sealed relocation state, the
+update state record and the version helpers; the maintenance records, runtime
+custody and the uninstall transaction, whose loops stay inside them; the runtime
+switch steps, the update's staging, status and the spawn guard; process control;
+the maintenance drivers above it (the fence, recovery, quiescence, and the
+continuation and home-relocation recovery adapters); the update transaction; the flows that start it, activation and automatic recovery;
 and the retrieval client, which demand-starts the daemon. The daemon's services
 take the top layer together, since no layered module imports them.
 """
@@ -44,6 +44,7 @@ LAYERS = {
             'daecore.daemon.drain',
             'daecore.daemon.identity',
             'daecore.daemon.pidfile',
+            'daecore.daemon.relocation_state',
             'daecore.daemon.update_state',
             'daecore.daemon.version_policy',
         ),
@@ -64,6 +65,7 @@ LAYERS = {
             'daecore.daemon.fence',
             'daecore.daemon.quiescence',
             'daecore.daemon.recovery',
+            'daecore.daemon.relocation_recovery',
         ),
         'update_transaction': ('daecore.daemon.update_transaction',),
         'flows': ('daecore.daemon.activation', 'daecore.daemon.automatic_recovery'),
