@@ -360,11 +360,11 @@ def converge_projection(
     unchanged embedding identity and content.
     """
     from daecore.inference.model.registry import embed_model_fingerprint
+    from daecore.inference.profile import embed_compat_mismatch
     from daecore.memory.consent import consent_state, imported_record_is_eligible
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, OutboxDrainer
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Authority, Effect
-    from daecore.retrieval.freshness import embed_compat_mismatch
     from daecore.storage.index.generations import generation_lease, index_exists
 
     if current_operation_context() is not fence.operation_context:

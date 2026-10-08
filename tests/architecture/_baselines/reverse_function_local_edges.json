@@ -52,7 +52,6 @@
   "memory/reclassification.py"
  ],
  "memory->retrieval": [
-  "memory/index_projection.py",
   "memory/reclassification.py"
  ],
  "operations->backup": [

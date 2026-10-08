@@ -409,61 +409,6 @@ def _build_contract_meta_mismatches(conn, geometry) -> dict[str, tuple[str | Non
     }
 
 
-def embed_compat_mismatch(conn) -> str | None:
-    """Why live chunk inserts may not embed into this index, or ``None``.
-
-    The delta path embeds with the ACTIVE profile's corpus realization; those
-    vectors may enter the served generation only when its complete execution
-    identity matches the active corpus writer. Compatibility alone permits a
-    query/corpus pairing; it does not permit mixing corpus realizations inside
-    one generation.
-    """
-    stored = metadata.get_meta(conn, "embed_compat_contract")
-    stored_provider = metadata.get_meta(conn, "corpus_embed_provider")
-    stored_corpus = metadata.get_meta(conn, "corpus_embed_realization")
-    stored_query = metadata.get_meta(conn, "query_embed_realization")
-    if not all((stored, stored_provider, stored_corpus, stored_query)):
-        return (
-            "index has no complete embedding execution identity; live updates "
-            "are paused until `daecore refresh --all` rebuilds it"
-        )
-    from daecore.inference.profile import (
-        ModelRole,
-        active_profile,
-        get_compatibility_contract,
-    )
-
-    active = active_profile()
-    contract = active.profile.embedding_compatibility
-    corpus_placement = active.profile.placement(ModelRole.CORPUS_EMBEDDING)
-    corpus = corpus_placement.realization
-    query = active.profile.placement(ModelRole.QUERY_EMBEDDING).realization
-    if stored != contract.contract_id:
-        return (
-            f"index vectors record embedding-compatibility contract {stored!r} "
-            f"but the active profile serves {contract.contract_id!r}; live "
-            "updates are paused until `daecore refresh --all` rebuilds the index"
-        )
-    registered = get_compatibility_contract(stored)
-    if registered is None or not registered.approves_corpus(corpus):
-        return (
-            f"the active corpus-embedding realization {corpus!r} is not "
-            f"approved by compatibility contract {stored!r}; run "
-            "`daecore refresh --all`"
-        )
-    if (
-        stored_provider != corpus_placement.provider
-        or stored_corpus != corpus
-        or stored_query != query
-    ):
-        return (
-            "the active embedding execution does not match the realization "
-            "that produced this index; live updates are paused until "
-            "`daecore refresh --all` rebuilds the runtime/index pair"
-        )
-    return None
-
-
 def _read_existing_embeddings(
     conn,
     embedder_model: str | None = None,

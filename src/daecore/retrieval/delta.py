@@ -9,6 +9,7 @@ from pathlib import Path
 
 from daecore.config import Config
 from daecore.file_hash import sha256_file
+from daecore.inference import profile as execution_profile
 from daecore.parsers import expand_paths
 from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import discovery, facets
@@ -483,7 +484,7 @@ def _check_index_contracts(conn, geometry) -> None:
             "index passage geometry or document rules do not match this "
             f"runtime ({mismatched_contracts}); run `daecore refresh --all`"
         )
-    compat_fault = freshness.embed_compat_mismatch(conn)
+    compat_fault = execution_profile.embed_compat_mismatch(conn)
     if compat_fault:
         raise errors.EmbeddingCompatibilityMismatchError(compat_fault)
 
@@ -899,7 +900,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     except Exception:  # noqa: BLE001 - an unreadable index is the delta's to report
         return None
     try:
-        if freshness.embed_compat_mismatch(conn):
+        if execution_profile.embed_compat_mismatch(conn):
             return None
         rows = conn.execute(
             "SELECT input_content_sha256 FROM ingestion_report_entries "

@@ -26,6 +26,7 @@ from unittest import mock
 import pytest
 
 from daecore.config import ArchiveConfig, Config, LiveReindexConfig, SourceConfig
+from daecore.inference import profile as execution_profile
 from daecore.retrieval import delta, freshness, workspace_resolution
 from daecore.retrieval.build import facets, global_build
 from daecore.retrieval.build import source as build_source
@@ -630,7 +631,7 @@ class UnchangedProjectionShortCircuitTests:
         """The delta refuses an index whose embedding identity moved and the
         watcher pauses on that refusal; a replay must not hide the drift."""
         with mock.patch.object(
-            freshness, "embed_compat_mismatch", return_value="contract moved",
+            execution_profile, "embed_compat_mismatch", return_value="contract moved",
         ):
             assert delta.unchanged_source_projection(self.cfg, self.f) is None
 
