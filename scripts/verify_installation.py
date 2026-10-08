@@ -154,14 +154,18 @@ def _bound_artifact(packages: Path, entry: dict, kind: str) -> Path:
     return path
 
 
-def _resolve_artifacts(manifest_path: Path) -> tuple[Path, Path, dict]:
-    """Read the custody manifest and bind the exact bytes it attests to."""
+def _resolve_artifacts(manifest_path: Path, *, baseline: bool = False) -> tuple[Path, Path, dict]:
+    """Read the custody manifest and bind the exact bytes it attests to.
+
+    A baseline was released under its own content rules, so only its custody
+    is checked; the candidate is also held to this release's contents.
+    """
     try:
         payload = json.loads(manifest_path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as exc:
         raise SystemExit(f'custody manifest is unreadable: {exc}') from exc
     packages = manifest_path.parent / 'packages'
-    problems = release_custody.verify_bundle(payload, packages)
+    problems = release_custody.verify_bundle(payload, packages, require_contents=not baseline)
     if problems:
         summary = '; '.join(problems[:8])
         if len(problems) > 8:
@@ -325,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
         baseline_manifest = args.baseline_manifest.resolve()
         if not baseline_manifest.is_file():
             raise SystemExit(f'no baseline custody manifest at {baseline_manifest}')
-        baseline = _resolve_artifacts(baseline_manifest)
+        baseline = _resolve_artifacts(baseline_manifest, baseline=True)
 
     try:
         tooling_root = tooling.ensure_root(args.tooling_root)

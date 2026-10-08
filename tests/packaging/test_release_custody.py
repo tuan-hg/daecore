@@ -339,6 +339,26 @@ def test_source_archive_missing_a_wheel_build_input_fails(build_release, tmp_pat
         )
     assert [problem for problem in build_release.verify_bundle(manifest, packages)
             if problem.startswith(refusal)] != []
+    # A baseline built before this input was required is still bound by its own custody.
+    assert build_release.verify_bundle(manifest, packages, require_contents=False) == []
+
+
+def test_a_baseline_may_ship_what_this_build_now_leaves_out(build_release, tmp_path: Path) -> None:
+    # Released before the build left the evaluation package out.
+    packages, manifest = make_bundle(
+        build_release, tmp_path, payload={**RUNTIME_PAYLOAD, 'daecore/eval/__init__.py': b'EVAL = 1\n'},
+    )
+    assert any('evaluation package' in problem for problem in build_release.verify_bundle(manifest, packages))
+    assert build_release.verify_bundle(manifest, packages, require_contents=False) == []
+    # Hygiene still binds a baseline: cached bytecode is refused either way.
+    packages, manifest = make_bundle(
+        build_release, tmp_path / 'cached',
+        payload={**RUNTIME_PAYLOAD, 'daecore/__pycache__/stale.cpython-312.pyc': b'\x00'},
+    )
+    assert any(
+        'bytecode' in problem
+        for problem in build_release.verify_bundle(manifest, packages, require_contents=False)
+    )
 
 
 def test_missing_template_directory_fails(build_release, tmp_path: Path) -> None:
@@ -567,13 +587,14 @@ def test_verify_accepts_an_untouched_bundle(build_release, tmp_path: Path) -> No
     assert build_release.verify_bundle(manifest, packages) == []
 
 
-def test_verify_detects_artifact_byte_tampering(build_release, tmp_path: Path) -> None:
+@pytest.mark.parametrize('require_contents', [True, False])
+def test_verify_detects_artifact_byte_tampering(build_release, tmp_path: Path, require_contents) -> None:
     packages, manifest = make_bundle(build_release, tmp_path)
     wheel_path = packages / manifest['artifacts']['wheel']['filename']
     with wheel_path.open('ab') as handle:
         handle.write(b'tamper')
 
-    problems = build_release.verify_bundle(manifest, packages)
+    problems = build_release.verify_bundle(manifest, packages, require_contents=require_contents)
 
     assert any('SHA-256' in problem for problem in problems)
     assert any('bytes, manifest records' in problem for problem in problems)

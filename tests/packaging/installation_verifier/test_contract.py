@@ -226,6 +226,35 @@ def test_artifact_resolution_refuses_a_manifest_custody_never_validated(
         verify_installation._resolve_artifacts(manifest)
 
 
+@pytest.mark.parametrize('omitted', ['build input', 'runtime module'])
+def test_a_baseline_is_bound_by_its_custody_not_by_the_candidates_contents(
+    tmp_path, monkeypatch, build_release, verify_installation, omitted,
+) -> None:
+    from tests.packaging.test_release_custody import RUNTIME_PAYLOAD, SDIST_METADATA, make_bundle
+
+    # Released before the candidate required this content.
+    if omitted == 'build input':
+        monkeypatch.delitem(SDIST_METADATA, 'scripts/relay_bundle.py')
+        packages, payload = make_bundle(build_release, tmp_path)
+        refusal = 'wheel build inputs'
+    else:
+        packages, payload = make_bundle(build_release, tmp_path, payload={
+            name: data for name, data in RUNTIME_PAYLOAD.items() if name != 'daecore/relay_support/protocol.py'
+        })
+        refusal = 'missing required release payload'
+    manifest = tmp_path / 'release-custody.json'
+    manifest.write_text(json.dumps(payload), encoding='utf-8')
+
+    with pytest.raises(SystemExit, match=refusal):
+        verify_installation._resolve_artifacts(manifest)
+    wheel, sdist, _ = verify_installation._resolve_artifacts(manifest, baseline=True)
+    assert wheel.parent == sdist.parent == packages
+    with sdist.open('ab') as handle:
+        handle.write(b'tamper')
+    with pytest.raises(SystemExit, match='SHA-256'):
+        verify_installation._resolve_artifacts(manifest, baseline=True)
+
+
 def test_receipt_artifact_facts_bind_manifest_source_and_release_disposition(
     tmp_path,
     verify_installation,

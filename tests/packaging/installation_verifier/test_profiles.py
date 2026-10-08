@@ -416,6 +416,28 @@ def test_update_profile_requires_an_explicit_baseline(verify_installation) -> No
     assert caught.value.code == 2
 
 
+def test_only_the_baseline_manifest_is_bound_by_custody_alone(verify_installation, tmp_path, monkeypatch) -> None:
+    candidate, predecessor, runtime = tmp_path / 'candidate.json', tmp_path / 'baseline.json', tmp_path / 'runtime'
+    candidate.write_text('{}', encoding='utf-8')
+    predecessor.write_text('{}', encoding='utf-8')
+    runtime.mkdir()
+    resolved = []
+
+    def resolve(path, *, baseline=False):
+        resolved.append((path.name, baseline))
+        if len(resolved) == 2:
+            raise SystemExit('both manifests resolved')
+        return tmp_path / 'candidate.whl', tmp_path / 'candidate.tar.gz', {}
+
+    monkeypatch.setattr(verify_installation, '_resolve_artifacts', resolve)
+    with pytest.raises(SystemExit, match='both manifests resolved'):
+        verify_installation.main([
+            '--profile', 'update', '--manifest', str(candidate), '--baseline-manifest', str(predecessor),
+            '--installed-runtime', str(runtime),
+        ])
+    assert resolved == [('candidate.json', False), ('baseline.json', True)]
+
+
 def test_predecessor_wheel_requires_an_explicit_candidate_wheel(verify_installation, capsys) -> None:
     with pytest.raises(SystemExit) as caught:
         verify_installation.main([

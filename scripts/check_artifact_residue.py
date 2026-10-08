@@ -64,6 +64,11 @@ FORBIDDEN_ROOTS: dict[str, str] = {
 # Forbidden path prefixes for surfaces nested under an otherwise shippable root.
 FORBIDDEN_PREFIXES: dict[str, str] = {
     "docs/master-design/": "private design canon",
+}
+
+# Runtime-package paths this source's build leaves out although an earlier
+# release shipped them; a predecessor's own archives are not held to them.
+LAYOUT_PREFIXES: dict[str, str] = {
     # A wheel holds the package at its root; a source archive under src/.
     "daecore/eval/": "evaluation package (build exclusion)",
     "src/daecore/eval/": "evaluation package (build exclusion)",
@@ -152,8 +157,11 @@ def validate_member_name(name: str) -> None:
         raise ArchiveError(f'archive member path has an empty or relative component: {name!r}')
 
 
-def forbidden_path_reason(name: str) -> str | None:
-    """Return why a member path is forbidden, or None when it is allowed."""
+def forbidden_path_reason(name: str, *, layout: bool = True) -> str | None:
+    """Return why a member path is forbidden, or None when it is allowed.
+
+    ``layout`` adds the runtime-package exclusions of this source's build.
+    """
     parts = name.split("/")
     root_reason = FORBIDDEN_ROOTS.get(parts[0])
     if root_reason and len(parts) > 1:
@@ -162,7 +170,7 @@ def forbidden_path_reason(name: str) -> str | None:
         part_reason = FORBIDDEN_PARTS.get(part)
         if part_reason:
             return part_reason
-    for prefix, reason in FORBIDDEN_PREFIXES.items():
+    for prefix, reason in (FORBIDDEN_PREFIXES | (LAYOUT_PREFIXES if layout else {})).items():
         if name.startswith(prefix):
             return reason
     return FORBIDDEN_SUFFIXES.get(Path(name).suffix.lower())

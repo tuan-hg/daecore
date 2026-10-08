@@ -393,8 +393,12 @@ def test_memory_never_imports_eval():
 # A patch target or import_module name ("daecore.relay.tcp_alive") and code run in a child interpreter
 # ("from daecore.relay import ...") name the generated relay as a string.
 _GENERATED_RELAY_STRING = re.compile(r"^daecore\.relay(?:\.|$)|\b(?:from|import)\s+daecore\.relay\b")
-# The installation verifier reads the public contracts of the relay artifact installed in its rehearsal runtime.
-_RELAY_ARTIFACT_READERS = frozenset({"scripts/installation_verifier/runner.py"})
+# The installation verifier reads the public contracts of the relay artifact installed in its rehearsal runtime,
+# from that runtime's own interpreter.
+_RELAY_ARTIFACT_READERS = frozenset({
+    "scripts/installation_verifier/runner.py",
+    "scripts/installation_verifier/scenarios.py",
+})
 
 
 def test_nothing_imports_the_generated_relay():

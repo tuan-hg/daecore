@@ -12,13 +12,16 @@ runtime member is compared by path and SHA-256 of its content, in the wheel's
 coordinates, because the source archive keeps the repository's ``src/`` layout
 while the wheel lays the payload out at its root.
 
-Two categories are excluded, both deliberately:
+Three categories are excluded, all deliberately:
 
 * ``__pycache__`` and ``*.pyc`` — created by running the interpreter, not
   shipped by the wheel, and their absence from the wheel is already enforced by
   the builder;
 * ``*.dist-info/`` — installation metadata that the installer writes, which is
-  not runtime payload and legitimately differs from the archive member.
+  not runtime payload and legitimately differs from the archive member;
+* paths of the runtime package that ``pyproject.toml`` excludes from the build
+  (an evaluation package nothing installed imports, say) — a checkout carries
+  them and no artifact does.
 
 Anything else that differs is a finding, not a tolerance.
 """
@@ -27,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tarfile
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,6 +77,27 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _excluded_from_build(repo_root: Path) -> tuple[str, ...]:
+    """The runtime package's build excludes, in the wheel's coordinates.
+
+    Only plain anchored paths under ``/src/<package>/`` are understood; a glob
+    there is refused rather than applied in part.
+    """
+    pyproject = repo_root / 'pyproject.toml'
+    if not pyproject.is_file():
+        return ()
+    config = tomllib.loads(pyproject.read_text(encoding='utf-8'))
+    anchor = f'/src/{RUNTIME_PACKAGE}/'
+    excluded = []
+    for pattern in config.get('tool', {}).get('hatch', {}).get('build', {}).get('exclude', ()):
+        if not pattern.startswith(anchor):
+            continue
+        if any(char in pattern for char in '*?['):
+            raise ValueError(f'unsupported runtime-package exclusion pattern: {pattern}')
+        excluded.append(pattern.removeprefix('/src/'))
+    return tuple(excluded)
+
+
 def _eligible(path: Path) -> bool:
     if any(part in _EXCLUDED_PARTS for part in path.parts):
         return False
@@ -85,11 +110,16 @@ def source_payload(repo_root: Path) -> dict[str, str]:
     """Digest the checkout's runtime payload in the wheel's coordinates."""
     members: dict[str, str] = {}
     package = repo_root / 'src' / RUNTIME_PACKAGE
+    excluded = _excluded_from_build(repo_root)
     for path in sorted(package.rglob('*')):
         if not path.is_file():
             continue
         relative = path.relative_to(repo_root / 'src')
-        if not _eligible(relative):
+        name = relative.as_posix()
+        # A trailing slash names a directory alone, so it never equals a file's name.
+        if not _eligible(relative) or any(
+            name == item or name.startswith(f"{item.rstrip('/')}/") for item in excluded
+        ):
             continue
         members[relative.as_posix()] = _sha256(path)
     entry = repo_root / 'src' / RUNTIME_ENTRY

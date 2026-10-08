@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,6 +44,12 @@ HOST_CONFIG = (
 HOST_COMMAND = ('C:/Python312/python.exe', 'C:/home/relay/mcp_relay.py')
 HOST_ENV = {'DAECORE_DAEMON_PORT': '61234', 'DAECORE_SPAWN_TIMEOUT': '60'}
 REMEDY = 'daecore relay: no daemon at 127.0.0.1:61234 and could not start one; run `daecore restart` and retry.'
+# A relay that answers the host before its server has started names the remedy too.
+ANSWERED_WITHOUT_TOOLS = (
+    'daecore relay: no daemon answers at 127.0.0.1:61234 yet; Daecore tools appear once it starts '
+    '(run `daecore restart` if they do not).'
+)
+UPDATING = 'daecore relay: a daecore update is in progress; retry after it completes.'
 SERVED = {
     'initialized': True, 'required_tools_present': True, 'first_call_started': 1,
     'first_call_completed': 1, 'first_call_ok': True, 'health_ok': True,
@@ -59,7 +67,12 @@ class _Drive:
 
     By default the server a host request starts cannot recover an
     interrupted update, so the relay names ``daecore restart``, and the
-    restart recovers; ``serve_recovers`` lets the server recover by itself.
+    restart recovers; ``serve_recovers`` lets the server recover by itself,
+    and ``answers_early`` lets the relay answer while that server still
+    runs: it decides at once, or with ``acquires_late`` only once it takes
+    the lock, and finishes against the configuration it reads when the
+    drill next waits. ``host_changed_outcome`` is what such a server reaches
+    with the configuration changed, where that differs from the restart.
     While the configuration differs from the bytes frozen at the crash,
     recovery decides rollback but cannot finish: it writes no result, the
     server refuses, and the restart exits 1. Once the exact bytes are back
@@ -83,7 +96,12 @@ class _Drive:
         self.box = SimpleNamespace(home=home, root=tmp_path, port=61234, profile=profile)
         self.outcome = outcome
         self.changed_outcome = None
+        self.host_changed_outcome = None
         self.serve_recovers = False
+        self.answers_early = False
+        self.acquires_late = False
+        self.late = False
+        self.recovering = False
         self.serve_while_changed = False
         self.serve_after_recovery = True
         self.relay_stderr_while_changed = self.relay_stderr_once_exact = REMEDY
@@ -108,13 +126,13 @@ class _Drive:
         self._journal(name).parent.mkdir(parents=True, exist_ok=True)
         self._journal(name).write_text(json.dumps(value), encoding='utf-8')
 
-    def _recover(self, *, decide: bool = True) -> bool:
+    def _recover(self, *, decide: bool = True, host: bool = False) -> bool:
         """One recovery of the interrupted update: whether it finished."""
         if self._journal('result').exists():
             return True
         status = self.outcome
         if self.config.read_bytes() != CONFIG:
-            status = self.changed_outcome
+            status = (self.host_changed_outcome or self.changed_outcome) if host else self.changed_outcome
             if status is None:
                 if decide:
                     self._write('state', {'schema': 1, 'decision': 'rollback'})
@@ -127,10 +145,19 @@ class _Drive:
         })
         return True
 
+    def _finish_server(self) -> None:
+        """A server the relay left running takes the lock, if it has not, and recovers to its end."""
+        if self.late or self.recovering:
+            self.late = self.recovering = False
+            self._recover(host=True)
+
     def run(self, *args, **kwargs):
         if args[0] == 'restart':
             exact = self.config.read_bytes() == CONFIG
             self.calls.append(('restart', exact))
+            if self.recovering:
+                # The update lock belongs to the recovery still running.
+                return _outcome(returncode=1, accept=kwargs.get('accept', (0,)))
             finished = self._recover(decide=self.restart_decides)
             returncode = (self.restart_returncode if finished else 1) if exact else self.changed_restart_returncode
             return _outcome(returncode=returncode, accept=kwargs.get('accept', (0,)))
@@ -146,6 +173,19 @@ class _Drive:
         return _outcome()
 
     def probe_python(self, script, *, python=None, timeout=120.0):
+        if 'psutil' in script:
+            assert python == self.predecessor, 'the sandbox is read in the predecessor'
+            assert repr(str(self.box.root)) in script, 'the wait watches this sandbox'
+            self.calls.append(('await_quiet', self.config.read_bytes() == CONFIG))
+            self._finish_server()
+            return _outcome(json.dumps({'quiet': True, 'processes': []}))
+        if 'update_in_progress' in script:
+            assert python == self.predecessor, 'the lock is read in the predecessor'
+            assert repr(str(self._journal('result').parent)) in script, "the wait reads this request's journal"
+            self.calls.append(('await_recovery', self.config.read_bytes() == CONFIG))
+            self._finish_server()
+            reached = self._journal('result').exists()
+            return _outcome(json.dumps({'reached': reached, 'ended': reached}))
         self.calls.append(('probe_python', python, 'acquire_exclusive' in script))
         if '_read_request' in script:
             return _outcome(json.dumps({
@@ -159,6 +199,17 @@ class _Drive:
         exact = self.config.read_bytes() == CONFIG
         self.calls.append(('probe_mcp', kwargs['first_call'], exact))
         self.servers.append((kwargs.get('server'), kwargs.get('server_env'), kwargs.get('spawn_timeout')))
+        if self.recovering:
+            return _outcome(returncode=1, stderr=UPDATING), {'initialized': False, 'first_call_started': 0}
+        if self.answers_early and not self._journal('result').exists():
+            if self.acquires_late and not exact:
+                self.late = True
+            else:
+                self.recovering = True
+                self._write('state', {'schema': 1, 'decision': 'rollback'})
+            return _outcome(returncode=1, stderr=ANSWERED_WITHOUT_TOOLS), {
+                'initialized': True, 'required_tools_present': False, 'first_call_started': 1,
+            }
         recovered = self._journal('result').exists() or (self.serve_recovers and self._recover())
         if (recovered and self.serve_after_recovery) or (self.serve_while_changed and not exact):
             return _outcome('{}'), dict(SERVED)
@@ -234,9 +285,10 @@ def test_every_switch_boundary_rolls_back_to_a_serving_unchanged_predecessor(reh
     # relay names only when the server cannot recover: once with the
     # configuration changed, once with its exact bytes back; then a host
     # request is served.
-    assert [call for call in drive.calls if call[0] in {'probe_mcp', 'restart'}] == [
-        ('probe_mcp', 'health', False), ('restart', False),
-        ('probe_mcp', 'health', True), ('restart', True), ('probe_mcp', 'health', True),
+    assert [call for call in drive.calls if call[0] in {'probe_mcp', 'await_quiet', 'await_recovery', 'restart'}] == [
+        ('probe_mcp', 'health', False), ('await_quiet', False), ('restart', False), ('await_quiet', False),
+        ('probe_mcp', 'health', True), ('await_recovery', True), ('restart', True),
+        ('probe_mcp', 'health', True),
     ] * 4
     # Each request runs the host's configured relay, not the launcher, with
     # the host's environment and a longer spawn wait.
@@ -282,6 +334,156 @@ def test_a_server_that_recovers_by_itself_needs_no_remedy(rehearsal):
         assert data['decision_with_changed_configuration']['restart'] is None
 
 
+def test_a_recovery_the_relay_leaves_running_ends_before_it_is_judged(rehearsal):
+    drive = rehearsal.drive
+    drive.answers_early = True
+
+    assert _rehearse(rehearsal) == _predecessor_state()
+
+    assert all(fields['status'] == STATUS_PASSED for _name, fields in drive.rows)
+    # The recovery a request leaves running ends before the configuration
+    # is restored, and again before the result is read; no remedy runs.
+    assert [call for call in drive.calls if call[0] in {'probe_mcp', 'await_quiet', 'await_recovery', 'restart'}] == [
+        ('probe_mcp', 'health', False), ('await_quiet', False),
+        ('probe_mcp', 'health', True), ('await_recovery', True), ('probe_mcp', 'health', True),
+    ] * 4
+    drills = [fields['data'] for name, fields in drive.rows if name.startswith('candidate_rollback')]
+    for data in drills:
+        decided, recovered = data['decision_with_changed_configuration'], data['recovery_with_exact_configuration']
+        assert decided['sandbox_quiet'] is True and decided['held_closed'] is True
+        assert recovered['recovery_ended'] is True and recovered['recovered_through'] == 'host_relay'
+
+
+def test_a_server_that_takes_the_lock_after_the_first_look_is_seen_to_end(rehearsal):
+    drive = rehearsal.drive
+    drive.answers_early = drive.acquires_late = True
+
+    assert _rehearse(rehearsal) == _predecessor_state()
+
+    assert all(fields['status'] == STATUS_PASSED for _name, fields in drive.rows)
+    # The server decides only after the request returns; the drill waits it
+    # out, so no remedy runs and the host path is credited with the decision.
+    assert not [call for call in drive.calls if call[0] == 'restart']
+    drills = [fields['data'] for name, fields in drive.rows if name.startswith('candidate_rollback')]
+    assert [data['decision_with_changed_configuration']['decided_through'] for data in drills] == (
+        ['host_relay'] * 4
+    )
+
+
+def test_the_result_wait_reads_the_journal_before_the_lock(tmp_path):
+    journal = tmp_path / 'journal'
+    journal.mkdir()
+    package = tmp_path / 'stub' / 'daecore'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text('', encoding='utf-8')
+    (package / 'paths.py').write_text('def home():\n    return None\n', encoding='utf-8')
+    # The lock reads free while the result appears: a free lock seen before
+    # the result says nothing about the recovery that wrote it.
+    (package / 'relay.py').write_text(
+        'from pathlib import Path\n'
+        'def update_in_progress(_home):\n'
+        f'    Path({str(journal / "result.json")!r}).write_text("{{}}")\n'
+        '    return False\n',
+        encoding='utf-8',
+    )
+    script = scenarios._RECOVERY_ENDED.format(journal=str(journal), seconds=5)
+    env = {**os.environ, 'PYTHONPATH': str(package.parent)}
+
+    def wait():
+        ran = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, check=True)
+        return json.loads(ran.stdout)
+
+    assert wait() == {'reached': False, 'ended': False}
+    # Read again, the result now precedes the free lock.
+    assert wait() == {'reached': True, 'ended': True}
+
+
+def test_the_quiet_wait_counts_every_process_inside_the_sandbox(tmp_path):
+    box, neighbour = tmp_path / 'box', tmp_path / 'box-neighbour'
+    box.mkdir()
+    neighbour.mkdir()
+    sleeper = 'import sys, time; time.sleep(float(sys.argv[1]))'
+    inside = subprocess.Popen([sys.executable, '-c', sleeper, '4', str(box / 'relay.py')])
+    # A sibling sharing the sandbox's name only as a prefix is not inside it.
+    beside = subprocess.Popen([sys.executable, '-c', sleeper, '60', str(neighbour / 'relay.py')])
+
+    def quiet(seconds):
+        script = scenarios._SANDBOX_QUIET.format(root=str(box), seconds=seconds)
+        ran = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=True)
+        return json.loads(ran.stdout)
+
+    try:
+        assert quiet(0)['processes']
+        assert quiet(30) == {'quiet': True, 'processes': []}
+    finally:
+        inside.kill()
+        beside.kill()
+        inside.wait()
+        beside.wait()
+
+
+def test_the_quiet_wait_sees_a_spawn_by_its_launcher_variable(tmp_path):
+    box = tmp_path / 'box'
+    box.mkdir()
+    # The package starts its daemon with the base interpreter; only this
+    # variable names the sandbox runtime, never the arguments.
+    waiting = (
+        [os.environ['COMSPEC'], '/c', 'ping -n 6 127.0.0.1 > NUL'] if os.name == 'nt' else ['sleep', '5']
+    )
+    spawn = subprocess.Popen(waiting, env={**os.environ, '__PYVENV_LAUNCHER__': str(box / 'python.exe')})
+    try:
+        script = scenarios._SANDBOX_QUIET.format(root=str(box), seconds=0)
+        ran = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=True)
+        assert json.loads(ran.stdout)['processes']
+    finally:
+        spawn.kill()
+        spawn.wait()
+
+
+def test_one_empty_scan_never_counts_as_quiet(tmp_path):
+    box = tmp_path / 'box'
+    stub = tmp_path / 'stub'
+    stub.mkdir()
+    # A parent that has exited before its child appears leaves one empty scan.
+    (stub / 'psutil.py').write_text(
+        'from types import SimpleNamespace\n'
+        'scans = []\n'
+        'def pids():\n'
+        '    return [1]\n'
+        'def process_iter(_attrs):\n'
+        '    scans.append(1)\n'
+        '    if len(scans) == 1:\n'
+        '        return iter([])\n'
+        f'    info = {{"pid": 1, "name": "child", "exe": {str(box / "python.exe")!r}, "cmdline": [], "environ": None}}\n'
+        '    return iter([SimpleNamespace(info=info)])\n',
+        encoding='utf-8',
+    )
+    script = scenarios._SANDBOX_QUIET.format(root=str(box), seconds=2)
+    env = {**os.environ, 'PYTHONPATH': str(stub)}
+    ran = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, check=True)
+    assert json.loads(ran.stdout) == {'quiet': False, 'processes': ['child']}
+
+
+def test_an_empty_scan_while_processes_change_never_counts_as_quiet(tmp_path):
+    stub = tmp_path / 'stub'
+    stub.mkdir()
+    # Every scan finds nothing, but a process starts or exits during each one:
+    # a handoff could have happened between its id snapshot and its reads.
+    (stub / 'psutil.py').write_text(
+        'calls = []\n'
+        'def pids():\n'
+        '    calls.append(1)\n'
+        '    return [len(calls)]\n'
+        'def process_iter(_attrs):\n'
+        '    return iter([])\n',
+        encoding='utf-8',
+    )
+    script = scenarios._SANDBOX_QUIET.format(root=str(tmp_path / 'box'), seconds=2)
+    env = {**os.environ, 'PYTHONPATH': str(stub)}
+    ran = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, check=True)
+    assert json.loads(ran.stdout) == {'quiet': False, 'processes': []}
+
+
 def test_the_configuration_is_restored_when_a_host_request_raises(rehearsal):
     drive = rehearsal.drive
 
@@ -297,8 +499,9 @@ def test_the_configuration_is_restored_when_a_host_request_raises(rehearsal):
 
 @pytest.mark.parametrize('defect', [
     'crash_not_injected', 'decided_at_crash', 'no_host_command',
-    'committed_while_changed', 'restored_while_changed', 'served_while_changed',
-    'remedy_succeeded_while_changed', 'never_decided',
+    'committed_while_changed', 'restored_while_changed', 'restored_while_changed_by_a_late_server',
+    'served_while_changed',
+    'remedy_succeeded_while_changed', 'never_decided', 'recovery_outlived_the_change',
     'relay_failed_otherwise_while_changed', 'relay_failed_otherwise_once_exact',
     'rolled_forward', 'remedy_failed', 'not_served', 'result_for_another_request', 'result_for_another_id',
     'rolled_back_for_another_cause', 'rolled_back_at_preparation',
@@ -318,6 +521,11 @@ def test_a_drill_fails_unless_the_predecessor_is_fully_restored(rehearsal, monke
     elif defect == 'served_while_changed':
         # The server decided rollback, then served before recovery could finish.
         drive.serve_recovers = drive.serve_while_changed = True
+    elif defect == 'restored_while_changed_by_a_late_server':
+        # Only the host's late server restores with the change in place; the
+        # restart refuses, so a drill that does not wait the server out misses it.
+        drive.answers_early = drive.acquires_late = True
+        drive.host_changed_outcome = 'failed-restored'
     elif defect == 'remedy_succeeded_while_changed':
         drive.changed_restart_returncode = 0
     elif defect == 'never_decided':
@@ -330,6 +538,16 @@ def test_a_drill_fails_unless_the_predecessor_is_fully_restored(rehearsal, monke
             drive.relay_stderr_while_changed = broken
         else:
             drive.relay_stderr_once_exact = broken
+    elif defect == 'recovery_outlived_the_change':
+        # A process the request started never exits.
+        original = drive.probe_python
+
+        def probe_python(script, *, python=None, timeout=120.0):
+            if 'psutil' in script:
+                return _outcome(json.dumps({'quiet': False, 'processes': ['python.exe']}))
+            return original(script, python=python, timeout=timeout)
+
+        drive.probe_python = probe_python
     elif defect == 'remedy_failed':
         # The restart restored the predecessor but did not bring it up.
         drive.restart_returncode = 1

@@ -474,6 +474,28 @@ def test_pipeline_probe_reads_classifier_identity_through_the_installed_rule(tmp
     assert update_probe.snapshot(verify_vectors=False)['classifier_current'] is False
 
 
+def test_checkout_payload_leaves_out_what_the_build_excludes(tmp_path):
+    from installation_verifier import equivalence
+
+    package = tmp_path / "src" / "daecore"
+    (package / "eval").mkdir(parents=True)
+    (package / "__init__.py").write_bytes(b"value = 1\n")
+    (package / "eval" / "harness.py").write_bytes(b"unshipped = True\n")
+    (package / "evaluator.py").write_bytes(b"shipped = True\n")
+    (tmp_path / "pyproject.toml").write_text('[tool.hatch.build]\nexclude = ["eval/**", "/src/daecore/eval"]\n')
+    assert sorted(equivalence.source_payload(tmp_path)) == ["daecore/__init__.py", "daecore/evaluator.py"]
+
+    # A trailing slash excludes a directory alone, never a file of that name.
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.hatch.build]\nexclude = ["/src/daecore/eval/", "/src/daecore/evaluator.py/"]\n'
+    )
+    assert sorted(equivalence.source_payload(tmp_path)) == ["daecore/__init__.py", "daecore/evaluator.py"]
+
+    (tmp_path / "pyproject.toml").write_text('[tool.hatch.build]\nexclude = ["/src/daecore/**/*.md"]\n')
+    with pytest.raises(ValueError, match="unsupported runtime-package exclusion"):
+        equivalence.source_payload(tmp_path)
+
+
 def test_frozen_source_keeps_the_repeat_update_independent_of_checkout_edits(tmp_path):
     import hashlib
     import io

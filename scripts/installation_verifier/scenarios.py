@@ -1557,6 +1557,109 @@ def _lock_exclusion_readback(drive, *, candidate: Path, predecessor: Path):
 _RECOVERY_SPAWN_TIMEOUT_SEC = 1500
 
 
+# Both probes run in the predecessor's interpreter and poll each second up to
+# the recovery allowance. This one reads the journal's result first, then the
+# update lock through the check that interpreter's relay refuses on.
+_RECOVERY_ENDED = (
+    'import json, time\n'
+    'from pathlib import Path\n'
+    'from daecore import paths\n'
+    'from daecore.relay import update_in_progress\n'
+    'deadline = time.monotonic() + {seconds}\n'
+    'while True:\n'
+    '    seen = Path({journal!r}, "result.json").is_file()\n'
+    '    busy = update_in_progress(paths.home())\n'
+    '    if not busy or time.monotonic() >= deadline:\n'
+    '        break\n'
+    '    time.sleep(1.0)\n'
+    "print(json.dumps({{'reached': seen, 'ended': seen and not busy}}))\n"
+)
+# This one waits until no process runs from the sandbox, names a path in it, or
+# still carries the sandbox runtime in __PYVENV_LAUNCHER__ (CPython clears it at
+# start, its helpers keep it), leaving out itself and the launcher that started it.
+# Two scans a second apart must find nothing, each with the same process ids
+# before and after it, so no parent can hand off to a child unseen in between.
+_SANDBOX_QUIET = (
+    'import json, os, time\n'
+    'import psutil\n'
+    'root = os.path.normcase({root!r})\n'
+    'mine = {{os.getpid(), os.getppid()}}\n'
+    'def inside(text):\n'
+    '    text = os.path.normcase(text or "")\n'
+    '    return text == root or text.startswith(root + os.sep)\n'
+    'def running():\n'
+    '    before = set(psutil.pids())\n'
+    '    found = set()\n'
+    '    for process in psutil.process_iter(["pid", "name", "exe", "cmdline", "environ"]):\n'
+    '        info = process.info\n'
+    '        launcher = (info["environ"] or {{}}).get("__PYVENV_LAUNCHER__")\n'
+    '        if info["pid"] not in mine and any(map(inside, [info["exe"], launcher, *(info["cmdline"] or [])])):\n'
+    '            found.add(info["name"] or "?")\n'
+    '    return sorted(found), set(psutil.pids()) == before\n'
+    'deadline = time.monotonic() + {seconds}\n'
+    'quiet_scans = 0\n'
+    'while True:\n'
+    '    found, steady = running()\n'
+    '    quiet_scans = quiet_scans + 1 if steady and not found else 0\n'
+    '    if quiet_scans >= 2 or time.monotonic() >= deadline:\n'
+    '        break\n'
+    '    time.sleep(1.0)\n'
+    "print(json.dumps({{'quiet': quiet_scans >= 2, 'processes': found}}))\n"
+)
+
+
+def _predecessor_probe(drive, predecessor: Path, script: str) -> dict:
+    outcome = drive.probe_python(script, python=predecessor, timeout=_RECOVERY_SPAWN_TIMEOUT_SEC + 60)
+    try:
+        observed = json.loads(outcome.stdout) if outcome.ok else {}
+    except ValueError:
+        observed = {}
+    return observed if isinstance(observed, dict) else {}
+
+
+def _await_quiet(drive, predecessor: Path) -> dict:
+    """Wait until every process in the sandbox has exited: ``{'quiet', 'processes'}``.
+
+    A relay answers the host within its handshake allowance and leaves the
+    server it started running, so a host request can return before that
+    server has recovered, or even taken the update lock. Once nothing runs
+    from the sandbox, no recovery is left to change the journal. Quiet must
+    hold across two scans that each saw the same process ids throughout, so a
+    parent that hands off to its child and exits is still seen. Work
+    dispatched outside the sandbox, and a base-interpreter spawn whose
+    arguments never name the sandbox once its helpers have exited, are beyond
+    this sight. ``processes`` names what was still running when the allowance
+    ran out.
+    """
+    observed = _predecessor_probe(
+        drive, predecessor, _SANDBOX_QUIET.format(root=str(drive.box.root), seconds=_RECOVERY_SPAWN_TIMEOUT_SEC),
+    )
+    processes = observed.get('processes')
+    return {
+        'quiet': observed.get('quiet') is True,
+        'processes': processes if isinstance(processes, list) else None,
+    }
+
+
+def _await_recovery(drive, predecessor: Path, journal_id: object) -> dict[str, bool]:
+    """Wait until a recovery has journaled its result and then ended: ``{'reached', 'ended'}``.
+
+    ``ended`` holds only when the result was read before the update lock was
+    seen free, so the recovery holding the lock when it wrote it has released
+    it; its candidate child runs in that holder's custody unless the holder
+    died. With no result and no live updater the wait stops at once, leaving
+    any remedy to the drill. A server that has not yet taken the lock is
+    missed then, and the remedy contends with it and fails the drill: a
+    spurious failure, never a false pass.
+    """
+    if not isinstance(journal_id, str) or not _LOWER_HEX_32.fullmatch(journal_id):
+        return {'reached': False, 'ended': False}
+    observed = _predecessor_probe(drive, predecessor, _RECOVERY_ENDED.format(
+        journal=str(drive.box.home / 'recovery' / 'updates' / journal_id), seconds=_RECOVERY_SPAWN_TIMEOUT_SEC,
+    ))
+    return {'reached': observed.get('reached') is True, 'ended': observed.get('ended') is True}
+
+
 def _host_request(drive, host: tuple[tuple[str, ...], dict[str, str]]):
     """One MCP request through the command the host is configured with."""
     server, server_env = host
@@ -1593,11 +1696,15 @@ def _exercise_forced_rollbacks(
     starts the selected runtime's server. When that server cannot recover
     the update and the relay gives up naming ``daecore restart``, the drill
     runs that remedy; the receipt records which path decided and which
-    recovered. With the configuration changed, recovery must decide
+    recovered. A relay may answer the host before the server it started
+    has finished, or even begun, recovering, so with the configuration
+    changed the drill waits until every process in the sandbox has exited,
+    and after the restore until the journal holds the result and the
+    update lock is free after it. With the configuration changed, recovery must decide
     rollback, yet can neither certify the candidate nor reopen the
     predecessor, whose identity was frozen with the old configuration:
-    no result may be written, no request served, and the restart must
-    refuse. Once the exact configuration bytes are back, recovery must
+    no result may be written, no request served, and a restart, when one
+    runs, must refuse. Once the exact configuration bytes are back, recovery must
     restore the predecessor, verified by the candidate's code, with a
     result bound to this request and naming the configuration change:
     ``runtime/current`` must name the predecessor's managed runtime again,
@@ -1635,15 +1742,24 @@ def _exercise_forced_rollbacks(
         config.write_bytes(original + f'\n# changed after the update was interrupted at {boundary}\n'.encode())
         try:
             changed_outcome, changed_payload = _host_request(drive, host)
+            served_while_changed = _mcp_probe_passed(changed_outcome, changed_payload)
+            # The change stands until whatever the request started has exited;
+            # a request already served has failed the drill without waiting.
+            changed_quiet = (
+                {'quiet': False, 'processes': None} if served_while_changed
+                else _await_quiet(drive, predecessor)
+            )
             changed_restart = None
             # Where the relay could not recover, follow the remedy it printed;
             # a relay that failed some other way gets no restart to hide it.
             if (
-                (_update_journal(drive, journal_id, 'state') or {}).get('decision') != 'rollback'
+                changed_quiet['quiet']
+                and (_update_journal(drive, journal_id, 'state') or {}).get('decision') != 'rollback'
                 and _update_journal(drive, journal_id, 'result') is None
                 and _relay_named_restart_remedy(changed_outcome)
             ):
                 changed_restart = drive.run('restart', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC, accept=(1,))
+                changed_quiet = _await_quiet(drive, predecessor)
             decision = (_update_journal(drive, journal_id, 'state') or {}).get('decision')
             while_changed = _update_journal(drive, journal_id, 'result')
         finally:
@@ -1651,16 +1767,14 @@ def _exercise_forced_rollbacks(
         decided_rollback = decision == 'rollback'
         # Recovery can finish neither direction while the change stands.
         held_closed = bool(
-            decided_rollback and while_changed is None
-            and not _mcp_probe_passed(changed_outcome, changed_payload)
+            decided_rollback and changed_quiet['quiet'] and while_changed is None
+            and not served_while_changed
             and (changed_restart is None or changed_restart.returncode == 1)
         )
         restore_outcome, restore_payload = _host_request(drive, host)
+        restore_wait = _await_recovery(drive, predecessor, journal_id)
         restore_restart = None
-        if (
-            _update_journal(drive, journal_id, 'result') is None
-            and _relay_named_restart_remedy(restore_outcome)
-        ):
+        if not restore_wait['reached'] and _relay_named_restart_remedy(restore_outcome):
             restore_restart = drive.run('restart', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC)
         served_outcome, served_payload = _host_request(drive, host)
         served = _mcp_probe_passed(served_outcome, served_payload)
@@ -1728,11 +1842,14 @@ def _exercise_forced_rollbacks(
                     ),
                     'decision': decision,
                     'update_status': (while_changed or {}).get('status'),
+                    'sandbox_quiet': changed_quiet['quiet'],
+                    'still_running': changed_quiet['processes'],
                     'held_closed': held_closed,
                 },
                 'recovery_with_exact_configuration': {
                     'host_request': _host_request_evidence(restore_outcome, restore_payload),
                     'restart': restore_restart.receipt_evidence() if restore_restart else None,
+                    'recovery_ended': restore_wait['ended'],
                     'recovered_through': (
                         ('restart' if restore_restart else 'host_relay') if restored else None
                     ),
