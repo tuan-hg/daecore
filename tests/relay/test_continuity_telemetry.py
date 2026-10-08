@@ -16,6 +16,7 @@ import pytest
 
 from daecore import relay as mcp_relay
 from daecore.scripts import mcp_launcher
+from tests.relay._support import stub_reachable_daemon
 
 
 def _frames(count: int) -> io.StringIO:
@@ -294,10 +295,7 @@ class DrainingRecoveryTests:
         assert spawned == [True]
 
     def test_the_handshake_does_not_wait_for_a_drain(self, monkeypatch):
-        monkeypatch.setattr(mcp_relay, 'tcp_alive', lambda *a, **k: True)
-        monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: False)
-        monkeypatch.setattr(mcp_relay, '_update_in_progress', lambda: False)
-        monkeypatch.setattr(mcp_relay, '_local_daemon_identity', lambda *a, **k: True)
+        stub_reachable_daemon(mcp_relay, monkeypatch)
 
         def _draining(*_a, **_k):
             raise mcp_relay._DaemonUnreachable('draining', never_sent=True, draining=True)
