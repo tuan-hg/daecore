@@ -153,7 +153,7 @@ def test_removal_finishes_after_a_crash_between_authority_and_registry(installat
 def test_automatic_removal_cannot_publish_without_a_new_absence_check(installation):
     from dataclasses import replace
 
-    from daecore.workspace.registry import replace_workspace_if_current
+    from daecore.workspace.config_transaction import replace_workspace_if_current
 
     first, _second, base, _memory = installation
     missing = replace(first, availability='missing', missing_since=1)
@@ -169,7 +169,7 @@ def test_automatic_removal_cannot_publish_without_a_new_absence_check(installati
 def test_explicit_removal_takes_over_an_automatic_pending_intent(installation):
     from dataclasses import replace
 
-    from daecore.workspace.registry import replace_workspace_if_current
+    from daecore.workspace.config_transaction import replace_workspace_if_current
 
     first, _second, _base, _memory = installation
     missing = replace(first, availability='missing', missing_since=1)

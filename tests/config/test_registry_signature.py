@@ -126,7 +126,7 @@ def test_disabled_toggle_does_not_change_signature(_isolate_config_env):
     write_authority(home, workspace_ids=("ws-a",))
     before = _sig(home)
 
-    from daecore.workspace.registry import set_workspace_disabled
+    from daecore.workspace.config_transaction import set_workspace_disabled
 
     set_workspace_disabled("ws-a", True)
     assert _sig(home) == before, "disable/enable must not perturb identity"

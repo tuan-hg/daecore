@@ -31,6 +31,7 @@ from pathlib import Path
 
 from daecore.paths import home
 from daecore.workspace.identity import root_key
+from daecore.workspace.scope import WorkspaceScope, resolve_request_scope
 
 REGISTRY_VERSION = 3
 REGISTRY_SIGNATURE_VERSION = 1
@@ -607,79 +608,6 @@ def register_workspace(
     return updated
 
 
-def set_workspace_disabled(workspace_id: str, disabled: bool) -> WorkspaceEntry:
-    """Flip one registered workspace's availability and persist the registry.
-
-    Returns the updated entry. Raises ValueError for an unknown workspace id.
-    The flag is outside `Registry.signature()`, so the toggle never reads as a
-    membership change to index or config identity.
-    """
-    from daecore.operations.contract import Authority, Effect
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-    from daecore.workspace.config_transaction import configuration_writer_locks
-
-    with domain_authority_scope(
-        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION,
-        effect=Effect.MUTATE,
-    ):
-        with configuration_writer_locks(recover=True):
-            current = load_registry()
-            existing = current.get(workspace_id)
-            if existing is None:
-                raise ValueError(
-                    f'workspace {workspace_id!r} is not registered'
-                )
-            if existing.availability == 'removing' and not existing.missing_since:
-                raise ValueError('workspace removal is already in progress')
-            if existing.disabled == disabled:
-                return existing
-            # Disable cancels expiry; enable cannot revive an old deadline.
-            updated_entry = dataclasses.replace(
-                existing, disabled=disabled, missing_since=0.0,
-                availability_revision=existing.availability_revision + 1,
-                availability=(
-                    'missing' if existing.availability == 'removing'
-                    else 'catchup' if not disabled and existing.availability == 'available'
-                    else existing.availability
-                ),
-            )
-            updated = Registry(
-                workspaces=tuple(
-                    updated_entry if p.workspace_id == workspace_id else p
-                    for p in current.workspaces
-                ),
-                registry_version=current.registry_version,
-            )
-            _save_registry_unlocked(updated)
-    return updated_entry
-
-
-def replace_workspace_if_current(expected: WorkspaceEntry, replacement: WorkspaceEntry) -> bool:
-    """Publish one observed transition without overwriting an operator or another probe."""
-    from daecore.operations.contract import Authority, Effect
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-    from daecore.workspace.config_transaction import configuration_writer_locks
-
-    if replacement.workspace_id != expected.workspace_id:
-        raise ValueError('a workspace transition cannot change identity')
-    with domain_authority_scope(
-        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION, effect=Effect.MUTATE,
-    ):
-        with configuration_writer_locks(recover=True):
-            registry = load_registry()
-            if registry.get(expected.workspace_id) != expected:
-                return False
-            _save_registry_unlocked(dataclasses.replace(registry, workspaces=tuple(
-                replacement if entry.workspace_id == expected.workspace_id else entry
-                for entry in registry.workspaces
-            )))
-    return True
-
-
 def _toml_str(value: str) -> str:
     """Emit a TOML basic string with the two mandatory escapes (`\\` and `"`)."""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
@@ -722,13 +650,30 @@ def _emit_registry(registry: Registry) -> str:
     return "\n".join(lines)
 
 
+def current_process_scope() -> WorkspaceScope:
+    """The workspace this process's working directory belongs to.
+
+    The CLI adapter's one call. A command run inside a registered checkout is
+    evidence about that checkout exactly the way a stamped MCP request is; a
+    command run anywhere else is honestly unresolved.
+    """
+    try:
+        registry = load_registry()
+    except (OSError, ValueError):
+        return WorkspaceScope.unresolved("registry_unreadable")
+    try:
+        cwd = Path.cwd()
+    except OSError:
+        return WorkspaceScope.unresolved("unusable_request_root")
+    return resolve_request_scope(registry, cwd)
+
+
 __all__ = [
     "WorkspaceEntry",
     "Registry",
     "REGISTRY_VERSION",
     "REGISTRY_SIGNATURE_VERSION",
-    "set_workspace_disabled",
-    "replace_workspace_if_current",
+    "current_process_scope",
     "load_registry",
     "load_registry_cached",
     "project_registry_with_entry",

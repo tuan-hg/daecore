@@ -253,26 +253,6 @@ def resolve_request_scope(registry, request_root) -> WorkspaceScope:
     return WorkspaceScope.of(best)
 
 
-def current_process_scope() -> WorkspaceScope:
-    """The workspace this process's working directory belongs to.
-
-    The CLI adapter's one call. A command run inside a registered checkout is
-    evidence about that checkout exactly the way a stamped MCP request is; a
-    command run anywhere else is honestly unresolved.
-    """
-    from daecore.workspace.registry import load_registry
-
-    try:
-        registry = load_registry()
-    except (OSError, ValueError):
-        return WorkspaceScope.unresolved("registry_unreadable")
-    try:
-        cwd = Path.cwd()
-    except OSError:
-        return WorkspaceScope.unresolved("unusable_request_root")
-    return resolve_request_scope(registry, cwd)
-
-
 def _entry_root_key(entry) -> str:
     """Intake resolved the stored root; scope reads never probe foreign drives."""
     return root_key(entry.root_path)
@@ -494,7 +474,6 @@ __all__ = [
     "command_argument",
     "CORPUS_UNRESOLVED_CODE",
     "ambiguity_rows",
-    "current_process_scope",
     "display_label",
     "resolve_request_scope",
     "resolve_selector",

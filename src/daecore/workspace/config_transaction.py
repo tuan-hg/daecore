@@ -25,6 +25,8 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from daecore.workspace import registry as workspace_registry
+
 SCHEMA_VERSION = 3
 _RECORD_KEYS = frozenset({
     'schema_version',
@@ -605,6 +607,80 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
     return RecoveryOutcome('corrupt', f'unknown intake journal phase {phase!r}')
 
 
+def set_workspace_disabled(workspace_id: str, disabled: bool) -> workspace_registry.WorkspaceEntry:
+    """Flip one registered workspace's availability and persist the registry.
+
+    Returns the updated entry. Raises ValueError for an unknown workspace id.
+    The flag is outside `Registry.signature()`, so the toggle never reads as a
+    membership change to index or config identity.
+    """
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        with configuration_writer_locks(recover=True):
+            current = workspace_registry.load_registry()
+            existing = current.get(workspace_id)
+            if existing is None:
+                raise ValueError(
+                    f'workspace {workspace_id!r} is not registered'
+                )
+            if existing.availability == 'removing' and not existing.missing_since:
+                raise ValueError('workspace removal is already in progress')
+            if existing.disabled == disabled:
+                return existing
+            # Disable cancels expiry; enable cannot revive an old deadline.
+            updated_entry = replace(
+                existing, disabled=disabled, missing_since=0.0,
+                availability_revision=existing.availability_revision + 1,
+                availability=(
+                    'missing' if existing.availability == 'removing'
+                    else 'catchup' if not disabled and existing.availability == 'available'
+                    else existing.availability
+                ),
+            )
+            updated = workspace_registry.Registry(
+                workspaces=tuple(
+                    updated_entry if p.workspace_id == workspace_id else p
+                    for p in current.workspaces
+                ),
+                registry_version=current.registry_version,
+            )
+            workspace_registry._save_registry_unlocked(updated)
+    return updated_entry
+
+
+def replace_workspace_if_current(
+    expected: workspace_registry.WorkspaceEntry,
+    replacement: workspace_registry.WorkspaceEntry,
+) -> bool:
+    """Publish one observed transition without overwriting an operator or another probe."""
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    if replacement.workspace_id != expected.workspace_id:
+        raise ValueError('a workspace transition cannot change identity')
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION, effect=Effect.MUTATE,
+    ):
+        with configuration_writer_locks(recover=True):
+            registry = workspace_registry.load_registry()
+            if registry.get(expected.workspace_id) != expected:
+                return False
+            workspace_registry._save_registry_unlocked(replace(registry, workspaces=tuple(
+                replacement if entry.workspace_id == expected.workspace_id else entry
+                for entry in registry.workspaces
+            )))
+    return True
+
+
 __all__ = [
     'RecoveryOutcome',
     'authority_config_lock_path',
@@ -612,6 +688,8 @@ __all__ = [
     'config_transaction_path',
     'provision_authority',
     'recover_config_transaction',
+    'replace_workspace_if_current',
     'run_intake_transaction',
     'run_removal_transaction',
+    'set_workspace_disabled',
 ]

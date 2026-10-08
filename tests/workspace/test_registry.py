@@ -69,7 +69,7 @@ class TestDisabledFlag:
     def test_round_trips_and_defaults_enabled(self):
         register_workspace(_entry())
         assert load_registry().workspaces[0].disabled is False
-        from daecore.workspace.registry import set_workspace_disabled
+        from daecore.workspace.config_transaction import set_workspace_disabled
 
         updated = set_workspace_disabled("ws-aaa", True)
         assert updated.disabled is True
@@ -84,7 +84,7 @@ class TestDisabledFlag:
         # Availability is not membership: a disable/enable flip must not
         # invalidate index or config identity.
         register_workspace(_entry())
-        from daecore.workspace.registry import set_workspace_disabled
+        from daecore.workspace.config_transaction import set_workspace_disabled
 
         before = load_registry().signature()
         set_workspace_disabled("ws-aaa", True)
@@ -92,7 +92,7 @@ class TestDisabledFlag:
 
     def test_reabsorb_preserves_a_disabled_flag(self):
         register_workspace(_entry(name="old-name"))
-        from daecore.workspace.registry import set_workspace_disabled
+        from daecore.workspace.config_transaction import set_workspace_disabled
 
         set_workspace_disabled("ws-aaa", True)
         register_workspace(_entry(name="new-name"))
@@ -101,7 +101,7 @@ class TestDisabledFlag:
         assert got.disabled is True
 
     def test_unknown_workspace_fails_loud(self):
-        from daecore.workspace.registry import set_workspace_disabled
+        from daecore.workspace.config_transaction import set_workspace_disabled
 
         with pytest.raises(ValueError, match="not registered"):
             set_workspace_disabled("ws-nope", True)

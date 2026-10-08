@@ -75,7 +75,7 @@ class TestResolveWorkspaceIds:
             server.resolve_workspace_selection(selector)
 
     def test_all_compiles_only_enabled_members_including_an_empty_registry(self, tmp_path):
-        from daecore.workspace.registry import set_workspace_disabled
+        from daecore.workspace.config_transaction import set_workspace_disabled
 
         empty = server.resolve_workspace_selection('all')
         assert (empty.state, empty.workspace_ids) == ('pinned', ())
@@ -88,7 +88,7 @@ class TestResolveWorkspaceIds:
         assert server.resolve_workspace_selection('all').workspace_ids == ()
 
     def test_exact_public_names_resolve_and_partial_errors_never_widen(self, tmp_path):
-        from daecore.workspace.registry import set_workspace_disabled
+        from daecore.workspace.config_transaction import set_workspace_disabled
 
         register_workspace(_entry('ws-a', tmp_path / 'a', 'repo-a'))
         register_workspace(_entry('ws-b', tmp_path / 'b', 'repo-b'))

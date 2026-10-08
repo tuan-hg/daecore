@@ -164,7 +164,7 @@ def _cwd_workspace_label() -> str | None:
     update — but it says so on stderr instead of skipping silently.
     """
     try:
-        from daecore.workspace.scope import current_process_scope
+        from daecore.workspace.registry import current_process_scope
         scope = current_process_scope()
         return scope.display_name if scope.resolved else None
     except Exception as exc:  # noqa: BLE001 — fail-soft: a broken probe must never block the update

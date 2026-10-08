@@ -193,7 +193,7 @@ def test_command_stamps_cli_provenance_and_returns_the_typed_result(
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
     monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: object())
     monkeypatch.setattr(
-        'daecore.workspace.scope.current_process_scope',
+        'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),
     )
 
@@ -239,7 +239,7 @@ def test_store_open_failure_is_one_contracted_json_error(monkeypatch, capsys) ->
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
     monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: object())
     monkeypatch.setattr(
-        'daecore.workspace.scope.current_process_scope',
+        'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),
     )
 
@@ -273,7 +273,7 @@ def test_store_access_contention_is_a_typed_busy_failure(
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
     monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: object())
     monkeypatch.setattr(
-        'daecore.workspace.scope.current_process_scope',
+        'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),
     )
 
@@ -306,7 +306,7 @@ def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) 
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
     monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: object())
     monkeypatch.setattr(
-        'daecore.workspace.scope.current_process_scope',
+        'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),
     )
 

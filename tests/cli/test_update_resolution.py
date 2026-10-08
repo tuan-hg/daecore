@@ -176,7 +176,7 @@ class CwdWorkspaceLabelTests:
         err = io.StringIO()
         with (
             mock.patch(
-                "daecore.workspace.scope.current_process_scope",
+                "daecore.workspace.registry.current_process_scope",
                 side_effect=OSError("registry unreadable"),
             ),
             contextlib.redirect_stderr(err),

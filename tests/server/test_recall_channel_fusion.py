@@ -503,7 +503,7 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
 ):
     from daecore.server.attribution import request_cwd
     from daecore.server.reads import service
-    from daecore.workspace.registry import set_workspace_disabled
+    from daecore.workspace.config_transaction import set_workspace_disabled
 
     srv, reranker = fused_recall()
     _qualify_test_reranker(srv, reranker, monkeypatch)

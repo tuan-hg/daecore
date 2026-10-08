@@ -10,12 +10,12 @@ import pytest
 from daecore.daemon.sync_policy import replace_sync_policy
 from daecore.server.workspace_lifecycle import WorkspaceLifecycle
 from daecore.workspace.availability import MISSING_GRACE_SECONDS
-from daecore.workspace.filesystem import root_identity
-from daecore.workspace.registry import (
-    load_registry,
+from daecore.workspace.config_transaction import (
     replace_workspace_if_current,
     set_workspace_disabled,
 )
+from daecore.workspace.filesystem import root_identity
+from daecore.workspace.registry import load_registry
 from tests.workspace.test_removal import installation as encrypted_installation
 
 installation = encrypted_installation

@@ -125,7 +125,7 @@ def cmd_remember(args) -> int:
         MemoryStoreLockTimeout,
         MemoryStoreWriteError,
     )
-    from daecore.workspace.scope import current_process_scope
+    from daecore.workspace.registry import current_process_scope
 
     json_mode = bool(getattr(args, "json", False))
     try:

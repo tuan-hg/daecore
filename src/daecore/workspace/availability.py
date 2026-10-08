@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from daecore.workspace.config_transaction import replace_workspace_if_current
 from daecore.workspace.filesystem import RootObservation
-from daecore.workspace.registry import WorkspaceEntry, replace_workspace_if_current
+from daecore.workspace.registry import WorkspaceEntry
 
 MISSING_GRACE_SECONDS = 7 * 24 * 60 * 60
 

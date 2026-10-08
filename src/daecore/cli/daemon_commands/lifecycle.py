@@ -536,7 +536,8 @@ def _sync_workspace_mirror(entry, *, disabled: bool, reason=None):
 
 def _cmd_workspace_availability(args, *, disable: bool) -> int:
     """`daecore disable <workspace>` / `daecore enable <workspace>`."""
-    from daecore.workspace.registry import load_registry, set_workspace_disabled
+    from daecore.workspace.config_transaction import set_workspace_disabled
+    from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import display_label, selector_argument
 
     token = str(getattr(args, 'workspace', '') or '').strip()

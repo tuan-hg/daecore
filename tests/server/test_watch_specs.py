@@ -309,7 +309,7 @@ def test_workspace_root_return_is_detected_without_an_existing_observer(watched_
 
 
 def test_failed_watch_removal_keeps_ownership_for_retry(watched_corpus, monkeypatch):
-    from daecore.workspace.registry import set_workspace_disabled
+    from daecore.workspace.config_transaction import set_workspace_disabled
 
     service = watched_corpus.serving.watchers
     observer = watched_corpus.observers[-1]

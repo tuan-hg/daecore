@@ -34,8 +34,8 @@ def _report_failure(
 
 
 def _workspace_selection(args, *, allow_all: bool) -> tuple[object, tuple, str]:
-    from daecore.workspace.registry import load_registry
-    from daecore.workspace.scope import current_process_scope, resolve_selector
+    from daecore.workspace.registry import current_process_scope, load_registry
+    from daecore.workspace.scope import resolve_selector
 
     registry = load_registry()
     if allow_all and bool(getattr(args, 'all', False)):

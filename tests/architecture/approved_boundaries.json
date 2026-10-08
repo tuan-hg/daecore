@@ -107,18 +107,6 @@
           "daecore.term.rendering"
         ]
       ]
-    },
-    "workspace": {
-      "owner": "workspace registration",
-      "reason": "Registration, configuration changes and scope lookup share the current interface.",
-      "remove_when": "Remove when their shared lookups no longer call back into the transaction layer.",
-      "groups": [
-        [
-          "daecore.workspace.config_transaction",
-          "daecore.workspace.registry",
-          "daecore.workspace.scope"
-        ]
-      ]
     }
   },
   "deferred_pairs": {

@@ -116,7 +116,7 @@ class TestPlanning:
 
     def test_a_disabled_workspace_refuses_before_a_root_can_move(self, tmp_path):
         entry = _register(tmp_path / "old", "widget")
-        from daecore.workspace.registry import set_workspace_disabled
+        from daecore.workspace.config_transaction import set_workspace_disabled
 
         set_workspace_disabled(entry.workspace_id, True)
         new = tmp_path / "new"
@@ -252,7 +252,7 @@ class TestExecution:
 
     def test_a_changed_workspace_registration_is_refused(self, tmp_path):
         entry, plan = self._planned(tmp_path)
-        from daecore.workspace.registry import set_workspace_disabled
+        from daecore.workspace.config_transaction import set_workspace_disabled
 
         set_workspace_disabled(entry.workspace_id, True)
         with pytest.raises(ReattachRefused, match="registration changed"):
@@ -386,7 +386,7 @@ class TestRecovery:
 
     def test_disabled_recovery_preserves_disable_and_does_not_hold_the_journal(self, tmp_path):
         entry, _plan = self._interrupted(tmp_path)
-        from daecore.workspace.registry import set_workspace_disabled
+        from daecore.workspace.config_transaction import set_workspace_disabled
 
         set_workspace_disabled(entry.workspace_id, True)
         assert recover_reattach().status == "pending"

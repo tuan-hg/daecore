@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -489,4 +490,34 @@ def test_expected_registry_mismatch_refuses_before_any_write():
 
     assert (home() / 'daecore.toml').read_bytes() == before
     assert load_registry().get('ws-new') is None
+    assert not txn.config_transaction_path().exists()
+
+
+@pytest.mark.parametrize("mutation", ["disable", "observation"])
+def test_availability_mutation_refuses_a_corrupt_configuration_journal(mutation):
+    _seed_installation()
+    expected = load_registry().get('ws-existing')
+    path = registry_module.registry_path()
+    before = path.read_bytes()
+    journal = txn.config_transaction_path()
+    journal.write_bytes(b'{malformed')
+
+    with pytest.raises(ValueError, match='configuration recovery is required'):
+        if mutation == 'disable':
+            txn.set_workspace_disabled(expected.workspace_id, True)
+        else:
+            txn.replace_workspace_if_current(expected, replace(expected, availability='missing'))
+
+    assert path.read_bytes() == before
+    assert journal.read_bytes() == b'{malformed'
+
+
+def test_availability_mutation_recovers_pending_membership_before_writing():
+    _seed_installation()
+    _write_registered_journal(load_registry().get('ws-existing'))
+
+    changed = txn.set_workspace_disabled('ws-existing', True)
+
+    assert changed.disabled
+    assert load_registry().get('ws-existing') == changed
     assert not txn.config_transaction_path().exists()

@@ -19,14 +19,14 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.server.scoping as server
+from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.registry import (
     WorkspaceEntry,
+    current_process_scope,
     register_workspace,
-    set_workspace_disabled,
 )
 from daecore.workspace.scope import (
     WorkspaceScope,
-    current_process_scope,
     resolve_request_scope,
 )
 
@@ -221,7 +221,26 @@ class TestResolveRequestScope:
         outside = tmp_path / "elsewhere"
         outside.mkdir()
         monkeypatch.chdir(outside)
-        assert current_process_scope().state == "unresolved"
+        assert current_process_scope().reason == "outside_registered_roots"
+
+    @pytest.mark.parametrize("failure", [OSError("unreadable"), ValueError("malformed")])
+    def test_process_scope_preserves_registry_failure_reasons(self, monkeypatch, failure):
+        from daecore.workspace import registry
+
+        def unreadable():
+            raise failure
+
+        monkeypatch.setattr(registry, "load_registry", unreadable)
+        assert current_process_scope().reason == "registry_unreadable"
+
+    def test_process_scope_preserves_an_unusable_cwd_reason(self, tmp_path, monkeypatch):
+        self._registry(tmp_path)
+
+        def unavailable():
+            raise OSError("cwd removed")
+
+        monkeypatch.setattr(Path, "cwd", unavailable)
+        assert current_process_scope().reason == "unusable_request_root"
 
 
 # ---------------------------------------------------------------------------
@@ -233,7 +252,7 @@ class TestCorpusSelectionFromRequest:
     def test_unavailable_corpus_is_excluded_from_all_current_and_named_selection(self, tmp_path, state):
         from dataclasses import replace
 
-        from daecore.workspace.registry import replace_workspace_if_current
+        from daecore.workspace.config_transaction import replace_workspace_if_current
 
         first = _entry('ws-a', tmp_path / 'a', 'repo-a')
         second = _entry('ws-b', tmp_path / 'b', 'repo-b')
