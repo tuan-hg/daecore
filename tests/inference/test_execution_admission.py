@@ -150,7 +150,19 @@ def test_local_scheduler_locks_cannot_extend_the_request_wait(lock_name):
     assert result == (('ran', .1) if lock_name == '_completion_lock' else ('gpu_queue_timeout', 0.))
 
 
-def test_cancellation_recovers_when_its_cleanup_thread_could_not_start(monkeypatch):
+class _ClosedStream:
+    def write(self, _text):
+        raise BrokenPipeError('stderr reader disappeared')
+
+    def flush(self):
+        raise BrokenPipeError('stderr reader disappeared')
+
+
+@pytest.mark.parametrize('stderr', ['open', 'closed'])
+@pytest.mark.parametrize('outcome', ['returns', 'raises'])
+def test_cancellation_recovers_when_its_cleanup_thread_could_not_start(monkeypatch, capsys, outcome, stderr):
+    """The dispatch keeps its own result, even when its note cannot be written;
+    the queued cleanup finishes at the next admission."""
     gate = ModelScheduler()
     state = gate._state()
     start = threading.Thread.start
@@ -160,13 +172,29 @@ def test_cancellation_recovers_when_its_cleanup_thread_could_not_start(monkeypat
             raise RuntimeError("can't start new thread")
         return start(thread)
 
+    tickets = []
+
+    def dispatch():
+        with gate.dispatch() as ticket:
+            tickets.append(ticket)
+            state._threads.acquire()
+            if outcome == 'raises':
+                raise ValueError('the body failed')
+            return 42
+
     try:
         with monkeypatch.context() as patch:
             patch.setattr(threading.Thread, 'start', cannot_start_cleanup)
-            with pytest.raises(RuntimeError, match="can't start new thread"):
-                with gate.dispatch() as ticket:
-                    state._threads.acquire()
+            if stderr == 'closed':
+                patch.setattr('sys.stderr', _ClosedStream())
+            if outcome == 'raises':
+                with pytest.raises(ValueError, match='the body failed'):
+                    dispatch()
+            else:
+                assert dispatch() == 42
             state._threads.release()
+        assert ("can't start new thread" in capsys.readouterr().err) is (stderr == 'open')
+        (ticket,) = tickets
         assert gate.snapshot()['active']['id'] == ticket.identity
         with inference_request(deadline=time.perf_counter() + 5) as budget:
             budget.wait_remaining = .1

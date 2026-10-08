@@ -6,9 +6,10 @@ native work has its own hard deadline and can outlive the caller's wait.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from queue import Empty, SimpleQueue
@@ -386,6 +387,14 @@ class ModelScheduler:
                 self._completion_thread = thread
                 try:
                     thread.start()
+                except RuntimeError as exc:
+                    # No thread could be created: the work stays queued for the
+                    # next admission, and the dispatch keeps its own outcome,
+                    # even when this note cannot be written.
+                    self._completion_thread = None
+                    with suppress(OSError, ValueError):
+                        print(f'daecore: model queue cleanup waits for the next admission ({exc}).',
+                              file=sys.stderr)
                 except BaseException:
                     self._completion_thread = None
                     raise
