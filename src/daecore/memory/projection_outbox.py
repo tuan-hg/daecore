@@ -15,6 +15,8 @@ from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
 
 _DATABASE_RETRY_SECONDS = 30.0
 """Delay for database faults requiring recovery; brief lock contention polls sooner."""
+_DEVICE_RETRY_SECONDS = 30.0
+"""Fixed delay after a temporary accelerator failure, which clears without a repair."""
 
 QUERY_WITHDRAWAL_SCHEMA_VERSION = 1
 # Stable routing namespace. Payload versions change how an obligation is
@@ -259,13 +261,17 @@ class ProjectionDeferred(RuntimeError):
     """Expected publication contention; leave the obligation untouched."""
 
 
-def _database_retry_delay(error: BaseException, *, poll_seconds: float) -> float | None:
-    """Separate shared index failures from a record's finite retry budget."""
+def _environmental_retry_delay(error: BaseException, *, poll_seconds: float) -> float | None:
+    """Separate shared index and device failures from a record's finite retry budget."""
     import sqlite3
 
+    from daecore.inference.execution import AcceleratorError
     from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
     from daecore.storage.index.errors import SchemaMismatchError
 
+    if isinstance(error, AcceleratorError) and error.temporary:
+        # Queued or cooling GPU work says nothing about the record.
+        return _DEVICE_RETRY_SECONDS
     if isinstance(error, SchemaMismatchError):
         return _DATABASE_RETRY_SECONDS
     if isinstance(error, DB_ERRORS):
@@ -495,7 +501,7 @@ class OutboxDrainer:
                     | MemoryStoreLockTimeout | ModelStagingInProgress | StoreAccessBusyError,
                 ):
                     break
-                delay = _database_retry_delay(exc, poll_seconds=self.poll_seconds)
+                delay = _environmental_retry_delay(exc, poll_seconds=self.poll_seconds)
                 if projected or delay is not None:
                     # An acknowledgment failure also says nothing about the
                     # record: its index write already succeeded. Replay it

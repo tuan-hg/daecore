@@ -40,7 +40,9 @@ def get_write_classifier():
 
     A build failure returns None for the life of the process, leaving memories
     without a classifier stamp. It never blocks a write and never
-    re-attempts a doomed native build on every subsequent write.
+    re-attempts a doomed native build on every subsequent write. Staging
+    contention and a temporary accelerator failure are raised instead and
+    cache nothing, so a later caller builds once they clear.
     """
     global _write_classifier, _write_classifier_loaded
     if _write_classifier_loaded:
@@ -48,6 +50,7 @@ def get_write_classifier():
     with _write_classifier_lock:
         if _write_classifier_loaded:
             return _write_classifier
+        from daecore.inference.execution import AcceleratorError
         from daecore.inference.model.registry import ModelStagingInProgress
         from daecore.inference.providers import write_classifier_providers
         from daecore.inference.roles import classifier as _cc
@@ -73,6 +76,12 @@ def get_write_classifier():
             # staging has finished. The outbox drainer treats this as a
             # store-wide wait that spends no record's attempt budget.
             raise
+        except AcceleratorError as exc:
+            if exc.temporary:
+                # Queued or cooling GPU work: nothing is cached, and the drainer
+                # waits it out without spending the record's attempt budget.
+                raise
+            clf = None  # a lasting device fault is cached like any failed build
         except Exception:  # noqa: BLE001 — build failure (resolve/detect/load
             # OR the warmup classify) must never block a write. Degrade to None
             # and cache it (loaded=True below) so the doomed build is not

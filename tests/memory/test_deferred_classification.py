@@ -653,3 +653,58 @@ def test_a_durable_classification_stage_requires_complete_identity_binding(store
     conn.rollback()
     assert store.backend.pending_projection() == [stage]
     assert store.get(record.id).incarnation_id == stage.incarnation_id
+
+
+@pytest.mark.parametrize('stage', ['classify', 'upsert'])
+def test_a_temporary_gpu_failure_keeps_the_stage_and_its_retries_until_the_device_recovers(store, monkeypatch, stage):
+    """Queued GPU work says nothing about the record: past five such failures the
+    stage is still the same, no retry is spent, and recovery completes it once."""
+    from daecore.inference.execution import AcceleratorError
+
+    record = store.remember('the queue drains once the device recovers', now=NOW).record
+    clock = [100.0]
+    monkeypatch.setattr('daecore.memory.projection_outbox.time.monotonic', lambda: clock[0])
+    available = [stage == 'upsert']
+    classifier, projected, tries = FakeClassifier(), [], []
+
+    class _Device:
+        def classify(self, content):
+            tries.append(content)
+            if not available[0]:
+                raise AcceleratorError('gpu_queue_timeout')
+            return classifier.classify(content)
+
+    def project(item):
+        tries.append(item.id)
+        if not available[0]:
+            raise AcceleratorError('gpu_queue_timeout')
+        projected.append(item.id)
+
+    with closing(store.backend.projection_worker_backend()) as worker:
+        drainer = OutboxDrainer(
+            worker, project=project, remove=lambda _id: None,
+            classify=lambda item: classify_obligation(store, item, classifier=_Device()),
+        )
+        if stage == 'upsert':
+            # The stage classifies, then the device goes away before publication.
+            assert drainer.drain_once() == 1 and _ops(store) == [(record.id, 'upsert')]
+            available[0] = False
+        (before,) = store.backend.pending_projection()
+        for _ in range(MAX_PROJECTION_ATTEMPTS + 2):
+            tried = len(tries)
+            assert drainer.drain_once() == 0 and len(tries) == tried + 1
+            clock[0] += 29.0  # the device is not asked again before 30 seconds
+            assert drainer.drain_once() == 0 and len(tries) == tried + 1
+            clock[0] += 1.0
+        (pending,) = store.backend.pending_projection()
+        assert (pending.op, pending.attempts) == (stage, 0)
+        assert (pending.seq, pending.incarnation_id, pending.content_revision) == (
+            before.seq, before.incarnation_id, before.content_revision)
+        assert 'GPU' in pending.last_error
+
+        available[0] = True
+        for _ in range(4):
+            drainer.drain_once()
+            clock[0] += 30.0
+    assert _ops(store) == []
+    assert _stamped(store.get(record.id)) and projected == [record.id]

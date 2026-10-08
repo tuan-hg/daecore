@@ -141,6 +141,44 @@ def test_staging_in_progress_is_retried_until_a_classifier_is_ready(entry):
     assert len(build_calls) == 1
 
 
+@pytest.mark.parametrize('entry', ['get', 'warm'])
+@pytest.mark.parametrize(('code', 'retried'), [('gpu_queue_timeout', True), ('gpu_provider_failed', False)])
+def test_a_temporary_gpu_failure_at_warmup_is_retried_and_a_lasting_one_cached(code, retried, entry):
+    """Queued GPU work clears on its own; a provider fault does not. The retry
+    may reuse the same resident classifier."""
+    from daecore.inference.execution import AcceleratorError
+
+    loads: list = []
+    warmups: list = []
+
+    class _BusyOnce:
+        def classify(self, text):
+            warmups.append(text)
+            if len(warmups) == 1:
+                raise AcceleratorError(code)
+            return mock.Mock(name='FacetStamps')
+
+    clf = _BusyOnce()
+
+    def _load_default(providers=None, role=None, resident=False):
+        loads.append(providers)
+        return clf
+
+    with mock.patch('daecore.inference.roles.classifier.load_default', side_effect=_load_default):
+        if entry == 'warm':
+            write_classifier.warm_write_classifier()
+        elif retried:
+            with pytest.raises(AcceleratorError):
+                write_classifier.get_write_classifier()
+        else:
+            assert write_classifier.get_write_classifier() is None
+        assert write_classifier.write_classifier_resident() is False
+        expected = clf if retried else None
+        assert write_classifier.get_write_classifier() is expected
+        assert write_classifier.get_write_classifier() is expected
+    assert len(loads) == len(warmups) == (2 if retried else 1)
+
+
 def test_unconfigured_classifier_is_none_and_cached():
     with mock.patch(
         'daecore.inference.roles.classifier.load_default',
