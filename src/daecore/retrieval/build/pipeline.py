@@ -448,7 +448,7 @@ def run_candidate_pipeline(
         candidate_activity.__enter__()
         candidate_activity_open = True
         checkpoint_cadence = WalCheckpointCadence()
-        governor = ingest_governor._IngestRamGovernor(
+        governor = ingest_governor.IngestRamGovernor(
             embedders.EMBED_BATCH_SIZE,
             note_fn=lambda text: note_sink["write"](text),
         )
@@ -596,11 +596,11 @@ def run_candidate_pipeline(
                 workspace_count = 0
                 ingestion_reports.begin_ingestion_report(
                     conn,
-                    **build_ingest._ingestion_report_header(pcfg),
+                    **build_ingest.ingestion_report_header(pcfg),
                 )
                 ingestion_reports.upsert_ingestion_entries(
                     conn,
-                    build_ingest._ingestion_report_seed_entries(pcfg),
+                    build_ingest.ingestion_report_seed_entries(pcfg),
                 )
                 conn.commit()
                 pending_ingestion_entries = []
@@ -646,7 +646,7 @@ def run_candidate_pipeline(
                     _config=pcfg,
                 ):
                     _pending.extend(
-                        build_ingest._ingestion_entries_for_parse(
+                        build_ingest.ingestion_entries_for_parse(
                             _config,
                             source,
                             path,
@@ -878,7 +878,7 @@ def run_candidate_pipeline(
                     cancel_requested=cancel_requested,
                 )
         metrics.facets_reused += facet_prepare.reused
-        classify_units = build_residency._estimate_classify_progress_units(
+        classify_units = build_residency.estimate_classify_progress_units(
             facet_prepare.model_sections
         )
         reuse_activity.stop(
@@ -907,10 +907,10 @@ def run_candidate_pipeline(
                 batch_sections = len(plan["clf_idx"])
                 if not batch_sections:
                     return
-                base = build_residency._estimate_classify_progress_units(
+                base = build_residency.estimate_classify_progress_units(
                     embedded_classifications
                 )
-                span = build_residency._estimate_classify_progress_units(
+                span = build_residency.estimate_classify_progress_units(
                     embedded_classifications + batch_sections
                 ) - base
                 classify_started = time.perf_counter()
@@ -1150,7 +1150,7 @@ def run_candidate_pipeline(
                 if embedded_classifications
                 else None
             )
-            build_residency._record_ingest_perf(
+            build_residency.record_ingest_perf(
                 conn,
                 build_residency._ingest_perf_sig(contract.embedder_model, classifier),
                 embed_ms=embed_ms_per_chunk,
@@ -1179,7 +1179,7 @@ def run_candidate_pipeline(
             for prepared in workspaces:
                 entry = prepared.entry
                 pcfg = prepared.config
-                workspace_resolution._persist_workspace_source_metadata(
+                workspace_resolution.persist_workspace_source_metadata(
                     conn,
                     workspace_id=entry.workspace_id,
                     config=pcfg,

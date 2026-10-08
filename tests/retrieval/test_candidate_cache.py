@@ -4,7 +4,7 @@ import weakref
 
 import pytest
 
-from daecore.retrieval import searcher as searcher_module
+from daecore.retrieval import lexical
 from daecore.retrieval.candidate_cache import FIRST_STAGE, RerankScoreCache
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import vector_encoding
@@ -32,13 +32,13 @@ def test_cached_first_stage_returns_the_uncached_ranking(native_text_searcher, m
     for i in range(6):
         _put(searcher, f'{i}.md', f'anchor passage {i}', vector=(1., i / 10, 0.))
     calls = []
-    original = searcher_module.SemanticSearcher._first_stage
+    original = lexical.retrieve
 
-    def counted(self, variants, *, selection, canonical_revision=None):
-        calls.append(len(variants))
-        return original(self, variants, selection=selection, canonical_revision=canonical_revision)
+    def counted(connection, owner, queries, selection, **kwargs):
+        calls.append(len(queries))
+        return original(connection, owner, queries, selection, **kwargs)
 
-    monkeypatch.setattr(searcher_module.SemanticSearcher, '_first_stage', counted)
+    monkeypatch.setattr(lexical, 'retrieve', counted)
     first = _rows(_search(searcher))
     second = _rows(_search(searcher))
     assert first == second and calls == [1]
@@ -96,20 +96,19 @@ def test_foreign_text_statistics_invalidate_a_scoped_candidate_cache(native_text
 
 
 def test_foreign_writes_preserve_scoped_masks_and_unchanged_term_statistics(native_text_searcher, monkeypatch):
-    from daecore.retrieval import dense, lexical
+    from daecore.retrieval import dense
 
     searcher = native_text_searcher
     _put(searcher, 'local.md', 'anchor shared', workspace='a')
     selection = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
     reads = []
-    original = dense._eligibility_mask
+    original = dense.eligibility_mask
 
     def counted(*args):
         reads.append(1)
         return original(*args)
 
-    monkeypatch.setattr(dense, '_eligibility_mask', counted)
-    monkeypatch.setattr(lexical, '_eligibility_mask', counted)
+    monkeypatch.setattr(dense, 'eligibility_mask', counted)
     first = _search(searcher, selection=selection)
     assert len(reads) == 1
     _put(searcher, 'copy.md', 'anchor shared', workspace='b')
@@ -125,15 +124,15 @@ def test_failed_first_stage_leaves_other_entries_and_is_not_cached(native_text_s
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'anchor a')
     good = _rows(_search(searcher))
-    original = searcher_module.SemanticSearcher._first_stage
+    original = lexical.retrieve
     failures = [True]
 
-    def flaky(self, variants, *, selection, canonical_revision=None):
+    def flaky(*args, **kwargs):
         if failures and failures.pop():
             raise OSError('encrypted read failed')
-        return original(self, variants, selection=selection, canonical_revision=canonical_revision)
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(searcher_module.SemanticSearcher, '_first_stage', flaky)
+    monkeypatch.setattr(lexical, 'retrieve', flaky)
     with pytest.raises(OSError):
         _search(searcher, text='other anchor', vector=(0., 1., 0.))
     assert _fresh_first_stage.snapshot()['entries'] == 1

@@ -129,7 +129,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         ignore_rules=policy.ignore_rules,
         policy_hash=policy.policy_hash, bands=RELEASE_BANDS,
     )
-    identity_payload = discovery._discovery_inventory_identity_payload(
+    identity_payload = discovery.discovery_inventory_identity_payload(
         current_admission.discovery_inventory
     )
     expected_snapshot = hashlib.sha256(

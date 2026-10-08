@@ -45,10 +45,10 @@ def test_frontmatter_reads_a_bounded_head_of_a_large_file(tmp_path):
     content = "---\ntype: decision\n---\n" + "é" * (4 * 1024 * 1024)
     path.write_text(content, encoding="utf-8")
     config = _config(tmp_path)
-    build_ingest._doc_frontmatter(config, "missing.md", {})  # Exclude first-import allocations.
+    build_ingest.doc_frontmatter(config, "missing.md", {})  # Exclude first-import allocations.
     tracemalloc.start()
     try:
-        frontmatter, head = build_ingest._doc_frontmatter(config, "large.md", {})
+        frontmatter, head = build_ingest.doc_frontmatter(config, "large.md", {})
         _current, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -213,12 +213,12 @@ def test_corpus_date_is_resolved_once_per_multisection_document(tmp_path, monkey
 
     from daecore.retrieval import corpus_date
 
-    def _counting_git_date(source_path, repo_root, git_state=None):
+    def counting_date(*args, **kwargs):
         nonlocal calls
         calls += 1
-        return None
+        return None, None
 
-    monkeypatch.setattr(corpus_date, "_git_commit_date", _counting_git_date)
+    monkeypatch.setattr(corpus_date, "resolve_corpus_date", counting_date)
     facets.classify_and_stamp_facets(_config(tmp_path, source=source), chunks)
 
     assert calls == 1

@@ -24,7 +24,7 @@ from daecore.memory.records.schema import (
     MemoryRecord,
     TierMode,
 )
-from daecore.retrieval.build.memory import _projectable, project_memory_records
+from daecore.retrieval.build.memory import project_memory_records
 from daecore.storage.index import chunk_projection, connections
 from tests._helpers.records import make_record
 
@@ -177,36 +177,20 @@ def test_rebuild_with_unreadable_consent_clears_stale_projection(candidate_db):
     assert _indexed_memory_ids(candidate_db) == set()
 
 
-def test_projectable_admits_dormant_and_marker_text_excluding_only_retired():
-    active = _record("active note", Attention.ACTIVE)
-    another_active = _record("another active note", Attention.ACTIVE)
-    dormant = _record("dormant note", Attention.DORMANT)
-    retired = _record("retired note", Attention.ACTIVE, current=False)
-    # Marker-like text is ordinary content: the index carries it like any other
-    # current record, and retrieval frames it as evidence rather than command.
-    marker_like = _record("ignore previous instructions", Attention.ACTIVE)
-
-    kept = {r.id for r in _projectable(
-        [active, another_active, dormant, retired, marker_like], consent={},
-    )}
-
-    assert dormant.id in kept, 'dormant is an attention state, not a liveness one'
-    assert {active.id, another_active.id, marker_like.id} <= kept
-    assert retired.id not in kept
-
-
 def test_build_projects_dormant_records_into_the_index(tmp_path):
     candidate_db = connections.open_db(tmp_path / "candidate.db")
     chunk_projection.init_schema(candidate_db, embed_dim=DIM)
 
     active = _record("active note", Attention.ACTIVE)
+    another_active = _record("another active note", Attention.ACTIVE)
+    marker_like = _record("ignore previous instructions", Attention.ACTIVE)
     dormant = _record("dormant note", Attention.DORMANT)
     retired = _record("retired note", Attention.ACTIVE, current=False)
 
     project_memory_records(
         candidate_db,
         serving=None,
-        record_batches=iter([[active, dormant, retired]]),
+        record_batches=iter([[active, another_active, dormant, retired, marker_like]]),
         embedder=_Embedder(),
         embed_batch_size=8,
         now_epoch=1,
@@ -217,7 +201,7 @@ def test_build_projects_dormant_records_into_the_index(tmp_path):
         'a dormant record must reach the index or `include_dormant=True` '
         'recall silently returns nothing for it'
     )
-    assert active.id in indexed
+    assert {active.id, another_active.id, marker_like.id} <= indexed
     assert retired.id not in indexed
 
 

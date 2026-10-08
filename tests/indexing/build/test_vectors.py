@@ -5,7 +5,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from daecore.retrieval.build import vectors
 from daecore.retrieval.build.contract import (
     BuildSemanticContract,
     SourceRevision,
@@ -389,14 +388,16 @@ def test_embed_missing_vectors_pages_the_pending_set(monkeypatch, tmp_path: Path
             chunk_projection.stage_chunk(candidate, chunk=_chunk(f"item-{index}"), now_epoch=1)
         candidate.commit()
         observed_windows: list[int] = []
-        original = vectors._hydrate_vector_window
+        from daecore.storage.index import payloads
 
-        def recording_window(conn, ordered_rows):
-            window = original(conn, ordered_rows)
-            observed_windows.append(len(window))
-            return window
+        original = payloads.read_texts
 
-        monkeypatch.setattr(vectors, "_hydrate_vector_window", recording_window)
+        def recording_window(conn, references):
+            references = list(references)
+            observed_windows.append(len(references))
+            return original(conn, references)
+
+        monkeypatch.setattr(payloads, "read_texts", recording_window)
 
         metrics = embed_missing_vectors(candidate, _Embedder(), batch_size=3)
 

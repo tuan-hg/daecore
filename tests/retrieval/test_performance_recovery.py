@@ -17,7 +17,7 @@ from tests.retrieval.test_dense_codes import _put
 @pytest.mark.parametrize('unusable', ['keyword', 'dense'])
 def test_preload_warms_each_usable_lane_independently(native_text_searcher, monkeypatch, unusable):
     searcher = native_text_searcher
-    monkeypatch.setattr(dense, 'DENSE_CACHE', dense._ByteCache(8 << 20))
+    monkeypatch.setattr(dense, 'DENSE_CACHE', dense.ByteCache(8 << 20))
     _put(searcher, 'evidence.md', 'independent lane evidence')
     if unusable == 'keyword':
         searcher.conn.execute('UPDATE lexical_state SET documents=documents+1')
@@ -37,7 +37,7 @@ def test_preload_warms_each_usable_lane_independently(native_text_searcher, monk
 
 @pytest.mark.parametrize('kind', ['lexical-reader', 'rows'])
 def test_a_load_crossing_a_shrink_cannot_restore_the_old_allocation(kind):
-    cache, owner = dense._ByteCache(100), _DenseCacheOwner()
+    cache, owner = dense.ByteCache(100), _DenseCacheOwner()
     key = (owner, kind, 0, 1)
     entered, release = Event(), Event()
 
@@ -63,7 +63,7 @@ def test_a_load_crossing_a_shrink_cannot_restore_the_old_allocation(kind):
 
 def test_preload_yields_when_pressure_arrives_between_batches(native_text_searcher, monkeypatch):
     searcher = native_text_searcher
-    cache = dense._ByteCache(8 << 20)
+    cache = dense.ByteCache(8 << 20)
     monkeypatch.setattr(dense, 'DENSE_CACHE', cache)
     _put(searcher, 'warm.md', 'yield to pressure')
     with searcher.read_snapshot():
@@ -96,7 +96,7 @@ def test_a_waiter_retry_cannot_republish_after_its_kind_is_dropped(monkeypatch):
             return super().result(timeout)
 
     monkeypatch.setattr(dense, 'Future', ObservedFuture)
-    cache, owner = dense._ByteCache(100), _DenseCacheOwner()
+    cache, owner = dense.ByteCache(100), _DenseCacheOwner()
     key = (owner, 'lexical-reader', 0, 1)
 
     def failed():

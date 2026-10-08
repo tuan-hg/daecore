@@ -67,7 +67,7 @@ def build_workspace_index(
     # decide here. The full-build fallback below re-enters `build_global_index`,
     # which gates as FULL/COLD.
     src_path = Path(config.index_path)
-    serving, _pointer_repair_required = global_build._resolve_rebuild_source(src_path)
+    serving, _pointer_repair_required = global_build.resolve_rebuild_source(src_path)
     entry = next(
         (e for e in registry.workspaces if e.workspace_id == workspace_id), None,
     )
@@ -155,13 +155,13 @@ def build_workspace_index(
     build_started_micro = time.time()
     with gens.generation_lease(src_path):
         try:
-            discovery._validate_source_preimages(expected_source_preimages)
+            discovery.validate_source_preimages(expected_source_preimages)
             ingestion_entries = []
             parse_outcomes: dict[tuple[str, str], object] = {}
 
             def _record_parse(source, path, outcome, chunks):
                 ingestion_entries.extend(
-                    build_ingest._ingestion_entries_for_parse(
+                    build_ingest.ingestion_entries_for_parse(
                         pcfg,
                         source,
                         path,
@@ -177,7 +177,7 @@ def build_workspace_index(
                         outcome,
                     )
 
-            raw = build_ingest._collect_chunks(pcfg, on_parsed=_record_parse)
+            raw = build_ingest.collect_chunks(pcfg, on_parsed=_record_parse)
             for c in raw:
                 c['workspace_id'] = workspace_id
             from daecore.retrieval.build.identity import passage_geometry_for_config
@@ -189,7 +189,7 @@ def build_workspace_index(
             target = gens.begin_generation(src_path)
             connections.snapshot_index_copy(serving, target)
         except BaseException:
-            pcfg = discovery._release_discovery_content_snapshot(pcfg)
+            pcfg = discovery.release_discovery_content_snapshot(pcfg)
             raise
 
         try:
@@ -204,12 +204,12 @@ def build_workspace_index(
                 started_epoch=build_started_epoch,
                 started_micro=build_started_micro,
             )
-            discovery._validate_source_preimages(expected_source_preimages)
-            freshness._report_publication_drift(freshness._publication_drift_notes(
+            discovery.validate_source_preimages(expected_source_preimages)
+            freshness._report_publication_drift(freshness.publication_drift_notes(
                 pcfg,
                 inventory=discovery._workspace_discovery_eligible(pcfg),
             ))
-            config_withheld = discovery._config_revision_gate(
+            config_withheld = discovery.config_revision_gate(
                 [pcfg], root_config=config, registry=registry,
             )
             if config_withheld is not None:
@@ -225,10 +225,10 @@ def build_workspace_index(
             # pointer replacement may leave the pointer naming this generation,
             # and discarding it would destroy the index being served.
             if not gens.generation_may_be_referenced(exc):
-                global_build._discard_generation(target)
+                global_build.discard_generation(target)
             raise
         finally:
-            pcfg = discovery._release_discovery_content_snapshot(pcfg)
+            pcfg = discovery.release_discovery_content_snapshot(pcfg)
         gens.prune_generations(src_path)
         build_publication._clear_corpus_watcher_pause(scope=workspace_id)
         if config.authority_geometry_hash is not None:
@@ -247,7 +247,7 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
         (item for item in registry.workspaces if item.workspace_id == workspace_id),
         None,
     )
-    serving, pointer_repair_required = global_build._resolve_rebuild_source(config.index_path)
+    serving, pointer_repair_required = global_build.resolve_rebuild_source(config.index_path)
     if pointer_repair_required:
         return True
     enabled_count = len(registry.enabled_workspaces())
@@ -257,7 +257,7 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
         # workspace is the degenerate whole-index case.
         or enabled_count <= 1
         or not serving.exists()
-        or not global_build._existing_index_is_populated(str(serving))
+        or not global_build.existing_index_is_populated(str(serving))
     ):
         return True
     try:
@@ -351,13 +351,13 @@ def _build_workspace_rows_into(
         needs = [i for i, cid in enumerate(ded_ids) if cid not in cache]
         clf_total = sum(len(p['clf_idx']) for p in plans)
         embed_progress_units = {
-            i: build_residency._estimate_embed_progress_units(
+            i: build_residency.estimate_embed_progress_units(
                 ded_chunks[i].get('content') or '', effective_embedder,
             )
             for i in needs
         }
         embed_progress_total = sum(embed_progress_units.values())
-        classify_progress_total = build_residency._estimate_classify_progress_units(clf_total)
+        classify_progress_total = build_residency.estimate_classify_progress_units(clf_total)
         new_emb: dict[str, bytes] = {}
         embedder = None
         ingest_total = embed_progress_total + classify_progress_total
@@ -372,7 +372,7 @@ def _build_workspace_rows_into(
                     effective_embedder=effective_embedder,
                 )
 
-            gov = ingest_governor._IngestRamGovernor(embedders.EMBED_BATCH_SIZE, note_fn=ingest.set_note)
+            gov = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE, note_fn=ingest.set_note)
             # Classify first, then embed — the same sequential segment order
             # the global candidate pipeline renders under "ingesting sources".
             t_classify = time.perf_counter()
@@ -414,11 +414,11 @@ def _build_workspace_rows_into(
             try:
                 ingestion_reports.begin_ingestion_report(
                     conn,
-                    **build_ingest._ingestion_report_header(pcfg),
+                    **build_ingest.ingestion_report_header(pcfg),
                 )
                 ingestion_reports.upsert_ingestion_entries(
                     conn,
-                    tuple(build_ingest._ingestion_report_seed_entries(pcfg))
+                    tuple(build_ingest.ingestion_report_seed_entries(pcfg))
                     + tuple(ingestion_entries),
                 )
                 withdrawn_corpus_result_ids = _replace_workspace_rows(
@@ -444,7 +444,7 @@ def _build_workspace_rows_into(
                     watermark_micro=watermark_micro,
                     geometry=geometry,
                 )
-                build_residency._record_ingest_perf(
+                build_residency.record_ingest_perf(
                     conn, build_residency._ingest_perf_sig(effective_embedder, ws_classifier),
                     embed_ms=(perf_embed_s * 1000 / len(needs)) if needs else None,
                     embed_n=len(needs),
@@ -453,7 +453,7 @@ def _build_workspace_rows_into(
                     ),
                     classify_n=clf_total,
                 )
-                workspace_resolution._persist_workspace_source_metadata(
+                workspace_resolution.persist_workspace_source_metadata(
                     conn,
                     workspace_id=workspace_id,
                     config=pcfg,

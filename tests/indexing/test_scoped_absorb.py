@@ -311,8 +311,8 @@ class TestManifestWritten:
         cfg_anchor = _load_config(root_anchor, index_path)
 
         with _patch_embedder(seed=1), mock.patch(
-            'daecore.retrieval.build.discovery._validated_discovery_inventory',
-            wraps=discovery._validated_discovery_inventory,
+            'daecore.retrieval.build.discovery.validated_discovery_inventory',
+            wraps=discovery.validated_discovery_inventory,
         ) as global_validate:
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
@@ -343,7 +343,7 @@ class TestManifestWritten:
             capture_content_snapshot=True, bands=RELEASE_BANDS,
         )
         from daecore.retrieval.workspace_resolution import (
-            _sources_from_admission_report,
+            sources_from_admission_report,
         )
 
         toml_less_cfg = dataclasses.replace(
@@ -352,14 +352,14 @@ class TestManifestWritten:
             repo_root=root_toml_less,
             embedder_model=_MODEL,
             is_global=False,
-            sources=_sources_from_admission_report(
+            sources=sources_from_admission_report(
                 root_toml_less, admission_report,
             ),
             discovery_inventory=admission_report.discovery_inventory,
             admission_report=admission_report,
             discovery_content_snapshot_store=admission_report.content_snapshot_store,
         )
-        toml_less_cfg = discovery._freeze_build_source_plan(toml_less_cfg)
+        toml_less_cfg = discovery.freeze_build_source_plan(toml_less_cfg)
 
         def _fake_resolve(entry, *, embedder_model, embed_for_admission=False,
                           manifest_index_path=None):
@@ -369,8 +369,8 @@ class TestManifestWritten:
 
         with mock.patch("daecore.retrieval.workspace_resolution.resolve_workspace_config",
                         side_effect=_fake_resolve), mock.patch(
-            'daecore.retrieval.build.discovery._validated_discovery_inventory',
-            wraps=discovery._validated_discovery_inventory,
+            'daecore.retrieval.build.discovery.validated_discovery_inventory',
+            wraps=discovery.validated_discovery_inventory,
         ) as scoped_validate:
             with _patch_embedder(seed=2):
                 with mock.patch.dict(os.environ):
@@ -766,7 +766,7 @@ class TestScopedAbsorbLateFailureAtomic:
             raise RuntimeError("injected late in-transaction failure")
 
         with mock.patch.object(
-            build_residency, "_record_ingest_perf", side_effect=_boom,
+            build_residency, "record_ingest_perf", side_effect=_boom,
         ):
             with _patch_embedder(seed=9):
                 with mock.patch.dict(os.environ):

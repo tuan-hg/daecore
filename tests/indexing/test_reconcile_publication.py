@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -255,9 +256,8 @@ def test_a_watcher_absent_build_still_reconciles_and_records_evidence(
     # Watcher absence is missing EVIDENCE, never a gate: with no observer at all
     # the build must still reconcile a pre-flip change and publish. The memory
     # store watermark is likewise observed, never consumed.
-    from daecore.retrieval.build import capture as capture_mod
 
-    monkeypatch.setattr(capture_mod, "_observer_class", lambda: None)
+    monkeypatch.setitem(sys.modules, "watchdog.observers", None)
     root, cfg = _one_workspace(tmp_path)
     snapshot = {
         "semantic_sha256": "b" * 64,

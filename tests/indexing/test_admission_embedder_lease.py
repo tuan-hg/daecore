@@ -62,7 +62,7 @@ def _lease(monkeypatch):
         return session
 
     monkeypatch.setattr(embedders, "make_embedder", _fake_make)
-    return embedders._BuildEmbedderLease(
+    return embedders.BuildEmbedderLease(
         model_id="daecore/embed",
         providers=("WebGpuExecutionProvider",),
     ), made

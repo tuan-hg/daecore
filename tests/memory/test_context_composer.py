@@ -18,6 +18,7 @@ from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
     CONTEXT_SCHEMA_VERSION,
     compose_context_bundle,
+    context_items,
     prepare_memory_context,
 )
 from daecore.retrieval.presentation import evidence_reference
@@ -113,14 +114,12 @@ class ContextComposerTests:
         assert bundle["guardrails"]["atoms_handed_in"] == 2
 
     def test_corpus_item_carries_provenance_labels_not_authority_scores(self):
-        from daecore.retrieval.context_composer import _corpus_item
-
-        item = _corpus_item({
+        item = context_items([{
             "chunk_id": "c", "text": "x", "score": 0.8,
             "origin": "declared", "origin_subtype": None,
             "governance": "mirrored",
             "corpus_state": "live",
-        })
+        }], {})[0]
         assert item["channel"] == "corpus"
         assert item["kind"] == "source_projection"
         assert item["origin"] == "declared"
@@ -133,7 +132,7 @@ class ContextComposerTests:
         # A source projection carries no lifecycle: that axis is owned-only.
         assert item["lifecycle"] is None
         # A label-less row degrades to None labels, not to an implied trust.
-        unstamped = _corpus_item({"chunk_id": "u", "text": "w", "score": 0.8})
+        unstamped = context_items([{"chunk_id": "u", "text": "w", "score": 0.8}], {})[0]
         assert unstamped["origin"] is None
         assert unstamped["governance"] is None
 
@@ -189,17 +188,16 @@ class ContextComposerTests:
     def test_memory_item_carries_labels_not_a_durability_composite(self):
         # The retired tier/use-count durability composite must not reappear on
         # a composed item under any name: lifecycle metadata is a label only.
-        from daecore.retrieval.context_composer import _memory_item
 
         record = make_record(
             "lifecycle metadata is a label",
             tier_mode=TierMode.PINNED_LONG,
         )
-        item = _memory_item(
-            MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"]),
-            pipeline="memory_hybrid",
+        item = prepare_memory_context(
+            types.SimpleNamespace(), "query",
+            hits=[MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"])],
             now=_utc_now(),
-        )
+        )["items"][0]
         for retired_key in (
             "durability_score", "composite_score", "authority_score",
             "strength", "recall_count", "tier", "attention",
@@ -212,7 +210,6 @@ class ContextComposerTests:
         assert item["lifecycle"]["policy_id"] == record.lifecycle_policy_id
 
     def test_memory_item_carries_only_the_note_preview_fields(self):
-        from daecore.retrieval.context_composer import _memory_item
         from tests._helpers.annotations import make_annotation
 
         record = make_record('annotated recall evidence')
@@ -221,28 +218,30 @@ class ContextComposerTests:
             client='codex', at='2026-08-29T00:00:00Z',
         )]
 
-        item = _memory_item(
-            MemorySearchHit(record, score=0.5, reasons=['hybrid=0.5000']),
-            pipeline='memory_hybrid',
+        item = prepare_memory_context(
+            types.SimpleNamespace(), "query",
+            hits=[MemorySearchHit(record, score=0.5, reasons=['hybrid=0.5000'])],
             now=_utc_now(),
-        )
+        )["items"][0]
 
         note = record.metadata['annotations'][0]
         assert item['annotations_summary'] == [{'content': 'Verified against the current implementation.', 'event_id': note['event_id'], 'at': '2026-08-29T00:00:00Z'}]
         assert note['client'] == 'codex'
         assert 'class' not in item['annotations_summary'][0]
 
-    def test_a_mirrored_record_carries_no_lifecycle_payload(self):
+    def test_a_mirrored_record_carries_no_lifecycle_payload(self, monkeypatch):
         # Lifecycle is owned-only. A mirrored projection has no tier mode, so
         # inventing an "active/short" label for it would be a false claim.
-        from daecore.retrieval.context_composer import _memory_item
 
         record = make_record("mirrored projection", origin=Origin.IMPORTED)
-        item = _memory_item(
-            MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"]),
-            pipeline="memory_hybrid",
+        monkeypatch.setattr('daecore.memory.consent.consent_state', lambda: {
+            'imported:codex': {'enabled': True, 'source_id': record.metadata['_daecore_source_id']},
+        })
+        item = prepare_memory_context(
+            types.SimpleNamespace(), "query",
+            hits=[MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"])],
             now=_utc_now(),
-        )
+        )["items"][0]
         assert item["lifecycle"] is None
         assert item["kind"] == "source_projection"
 
@@ -303,7 +302,6 @@ class ContextComposerTests:
         # The retired composite never appears on a memory item. The item
         # carries the retrieval score + its identity; origin, governance,
         # and lifecycle ride along as labels, not sort inputs.
-        from daecore.retrieval.context_composer import _memory_item
 
         now = datetime(2026, 5, 7, tzinfo=UTC)
         record = store.remember(
@@ -316,11 +314,11 @@ class ContextComposerTests:
             now=now,
         )
 
-        item = _memory_item(
-            MemorySearchHit(record=record, score=0.83, reasons=["hybrid=0.8300"]),
-            pipeline="memory_hybrid",
+        item = prepare_memory_context(
+            types.SimpleNamespace(), "query",
+            hits=[MemorySearchHit(record=record, score=0.83, reasons=["hybrid=0.8300"])],
             now=now,
-        )
+        )["items"][0]
 
         assert "composite_score" not in item
         assert "authority_score" not in item
@@ -357,14 +355,16 @@ class ContextComposerTests:
         # revision is gated by STATE, so a stale embedding the active reaper
         # hasn't removed yet (or a hybrid row whose live record has since been
         # superseded) can never surface.
-        from daecore.retrieval.context_composer import _memory_filter_reason
 
         dead = make_record(
             "superseded",
             superseded_by=memory_id("current replacement"),
         )
         hit = MemorySearchHit(record=dead, score=0.9, reasons=["stale"])
-        assert _memory_filter_reason(hit, include_dormant=True) == "retired_revision"
+        context = prepare_memory_context(types.SimpleNamespace(), "query", hits=[hit])
+        assert context['items'] == []
+        assert context['filtered_reasons'] == {'retired_revision': 1}
+        assert context['dropped'] == [{'memory_id': dead.id, 'drop_reason': 'retired_revision'}]
 
 
     def test_context_eval_reports_conflicting_memory_without_fake_precedence_gate(self):

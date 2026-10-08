@@ -101,7 +101,7 @@ def _apply_inventory_delta(
     if abs_path.is_file():
         match = delta.matching_source(effective_config, abs_path)
         if match is not None and match[0].origin == "discovered":
-            delta_config = build_ingest._reconcile_discovered_admission(
+            delta_config = build_ingest.reconcile_discovered_admission(
                 effective_config,
                 match[1],
                 present=True,
@@ -117,7 +117,7 @@ def _apply_inventory_delta(
             None,
         )
         if previous_source is not None and previous_source.origin == "discovered":
-            delta_config = build_ingest._reconcile_discovered_admission(
+            delta_config = build_ingest.reconcile_discovered_admission(
                 effective_config,
                 normalized,
                 present=False,
@@ -459,7 +459,7 @@ def complete_interrupted_publication(config: Config, registry):
             )
         finally:
             for pcfg in resolved_workspace_configs.values():
-                discovery._release_discovery_content_snapshot(pcfg)
+                discovery.release_discovery_content_snapshot(pcfg)
         if outcome.complete:
             _clear_corpus_watcher_pause()
         return outcome

@@ -45,7 +45,7 @@ class TestBuildEmbedderLease:
             return sess
 
         monkeypatch.setattr(embedders, "make_embedder", _fake_make)
-        lease = embedders._BuildEmbedderLease(
+        lease = embedders.BuildEmbedderLease(
             model_id=model_id,
             providers=providers,
             cpu_batch_cap=cpu_batch_cap,
@@ -143,7 +143,7 @@ def test_build_release_frees_native_cpu_session_before_any_later_work(tmp_path, 
     monkeypatch.setattr(embedders, 'make_embedder', make)
     monkeypatch.setattr(embedders, 'make_admission_embedder', lambda **kw: AdmissionTeacherEmbedder(
         make(**kw), tokenizer=None, max_tokens=512))
-    lease = embedders._BuildEmbedderLease(model_id='build-release', providers=['CPUExecutionProvider'])
+    lease = embedders.BuildEmbedderLease(model_id='build-release', providers=['CPUExecutionProvider'])
     try:
         if admission:
             lease.admission_session()
@@ -173,7 +173,7 @@ def test_build_release_keeps_failed_owners_for_retry_and_closes_the_other_sessio
 
     monkeypatch.setattr(embedders, 'make_admission_embedder', lambda **kw: SimpleNamespace(close=close_admission))
     monkeypatch.setattr(embedders, 'make_embedder', lambda **kw: SimpleNamespace(close=lambda: calls.append('dense')))
-    lease = embedders._BuildEmbedderLease(model_id='release-retry')
+    lease = embedders.BuildEmbedderLease(model_id='release-retry')
     lease.admission_session()
     lease.session()
     with pytest.raises(ExceptionGroup, match='embedding sessions'):

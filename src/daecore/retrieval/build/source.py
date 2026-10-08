@@ -84,7 +84,7 @@ def iter_workspace_chunk_windows(
             for path in planned_paths:
                 if on_started is not None:
                     on_started(source, path)
-                chunks, outcome = _parse_source_path(
+                chunks, outcome = parse_source_path(
                     source, path, config.repo_root,
                 )
                 if on_parsed is not None:
@@ -159,7 +159,7 @@ def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
     ]
 
 
-def _parse_source_path(source, path: Path, repo_root: Path):
+def parse_source_path(source, path: Path, repo_root: Path):
     """Parse one path and consume any evidence-bearing parser outcome."""
     from daecore.parsers import get as get_parser
     from daecore.parsers import get_outcome
@@ -249,5 +249,6 @@ __all__ = [
     "group_logical_sections",
     "logical_section_key",
     "normalize_source_path",
+    "parse_source_path",
     "source_path_to_abs",
 ]

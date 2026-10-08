@@ -452,45 +452,6 @@
   "_functional_retrieval_probe",
   "_source_coverage_faults"
  ],
- "daecore.retrieval.build.capture": [
-  "_observer_class"
- ],
- "daecore.retrieval.build.discovery": [
-  "_config_revision_gate",
-  "_discovery_inventory_identity_payload",
-  "_freeze_build_source_plan",
-  "_release_discovery_content_snapshot",
-  "_require_complete_discovery_snapshot",
-  "_validate_source_preimages",
-  "_validated_discovery_inventory"
- ],
- "daecore.retrieval.build.facets": [
-  "_load_ingest_classifier"
- ],
- "daecore.retrieval.build.global_build": [
-  "_build_global_index_leased",
-  "_discard_generation",
-  "_existing_index_is_populated",
-  "_record_last_index_duration",
-  "_resolve_rebuild_source"
- ],
- "daecore.retrieval.build.ingest": [
-  "_collect_chunks",
-  "_collect_source_chunks",
-  "_doc_frontmatter",
-  "_ingestion_entries_for_parse",
-  "_ingestion_report_header",
-  "_ingestion_report_seed_entries",
-  "_reconcile_discovered_admission"
- ],
- "daecore.retrieval.build.memory": [
-  "_delete_projected_memory_rows",
-  "_next_projected_memory_window",
-  "_projectable"
- ],
- "daecore.retrieval.build.metrics": [
-  "_process_peak_rss_bytes"
- ],
  "daecore.retrieval.build.pipeline": [
   "_carry_classifier_anchor",
   "_compose_preemption",
@@ -504,86 +465,33 @@
   "_post_flip_delta_applier"
  ],
  "daecore.retrieval.build.reconcile": [
-  "_inventory_from_canonical_json",
   "_run_reconcile_rounds"
- ],
- "daecore.retrieval.build.residency": [
-  "_estimate_classify_progress_units",
-  "_estimate_embed_progress_units",
-  "_record_ingest_perf",
-  "_residency_gate"
- ],
- "daecore.retrieval.build.source": [
-  "_parse_source_path",
-  "_planned_paths"
  ],
  "daecore.retrieval.build.state": [
   "_verify_search_integrity"
  ],
- "daecore.retrieval.build.vectors": [
-  "_hydrate_vector_window"
- ],
  "daecore.retrieval.build.workspace_build": [
   "_build_workspace_rows_into"
  ],
- "daecore.retrieval.context_composer": [
-  "_corpus_item",
-  "_memory_filter_reason",
-  "_memory_item",
-  "_pack_passages"
- ],
- "daecore.retrieval.corpus_date": [
-  "_date_from_body",
-  "_git_commit_date"
- ],
  "daecore.retrieval.delta": [
-  "_embed_delta_texts",
-  "_sources_from_admission_report"
+  "_embed_delta_texts"
  ],
  "daecore.retrieval.dense": [
-  "_ByteCache",
-  "_CodeBlock",
   "_directory",
-  "_eligibility_mask",
   "_load_code_block",
-  "_nearest",
-  "_observe_working_set"
- ],
- "daecore.retrieval.embedders": [
-  "_BuildEmbedderLease"
- ],
- "daecore.retrieval.freshness": [
-  "_indexed_source_paths",
-  "_publication_drift_notes"
- ],
- "daecore.retrieval.ingest_governor": [
-  "_IngestRamGovernor",
-  "_default_ram_pct_fn"
- ],
- "daecore.retrieval.lexical": [
-  "_eligibility_mask"
+  "_nearest"
  ],
  "daecore.retrieval.prefix_selection": [
   "_registered_calibrations"
  ],
- "daecore.retrieval.resource_posture": [
-  "_decide_for_build_class",
-  "_residency_skip_path",
-  "_serving_index_resolves"
- ],
  "daecore.retrieval.searcher": [
-  "_DenseCacheOwner",
-  "_first_stage"
+  "_DenseCacheOwner"
  ],
  "daecore.retrieval.workspace_resolution": [
   "_cached_authority_document",
   "_classify_discovery_workspace",
   "_discovery_lane_report",
-  "_persist_workspace_source_metadata",
-  "_sources_from_admission_report",
-  "_workspace_config_from_manifest",
-  "_workspace_manifest_payload",
-  "_ws_source_manifest_key"
+  "_workspace_config_from_manifest"
  ],
  "daecore.scripts.mcp_launcher": [
   "_RelayTelemetry",

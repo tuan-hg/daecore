@@ -808,7 +808,7 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
     registry = Registry()
 
     with pytest.raises(RuntimeError, match='semantic proof failed'):
-        global_build._build_global_index_leased(
+        global_build.build_global_index_leased(
             config,
             registry,
             precommit_validator=lambda _path: (_ for _ in ()).throw(
@@ -850,7 +850,7 @@ def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatc
     monkeypatch.setattr(ig, 'commit_generation', fake_commit)
 
     with pytest.raises(IndexKeyUnavailable):
-        global_build._build_global_index_leased(config, registry)
+        global_build.build_global_index_leased(config, registry)
 
     assert not pointer_path(config.index_path).exists()
     candidates = list(tmp_path.glob('index.db.gen-*'))

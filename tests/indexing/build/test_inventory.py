@@ -30,7 +30,7 @@ from daecore.retrieval.build.contract import (
     SourceRevision,
     SourceSnapshotItem,
 )
-from daecore.retrieval.build.discovery import _freeze_build_source_plan
+from daecore.retrieval.build.discovery import freeze_build_source_plan
 from daecore.retrieval.build.identity import source_revision_from_configs
 from daecore.retrieval.build.inventory import (
     InventoryUnreadableError,
@@ -107,7 +107,7 @@ def test_capture_equals_independently_sealed_build_sources(tmp_path):
     # plan -> derive the source revision -> write it into a candidate DB), then
     # read the sealed rows straight back out via SQL. This is the independent
     # oracle: none of it goes through capture_current_inventory.
-    _freeze_build_source_plan(config)
+    freeze_build_source_plan(config)
     revision = source_revision_from_configs([config])
     conn = sqlite3.connect(":memory:")
     try:

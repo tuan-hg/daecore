@@ -11,14 +11,13 @@ from daecore.config import Config
 from daecore.file_hash import sha256_file
 from daecore.inference import profile as execution_profile
 from daecore.parsers import expand_paths
-from daecore.retrieval import embedders, freshness
+from daecore.retrieval import embedders, freshness, workspace_resolution
 from daecore.retrieval.build import discovery, facets
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.workspace_resolution import (
-    _sources_from_admission_report,
-    _workspace_manifest_payload,
-    _ws_source_manifest_key,
+    workspace_manifest_payload,
+    ws_source_manifest_key,
 )
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import (
@@ -441,7 +440,7 @@ def _readmission_evidence(config: Config, source_path_str: str) -> tuple[list, b
     admits the file."""
     readmission_entries = [
         entry
-        for entry in build_ingest._ingestion_report_seed_entries(config)
+        for entry in build_ingest.ingestion_report_seed_entries(config)
         if entry.source_path == source_path_str
         and entry.entry_kind in {"admission", "walker"}
     ]
@@ -465,7 +464,7 @@ def _parse_for_projection(config: Config, source, abs_path: Path, repo_root: Pat
     chunks. Only projected canonical rows may reach storage: a canonicalizer is allowed to remove parser output
     (for example scalar hygiene).
     """
-    parsed_chunks, parse_outcome = build_source._parse_source_path(
+    parsed_chunks, parse_outcome = build_source.parse_source_path(
         source, abs_path, repo_root,
     )
     parser_evidence_chunks = [dict(chunk) for chunk in parsed_chunks]
@@ -677,14 +676,14 @@ def _record_ingestion_evidence(
         ingestion_reports.refresh_ingestion_report_header(
             conn,
             previous_report_sha256=previous_report.report_sha256,
-            **build_ingest._ingestion_report_header(config),
+            **build_ingest.ingestion_report_header(config),
         )
     if file_is_projected:
         ingestion_reports.upsert_ingestion_entries(
             conn,
             [
                 *readmission_entries,
-                *build_ingest._ingestion_entries_for_parse(
+                *build_ingest.ingestion_entries_for_parse(
                     config,
                     source,
                     abs_path,
@@ -842,8 +841,8 @@ def _write_delta_meta(
     if refresh_discovered_admission:
         metadata.set_meta(
             conn,
-            _ws_source_manifest_key(report_workspace_id),
-            json.dumps(_workspace_manifest_payload(
+            ws_source_manifest_key(report_workspace_id),
+            json.dumps(workspace_manifest_payload(
                 config.sources,
                 config.admission_report,
             )),
@@ -977,14 +976,14 @@ def delta_update_discovered_file(
         subtype = "cascade" if declared_sources else "convention"
     abs_path = Path(abs_path)
     source_path = build_source.normalize_source_path(abs_path, Path(config.repo_root))
-    updated = build_ingest._reconcile_discovered_admission(
+    updated = build_ingest.reconcile_discovered_admission(
         config,
         source_path,
         present=abs_path.is_file(),
     )
     updated = dataclasses.replace(
         updated,
-        sources=declared_sources + _sources_from_admission_report(
+        sources=declared_sources + workspace_resolution.sources_from_admission_report(
             Path(updated.repo_root),
             updated.admission_report,
             subtype=subtype,

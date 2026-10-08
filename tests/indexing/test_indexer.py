@@ -77,7 +77,7 @@ class GenerationalBuildSafetyTests:
     `commit_generation` installs it with one atomic pointer-file replace
     (`daecore.storage.index.generations`). A failed build never touches the
     prior generation at all — there is nothing to restore, because nothing
-    was ever overwritten in place. `_discard_generation` best-effort-removes
+    was ever overwritten in place. `discard_generation` best-effort-removes
     the FAILED target (+ its WAL/SHM sidecars) so it doesn't accrete as an
     orphan; the janitor and the next build also sweep it.
     """
@@ -119,7 +119,7 @@ class GenerationalBuildSafetyTests:
 
             gen2 = gens.begin_generation(base)
             _build_index_with_chunks(gen2, n=0)  # simulate a destructive partial build
-            global_build._discard_generation(gen2)  # the failure-path cleanup
+            global_build.discard_generation(gen2)  # the failure-path cleanup
 
             assert not gen2.exists(), 'the failed generation must be discarded'
             resolved = pointer.resolve_index_path(base)
@@ -139,7 +139,7 @@ class GenerationalBuildSafetyTests:
             wal.write_bytes(b'stale-wal-frame')
             shm.write_bytes(b'stale-shm')
 
-            global_build._discard_generation(target)
+            global_build.discard_generation(target)
 
             assert not target.exists()
             assert not wal.exists(), 'discard must clear the -wal sidecar'
@@ -309,7 +309,7 @@ class DiscoveredAdmissionBandTests:
                 admission_report=types.SimpleNamespace(discovery_inventory=object()),
             )
             with pytest.raises(ValueError, match='no qualified Stage-3 admission bands'):
-                build_ingest._reconcile_discovered_admission(config, 'docs/a.md', present=True)
+                build_ingest.reconcile_discovered_admission(config, 'docs/a.md', present=True)
 
 
 class DiscoveryInventoryPublicationTests:
@@ -324,7 +324,7 @@ class DiscoveryInventoryPublicationTests:
             )
 
             with pytest.raises(discovery.DiscoveryInputsChangedError):
-                discovery._validated_discovery_inventory(config)
+                discovery.validated_discovery_inventory(config)
 
     def test_late_candidate_after_admission_refuses_publication(self):
         from daecore.admission.discovery import capture_discovery_inventory
@@ -343,7 +343,7 @@ class DiscoveryInventoryPublicationTests:
             (docs / 'late.md').write_text('# Late arrival\n', encoding='utf-8')
 
             with pytest.raises(discovery.DiscoveryInputsChangedError):
-                discovery._validated_discovery_inventory(config)
+                discovery.validated_discovery_inventory(config)
 
     def test_parser_consumes_the_same_frozen_bytes_as_admission(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -371,24 +371,25 @@ class DiscoveryInventoryPublicationTests:
             assert snapshot_paths
             assert all(path.is_file() for path in snapshot_paths.values())
 
-            real_collect = build_ingest._collect_source_chunks
+            snapshot = config.discovery_content_snapshot_store
+            source_mapping = snapshot.source_mapping
 
-            def mutate_during_collection(cfg, source):
+            def mutate_during_collection(root):
                 guide.write_text(transient, encoding='utf-8')
-                return real_collect(cfg, source)
+                return source_mapping(root)
 
             with mock.patch.object(
-                build_ingest,
-                '_collect_source_chunks',
+                snapshot,
+                'source_mapping',
                 side_effect=mutate_during_collection,
             ):
-                chunks = build_ingest._collect_chunks(config)
-            frontmatter, head = build_ingest._doc_frontmatter(
+                chunks = build_ingest.collect_chunks(config)
+            frontmatter, head = build_ingest.doc_frontmatter(
                 config,
                 'docs/guide.md',
                 {},
             )
-            config = discovery._release_discovery_content_snapshot(config)
+            config = discovery.release_discovery_content_snapshot(config)
             assert snapshot_store.closed
             guide.write_text(original, encoding='utf-8')
 
@@ -398,8 +399,8 @@ class DiscoveryInventoryPublicationTests:
             assert frontmatter.get('type') == 'decision'
             assert 'Operator-authored procedure from snapshot A' in head
             with pytest.raises(discovery.DiscoveryInputsChangedError):
-                build_ingest._collect_chunks(config)
-            discovery._validated_discovery_inventory(config)
+                build_ingest.collect_chunks(config)
+            discovery.validated_discovery_inventory(config)
 
     def test_declared_rejected_candidate_also_parses_from_disk_snapshot(self):
         from daecore.workspace.registry import WorkspaceEntry
@@ -441,25 +442,26 @@ class DiscoveryInventoryPublicationTests:
                 )
             assert config is not None
 
-            real_collect = build_ingest._collect_source_chunks
+            snapshot = config.discovery_content_snapshot_store
+            source_mapping = snapshot.source_mapping
 
-            def mutate_during_collection(cfg, source):
+            def mutate_during_collection(root):
                 events.write_text(transient, encoding='utf-8')
-                return real_collect(cfg, source)
+                return source_mapping(root)
 
             with mock.patch.object(
-                build_ingest,
-                '_collect_source_chunks',
+                snapshot,
+                'source_mapping',
                 side_effect=mutate_during_collection,
             ):
-                chunks = build_ingest._collect_chunks(config)
-            config = discovery._release_discovery_content_snapshot(config)
+                chunks = build_ingest.collect_chunks(config)
+            config = discovery.release_discovery_content_snapshot(config)
             events.write_text(original, encoding='utf-8')
 
             rendered = '\n'.join(chunk['content'] for chunk in chunks)
             assert 'ORIGINAL_SNAPSHOT' in rendered
             assert 'TRANSIENT_BUILD_BYTES' not in rendered
-            discovery._validated_discovery_inventory(config)
+            discovery.validated_discovery_inventory(config)
 
     def test_late_glob_match_cannot_enter_frozen_source_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -473,29 +475,30 @@ class DiscoveryInventoryPublicationTests:
                 embed_for_admission=True,
             )
             assert config is not None
-            real_collect = build_ingest._collect_source_chunks
+            snapshot = config.discovery_content_snapshot_store
+            source_mapping = snapshot.source_mapping
 
-            def add_late_during_collection(cfg, source):
+            def add_late_during_collection(root):
                 late.write_text(
                     '# Late\n\nLATE_TRANSIENT_BYTES\n',
                     encoding='utf-8',
                 )
-                return real_collect(cfg, source)
+                return source_mapping(root)
 
             with mock.patch.object(
-                build_ingest,
-                '_collect_source_chunks',
+                snapshot,
+                'source_mapping',
                 side_effect=add_late_during_collection,
             ):
-                chunks = build_ingest._collect_chunks(config)
+                chunks = build_ingest.collect_chunks(config)
             late.unlink()
             try:
                 rendered = '\n'.join(chunk['content'] for chunk in chunks)
                 assert 'LATE_TRANSIENT_BYTES' not in rendered
                 discovery.validated_build_source_plan(config)
             finally:
-                discovery._release_discovery_content_snapshot(config)
-            discovery._validated_discovery_inventory(config)
+                discovery.release_discovery_content_snapshot(config)
+            discovery.validated_discovery_inventory(config)
 
     def test_hot_path_resolution_does_not_retain_candidate_copies(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -542,18 +545,19 @@ class DiscoveryInventoryPublicationTests:
                 embed_for_admission=True,
             )
             assert config is not None
-            real_collect = build_ingest._collect_source_chunks
+            snapshot = config.discovery_content_snapshot_store
+            source_mapping = snapshot.source_mapping
 
-            def mutate_during_collection(cfg, source):
+            def mutate_during_collection(root):
                 note.write_text(transient, encoding='utf-8')
-                return real_collect(cfg, source)
+                return source_mapping(root)
 
             with mock.patch.object(
-                build_ingest,
-                '_collect_source_chunks',
+                snapshot,
+                'source_mapping',
                 side_effect=mutate_during_collection,
             ):
-                chunks = build_ingest._collect_chunks(config)
+                chunks = build_ingest.collect_chunks(config)
             note.write_text(original, encoding='utf-8')
             try:
                 rendered = '\n'.join(chunk['content'] for chunk in chunks)
@@ -561,8 +565,8 @@ class DiscoveryInventoryPublicationTests:
                 assert 'DECLARED_NON_WALKER_B' not in rendered
                 discovery.validated_build_source_plan(config)
             finally:
-                discovery._release_discovery_content_snapshot(config)
-            discovery._validated_discovery_inventory(config)
+                discovery.release_discovery_content_snapshot(config)
+            discovery.validated_discovery_inventory(config)
 
     def test_overlapping_declared_sources_share_one_inventory_entry(self):
         from daecore.workspace.registry import WorkspaceEntry
@@ -595,7 +599,7 @@ class DiscoveryInventoryPublicationTests:
 
             assert len(config.discovery_content_snapshot_store.source_inventory) == 1
             discovery.validated_build_source_plan(config)
-            discovery._release_discovery_content_snapshot(config)
+            discovery.release_discovery_content_snapshot(config)
 
 
 class ConcurrentWriterSafetyTests:

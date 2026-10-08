@@ -16,8 +16,8 @@ def test_long_first_embed_slice_advances_more_than_raw_item_fraction():
 
     raw_fraction = len(long_texts) / len(all_texts)
     weighted_fraction = (
-        sum(build_residency._estimate_embed_progress_units(t) for t in long_texts)
-        / sum(build_residency._estimate_embed_progress_units(t) for t in all_texts)
+        sum(build_residency.estimate_embed_progress_units(t) for t in long_texts)
+        / sum(build_residency.estimate_embed_progress_units(t) for t in all_texts)
     )
 
     assert raw_fraction == 0.04
@@ -25,7 +25,7 @@ def test_long_first_embed_slice_advances_more_than_raw_item_fraction():
 
 
 def test_classifier_work_counts_more_than_a_short_embed_chunk():
-    short_embed = build_residency._estimate_embed_progress_units('short text')
-    one_classifier_text = build_residency._estimate_classify_progress_units(1)
+    short_embed = build_residency.estimate_embed_progress_units('short text')
+    one_classifier_text = build_residency.estimate_classify_progress_units(1)
 
     assert one_classifier_text > short_embed

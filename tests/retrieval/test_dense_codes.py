@@ -315,13 +315,13 @@ def test_malformed_partition_directory_has_rebuild_guidance(native_text_searcher
         dense._directory(native_text_searcher.conn)
 
 
-def _block(rows=1):
-    return dense._CodeBlock(0, np.arange(rows, dtype=np.uint16),
-                            np.zeros((rows, 1), dtype='<u8'), np.zeros(rows, dtype=np.uint16))
+def _cache_value():
+    # ByteCache accepts caller-sized values; code-block layout has its own loader test.
+    return np.zeros(1, dtype=np.uint8)
 
 
 def test_failed_block_load_is_not_cached_and_does_not_strand_waiters():
-    cache = dense._ByteCache(1 << 20)
+    cache = dense.ByteCache(1 << 20)
     key = (_DenseCacheOwner(), 'memory', 0, 0, 1)
 
     def fail():
@@ -330,13 +330,13 @@ def test_failed_block_load_is_not_cached_and_does_not_strand_waiters():
     with pytest.raises(OSError, match='encrypted block unavailable'):
         cache.get(key, fail, lambda value: value.nbytes)
     assert cache.bytes == 0
-    block = _block()
+    block = _cache_value()
     assert cache.get(key, lambda: block, lambda value: value.nbytes) is block
 
 
 def test_cache_byte_bound_and_owner_retirement():
-    block = _block()
-    cache = dense._ByteCache(2 * block.nbytes)
+    block = _cache_value()
+    cache = dense.ByteCache(2 * block.nbytes)
     owner = _DenseCacheOwner()
     loaded = []
 
@@ -359,8 +359,8 @@ def test_cache_byte_bound_and_owner_retirement():
 
 
 def test_a_new_hot_working_set_can_replace_old_resident_blocks():
-    block = _block()
-    cache = dense._ByteCache(2 * block.nbytes)
+    block = _cache_value()
+    cache = dense.ByteCache(2 * block.nbytes)
     owner = _DenseCacheOwner()
     loads = []
     for batch in ((0, 1), (2, 3), (2, 3), (2, 3)):
@@ -374,7 +374,7 @@ def test_a_new_hot_working_set_can_replace_old_resident_blocks():
 
 
 def test_concurrent_cold_readers_share_one_block_load():
-    cache = dense._ByteCache(1 << 20)
+    cache = dense.ByteCache(1 << 20)
     owner = _DenseCacheOwner()
     start = Barrier(4)
     entered, finish = Event(), Event()
@@ -384,7 +384,7 @@ def test_concurrent_cold_readers_share_one_block_load():
         loads.append(1)
         entered.set()
         assert finish.wait(3)
-        return _block()
+        return _cache_value()
 
     def read():
         start.wait(timeout=3)
@@ -412,7 +412,7 @@ def test_a_waiter_retries_its_own_reader_after_a_shared_load_fails(monkeypatch, 
             return super().result(timeout)
 
     monkeypatch.setattr(dense, 'Future', ObservedFuture)
-    cache, owner = dense._ByteCache(1 << 20), _DenseCacheOwner()
+    cache, owner = dense.ByteCache(1 << 20), _DenseCacheOwner()
     key = (owner, 'memory', 0, 0, 1)
 
     def failing_reader():
@@ -420,12 +420,12 @@ def test_a_waiter_retries_its_own_reader_after_a_shared_load_fails(monkeypatch, 
         assert release.wait(3)
         if failure == 'reader':
             raise OSError('only this reader failed')
-        return _block()
+        return _cache_value()
 
     def failing_size(_):
         raise ValueError('sizing failed')
 
-    healthy = _block()
+    healthy = _cache_value()
     with ThreadPoolExecutor(2) as pool:
         leader = pool.submit(cache.get, key, failing_reader, failing_size)
         assert entered.wait(3)
@@ -441,8 +441,8 @@ def test_a_waiter_retries_its_own_reader_after_a_shared_load_fails(monkeypatch, 
 def test_capacity_history_belongs_to_its_reader_owner(monkeypatch):
     left, right = _DenseCacheOwner(), _DenseCacheOwner()
     monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', 8)
-    dense._observe_working_set(left, 20, 1)
-    dense._observe_working_set(right, 4, 1)
+    dense.observe_working_set(left, 20, 1)
+    dense.observe_working_set(right, 4, 1)
     assert dense.capacity_snapshot(left)['blocked'] is True
     assert dense.capacity_snapshot(left)['budget_misses'] == 1
     assert dense.capacity_snapshot(right)['blocked'] is False
@@ -452,10 +452,10 @@ def test_capacity_history_belongs_to_its_reader_owner(monkeypatch):
 
 def test_old_inflight_load_cannot_displace_a_newer_block_or_repopulate_a_closed_owner():
     for close_owner in (False, True):
-        cache = dense._ByteCache(1 << 20)
+        cache = dense.ByteCache(1 << 20)
         owner = _DenseCacheOwner()
         entered, finish = Event(), Event()
-        old, new = _block(), _block()
+        old, new = _cache_value(), _cache_value()
 
         def load_old(entered=entered, finish=finish, old=old):
             entered.set()
@@ -480,12 +480,12 @@ def test_old_inflight_load_cannot_displace_a_newer_block_or_repopulate_a_closed_
 
 
 def test_replaced_revision_retires_its_predecessor_at_once():
-    cache = dense._ByteCache(1 << 20)
+    cache = dense.ByteCache(1 << 20)
     owner = _DenseCacheOwner()
-    cache.get((owner, 'memory', 0, 0, 1), _block, lambda value: value.nbytes)
-    cache.get((owner, 'memory', 0, 0, 2), _block, lambda value: value.nbytes)
+    cache.get((owner, 'memory', 0, 0, 1), _cache_value, lambda value: value.nbytes)
+    cache.get((owner, 'memory', 0, 0, 2), _cache_value, lambda value: value.nbytes)
     assert cache.snapshot()['entries'] == 1
-    assert cache.bytes == _block().nbytes
+    assert cache.bytes == _cache_value().nbytes
 
 
 def test_working_set_beyond_the_code_budget_is_reported_as_blocked(native_text_searcher, monkeypatch):
@@ -570,14 +570,14 @@ def test_eligibility_cache_is_independent_of_query_and_obeys_both_revisions(nati
     searcher = native_text_searcher
     rowid = _put(searcher, 'a.md', 'eligible until metadata changes')
     loads = []
-    original = dense._eligibility_mask
+    original = dense.eligibility_mask
 
     def counted(conn, selection, block):
         loads.append(block)
         return original(conn, selection, block)
 
-    monkeypatch.setattr(dense, '_eligibility_mask', counted)
-    monkeypatch.setattr(dense, 'DENSE_CACHE', dense._ByteCache(1 << 20))
+    monkeypatch.setattr(dense, 'eligibility_mask', counted)
+    monkeypatch.setattr(dense, 'DENSE_CACHE', dense.ByteCache(1 << 20))
     selection = ChunkSelection.source('docs')
     assert searcher._dense_retrieve_many([[1., 0., 0.]], 1, selection=selection, canonical_revision=1)[0]
     assert searcher._dense_retrieve_many([[0., 1., 0.]], 1, selection=selection, canonical_revision=1)[0]
@@ -696,12 +696,12 @@ def test_coarse_prefix_collisions_preserve_full_hash_order(native_text_searcher)
 
 def test_capacity_observations_cannot_revive_a_retired_or_older_generation(native_text_searcher):
     owner = native_text_searcher._dense_cache_owner
-    dense._observe_working_set(owner, 100, 2)
+    dense.observe_working_set(owner, 100, 2)
     before = dense.capacity_snapshot(owner)
-    dense._observe_working_set(owner, 999, 1)
+    dense.observe_working_set(owner, 999, 1)
     assert dense.capacity_snapshot(owner) == before
     owner.retired = True
-    dense._observe_working_set(owner, 999, 3)
+    dense.observe_working_set(owner, 999, 3)
     assert dense.capacity_snapshot(owner)['working_set_bytes'] is None
 
 
@@ -743,7 +743,7 @@ def test_code_retirement_looks_a_text_up_across_scopes_without_a_partition_scan(
 def test_a_stalled_shared_loader_cannot_hold_every_waiter(monkeypatch):
     from daecore.storage.database import ReadPoolUnavailable
 
-    cache, owner = dense._ByteCache(1024), _DenseCacheOwner()
+    cache, owner = dense.ByteCache(1024), _DenseCacheOwner()
     entered, finish = Event(), Event()
     key = (owner, 'blocked', 0, 1)
     monkeypatch.setattr(dense, 'LOAD_WAIT_SECONDS', 0.02)

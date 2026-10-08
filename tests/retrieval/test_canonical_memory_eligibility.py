@@ -48,14 +48,14 @@ def test_query_cache_budget_includes_both_canonical_read_handles(native_text_sea
 def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, backend, monkeypatch):
     from contextlib import contextmanager
 
-    from daecore.retrieval import dense, lexical
+    from daecore.retrieval import dense
 
     record = make_record('anchor current memory')
     commit_test_records(backend, [record])
     _project(native_text_searcher, record)
     _put(native_text_searcher, 'a.md', 'anchor corpus')
     original_snapshot = backend.query_snapshot
-    original_mask = dense._eligibility_mask
+    original_mask = dense.eligibility_mask
     reads = []
 
     @contextmanager
@@ -69,8 +69,7 @@ def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, bac
         return original_mask(*args)
 
     monkeypatch.setattr(backend, 'query_snapshot', unknown_revision)
-    monkeypatch.setattr(dense, '_eligibility_mask', counted)
-    monkeypatch.setattr(lexical, '_eligibility_mask', counted)
+    monkeypatch.setattr(dense, 'eligibility_mask', counted)
     first = native_text_searcher.hybrid_search('anchor', [1., 0., 0.], memory_backend=backend, rerank=False)
     first_reads = len(reads)
     assert first_reads >= 2 and {row['text'] for row in first} == {record.content, 'anchor corpus'}

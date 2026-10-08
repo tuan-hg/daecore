@@ -18,7 +18,7 @@ import weakref
 from collections import OrderedDict
 from threading import RLock
 
-from daecore.retrieval.dense import _ByteCache
+from daecore.retrieval.dense import ByteCache
 from daecore.retrieval.resource_budget import (
     ACTIVITY_CACHE_BYTES,
     FIRST_STAGE_CACHE_BYTES,
@@ -77,8 +77,8 @@ def first_stage_size(value) -> int:
     return sum(sys.getsizeof(item) for item in {id(item): item for item in objects}.values()) + 256
 
 
-FIRST_STAGE = _ByteCache(FIRST_STAGE_CACHE_BYTES)
-ACTIVITY_BODIES = _ByteCache(ACTIVITY_CACHE_BYTES)
+FIRST_STAGE = ByteCache(FIRST_STAGE_CACHE_BYTES)
+ACTIVITY_BODIES = ByteCache(ACTIVITY_CACHE_BYTES)
 
 
 class RerankScoreCache:

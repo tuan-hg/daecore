@@ -58,12 +58,12 @@ def test_manifest_hash_tamper_falls_back(tmp_path):
     conn = connections.open_db(str(index_path))
     try:
         raw = json.loads(
-            metadata.get_meta(conn, workspace_resolution._ws_source_manifest_key("ws-tamper"))
+            metadata.get_meta(conn, workspace_resolution.ws_source_manifest_key("ws-tamper"))
         )
         raw["config"]["sources"][0]["path"] = "other"
         metadata.set_meta(
             conn,
-            workspace_resolution._ws_source_manifest_key("ws-tamper"),
+            workspace_resolution.ws_source_manifest_key("ws-tamper"),
             json.dumps(raw),
         )
         conn.commit()
@@ -148,7 +148,7 @@ def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path)
     conn = connections.open_db(str(index_path))
     try:
         chunk_projection.init_schema(conn)
-        manifest_key = workspace_resolution._ws_source_manifest_key("ws")
+        manifest_key = workspace_resolution.ws_source_manifest_key("ws")
         inventory_key = discovery.ws_discovery_inventory_key("ws")
         metadata.set_meta(conn, manifest_key, "stale-manifest")
         metadata.set_meta(conn, inventory_key, "stale-inventory")
@@ -158,7 +158,7 @@ def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path)
             path="docs",
             glob="*.md",
         )
-        workspace_resolution._persist_workspace_source_metadata(
+        workspace_resolution.persist_workspace_source_metadata(
             conn,
             workspace_id="ws",
             config=SimpleNamespace(

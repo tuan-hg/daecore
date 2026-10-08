@@ -16,7 +16,7 @@ from daecore.retrieval.build import source as build_source
 from daecore.retrieval.workspace_resolution import sources_to_manifest_data
 
 
-def _collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
+def collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
     """Walk every [[sources]] entry and return the flat chunk list."""
     from daecore.parsers import source_text_overrides
 
@@ -57,7 +57,7 @@ def _collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
     return raw
 
 
-def _ingestion_report_header(config: Config) -> dict[str, object]:
+def ingestion_report_header(config: Config) -> dict[str, object]:
     """Build the content-free header for one workspace ingestion report."""
 
     manifest = sources_to_manifest_data(config.sources)
@@ -85,7 +85,7 @@ def _ingestion_report_header(config: Config) -> dict[str, object]:
         directories_seen = 0
         files_seen = 0
     else:
-        payload = discovery._discovery_inventory_identity_payload(inventory)
+        payload = discovery.discovery_inventory_identity_payload(inventory)
         admission_snapshot_sha256 = hashlib.sha256(
             canonical_json(payload).encode("utf-8")
         ).hexdigest()
@@ -113,7 +113,7 @@ def _ingestion_report_header(config: Config) -> dict[str, object]:
     }
 
 
-def _ingestion_report_seed_entries(config: Config):
+def ingestion_report_seed_entries(config: Config):
     """Return every discovery decision before parser traversal begins."""
 
     from daecore.storage.index.ingestion_reports import IngestionReportEntry
@@ -174,7 +174,7 @@ def _ingestion_report_seed_entries(config: Config):
     )
 
 
-def _reconcile_discovered_admission(
+def reconcile_discovered_admission(
     config: Config,
     source_path: str,
     *,
@@ -340,7 +340,7 @@ def _reconcile_discovered_admission(
     )
 
 
-def _ingestion_entries_for_parse(config, source, path, outcome, chunks):
+def ingestion_entries_for_parse(config, source, path, outcome, chunks):
     """Project one parsed source occurrence into admission and parser rows."""
 
     from daecore.storage.index.ingestion_reports import IngestionReportEntry
@@ -431,14 +431,14 @@ def _collect_source_chunks(config: Config, source, *, on_parsed=None) -> list[di
     )
     chunks: list[dict] = []
     for path in paths:
-        parsed, outcome = build_source._parse_source_path(source, path, config.repo_root)
+        parsed, outcome = build_source.parse_source_path(source, path, config.repo_root)
         if on_parsed is not None:
             on_parsed(source, path, outcome, parsed)
         chunks.extend(parsed)
     return chunks
 
 
-def _doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tuple[dict, str]:
+def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tuple[dict, str]:
     """Frontmatter facet keys + the raw file head for a source doc, cached per
     path. Returns `(frontmatter_dict, head_text)`. Reads only the file head
     (frontmatter and any supersession/update marker sit near the top) and never

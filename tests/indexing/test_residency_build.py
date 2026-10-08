@@ -12,9 +12,10 @@ import pytest
 
 from daecore.config import load_config
 from daecore.inference import residency
+from daecore.inference.roles import classifier as classifier_role
 from daecore.operations.contract import Posture
 from daecore.retrieval import embedders
-from daecore.retrieval.build import facets, global_build
+from daecore.retrieval.build import global_build
 from daecore.retrieval.build import residency as build_residency
 from daecore.storage.index import connections, metadata
 from daecore.workspace.registry import (
@@ -195,7 +196,7 @@ def test_gate_offline_but_fenced_still_refuses_when_nothing_fits(tmp_path, monke
         "daecore.operations.runtime.current_operation_context", lambda: fake_ctx,
     )
     with pytest.raises(residency.ResidencyEscalationRequired) as excinfo:
-        build_residency._residency_gate(cfg, residency.BuildClass.FULL)
+        build_residency.residency_gate(cfg, residency.BuildClass.FULL)
     assert excinfo.value.decision.mode is residency.ResidencyMode.OFFLINE_REQUIRED
 
 
@@ -218,7 +219,7 @@ def test_gate_fenced_nothing_fits_refuses_without_loading_models(
         "daecore.operations.runtime.current_operation_context", lambda: fake_ctx,
     )
     with pytest.raises(residency.ResidencyEscalationRequired) as excinfo:
-        build_residency._residency_gate(cfg, residency.BuildClass.FULL)
+        build_residency.residency_gate(cfg, residency.BuildClass.FULL)
     assert excinfo.value.decision.rule == "memory-insufficient"
 
 
@@ -240,7 +241,7 @@ def test_gate_fenced_with_a_fitting_mode_stays_unannotated(tmp_path, monkeypatch
     monkeypatch.setattr(
         "daecore.operations.runtime.current_operation_context", lambda: fake_ctx,
     )
-    decision = build_residency._residency_gate(cfg, residency.BuildClass.FULL)
+    decision = build_residency.residency_gate(cfg, residency.BuildClass.FULL)
     assert decision.mode is residency.ResidencyMode.SEQUENTIAL
     assert decision.rule == "sequential-fit"
     assert "mid_build" not in decision.to_payload()
@@ -256,7 +257,7 @@ def test_gate_live_offline_raises_and_carries_the_decision(tmp_path, monkeypatch
         "daecore.operations.runtime.current_operation_context", lambda: fake_ctx,
     )
     with pytest.raises(residency.ResidencyEscalationRequired) as excinfo:
-        build_residency._residency_gate(cfg, residency.BuildClass.FULL)
+        build_residency.residency_gate(cfg, residency.BuildClass.FULL)
     assert excinfo.value.decision.mode is residency.ResidencyMode.OFFLINE_REQUIRED
 
 
@@ -272,7 +273,7 @@ def test_legacy_throughput_profile_never_widens_live_admission(tmp_path, monkeyp
         'coresident_proven': True, 'measured_at': 1.0,
     }))
     monkeypatch.setattr(build_residency, 'capture_build_memory', lambda *_a, **_k: _MID)
-    assert build_residency._residency_gate(cfg, residency.BuildClass.FULL).mode is residency.ResidencyMode.SEQUENTIAL
+    assert build_residency.residency_gate(cfg, residency.BuildClass.FULL).mode is residency.ResidencyMode.SEQUENTIAL
     assert not (tmp_path / 'residency-profile.json').exists()
 
 
@@ -297,7 +298,7 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
         return _E()
 
     monkeypatch.setattr(embedders, "make_embedder", _fake_make)
-    monkeypatch.setattr(facets, "_load_ingest_classifier", lambda c, providers=None: clf)
+    monkeypatch.setattr(classifier_role, "load_default", lambda *, providers=None, resident=False: clf)
     captures = []
     def capture(*_args, **_kwargs):
         if captures:
@@ -316,14 +317,14 @@ def test_build_releases_source_snapshots_when_model_release_fails(tmp_path, monk
 
     cfg = _register_one(tmp_path)
     cleaned = []
-    release = discovery._release_discovery_content_snapshot
+    release = discovery.release_discovery_content_snapshot
 
     def observed(config):
         result = release(config)
         cleaned.append(config)
         return result
 
-    monkeypatch.setattr(discovery, '_release_discovery_content_snapshot', observed)
+    monkeypatch.setattr(discovery, 'release_discovery_content_snapshot', observed)
     with pytest.raises(ExceptionGroup, match='embedding sessions'):
         _build_recording_events(cfg, monkeypatch, snapshot=_ROOMY, release_error=True)
     assert len(cleaned) == 1
@@ -373,7 +374,7 @@ def test_cpu_classifier_mode_pins_cpu_providers(tmp_path, monkeypatch):
         return _StubClassifier()
 
     monkeypatch.setattr(
-        "daecore.inference.roles.classifier.load_default", _fake_load_default,
+        classifier_role, "load_default", _fake_load_default,
     )
     monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_a, **_k: _MID)
@@ -421,7 +422,7 @@ def test_unknown_cpu_capacity_forces_batch_one_on_the_dense_session(
         build_residency, "capture_build_memory", lambda *_a, **_kwargs: _CPU_CONSTRAINED,
     )
     monkeypatch.setattr(
-        facets, "_load_ingest_classifier", lambda _cfg, providers=None: None,
+        classifier_role, "load_default", lambda *, providers=None, resident=False: None,
     )
 
     global_build.build_global_index(cfg, load_registry())
@@ -437,7 +438,7 @@ def test_residency_decision_meta_round_trips(tmp_path, monkeypatch):
 
     cfg = _register_one(tmp_path)
     monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
-    monkeypatch.setattr(facets, "_load_ingest_classifier", lambda c, providers=None: None)
+    monkeypatch.setattr(classifier_role, "load_default", lambda *, providers=None, resident=False: None)
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_a, **_k: _ROOMY)
     with mock.patch.dict(os.environ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
@@ -457,7 +458,8 @@ def test_sequential_and_coresident_are_semantically_equivalent(tmp_path, monkeyp
     cfg = _register_one(tmp_path)
     monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
     monkeypatch.setattr(
-        facets, "_load_ingest_classifier", lambda c, providers=None: _StubClassifier(),
+        classifier_role, "load_default",
+        lambda *, providers=None, resident=False: _StubClassifier(),
     )
 
     def _build(index_path, snapshot):
@@ -490,7 +492,7 @@ def test_boundary_pressure_records_live_evidence_without_changing_results(tmp_pa
     import json
     cfg = _register_one(tmp_path)
     monkeypatch.setattr(embedders, 'make_embedder', lambda **_kwargs: _StubEmbedder())
-    monkeypatch.setattr(facets, '_load_ingest_classifier', lambda *args, **kwargs: _StubClassifier())
+    monkeypatch.setattr(classifier_role, "load_default", lambda *args, **kwargs: _StubClassifier())
     initial = replace(_MID, embedder_target=target)
     if target == 'cpu':
         initial = replace(initial, device_embedder=residency.ModelNeed(0))

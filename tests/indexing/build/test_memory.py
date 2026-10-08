@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from contextlib import closing
 from datetime import timedelta
 
@@ -170,10 +171,7 @@ def test_memory_projection_rolls_back_partial_rows_on_failure(tmp_path):
     ).fetchone()[0] == 0
 
 
-def test_memory_projection_deletes_prior_rows_in_bounded_windows(
-    monkeypatch,
-    tmp_path,
-):
+def test_memory_projection_deletes_prior_rows_in_bounded_windows(tmp_path):
     candidate = connections.open_db(tmp_path / "candidate.db")
     chunk_projection.init_schema(candidate, embed_dim=DIM)
     for index in range(11):
@@ -185,19 +183,8 @@ def test_memory_projection_deletes_prior_rows_in_bounded_windows(
             now_epoch=1,
         )
     candidate.commit()
-    observed: list[int] = []
-    original = build_memory._next_projected_memory_window
-
-    def recording_window(conn, *, batch_size):
-        rows = original(conn, batch_size=batch_size)
-        observed.append(len(rows))
-        return rows
-
-    monkeypatch.setattr(
-        build_memory,
-        "_next_projected_memory_window",
-        recording_window,
-    )
+    statements: list[str] = []
+    candidate.set_trace_callback(statements.append)
 
     metrics = project_memory_records(
         candidate,
@@ -210,13 +197,15 @@ def test_memory_projection_deletes_prior_rows_in_bounded_windows(
     )
 
     assert metrics.projected == 1
-    assert observed == [3, 3, 3, 2, 0]
+    reads = [sql for sql in statements if sql.startswith("SELECT rowid FROM chunks WHERE memory_id")]
+    assert len(reads) == 5, 'four deletion windows and the final empty window'
+    assert all(sql.endswith('LIMIT 3') for sql in reads)
+    assert [tuple(row) for row in candidate.execute('SELECT memory_id FROM chunks')] == [
+        (_record('replacement').id,),
+    ]
 
 
-def test_memory_projection_raises_typed_error_when_stale_cleanup_fails(
-    monkeypatch,
-    tmp_path,
-) -> None:
+def test_memory_projection_raises_typed_error_when_stale_cleanup_fails(tmp_path) -> None:
     candidate = connections.open_db(tmp_path / "candidate.db")
     chunk_projection.init_schema(candidate, embed_dim=DIM)
     prior = _record("prior")
@@ -227,20 +216,18 @@ def test_memory_projection_raises_typed_error_when_stale_cleanup_fails(
         now_epoch=1,
     )
     candidate.commit()
-    original = build_memory._delete_projected_memory_rows
-    calls = {"n": 0}
+    refused = []
 
-    def fail_cleanup(conn, *, batch_size):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return original(conn, batch_size=batch_size)
-        raise OSError("injected cleanup failure")
+    def deny_cleanup(action, table, *_args):
+        if action == sqlite3.SQLITE_DELETE and table == 'chunks':
+            refused.append(table)
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
 
     def broken_batches():
+        candidate.set_authorizer(deny_cleanup)
         raise RuntimeError("injected projection failure")
         yield []
-
-    monkeypatch.setattr(build_memory, "_delete_projected_memory_rows", fail_cleanup)
 
     with pytest.raises(
         build_memory.MemoryProjectionCleanupError,
@@ -254,3 +241,6 @@ def test_memory_projection_raises_typed_error_when_stale_cleanup_fails(
             embed_batch_size=4,
             now_epoch=2,
         )
+    assert refused, 'the database must reject the cleanup after projection fails'
+    assert [tuple(row) for row in candidate.execute('SELECT memory_id FROM chunks')] == [(prior.id,)]
+    candidate.close()

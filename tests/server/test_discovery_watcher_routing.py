@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.retrieval import delta as delta_module
+from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.watch_specs import derive_watch_specs
 from daecore.server import watch_routing
@@ -199,12 +200,12 @@ def test_discovery_delta_preserves_declared_sources(tmp_path, monkeypatch, resid
     seen = {}
     monkeypatch.setattr(
         build_ingest,
-        "_reconcile_discovered_admission",
+        "reconcile_discovered_admission",
         lambda candidate, *_args, **_kwargs: candidate,
     )
     monkeypatch.setattr(
-        delta_module,
-        "_sources_from_admission_report",
+        workspace_resolution,
+        "sources_from_admission_report",
         lambda *_args, **_kwargs: (new_discovered,),
     )
 

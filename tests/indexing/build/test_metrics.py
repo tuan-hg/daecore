@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import psutil
+
 from daecore.observability import profile_io
 from daecore.retrieval.build import metrics as build_metrics
 from daecore.retrieval.build.metrics import BuildMetrics
@@ -7,7 +11,10 @@ from daecore.retrieval.build.metrics import BuildMetrics
 
 def test_metrics_accumulate_stages_and_reuse_sources(monkeypatch) -> None:
     samples = iter((100, 150))
-    monkeypatch.setattr(build_metrics, "_process_peak_rss_bytes", lambda: next(samples))
+    monkeypatch.setattr(
+        psutil.Process, "memory_info",
+        lambda _self: SimpleNamespace(peak_wset=next(samples)),
+    )
     metrics = BuildMetrics(
         vectors_reused_candidate=3,
         vectors_reused_serving=4,
@@ -32,7 +39,6 @@ def test_profile_emission_is_explicitly_gated(monkeypatch) -> None:
     lines: list[str] = []
     monkeypatch.setenv("DAECORE_PROFILE_BUILD", "1")
     monkeypatch.setattr(profile_io, "profile_write", lines.append)
-    monkeypatch.setattr(build_metrics, "_process_peak_rss_bytes", lambda: None)
 
     BuildMetrics().add_stage("embed", 0.002)
 

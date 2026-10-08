@@ -794,7 +794,7 @@ def _plan_facets(
     for group in groups:
         first = group[0]
         sp = first.get('source_path')
-        doc_fm, doc_head = build_ingest._doc_frontmatter(config, sp, fm_cache)
+        doc_fm, doc_head = build_ingest.doc_frontmatter(config, sp, fm_cache)
         resolved = _fc.resolve_deterministic_facets(doc_fm)
         if resolved.content_type is None:
             # An operator's source named for a facet (`decisions`) declares it

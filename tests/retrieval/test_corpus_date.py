@@ -113,12 +113,11 @@ class TestBodyMarkerTier:
     def test_unrelated_date_in_prose_does_not_match(self):
         # A bare date with no superseded/updated prefix must NOT be picked up —
         # the marker regex is deliberately narrow to avoid prose false matches.
-        assert cd._date_from_body(
-            "The incident on 2021-01-01 was unrelated to this note."
-        ) is None
+        assert _date("docs/x.md", "The incident on 2021-01-01 was unrelated to this note.",
+                     {}, repo_root=None) is None
 
     def test_no_marker_returns_none(self):
-        assert cd._date_from_body("plain text, no dated marker") is None
+        assert _date("docs/x.md", "plain text, no dated marker", {}, repo_root=None) is None
 
 
 class TestTimestamps:
@@ -130,7 +129,7 @@ class TestTimestamps:
 
     def test_a_commit_late_in_the_evening_west_of_utc_belongs_to_the_next_utc_day(self, monkeypatch):
         monkeypatch.setattr(cd.subprocess, "run", _fake_git("\x012026-09-22T23:30:00-07:00\ndocs/x.md\n"))
-        assert cd._git_commit_date("docs/x.md", "/fake/repo") == "2026-09-23T06:30:00Z"
+        assert _date("docs/x.md", "", {}, repo_root="/fake/repo") == "2026-09-23T06:30:00Z"
 
     def test_the_per_file_fallback_reports_the_same_utc_instant(self, monkeypatch):
         clean = _fake_git("", tracked=["docs/x.md"])
@@ -143,7 +142,7 @@ class TestTimestamps:
             return clean(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert cd._git_commit_date("docs/x.md", "/fake/repo") == "2026-09-23T06:30:00Z"
+        assert _date("docs/x.md", "", {}, repo_root="/fake/repo") == "2026-09-23T06:30:00Z"
 
     @pytest.mark.parametrize(("written", "expected"), [
         ("2026-09-22T10:00:00+02:00", "2026-09-22T08:00:00Z"),
@@ -206,14 +205,14 @@ class TestGitTier:
             raise subprocess.CalledProcessError(128, cmd)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert cd._git_commit_date("docs/x.md", "/not/a/repo") is None
+        assert _date("docs/x.md", "", {}, repo_root="/not/a/repo") is None
 
     def test_untracked_file_returns_none(self, monkeypatch):
         # Inside a work tree, but the path never appears in history.
         fake_run = _fake_git("\x012026-04-15T13:22:01+00:00\nother.md\n")
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert cd._git_commit_date("untracked.md", "/repo") is None
+        assert _date("untracked.md", "", {}, repo_root="/repo") is None
 
     def test_a_path_absent_from_head_takes_no_date_from_its_history(self, monkeypatch):
         # A deleted path stays in history (its deletion commit names it); a
@@ -221,7 +220,7 @@ class TestGitTier:
         fake_run = _fake_git("\x012026-04-15T13:22:01+00:00\ndocs/x.md\n", tracked=[])
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert cd._git_commit_date("docs/x.md", "/repo") is None
+        assert _date("docs/x.md", "", {}, repo_root="/repo") is None
 
     def test_git_binary_missing_returns_none(self, monkeypatch):
         def fake_run(cmd, **kwargs):
@@ -229,14 +228,14 @@ class TestGitTier:
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         # Must not raise — fail-soft into None.
-        assert cd._git_commit_date("docs/x.md", "/repo") is None
+        assert _date("docs/x.md", "", {}, repo_root="/repo") is None
 
     def test_git_timeout_returns_none(self, monkeypatch):
         def fake_run(cmd, **kwargs):
             raise subprocess.TimeoutExpired(cmd, cd._GIT_TIMEOUT_SECONDS)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert cd._git_commit_date("docs/x.md", "/repo") is None
+        assert _date("docs/x.md", "", {}, repo_root="/repo") is None
 
     def test_unexpected_exception_returns_none(self, monkeypatch):
         # Any unforeseen error must also fail-soft — ingest cannot be broken.
@@ -244,7 +243,7 @@ class TestGitTier:
             raise RuntimeError("unexpected")
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert cd._git_commit_date("docs/x.md", "/repo") is None
+        assert _date("docs/x.md", "", {}, repo_root="/repo") is None
 
     def test_none_inputs_skip_git(self, monkeypatch):
         # No source_path or no repo_root → never shell out.
@@ -252,8 +251,8 @@ class TestGitTier:
             raise AssertionError("git should not run without path + repo_root")
 
         monkeypatch.setattr(cd.subprocess, "run", boom)
-        assert cd._git_commit_date(None, "/repo") is None
-        assert cd._git_commit_date("docs/x.md", None) is None
+        assert _date(None, "", {}, repo_root="/repo") is None
+        assert _date("docs/x.md", "", {}, repo_root=None) is None
 
 
 class TestPrecedenceOrder:
@@ -318,7 +317,7 @@ class TestBasis:
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         state = cd.GitState()
-        assert {path: cd._git_commit_date(path, "/repo", state) for path in paths} == {
+        assert {path: _date(path, "", {}, repo_root="/repo", git_state=state) for path in paths} == {
             **dict.fromkeys(paths[:-1]), "docs/y.md": "2000-01-01T00:00:00Z"}
 
     def test_an_unreadable_working_tree_never_vouches_for_a_commit_date(self, monkeypatch):

@@ -130,9 +130,8 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
             assert archive is config.archive
             projected.extend(dict(chunk) for chunk in chunks)
 
-    monkeypatch.setattr(build_source, "_planned_paths", lambda *_: (source_file,))
     monkeypatch.setattr(
-        "daecore.retrieval.build.source._parse_source_path",
+        "daecore.retrieval.build.source.parse_source_path",
         lambda *_args: (
             [{"content": "abcdefghijk", "source_path": "notes.txt"}],
             SimpleNamespace(),
@@ -141,6 +140,7 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
     windows = list(
         build_source.iter_workspace_chunk_windows(
             config,
+            source_plan=((source, (source_file,)),),
             max_groups=10,
             projector=_Projector(),
             geometry=HybridChunkGeometry(

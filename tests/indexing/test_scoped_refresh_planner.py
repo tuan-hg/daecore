@@ -110,7 +110,7 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
     )
     monkeypatch.setattr(
         global_build,
-        "_resolve_rebuild_source",
+        "resolve_rebuild_source",
         lambda _base: (db, False),
     )
 

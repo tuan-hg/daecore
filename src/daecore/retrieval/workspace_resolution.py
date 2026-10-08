@@ -93,7 +93,7 @@ def _stamp_discovered_sources(data: dict, subtype: str) -> dict:
     return stamped
 
 
-def _sources_from_admission_report(
+def sources_from_admission_report(
     root: Path,
     report,
     *,
@@ -269,7 +269,7 @@ def autodetect_workspace_config(
         )
         base = dataclasses.replace(
             installation,
-            sources=_sources_from_admission_report(root, report),
+            sources=sources_from_admission_report(root, report),
         )
         resolved = dataclasses.replace(
             base,
@@ -278,7 +278,7 @@ def autodetect_workspace_config(
             discovery_snapshot_required=embed_for_admission,
             discovery_content_snapshot_store=snapshot_store,
         )
-        return discovery_module._freeze_build_source_plan(resolved)
+        return discovery_module.freeze_build_source_plan(resolved)
     except discovery_module.DiscoveryInputsChangedError:
         # A build resolved under a superseded authority revision must stop;
         # publishing its partial source plan would violate the pinned policy.
@@ -296,7 +296,7 @@ def autodetect_workspace_config(
         return None
 
 
-def _ws_source_manifest_key(workspace_id: str) -> str:
+def ws_source_manifest_key(workspace_id: str) -> str:
     """Meta key holding a convention workspace's synthesized source set.
 
     Persisted at build time so the daemon-boot recall/watcher paths reconstruct
@@ -346,7 +346,7 @@ def sources_to_manifest_data(sources) -> dict:
 _WORKSPACE_MANIFEST_SCHEMA = "daecore.workspace-source-manifest.v3"
 
 
-def _workspace_manifest_payload(sources, admission_report=None) -> dict[str, object]:
+def workspace_manifest_payload(sources, admission_report=None) -> dict[str, object]:
     """Serialize the exact source set published for one workspace.
 
     Discovery-owned rows remain bound to the admission receipt that selected
@@ -406,7 +406,7 @@ def workspace_manifest_envelope(workspace_id: str, index_path):
         return None
     conn = connections.open_db_readonly(index_path, allow_wal=True)
     try:
-        raw = metadata.get_meta(conn, _ws_source_manifest_key(workspace_id))
+        raw = metadata.get_meta(conn, ws_source_manifest_key(workspace_id))
     finally:
         conn.close()
     if not raw:
@@ -781,7 +781,7 @@ def _merge_discovery_lane(
         cfg = dataclasses.replace(cfg, admission_report=effective_report)
         if not remainder_admitted:
             return cfg
-        discovered_sources = _sources_from_admission_report(
+        discovered_sources = sources_from_admission_report(
             cfg.repo_root,
             effective_report,
             subtype='cascade',
@@ -989,11 +989,11 @@ def resolve_workspace_config(
                 resolved,
                 discovery_content_snapshot_store=DiscoveryContentSnapshotStore(),
             )
-        resolved = discovery_module._freeze_build_source_plan(resolved)
+        resolved = discovery_module.freeze_build_source_plan(resolved)
     return resolved
 
 
-def _persist_workspace_source_metadata(
+def persist_workspace_source_metadata(
     conn,
     *,
     workspace_id: str,
@@ -1001,7 +1001,7 @@ def _persist_workspace_source_metadata(
 ) -> None:
     """Replace one workspace's generation-pinned source metadata atomically."""
 
-    manifest_key = _ws_source_manifest_key(workspace_id)
+    manifest_key = ws_source_manifest_key(workspace_id)
     inventory_key = discovery.ws_discovery_inventory_key(workspace_id)
     metadata.delete_meta(conn, manifest_key)
     metadata.delete_meta(conn, inventory_key)
@@ -1010,7 +1010,7 @@ def _persist_workspace_source_metadata(
         conn,
         manifest_key,
         json.dumps(
-            _workspace_manifest_payload(config.sources, report),
+            workspace_manifest_payload(config.sources, report),
             sort_keys=True,
             separators=(",", ":"),
         ),

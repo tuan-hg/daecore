@@ -87,7 +87,7 @@ def test_incomplete_admission_inventory_blocks_authoritative_publication(
         discovery.DiscoveryInputsChangedError,
         match='admission snapshot is incomplete',
     ):
-        discovery._require_complete_discovery_snapshot(config)
+        discovery.require_complete_discovery_snapshot(config)
 
 
 def test_invalid_utf8_repo_ignore_file_is_inert(tmp_path):

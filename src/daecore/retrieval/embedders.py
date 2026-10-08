@@ -227,7 +227,7 @@ def make_admission_embedder(*, model_id: str):
     )
 
 
-class _BuildEmbedderLease:
+class BuildEmbedderLease:
     """Build-local deterministic-admission and dense embedder sessions.
 
     Stage-3 admission uses the CPU execution qualified for its fixed thresholds.

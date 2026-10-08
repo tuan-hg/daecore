@@ -28,7 +28,7 @@ def _ingest_ram_cap_pct() -> float:
         return 95.0
 
 
-class _IngestRamGovernor:
+class IngestRamGovernor:
     """Last-resort guard against an ingest-driven 100%-RAM freeze.
 
     Reactive governor for the embed (and, via ``pace``, classify) segments of the

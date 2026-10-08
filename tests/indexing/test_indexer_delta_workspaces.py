@@ -71,18 +71,18 @@ class WorkspaceAwareDeltaTests:
                 config = self._cfg_for(repo, workspace_id)
                 source = config.sources[0]
                 source_file = repo / "docs" / "notes.md"
-                parsed, outcome = build_source._parse_source_path(
+                parsed, outcome = build_source.parse_source_path(
                     source,
                     source_file,
                     repo,
                 )
                 ingestion_reports.begin_ingestion_report(
                     conn,
-                    **build_ingest._ingestion_report_header(config),
+                    **build_ingest.ingestion_report_header(config),
                 )
                 ingestion_reports.upsert_ingestion_entries(
                     conn,
-                    build_ingest._ingestion_entries_for_parse(
+                    build_ingest.ingestion_entries_for_parse(
                         config,
                         source,
                         source_file,

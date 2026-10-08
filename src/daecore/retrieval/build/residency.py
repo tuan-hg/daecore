@@ -39,7 +39,7 @@ def _ingest_perf_sig(embedder_model: str, classifier=None) -> str:
     return f'{embedder_model}|seq{embedders._embedder_seq_len(embedder_model)}|{kind}|{clf_ver}'
 
 
-def _record_ingest_perf(
+def record_ingest_perf(
     conn, sig: str, *,
     embed_ms: float | None = None, embed_n: int = 0,
     classify_ms: float | None = None, classify_n: int = 0,
@@ -90,7 +90,7 @@ _INGEST_PROGRESS_EMBED_MAX_MS = 120.0
 _INGEST_PROGRESS_CLASSIFY_MS = 90.0
 
 
-def _estimate_embed_progress_units(
+def estimate_embed_progress_units(
     text: str, model_id: str | None = None,
 ) -> int:
     """Estimated progress cost for embedding one text.
@@ -106,7 +106,7 @@ def _estimate_embed_progress_units(
 def _estimate_embed_progress_units_from_len(
     n_chars: int, model_id: str | None = None,
 ) -> int:
-    """`_estimate_embed_progress_units` from a character count alone — for
+    """`estimate_embed_progress_units` from a character count alone — for
     callers sizing a bar from `LENGTH(content)` without hydrating the text."""
     window = max(1, embedders._embedder_seq_len(model_id))
     est_seq = int(max(0, n_chars) / _INGEST_EST_CHARS_PER_TOKEN) + 2
@@ -121,7 +121,7 @@ def _estimate_embed_progress_units_from_len(
     return max(1, int(round(ms * _INGEST_PROGRESS_UNIT_SCALE)))
 
 
-def _estimate_classify_progress_units(n_texts: int) -> int:
+def estimate_classify_progress_units(n_texts: int) -> int:
     """Estimated progress cost for classifying ``n_texts`` logical sections."""
     return max(0, int(n_texts)) * int(
         round(_INGEST_PROGRESS_CLASSIFY_MS * _INGEST_PROGRESS_UNIT_SCALE)
@@ -196,7 +196,7 @@ def retire_legacy_profile(config) -> None:
         logging.getLogger(__name__).warning('Legacy residency profile cleanup failed: %s', exc)
 
 
-def _residency_gate(config: Config, build_class, *, embedder_providers=None):
+def residency_gate(config: Config, build_class, *, embedder_providers=None):
     """Decide model residency for a resource-heavy build BEFORE any model session
     can exist, escalating to the offline maintenance path when a live build
     cannot fit its models.

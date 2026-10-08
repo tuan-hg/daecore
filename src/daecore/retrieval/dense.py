@@ -113,7 +113,7 @@ def _sweep_threads(configured: int) -> int:
 SHRINK_ORDER = {'row': 0, 'mask': 1, 'lexical-reader': 2, 'rows': 3, 'codes': 4}
 
 
-class _ByteCache:
+class ByteCache:
     """Process-wide byte bound with one loader per key and no cached failures.
 
     Owners retire their entries on close; a late load cannot republish them.
@@ -282,7 +282,7 @@ class _ByteCache:
 # accurate rows using space that their codes do not need; large indexes keep
 # the same total ceiling. Every key carries its kind tag, so identities of
 # different kinds never collide.
-DENSE_CACHE = _ByteCache(DENSE_CACHE_BYTES)
+DENSE_CACHE = ByteCache(DENSE_CACHE_BYTES)
 
 _capacity_lock = Lock()
 
@@ -437,7 +437,7 @@ def capacity_snapshot(owner=None) -> dict:
                 **(observed if isinstance(observed, dict) else {}), 'capacity_bytes': DENSE_CACHE.capacity}
 
 
-def _observe_working_set(owner, touched_bytes: int, codes_epoch: int) -> None:
+def observe_working_set(owner, touched_bytes: int, codes_epoch: int) -> None:
     """Record one query's scanned working set.
 
     ``blocked`` follows the latest scan: one oversized scan (every partition
@@ -708,7 +708,7 @@ def _directory(conn):
     return epochs, blocks
 
 
-def _eligibility_mask(conn, selection, block):
+def eligibility_mask(conn, selection, block):
     start = block * native.BLOCK_ROWS
     mask = np.zeros(native.BLOCK_ROWS, dtype=bool)
     for (atom,) in conn.execute(
@@ -776,11 +776,11 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
         # is limited. A bitmap also collapses cross-scope copies immediately.
         start = block * native.BLOCK_ROWS
         if owner is None or eligibility_revision is None:
-            mask = _eligibility_mask(conn, selection, block)
+            mask = eligibility_mask(conn, selection, block)
         else:
             mask = DENSE_CACHE.get(
                 (owner, 'mask', selection, block, *eligibility_revision),
-                lambda block=block: _eligibility_mask(conn, selection, block),
+                lambda block=block: eligibility_mask(conn, selection, block),
                 lambda value: value.nbytes + 256,
             )
         mask_bytes += mask.nbytes + 256
@@ -847,7 +847,7 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
                      working_set_bytes=touched_bytes, mask_bytes=mask_bytes, codes_epoch=epochs['codes'])
     if population == 0:
         if owner is not None and observe_capacity:
-            _observe_working_set(owner, touched_bytes, epochs['codes'])
+            observe_working_set(owner, touched_bytes, epochs['codes'])
         return results
     atoms_by_form = [ids[_nearest(conn, distances, ids, head, prefixes=prefixes, hashes=tie_hashes)].tolist()
                      for distances, ids, prefixes in heads]
@@ -868,7 +868,7 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
     if stats is not None:
         stats['working_set_bytes'] = touched_bytes
     if owner is not None and observe_capacity:
-        _observe_working_set(owner, touched_bytes, epochs['codes'])
+        observe_working_set(owner, touched_bytes, epochs['codes'])
     position = {atom: index for index, atom in enumerate(wanted)}
     with np.errstate(invalid='ignore', divide='ignore', over='ignore'):
         norms = np.linalg.norm(matrix, axis=1)

@@ -65,7 +65,7 @@ def _discovery_inventory_payload(snapshot) -> dict:
     }
 
 
-def _discovery_inventory_identity_payload(snapshot) -> dict:
+def discovery_inventory_identity_payload(snapshot) -> dict:
     """Serialize only facts that identify admission's candidate snapshot."""
 
     return {
@@ -111,7 +111,7 @@ def _workspace_discovery_eligible(config: Config) -> bool:
     return (not _workspace_declared_present(config)) or config.discovery.cascade
 
 
-def _require_complete_discovery_snapshot(config: Config):
+def require_complete_discovery_snapshot(config: Config):
     """Reject an authoritative admission receipt before expensive build work."""
     frozen = getattr(config, 'discovery_inventory', None)
     if frozen is None:
@@ -129,14 +129,14 @@ def _require_complete_discovery_snapshot(config: Config):
     return frozen
 
 
-def _validated_discovery_inventory(config: Config) -> dict:
+def validated_discovery_inventory(config: Config) -> dict:
     """Revalidate and return the exact snapshot admission evaluated.
 
     The fresh walk is only a publication guard.  Its result is never persisted
     in place of the admission snapshot: if any path, content hash, ignore file,
     or completeness state differs, the build is discarded.
     """
-    frozen = _require_complete_discovery_snapshot(config)
+    frozen = require_complete_discovery_snapshot(config)
     if frozen is None:
         return _frozen_discovery_inventory(config)
     from daecore.admission.discovery import capture_discovery_inventory
@@ -181,7 +181,7 @@ def _pin_build_authority_revision(config: Config, registry) -> Config:
     return project_corpus_plane(config, requested)
 
 
-def _config_revision_gate(
+def config_revision_gate(
     resolved_configs,
     *,
     root_config=None,
@@ -293,7 +293,7 @@ def _config_revision_gate(
     return None
 
 
-def _freeze_build_source_plan(config: Config) -> Config:
+def freeze_build_source_plan(config: Config) -> Config:
     """Freeze exact per-source path membership and any non-walker bytes."""
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     if snapshot_store is None or snapshot_store.has_source_plan:
@@ -345,7 +345,7 @@ def validated_build_source_plan(config: Config) -> None:
         )
 
 
-def _release_discovery_content_snapshot(config: Config) -> Config:
+def release_discovery_content_snapshot(config: Config) -> Config:
     """Delete transient candidate copies while retaining one-shot metadata."""
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     if snapshot_store is None:
@@ -371,7 +371,7 @@ def collect_source_files(config: Config) -> list[Path]:
     return out
 
 
-def _validate_source_preimages(
+def validate_source_preimages(
     preimages: tuple[tuple[Path, str], ...] | None,
 ) -> None:
     """Refuse an approved build when its exact source bytes have changed."""

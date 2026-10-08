@@ -9,6 +9,7 @@ def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.corpus_pause import latch_corpus_pause, read_corpus_pause
     from daecore.retrieval.build import global_build
+    from daecore.storage.index import connections
 
     latch_corpus_pause(
         scope='ws-a',
@@ -23,9 +24,9 @@ def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path
             'daecore.storage.index.generations.generation_lease'
         ) as generation_lease,
         patch.object(
-            global_build, '_build_global_index_leased', return_value={'ok': True},
+            global_build, 'build_global_index_leased', return_value={'ok': True},
         ),
-        patch.object(global_build, '_record_last_index_duration'),
+        patch.object(connections, 'open_db', side_effect=OSError('metadata unavailable')),
     ):
         generation_lease.return_value.__enter__.return_value = None
         generation_lease.return_value.__exit__.return_value = False
@@ -51,7 +52,7 @@ def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
         patch('daecore.storage.index.generations.generation_lease') as lease,
         patch.object(
             global_build,
-            '_build_global_index_leased',
+            'build_global_index_leased',
             return_value={'publication_incomplete': 'sources did not settle'},
         ),
     ):

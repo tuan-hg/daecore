@@ -51,7 +51,7 @@ def build_index(config: Config) -> dict:
     return result
 
 
-def _discard_generation(target: Path) -> None:
+def discard_generation(target: Path) -> None:
     """Best-effort removal of an uncommitted generation file + its sidecars."""
     for f in (target, Path(str(target) + '-wal'), Path(str(target) + '-shm')):
         try:
@@ -145,7 +145,7 @@ def build_global_index(
     config = discovery._pin_build_authority_revision(config, registry)
     started = time.perf_counter()
     with gens.generation_lease(config.index_path):
-        result = _build_global_index_leased(
+        result = build_global_index_leased(
             config,
             registry,
             cold=cold,
@@ -164,7 +164,7 @@ def build_global_index(
     return result
 
 
-def _resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
+def resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
     """Resolve the served source for a rebuild and expose pointer repair state.
 
     Reads must fail closed when generations are activated but the pointer is
@@ -181,7 +181,7 @@ def _resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
         return base, True
 
 
-def _build_global_index_leased(
+def build_global_index_leased(
     config: Config,
     registry,
     *,
@@ -233,7 +233,7 @@ def _build_global_index_leased(
     ensure_master_key_provisioned(config)
 
     src_path = Path(config.index_path)
-    serving, _pointer_repair_required = _resolve_rebuild_source(src_path)
+    serving, _pointer_repair_required = resolve_rebuild_source(src_path)
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
     residency_decision, classifier_providers, embed_lease = _plan_build_residency(
         config, serving, cold=cold,
@@ -428,7 +428,7 @@ def _build_global_index_leased(
             embed_lease.release()
         finally:
             for pcfg in resolved_workspace_configs.values():
-                discovery._release_discovery_content_snapshot(pcfg)
+                discovery.release_discovery_content_snapshot(pcfg)
 
 
 def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
@@ -441,13 +441,13 @@ def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
     """
     build_class = (
         residency.BuildClass.COLD
-        if cold or not _existing_index_is_populated(str(serving))
+        if cold or not existing_index_is_populated(str(serving))
         else residency.BuildClass.FULL
     )
     embedder_providers = embedders.embed_providers_for_model(
         getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
     )
-    residency_decision = build_residency._residency_gate(
+    residency_decision = build_residency.residency_gate(
         config,
         build_class,
         embedder_providers=embedder_providers,
@@ -458,7 +458,7 @@ def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
         is residency.ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER
         else None
     )
-    embed_lease = embedders._BuildEmbedderLease(
+    embed_lease = embedders.BuildEmbedderLease(
         model_id=config.embedder_model,
         providers=embedder_providers,
         cpu_batch_cap=residency_decision.batch_cap,
@@ -567,7 +567,7 @@ def _prepare_workspaces(
                 workspace_id=entry.workspace_id,
             )
             resolved_workspace_configs[entry.workspace_id] = pcfg
-        discovery._require_complete_discovery_snapshot(pcfg)
+        discovery.require_complete_discovery_snapshot(pcfg)
         if pcfg.discovery_content_snapshot_store is None:
             from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
@@ -576,14 +576,14 @@ def _prepare_workspaces(
                 discovery_content_snapshot_store=DiscoveryContentSnapshotStore(),
             )
             resolved_workspace_configs[entry.workspace_id] = pcfg
-        pcfg = discovery._freeze_build_source_plan(pcfg)
+        pcfg = discovery.freeze_build_source_plan(pcfg)
         resolved_workspace_configs[entry.workspace_id] = pcfg
         expected_preimages = (
             workspace_source_preimages.get(entry.workspace_id)
             if workspace_source_preimages is not None
             else None
         )
-        discovery._validate_source_preimages(expected_preimages)
+        discovery.validate_source_preimages(expected_preimages)
         prepared.append(PreparedWorkspace(
             entry=entry,
             config=pcfg,
@@ -740,7 +740,7 @@ def _refuse_empty_publication(
     """Refuse to publish an empty candidate over a populated index, discarding the candidate."""
     if (
         chunk_count == 0
-        and _existing_index_is_populated(str(serving))
+        and existing_index_is_populated(str(serving))
         and not allow_empty
     ):
         # Root exclusions authorize only their own corpus withdrawal.
@@ -756,7 +756,7 @@ def _refuse_empty_publication(
                 prior.close()
             if all(not memory and owner in unavailable for owner, memory in owners):
                 return
-        _discard_generation(target)
+        discard_generation(target)
         raise discovery.EmptyRebuildError(
             "global rebuild produced 0 chunks across all registered "
             "workspaces but the existing index is non-empty — refusing to "
@@ -783,12 +783,12 @@ def _verify_before_commit(
 
     if workspace_source_preimages is not None:
         for preimages in workspace_source_preimages.values():
-            discovery._validate_source_preimages(preimages)
+            discovery.validate_source_preimages(preimages)
     drift_notes: list[str] = []
     for entry in registry.enabled_workspaces():
         pcfg = resolved_workspace_configs.get(entry.workspace_id)
         if pcfg is not None:
-            drift_notes += freshness._publication_drift_notes(
+            drift_notes += freshness.publication_drift_notes(
                 pcfg,
                 inventory=discovery._workspace_discovery_eligible(pcfg),
             )
@@ -800,7 +800,7 @@ def _verify_before_commit(
             "build semantic inputs changed after candidate admission; "
             "retry the refresh against one stable artifact set"
         )
-    return discovery._config_revision_gate(
+    return discovery.config_revision_gate(
         list(resolved_workspace_configs.values()),
         root_config=config,
         registry=registry,
@@ -851,7 +851,7 @@ def _record_last_index_duration(db_path: str, duration_ms: float) -> None:
         )
 
 
-def _existing_index_is_populated(db_path: str) -> bool:
+def existing_index_is_populated(db_path: str) -> bool:
     """RO probe: does an existing index file have ≥1 chunk row?
 
     The empty-rebuild guard must refuse to replace a populated serving

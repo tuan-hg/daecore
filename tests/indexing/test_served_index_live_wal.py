@@ -98,7 +98,7 @@ def test_populated_probe_sees_an_index_a_daemon_is_serving(
     False here lets a 0-chunk rebuild replace a populated index and expands
     re-embeds into full rebuilds, for as long as a daemon is up.
     """
-    assert global_build._existing_index_is_populated(str(served_index_with_live_wal))
+    assert global_build.existing_index_is_populated(str(served_index_with_live_wal))
 
 
 def test_staleness_check_reads_the_config_hash_a_daemon_just_wrote(

@@ -18,9 +18,9 @@ import numpy as np
 import pytest
 
 from daecore.config import load_config
+from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
 from daecore.retrieval.build import discovery as discovery_module
-from daecore.retrieval.build import facets as facets_module
 from daecore.retrieval.build import global_build, workspace_build
 from daecore.storage.index import chunk_projection, connections, metadata
 from daecore.storage.index.generations import GenerationCandidateExistsError
@@ -333,7 +333,7 @@ def test_global_build_refuses_incomplete_discovery_before_model_work(tmp_path):
 
     with mock.patch.object(
         workspace_resolution, "resolve_workspace_config", return_value=incomplete,
-    ), mock.patch.object(facets_module, "_load_ingest_classifier") as classifier:
+    ), mock.patch.object(classifier_role, "load_default") as classifier:
         with pytest.raises(
             discovery_module.DiscoveryInputsChangedError,
             match="FileExistsError",
@@ -491,7 +491,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
         with mock.patch.dict(os.environ), \
              mock.patch.object(embedders, "make_embedder",
                                return_value=_RecordingEmbedder()), \
-             mock.patch.object(facets_module, "_load_ingest_classifier",
+             mock.patch.object(classifier_role, "load_default",
                                return_value=_CountingClassifier()):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             return global_build.build_global_index(cfg, load_registry(), cold=cold)
@@ -838,9 +838,7 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
             ]
 
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(
-             facets_module,
-             "_load_ingest_classifier",
+         mock.patch.object(classifier_role, "load_default",
              return_value=_FailSecondClassifier(),
          ), pytest.raises(RuntimeError, match="injected classifier failure"):
         global_build.build_global_index(cfg, load_registry())
@@ -871,9 +869,7 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
             ]
 
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(
-             facets_module,
-             "_load_ingest_classifier",
+         mock.patch.object(classifier_role, "load_default",
              return_value=_ResumeClassifier(),
          ):
         result = global_build.build_global_index(cfg, load_registry())
@@ -914,12 +910,12 @@ def test_declared_sections_are_classified_and_keep_their_declaration_across_a_re
             return [FacetStamps(("mechanism",), dict(posteriors), self.version, self.tau_version) for _ in texts]
 
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(facets_module, "_load_ingest_classifier", return_value=_Classifier()), \
+         mock.patch.object(classifier_role, "load_default", return_value=_Classifier()), \
          pytest.raises(RuntimeError, match="injected classifier failure"):
         global_build.build_global_index(cfg, load_registry())
     calls.update(n=0, fail=False)
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(facets_module, "_load_ingest_classifier", return_value=_Classifier()):
+         mock.patch.object(classifier_role, "load_default", return_value=_Classifier()):
         result = global_build.build_global_index(cfg, load_registry())
 
     assert result["metrics"]["candidate_adopted"] is True and calls["n"] == 1
@@ -995,9 +991,9 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
                 for _ in texts
             ]
 
-    monkeypatch.setattr(ingest_governor, "_IngestRamGovernor", _Governor)
+    monkeypatch.setattr(ingest_governor, "IngestRamGovernor", _Governor)
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(facets_module, "_load_ingest_classifier", return_value=_Classifier()):
+         mock.patch.object(classifier_role, "load_default", return_value=_Classifier()):
         global_build.build_global_index(cfg, load_registry())
 
     captured = capsys.readouterr().err.lower()

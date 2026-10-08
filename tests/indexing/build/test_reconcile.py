@@ -19,9 +19,11 @@ tests/indexing/test_reconcile_publication.py).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,7 +42,6 @@ from daecore.retrieval.build.reconcile import (
     DeltaApplication,
     DeltaApplicationFailedError,
     NonQuiescentSourcesError,
-    _inventory_from_canonical_json,
     _run_reconcile_rounds,
     reconcile_after_flip,
     reconcile_before_flip,
@@ -282,8 +283,8 @@ def test_unchanged_tree_is_quiescent_in_one_round_and_seals_the_phase(
         payload = read_publication_inventory_json(conn)
         assert payload is not None
         assert (
-            _inventory_from_canonical_json(payload)
-            == capture_current_inventory([cfg])
+            json.loads(payload)
+            == [asdict(item) for item in capture_current_inventory([cfg]).items]
         )
     finally:
         conn.close()

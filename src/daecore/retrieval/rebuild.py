@@ -226,9 +226,9 @@ def rebuild_while_leased(config, registry):
     The caller also owns residency deferral and its serving-resource lock.
     Cooperative manual preemption stays enabled for this entry point.
     """
-    from daecore.retrieval.build.global_build import _build_global_index_leased
+    from daecore.retrieval.build.global_build import build_global_index_leased
 
-    return _build_global_index_leased(config, registry, yield_to_manual_priority=True)
+    return build_global_index_leased(config, registry, yield_to_manual_priority=True)
 
 
 def complete_interrupted_publication(config, registry):

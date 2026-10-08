@@ -518,7 +518,7 @@ def test_rebuild_heals_an_installation_stranded_before_the_pointer(
     state and is unit-tested doing so, so the gap only appears when a whole
     build runs against a home in that condition.
     Killing mutation: drop the ``except GenerationActivationError`` guard on
-    the serving-path resolution in ``_build_global_index_leased`` — the child
+    the serving-path resolution in ``build_global_index_leased`` — the child
     build dies with that error instead of publishing, and the healed-pointer
     assertions fail.
     """

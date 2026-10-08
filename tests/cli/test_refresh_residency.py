@@ -537,7 +537,7 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
     def _fake_build(config, registry, *, precommit_validator=None, **kwargs):
         # The crux interlock: the build runs under an OFFLINE-postured operation
         # context — the exact signal the real kernel gates on to proceed in
-        # place (build residency's `_residency_gate`) instead of re-raising the escalation
+        # place (build residency's `residency_gate`) instead of re-raising the escalation
         # into an already-fenced build.
         from daecore.operations.context import current_operation_context
         from daecore.operations.contract import Posture
@@ -591,17 +591,24 @@ def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, s
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
     monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _c: False)
-    monkeypatch.setattr(global_build, '_resolve_rebuild_source', lambda _base: (config.index_path, False))
-    monkeypatch.setattr(rp, '_serving_index_resolves', lambda _c: serving)
+    monkeypatch.setattr(global_build, 'resolve_rebuild_source', lambda _base: (config.index_path, False))
+    monkeypatch.setattr('daecore.storage.index.generations.index_exists', lambda _path: serving)
     classes = []
     decision = _offline_decision()
 
-    def decide(build_class, supplied):
-        assert supplied is config
+    config.embedder_model = "fixture-embedder"
+    memory = object()
+    monkeypatch.setattr(
+        "daecore.retrieval.build.residency.capture_build_memory",
+        lambda model, **_kwargs: memory if model == config.embedder_model else pytest.fail("wrong model"),
+    )
+
+    def decide(build_class, supplied, **_kwargs):
+        assert supplied is memory
         classes.append(build_class)
         return decision
 
-    monkeypatch.setattr(rp, '_decide_for_build_class', decide)
+    monkeypatch.setattr(rp, 'decide', decide)
     args = SimpleNamespace(workspace_root=tmp_path)
     assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OFFLINE_OPERATION_TYPE
     assert classes == [BuildClass.FULL if serving else BuildClass.COLD]
@@ -612,7 +619,6 @@ def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, s
 def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkeypatch, scope):
     from daecore.cli import parser
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
-    from daecore.retrieval import resource_posture as rp
     from daecore.retrieval.build import workspace_build
 
     config = _config(tmp_path)
@@ -633,7 +639,10 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
         return False
 
     monkeypatch.setattr(workspace_build, 'workspace_refresh_requires_global', plan)
-    monkeypatch.setattr(rp, '_decide_for_build_class', lambda *_: pytest.fail('unexpected escalation'))
+    monkeypatch.setattr(
+        'daecore.retrieval.build.residency.capture_build_memory',
+        lambda *_a, **_k: pytest.fail('unexpected escalation'),
+    )
     args = SimpleNamespace(workspace_root=tmp_path / ('outside' if scope == 'unregistered' else 'a'))
     assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
     assert args._daecore_residency_decision is None

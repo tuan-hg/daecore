@@ -27,8 +27,9 @@ import pytest
 
 from daecore.config import ArchiveConfig, Config, LiveReindexConfig, SourceConfig
 from daecore.inference import profile as execution_profile
+from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import delta, freshness, workspace_resolution
-from daecore.retrieval.build import facets, global_build
+from daecore.retrieval.build import global_build
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import connections, metadata, model_policy
 from daecore.workspace.registry import (
@@ -271,17 +272,30 @@ class DeltaUpdateTests:
 
         The shared seeded index stays intact; the unreadable inventory (an
         older generation without the parser-entry table, a locked read) is
-        simulated at the inventory seam.
+        simulated by denying the inventory query at the database boundary.
         """
         edited = self.f
         future = time.time() + 120
         os.utime(edited, (future, future))
 
-        with mock.patch.object(
-            freshness, "_indexed_source_paths",
-            side_effect=sqlite3.OperationalError("no such table"),
-        ):
+        refused = []
+        open_db = connections.open_db
+
+        def unreadable_inventory(*args, **kwargs):
+            conn = open_db(*args, **kwargs)
+
+            def authorize(action, table, column, *_rest):
+                if action == sqlite3.SQLITE_READ and table == 'chunks' and column == 'source_path':
+                    refused.append(table)
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            conn.set_authorizer(authorize)
+            return conn
+
+        with mock.patch.object(connections, 'open_db', side_effect=unreadable_inventory):
             report = freshness.files_changed_since_indexed(self.cfg)
+        assert refused
 
         # The edit replays through the watermark; nothing is called new or
         # deleted on the strength of an inventory that could not be read, and
@@ -674,9 +688,7 @@ class DeltaStampReuseTests:
         )
         self.cfg = _make_config(self.repo)
         self.classifier = _CountingClassifier()
-        with mock.patch.object(
-            facets, "_load_ingest_classifier", return_value=self.classifier,
-        ):
+        with mock.patch.object(classifier_role, "load_default", return_value=self.classifier):
             _seed(self.cfg)
 
     def teardown_method(self) -> None:
@@ -695,9 +707,11 @@ class DeltaStampReuseTests:
 
     def test_reconciliation_delta_does_not_keep_a_resident_classifier(self):
         self.f.write_text(f'## Updated section\n\n{LONG_BODY_A}\n\n{LONG_BODY_B}\n')
-        with mock.patch.object(facets, '_load_ingest_classifier', return_value=self.classifier) as load:
+        with mock.patch.object(
+            classifier_role, "load_default", return_value=self.classifier,
+        ) as load:
             delta.delta_update_for_file(self.cfg, self.f)
-        load.assert_called_once_with(self.cfg, resident=False)
+        load.assert_called_once_with(providers=None, resident=False)
 
     def test_only_the_new_section_reaches_the_classifier(self) -> None:
         assert len(self.classifier.seen) == 2, "seed stamps both sections"
@@ -708,9 +722,7 @@ class DeltaStampReuseTests:
             f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n\n"
             f"## H2 C\n\n{LONG_BODY_C}\n"
         )
-        with mock.patch.object(
-            facets, "_load_ingest_classifier", return_value=self.classifier,
-        ):
+        with mock.patch.object(classifier_role, "load_default", return_value=self.classifier):
             result = delta.delta_update_for_file(self.cfg, self.f)
 
         assert result["inserted"] == 1
@@ -723,9 +735,7 @@ class DeltaStampReuseTests:
     def test_a_touched_file_never_reaches_the_classifier(self) -> None:
         self.classifier.seen.clear()
         os.utime(self.f, None)
-        with mock.patch.object(
-            facets, "_load_ingest_classifier", return_value=self.classifier,
-        ):
+        with mock.patch.object(classifier_role, "load_default", return_value=self.classifier):
             result = delta.delta_update_for_file(self.cfg, self.f)
         assert result["action"] == "no_chunks"
         assert self.classifier.seen == []

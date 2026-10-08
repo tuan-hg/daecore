@@ -10,7 +10,7 @@ def _isolated_search_cache(monkeypatch):
     from daecore.retrieval import dense
     from daecore.retrieval.resource_budget import DENSE_CACHE_BYTES
 
-    monkeypatch.setattr(dense, 'DENSE_CACHE', dense._ByteCache(DENSE_CACHE_BYTES))
+    monkeypatch.setattr(dense, 'DENSE_CACHE', dense.ByteCache(DENSE_CACHE_BYTES))
 
 
 @pytest.fixture(autouse=True)

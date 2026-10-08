@@ -49,14 +49,14 @@ def test_file_completion_follows_its_last_durable_window(monkeypatch, tmp_path):
         {"content": "second", "source_path": "large.md", "section_path": "Two"},
     ]
     events: list[str] = []
-    monkeypatch.setattr(build_source, "_planned_paths", lambda *_: (source_file,))
     monkeypatch.setattr(
-        "daecore.retrieval.build.source._parse_source_path",
+        "daecore.retrieval.build.source.parse_source_path",
         lambda *_: (chunks, SimpleNamespace(status="ok")),
     )
 
     windows = build_source.iter_workspace_chunk_windows(
         config,
+        source_plan=((source, (source_file,)),),
         max_groups=1,
         on_started=lambda *_: events.append("started"),
         on_parsed=lambda *_: events.append("parsed"),
@@ -72,16 +72,15 @@ def test_file_completion_follows_its_last_durable_window(monkeypatch, tmp_path):
     assert events == ["started", "parsed", "completed"]
 
 
-def test_planned_file_count_matches_source_occurrences(monkeypatch, tmp_path):
+def test_planned_file_count_matches_source_occurrences(tmp_path):
+    from daecore.config import SourceConfig
+
+    for name in ('a.md', 'b.md', 'c.txt'):
+        (tmp_path / name).write_text('content', encoding='utf-8')
     sources = (
-        SimpleNamespace(name="one", parser="markdown"),
-        SimpleNamespace(name="two", parser="auto"),
+        SourceConfig(name="one", path_glob='*.md', parser="markdown"),
+        SourceConfig(name="two", path_glob='*.txt', parser="auto"),
     )
     config = SimpleNamespace(repo_root=tmp_path, sources=sources)
-    monkeypatch.setattr(
-        build_source,
-        "_planned_paths",
-        lambda _config, source: ("a", "b") if source.name == "one" else ("c",),
-    )
 
     assert build_source.count_planned_source_files(config) == 3

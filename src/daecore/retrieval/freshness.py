@@ -20,7 +20,7 @@ from daecore.storage.index import chunk_projection, connections, metadata, model
 from daecore.storage.index.errors import SchemaMismatchError
 
 
-def _publication_drift_notes(
+def publication_drift_notes(
     config: Config,
     *,
     inventory: bool = True,
@@ -42,7 +42,7 @@ def _publication_drift_notes(
         notes.append(str(exc))
     if inventory:
         try:
-            discovery._validated_discovery_inventory(config)
+            discovery.validated_discovery_inventory(config)
         except discovery.DiscoveryInputsDriftedError as exc:
             notes.append(str(exc))
     return notes

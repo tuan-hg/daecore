@@ -1,16 +1,16 @@
 """RAM-aware ingest governor: shrink/pace under pressure, no-op with headroom.
 
-`_IngestRamGovernor` throttles the embed (batch resize) and classify (pace-only)
+`IngestRamGovernor` throttles the embed (batch resize) and classify (pace-only)
 forward-pass spike to keep system RAM under a soft cap on small machines. These
 tests inject a scripted RAM% probe so the pressure behavior is deterministic and
 the embedding model is never loaded; `sleep_s=0` keeps them fast.
 """
 from __future__ import annotations
 
+import sys
 from unittest import mock
 
-from daecore.retrieval import ingest_governor
-from daecore.retrieval.ingest_governor import _IngestRamGovernor
+from daecore.retrieval.ingest_governor import IngestRamGovernor
 
 
 def _const(pct):
@@ -33,7 +33,7 @@ def _scripted(seq):
 class GovernorDisabledTests:
     def test_disabled_when_cap_out_of_range(self):
         for cap in (0, 100, -5, 150):
-            g = _IngestRamGovernor(64, cap_pct=cap, ram_pct_fn=_const(99), sleep_s=0)
+            g = IngestRamGovernor(64, cap_pct=cap, ram_pct_fn=_const(99), sleep_s=0)
             assert not g.enabled, f'cap={cap} must disable the governor'
             # Disabled -> always the full batch, never throttles, never raises.
             assert g.before_batch() == 64
@@ -41,10 +41,9 @@ class GovernorDisabledTests:
             g.pace()
 
     def test_disabled_when_no_psutil(self):
-        # ram_pct_fn=None falls to the real probe; simulate "psutil absent" by
-        # making the default probe factory return None.
-        with mock.patch.object(ingest_governor, '_default_ram_pct_fn', return_value=None):
-            g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=None, sleep_s=0)
+        # No optional psutil library disables the default probe.
+        with mock.patch.dict(sys.modules, {'psutil': None}):
+            g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=None, sleep_s=0)
         assert not g.enabled
         assert g.before_batch() == 64
         g.pace()
@@ -53,7 +52,7 @@ class GovernorDisabledTests:
 class GovernorThrottleTests:
     def test_shrinks_under_sustained_pressure(self):
         notes = []
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(95),
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(95),
                                max_waits=3, sleep_s=0, note_fn=notes.append)
         assert g.enabled
         first = g.before_batch()
@@ -65,7 +64,7 @@ class GovernorThrottleTests:
         assert g.batch_size == g.floor_batch
 
     def test_grows_back_with_headroom(self):
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(50), sleep_s=0)
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(50), sleep_s=0)
         g.batch_size = 8  # pretend a prior spike shrank it
         grown = g.before_batch()
         assert grown > 8, 'ample headroom must let the batch grow back'
@@ -73,12 +72,12 @@ class GovernorThrottleTests:
 
     def test_holds_in_hysteresis_band(self):
         # cap=90 -> shrink_at=90, grow_at=85; 87 is inside the hold band.
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(87), sleep_s=0)
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(87), sleep_s=0)
         g.batch_size = 32
         assert g.before_batch() == 32, 'in-band RAM must neither shrink nor grow'
 
     def test_floor_is_respected_and_bounded(self):
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(99),
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(99),
                                floor_batch=4, max_waits=2, sleep_s=0)
         for _ in range(10):
             bs = g.before_batch()  # must always return, never hang
@@ -88,7 +87,7 @@ class GovernorThrottleTests:
     def test_probe_exception_disables_not_crashes(self):
         def _boom():
             raise RuntimeError('probe failed')
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_boom, sleep_s=0)
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_boom, sleep_s=0)
         assert g.enabled
         assert g.before_batch() == 64  # falls through, no crash
         assert not g.enabled, 'a failing probe disables the governor'
@@ -96,7 +95,7 @@ class GovernorThrottleTests:
     def test_pace_yields_then_returns(self):
         # Two pressured reads then relief: pace must loop-then-return, not hang.
         notes = []
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_scripted([95, 95, 50]),
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_scripted([95, 95, 50]),
                                max_waits=5, sleep_s=0, note_fn=notes.append)
         g.pace()
         assert any('throttling' in n for n in notes)
@@ -104,7 +103,7 @@ class GovernorThrottleTests:
         assert g.enabled
 
     def test_pace_does_not_resize(self):
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(95),
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(95),
                                max_waits=3, sleep_s=0)
         before = g.batch_size
         g.pace()
@@ -117,7 +116,7 @@ class GovernorNoteTests:
 
     def test_throttle_note_names_ram_and_batch(self):
         notes = []
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(95),
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(95),
                                max_waits=1, sleep_s=0, note_fn=notes.append)
         g.before_batch()
         assert len(notes) == 1
@@ -127,7 +126,7 @@ class GovernorNoteTests:
 
     def test_headroom_clears_note(self):
         notes = []
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(50),
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(50),
                                sleep_s=0, note_fn=notes.append)
         g.batch_size = 8  # pretend a prior spike shrank it
         g.before_batch()
@@ -135,7 +134,7 @@ class GovernorNoteTests:
 
     def test_no_note_fn_is_safe(self):
         # Default note_fn=None: throttling must not raise without a sink wired.
-        g = _IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(99),
+        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(99),
                                max_waits=2, sleep_s=0)
         assert g.before_batch() < 64  # throttles, no crash
         g.pace()
@@ -146,7 +145,7 @@ class GovernorFreezeGuardTests:
     batch (GPU saturated) below it, throttle only at/above it."""
 
     def test_default_cap_is_95_and_band_is_tight(self):
-        g = _IngestRamGovernor(64, ram_pct_fn=_const(50))  # no cap_pct -> default
+        g = IngestRamGovernor(64, ram_pct_fn=_const(50))  # no cap_pct -> default
         assert g.cap == 95.0
         assert g.shrink_at == 95.0     # throttle AT the cap, not 10 under
         assert g.grow_at == 90.0       # 5-pt hysteresis, not 20
@@ -155,17 +154,17 @@ class GovernorFreezeGuardTests:
     def test_81_percent_runs_full_speed(self):
         # The reported stall: at 81% RAM the GPU must run full, not crawl.
         notes = []
-        g = _IngestRamGovernor(64, cap_pct=95, ram_pct_fn=_const(81),
+        g = IngestRamGovernor(64, cap_pct=95, ram_pct_fn=_const(81),
                                sleep_s=0, note_fn=notes.append)
         g.batch_size = 8  # pretend a prior run had shrunk it
         assert g.before_batch() > 8, '81% < 95% must grow the batch back'
         assert all(n == '' for n in notes), 'no throttle note below the cap'
 
     def test_throttle_boundary_is_the_cap(self):
-        just_under = _IngestRamGovernor(64, cap_pct=95, ram_pct_fn=_const(94), sleep_s=0)
+        just_under = IngestRamGovernor(64, cap_pct=95, ram_pct_fn=_const(94), sleep_s=0)
         just_under.batch_size = 32
         assert just_under.before_batch() == 32, '94% (<95) must not shrink'
-        at_cap = _IngestRamGovernor(64, cap_pct=95, ram_pct_fn=_const(96),
+        at_cap = IngestRamGovernor(64, cap_pct=95, ram_pct_fn=_const(96),
                                     max_waits=1, sleep_s=0)
         assert at_cap.before_batch() < 64, '96% (>=95) must shrink'
 
@@ -173,7 +172,7 @@ class GovernorFreezeGuardTests:
         # The resident-bound crawl trap: a full-heap gc.collect every batch while
         # stuck at the floor is pure tax (it can't free live data). Only the
         # shrink steps may collect; once pinned at the floor, no more.
-        g = _IngestRamGovernor(64, cap_pct=95, ram_pct_fn=_const(99),
+        g = IngestRamGovernor(64, cap_pct=95, ram_pct_fn=_const(99),
                                floor_batch=1, max_waits=1, sleep_s=0)
         with mock.patch('gc.collect') as gc_collect:
             while g.batch_size > g.floor_batch:   # drive down to the floor
@@ -188,7 +187,7 @@ class GovernorFreezeGuardTests:
 
         pressure = [96.0]
         collections = []
-        governor = _IngestRamGovernor(64, cap_pct=95, ram_pct_fn=lambda: pressure[0],
+        governor = IngestRamGovernor(64, cap_pct=95, ram_pct_fn=lambda: pressure[0],
                                      max_waits=3, sleep_s=0)
 
         def observed(phase, info):

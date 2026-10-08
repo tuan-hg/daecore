@@ -30,8 +30,8 @@ def persist_workspace_manifest(
         chunk_projection.init_schema(conn)
         metadata.set_meta(
             conn,
-            workspace_resolution._ws_source_manifest_key(workspace_id),
-            json.dumps(workspace_resolution._workspace_manifest_payload(sources, report)),
+            workspace_resolution.ws_source_manifest_key(workspace_id),
+            json.dumps(workspace_resolution.workspace_manifest_payload(sources, report)),
         )
         conn.commit()
     finally:

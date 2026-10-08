@@ -32,7 +32,7 @@ class BackgroundRebuildEmptySwapGuardTests:
             patch('daecore.inference.model.registry.register_embed_model'),
             patch.object(
                 global_build,
-                '_build_global_index_leased',
+                'build_global_index_leased',
                 side_effect=EmptyRebuildError('empty candidate'),
             ),
             # Patch the index publication primitive, not process-global
@@ -57,7 +57,7 @@ class BackgroundRebuildEmptySwapGuardTests:
             with (
                 patch('daecore.inference.model.registry.register_embed_model'),
                 patch.object(
-                    global_build, '_build_global_index_leased',
+                    global_build, 'build_global_index_leased',
                     return_value={'chunk_count': 0},
                 ) as build,
             ):
@@ -88,7 +88,7 @@ class BackgroundRebuildKeyUnavailableTests:
                 patch('daecore.inference.model.registry.register_embed_model'),
                 patch.object(
                     global_build,
-                    '_build_global_index_leased',
+                    'build_global_index_leased',
                     side_effect=IndexKeyUnavailable('keychain locked'),
                 ),
                 patch(

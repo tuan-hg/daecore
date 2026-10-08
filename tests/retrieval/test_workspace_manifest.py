@@ -72,7 +72,7 @@ class ManifestTests:
         conn = connections.open_db(str(index_path))
         try:
             chunk_projection.init_schema(conn)
-            metadata.set_meta(conn, workspace_resolution._ws_source_manifest_key('ws-x'), '{not json')
+            metadata.set_meta(conn, workspace_resolution.ws_source_manifest_key('ws-x'), '{not json')
             conn.commit()
         finally:
             conn.close()

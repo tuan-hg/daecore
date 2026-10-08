@@ -16,7 +16,7 @@ survives, the pointer resolves, and a reader can open it. Before publication,
 the workspace builder discards its non-resumable target.
 
 Killing mutation: revert either call site to an unconditional
-``_discard_generation(target)`` — the survival assertions fail because the
+``discard_generation(target)`` — the survival assertions fail because the
 generation the pointer names is gone and ``read_pointer`` raises
 ``GenerationActivationError`` (dangling).
 
@@ -103,15 +103,15 @@ def _workspace_harness(tmp_path, monkeypatch):
         workspace_build, 'workspace_refresh_requires_global', lambda *_a, **_k: False,
     )
     monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _m: 768)
-    monkeypatch.setattr(build_ingest, '_collect_chunks', lambda _cfg, **_kwargs: [])
+    monkeypatch.setattr(build_ingest, 'collect_chunks', lambda _cfg, **_kwargs: [])
     monkeypatch.setattr(
         workspace_build, '_build_workspace_rows_into', lambda *_a, **_k: {'chunk_count': 1},
     )
-    monkeypatch.setattr(freshness, '_publication_drift_notes', lambda *_a, **_k: [])
+    monkeypatch.setattr(freshness, 'publication_drift_notes', lambda *_a, **_k: [])
     # This harness owns only the exception boundary around pointer commit.
     # Authority-revision withholding has its own end-to-end suite; a synthetic
     # in-memory registry has no on-disk authority pair for that gate to prove.
-    monkeypatch.setattr(discovery, '_config_revision_gate', lambda *_a, **_k: None)
+    monkeypatch.setattr(discovery, 'config_revision_gate', lambda *_a, **_k: None)
     from daecore.retrieval.build import identity
     from tests._helpers.chunk_geometry import character_geometry
 

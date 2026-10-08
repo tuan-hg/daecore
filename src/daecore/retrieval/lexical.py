@@ -8,7 +8,6 @@ import numpy as np
 
 from daecore.retrieval import dense
 from daecore.retrieval.channel_fusion import RERANK_MAX
-from daecore.retrieval.dense import _eligibility_mask
 from daecore.storage import native
 from daecore.storage.index import lexical as storage
 
@@ -69,7 +68,7 @@ def retrieve(connection, owner, queries, selection, *, eligibility_revision=None
     mask_bytes = 0
     for (block,) in conn.execute('SELECT block FROM lexical_blocks ORDER BY block'):
         def load(block=block):
-            return _eligibility_mask(conn, selection, block)
+            return dense.eligibility_mask(conn, selection, block)
 
         mask = load() if owner is None or eligibility_revision is None else dense.DENSE_CACHE.get(
             (owner, 'mask', selection, block, *eligibility_revision), load, lambda value: value.nbytes + 256)

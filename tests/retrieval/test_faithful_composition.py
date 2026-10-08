@@ -253,9 +253,11 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
 
 def test_packet_refuses_lost_or_reordered_selected_evidence(monkeypatch):
     items = [_item(i, f'passage {i}') for i in range(3)]
-    pack = composer._pack_passages
     for transform in (lambda rows: rows[:-1], lambda rows: list(reversed(rows))):
-        monkeypatch.setattr(composer, '_pack_passages', lambda *args, transform=transform, **kwargs: transform(pack(*args, **kwargs)))
+        def break_order(rows, _budget, transform=transform):
+            rows[:] = transform(rows)
+
+        monkeypatch.setattr(composer, 'fit_excerpts', break_order)
         with pytest.raises(RuntimeError, match='selected evidence identities or order'):
             _compose(items)
 
@@ -285,7 +287,7 @@ def test_evidence_budget_charges_json_escapes_and_historical_versions(monkeypatc
     assert [part['original_chars'] for part in shown] == [len(item['text']) for item in (items[0], *items[0]['historical_versions'])]
 
 
-def test_excerpts_start_at_the_passage_words_and_name_the_parser_frame_once():
+def test_excerpts_start_at_the_passage_words_and_name_the_parser_frame_once(monkeypatch):
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.origin_rights import (
         HEADER_LENGTH_KEY,
@@ -304,9 +306,13 @@ def test_excerpts_start_at_the_passage_words_and_name_the_parser_frame_once():
         PARSER_SECTION_PATH_KEY: '## Rollback',
     })
     hit = MemorySearchHit(record=record, score=.5, reasons=['hybrid=0.5000'])
-    mirrored = composer._memory_item(hit, pipeline='memory_hybrid', now=utc_now())
-    owned = composer._memory_item(MemorySearchHit(record=make_record(frame + body), score=.4, reasons=['hybrid=0.4000']),
-                                  pipeline='memory_hybrid', now=utc_now())
+    monkeypatch.setattr('daecore.memory.consent.consent_state', lambda: {
+        'imported:codex': {'enabled': True, 'source_id': record.metadata['_daecore_source_id']},
+    })
+    owned_hit = MemorySearchHit(record=make_record(frame + body), score=.4, reasons=['hybrid=0.4000'])
+    mirrored, owned = composer.prepare_memory_context(
+        SimpleNamespace(), 'query', hits=[hit, owned_hit], now=utc_now(),
+    )['items']
     bundle = _compose([source, mirrored, owned])
     # Owned memory has no parser frame: all of its words are its own.
     assert [item['excerpt'] for item in bundle['items']] == [body, body, frame + body]

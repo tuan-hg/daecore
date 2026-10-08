@@ -876,12 +876,12 @@ class SemanticSearcher:
         # The native reader competes for the same cache as vector codes and
         # rows. Count shared masks once and record one combined observation.
         if 'codes_epoch' in dense_stats:
-            from daecore.retrieval.dense import _observe_working_set
+            from daecore.retrieval.dense import observe_working_set
 
             working = (dense_stats['working_set_bytes'] - dense_stats['mask_bytes']
                        + max(dense_stats['mask_bytes'], lexical_stats.get('mask_bytes', 0))
                        + lexical_stats.get('reader_bytes', 0))
-            _observe_working_set(self._query_connections.dense_owner, working, dense_stats['codes_epoch'])
+            observe_working_set(self._query_connections.dense_owner, working, dense_stats['codes_epoch'])
             stages['working_set_bytes'] = working
             stages['lexical_peak_bytes'] = lexical_stats.get('peak_reader_bytes', 0)
         stages['lexical_ms'] = (time.perf_counter() - started) * 1000

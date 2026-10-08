@@ -13,12 +13,12 @@ files are ever written.
 from __future__ import annotations
 
 import sqlite3
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from daecore.retrieval.build import capture as capture_mod
 from daecore.retrieval.build.capture import HINT_BUFFER_LIMIT, start_hint_capture
 from daecore.retrieval.build.state import read_event_hints
 
@@ -67,7 +67,7 @@ def repo(tmp_path) -> Path:
 
 def _offline_session(configs, monkeypatch):
     """A session with the observer backend forced absent."""
-    monkeypatch.setattr(capture_mod, "_observer_class", lambda: None)
+    monkeypatch.setitem(sys.modules, "watchdog.observers", None)
     return start_hint_capture(configs)
 
 
@@ -177,7 +177,7 @@ def test_liveness_latches_false_once_an_observer_dies(repo, monkeypatch):
             return self._alive
 
     observer = _DeadObserver()
-    monkeypatch.setattr(capture_mod, "_observer_class", lambda: lambda: observer)
+    monkeypatch.setattr("watchdog.observers.Observer", lambda: observer)
     session = start_hint_capture([_config("ws-a", repo)])
     try:
         assert session.alive is True

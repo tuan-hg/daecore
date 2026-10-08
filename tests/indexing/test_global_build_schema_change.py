@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 from daecore.config import load_config
+from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import embedders
-from daecore.retrieval.build import facets, global_build
+from daecore.retrieval.build import global_build
 from daecore.storage.index import connections, metadata, schema
 from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import load_registry, register_workspace
@@ -73,7 +74,7 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
     def _build():
         with mock.patch.dict(os.environ), \
              mock.patch.object(embedders, "make_embedder", return_value=_RecordingEmbedder()), \
-             mock.patch.object(facets, "_load_ingest_classifier", return_value=_CountingClassifier()):
+             mock.patch.object(classifier_role, "load_default", return_value=_CountingClassifier()):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             return global_build.build_global_index(cfg, load_registry())
 

@@ -78,7 +78,7 @@ def test_derived_budget_reads_the_registry_override(monkeypatch):
 @pytest.fixture
 def isolated_cache(monkeypatch):
     """A fresh cache serving a floor envelope, so pressure sampling is live and isolated."""
-    cache = dense._ByteCache(DENSE_CACHE_BYTES)
+    cache = dense.ByteCache(DENSE_CACHE_BYTES)
     cache.budget = plan_search_budget(None, None, ram_reserve_bytes=RESERVE)
     monkeypatch.setattr(dense, 'DENSE_CACHE', cache)
     return cache

@@ -5,7 +5,7 @@ from daecore.retrieval import capacity
 
 
 def test_unmeasured_and_retired_searchers_do_not_publish_zero_usage(monkeypatch):
-    from daecore.retrieval.dense import _observe_working_set, capacity_snapshot
+    from daecore.retrieval.dense import capacity_snapshot, observe_working_set
     from daecore.retrieval.searcher import _DenseCacheOwner
 
     monkeypatch.setattr(capacity, 'VERIFIED_MAX_CHUNKS', 1_000_000)
@@ -16,7 +16,7 @@ def test_unmeasured_and_retired_searchers_do_not_publish_zero_usage(monkeypatch)
         assert result.working_set_bytes is result.peak_working_set_bytes is result.budget_misses is None
         assert 'not been measured' in result.notice
         assert result.capacity_bytes > 0
-    _observe_working_set(owner, 0, 1)
+    observe_working_set(owner, 0, 1)
     measured = capacity.assess_capacity(0, observation=capacity_snapshot(owner))
     assert measured.state == capacity.CAPACITY_HEALTHY
     assert measured.working_set_bytes == measured.peak_working_set_bytes == measured.budget_misses == 0
