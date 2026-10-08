@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory import evidence_inspection
-from daecore.memory.evidence_inspection import _record_payload, inspect_evidence
+from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.memory.records.annotations import build_note_entry
 from daecore.memory.records.citations import CitationTarget, build_citation_entry
 from daecore.memory.records.contracts import (
@@ -60,7 +60,6 @@ def memory_packet():
                               metadata={'content': note['content'], 'citations': [citation],
                                         'revision': note['revision'], 'client': 'Claude Code', 'model': None,
                                         'session': None}))
-    stored = {**_record_payload(record), 'classification': 'complete'}
     store = SimpleNamespace(get=lambda reference: record if reference == record.id else None,
                             subject_events_for_record=lambda _: events, predecessors_of=lambda _: [],
                             backend=SimpleNamespace(has_pending_classification=lambda _: False))
@@ -69,7 +68,7 @@ def memory_packet():
         patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
         produced = inspect_evidence(record.id, store=store, now=_AT)
     payload = {'schema_version': 5, 'kind': 'evidence_inspection', 'lane': 'owned_memory',
-               'record': stored,
+               'record': produced['record'],
                'annotations': produced['annotations'],
                'events': produced['events'],
                'lifecycle': {'effective_tier': 'short', 'attention': 'active', 'credited_deliveries': 0},

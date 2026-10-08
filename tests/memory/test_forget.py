@@ -174,9 +174,9 @@ def test_workspace_plan_includes_attributable_quarantined_records(
 ):
     import json
 
-    from daecore.memory import forget
     from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
     from daecore.schema_versions import MEMORY_SCHEMA_VERSION
+    from daecore.workspace.registry import Registry, WorkspaceEntry
 
     config = _config(tmp_path)
     store = MemoryStore(config)
@@ -204,9 +204,8 @@ def test_workspace_plan_includes_attributable_quarantined_records(
     )
     conn.commit()
     monkeypatch.setattr(
-        forget,
-        '_resolve_workspace_selector',
-        lambda _token: ('ws-alpha', 'alpha'),
+        'daecore.workspace.registry.load_registry',
+        lambda: Registry(workspaces=(WorkspaceEntry('ws-alpha', 'alpha', str(tmp_path)),)),
     )
 
     plan = plan_forget(config, workspace='alpha')

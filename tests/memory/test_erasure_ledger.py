@@ -222,8 +222,8 @@ def test_update_compatibility_probe_skips_an_absent_ledger_without_a_key(
     home.mkdir()
     config = SimpleNamespace(memory_root=home / 'memory')
     monkeypatch.setattr(
-        'daecore.memory.canonical.erasure_ledger._resolve_master_key',
-        lambda _config: pytest.fail('an absent ledger must not resolve a key'),
+        'daecore.security.key_material.resolve_master',
+        lambda **_kwargs: pytest.fail('an absent ledger must not resolve a key'),
     )
 
     assert validate_existing_erasure_authority(config) is None
@@ -266,8 +266,8 @@ def test_update_compatibility_probe_refuses_a_predecessor_ledger(
             )
             authority._conn.commit()
     monkeypatch.setattr(
-        'daecore.memory.canonical.erasure_ledger._resolve_master_key',
-        lambda _config: _MASTER,
+        'daecore.security.key_material.resolve_master',
+        lambda **_kwargs: SimpleNamespace(key=_MASTER),
     )
 
     with pytest.raises(

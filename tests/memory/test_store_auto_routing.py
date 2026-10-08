@@ -96,15 +96,16 @@ class StoreConstructionTests(_IsolatedHome):
 
     def test_a_master_provisioned_before_the_store_file_is_reused(self) -> None:
         """A key may legitimately predate the first memory store file."""
-        from daecore.memory.store import _resolve_memory_store_key
+        from daecore.memory.store import ensure_master_key_provisioned
         from daecore.security import key_material as km
 
-        with self._patched_master(b'\x17' * 32):
-            store_dir, key = _resolve_memory_store_key(self._config)
+        with self._patched_master(b'\x17' * 32), patch.object(
+            km, 'bootstrap_master', wraps=km.bootstrap_master,
+        ) as resolve:
+            ensure_master_key_provisioned(self._config)
 
-        assert store_dir == self._home / 'projects' / 'default'
-        assert key == km.derive_project_key(b'\x17' * 32, 'default')
-        assert not (store_dir / 'store.enc').exists()
+        resolve.assert_called_once_with(config=self._config, home=self._home)
+        assert not (self._home / 'projects' / 'default' / 'store.enc').exists()
 
     def test_create_false_raises_for_unprovisioned_global_store(self) -> None:
         """Read-only construction never provisions the global store."""
@@ -146,7 +147,7 @@ class StoreConstructionTests(_IsolatedHome):
 
     def test_an_existing_store_reads_through_get_only_resolution(self) -> None:
         """An existing store resolves; it never enters the provisioning path."""
-        from daecore.memory.store import _resolve_memory_store_key
+        from daecore.memory.store import MemoryStore
         from daecore.security import key_material as km
 
         master = b'\x41' * 32
@@ -161,9 +162,13 @@ class StoreConstructionTests(_IsolatedHome):
             km, 'resolve_master',
             lambda **_k: km.MasterKey(master, km.ProviderId.OS_KEYCHAIN),
         ), patch.object(km, 'bootstrap_master', never):
-            _store_dir, key = _resolve_memory_store_key(self._config)
-
-        assert key == km.derive_project_key(master, 'default')
+            store = MemoryStore(self._config)
+            try:
+                # A real read proves the resolved key opens the independently
+                # seeded store; a different derivation cannot pass silently.
+                assert store.list_records() == []
+            finally:
+                store.close()
         assert minted == []
 
 

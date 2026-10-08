@@ -293,21 +293,23 @@ def test_repeated_queries_reuse_independent_validated_read_handles(
         native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     index_opens, memory_opens = [], []
     open_index = connections.open_db_readonly
-    open_memory = SqlcipherBackend._open_validated
+    from daecore.memory.canonical import backend as memory_backend
+
+    open_memory = memory_backend.open_encrypted_db
 
     def index_reader(*args, **kwargs):
         connection = open_index(*args, **kwargs)
         index_opens.append(connection)
         return connection
 
-    def memory_reader(owner, *args, **kwargs):
-        connection = open_memory(owner, *args, **kwargs)
-        if owner._mode == 'recovery-ro':
+    def memory_reader(*args, **kwargs):
+        connection = open_memory(*args, **kwargs)
+        if kwargs.get('mode') == 'recovery-ro':
             memory_opens.append(connection)
         return connection
 
     monkeypatch.setattr(connections, 'open_db_readonly', index_reader)
-    monkeypatch.setattr(SqlcipherBackend, '_open_validated', memory_reader)
+    monkeypatch.setattr(memory_backend, 'open_encrypted_db', memory_reader)
     for _ in range(5):
         rows = native_text_searcher.hybrid_search('anchor', None, memory_backend=backend)
         assert [row['memory_id'] for row in rows] == ([None] if withdraw_during_rerank else [record.id])

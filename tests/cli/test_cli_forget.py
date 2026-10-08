@@ -276,12 +276,18 @@ def test_status_reports_without_executing_a_due_request(
 ):
     import daecore.memory.forget as forget_mod
 
-    monkeypatch.setattr(
-        forget_mod, '_utc_now', lambda: _NOW - timedelta(days=2),
-    )
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            frozen = (_NOW - timedelta(days=2)).astimezone(tz)
+            return frozen if tz is not None else frozen.replace(tzinfo=None)
+
+    monkeypatch.setattr(forget_mod, 'datetime', FrozenDateTime)
     record = _remember(cli.store, 'due but unexecuted by status')
     assert cmd_forget(_args(target=record.id, yes=True)) == exit_codes.OK
-    request_id = list_requests(cli.config)[0].request_id
+    request = list_requests(cli.config)[0]
+    assert request.execute_after == _NOW - timedelta(days=2) + FORGET_DELAY
+    request_id = request.request_id
     capsys.readouterr()
 
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority

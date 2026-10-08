@@ -202,13 +202,6 @@
  "daecore.daemon.automatic_recovery": [
   "_recovery_config"
  ],
- "daecore.daemon.classifier_transition": [
-  "_anchor_classifier_version",
-  "_corpus_reclassify_scope",
-  "_execute_classifier_transition_locked",
-  "_resolve_corpus_reclassify_configs",
-  "_restamp_corpus_chunks"
- ],
  "daecore.daemon.drain": [
   "_global_controller"
  ],
@@ -394,31 +387,6 @@
   "_build_session_options",
   "_handle_worker_request",
   "_worker_main"
- ],
- "daecore.memory.canonical.backend": [
-  "_decode_or_hold",
-  "_open_validated"
- ],
- "daecore.memory.canonical.erasure_ledger": [
-  "_resolve_master_key"
- ],
- "daecore.memory.evidence_inspection": [
-  "_delivered_queries_payload",
-  "_record_payload"
- ],
- "daecore.memory.forget": [
-  "_open_store",
-  "_resolve_workspace_selector",
-  "_utc_now"
- ],
- "daecore.memory.projection_outbox": [
-  "_decode_query_withdrawal"
- ],
- "daecore.memory.search": [
-  "_tokens"
- ],
- "daecore.memory.store": [
-  "_resolve_memory_store_key"
  ],
  "daecore.observability.event_log": [
   "_daecore_home"

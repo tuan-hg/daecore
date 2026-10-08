@@ -11,7 +11,7 @@ from daecore.memory.evidence_inspection import (
 )
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
-from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.memory_state import append_historical_events, set_exact_record_state
 from tests._helpers.records import make_record
 
@@ -152,19 +152,23 @@ def test_dormant_inspection_reports_no_open_promotion_period(tmp_path):
 def test_delivered_query_history_discloses_its_bounded_tail():
     from daecore.memory.evidence_inspection import (
         _QUERY_OCCURRENCE_LIMIT,
-        _delivered_queries_payload,
     )
 
     rows = [
         {'occurrence_id': f'occ_{index}', 'final_rank': 1}
         for index in range(_QUERY_OCCURRENCE_LIMIT)
     ]
+    record = make_record('retained query history')
     store = SimpleNamespace(
+        get=lambda _id: record,
+        backend=SimpleNamespace(has_pending_classification=lambda _id: False),
+        subject_events_for_record=lambda _id: [],
+        predecessors_of=lambda _id: [],
         delivered_queries_for=lambda _id, *, limit: rows[:limit],
         delivered_query_count_for=lambda _id: _QUERY_OCCURRENCE_LIMIT + 7,
     )
 
-    payload = _delivered_queries_payload(store, mem_ref('x'))
+    payload = inspect_evidence(record.id, store=store)['delivered_queries']
 
     assert payload['total'] == _QUERY_OCCURRENCE_LIMIT + 7
     assert payload['returned'] == _QUERY_OCCURRENCE_LIMIT

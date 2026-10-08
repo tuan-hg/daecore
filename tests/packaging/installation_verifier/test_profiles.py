@@ -1726,7 +1726,7 @@ class _QuickDrive:
         return _transport_contract()
 
     def run(self, *args, **_kwargs):
-        from daecore.memory.evidence_inspection import _record_payload
+        from daecore.memory.evidence_inspection import inspect_evidence
         from daecore.memory.records.schema import MemoryRecord
         from tests._helpers.evidence_ids import mem_ref
 
@@ -1743,9 +1743,11 @@ class _QuickDrive:
                 'ok': True, 'memory_id': memory.id,
             }),
             ("search", "--inspect", memory.id, "--json"): json.dumps({
-                "ok": True, 'inspection': {
-                    'id': memory.id, 'record': _record_payload(memory),
-                },
+                "ok": True, 'inspection': inspect_evidence(memory.id, store=SimpleNamespace(
+                    get=lambda _id: memory, subject_events_for_record=lambda _id: [],
+                    backend=SimpleNamespace(has_pending_classification=lambda _id: False),
+                    predecessors_of=lambda _id: [],
+                )),
             }),
             ("doctor", "--deep", "--json"): json.dumps(_deep_doctor_payload()),
         }

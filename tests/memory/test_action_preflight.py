@@ -1,11 +1,11 @@
 """Agent-facing memory mutation preparation contract."""
 from __future__ import annotations
 
-import ast
 import inspect
 from dataclasses import FrozenInstanceError
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -390,24 +390,41 @@ def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> Non
     assert result.code == "action_preflight.invalid_content"
 
 
-def test_every_public_agent_mutation_adapter_prepares_its_request() -> None:
+@pytest.mark.parametrize('name,arguments', [
+    ('remember', {'content': 'new body'}),
+    ('annotate_memory', {'target_memory_id': mem_ref('target'), 'content': 'a note'}),
+    ('supersede_memory', {'target_memory_id': mem_ref('target'), 'correction_reason': 'wrong claim'}),
+    ('merge_memories', {'target_memory_ids': [mem_ref('a'), mem_ref('b')],
+                        'new_content': 'one body', 'correction_reason': 'duplicates'}),
+    ('revert_correction', {'correction_id': 'corr_' + 'a' * 32}),
+])
+def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatch, name, arguments) -> None:
+    from daecore.memory import action_preflight
     from daecore.server.tools import correction, memory
 
-    handlers = (
-        memory.remember,
-        correction.annotate_memory,
-        correction.supersede_memory,
-        correction.merge_memories,
-        correction.revert_correction,
-    )
-    for handler in handlers:
-        tree = ast.parse(inspect.getsource(inspect.unwrap(handler)))
-        calls = {
-            node.func.id
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        }
-        assert "prepare_memory_action" in calls, handler.__name__
+    class UnreadStore:
+        def __getattr__(self, attribute):
+            pytest.fail(f'{name} reached the store after a preflight refusal: {attribute}')
+
+    store = UnreadStore()
+    calls = []
+
+    def refuse(action, **kwargs):
+        calls.append((action.value, kwargs['store']))
+        return MemoryActionRefusal(action, 'action_preflight.test_refusal', 'the request is refused')
+
+    owner = memory if name == 'remember' else correction
+    monkeypatch.setattr(owner, 'get_context', lambda: SimpleNamespace(memory_store=lambda: store))
+    monkeypatch.setattr(memory, 'mutation_workspace', lambda _ctx: None)
+    monkeypatch.setattr(action_preflight, 'prepare_memory_action', refuse)
+
+    result = inspect.unwrap(getattr(owner, name))(model='test-model', **arguments)
+
+    assert calls == [(name, store)]
+    assert result.packet['ok'] is False
+    assert result.packet['outcome'] == 'refused'
+    assert result.packet['code'] == 'action_preflight.test_refusal'
+    assert result.packet['error'] == 'the request is refused'
 
 
 @pytest.mark.usefixtures("canonical_store_authority")

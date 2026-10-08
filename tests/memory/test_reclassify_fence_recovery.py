@@ -72,7 +72,6 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
             journal_id='classifier-test',
         ),
     )
-    monkeypatch.setattr(classifier_transition, '_corpus_reclassify_scope', lambda *_a, **_k: ([], 0))
     monkeypatch.setattr(
         'daecore.held_lock.acquire_held_lock',
         lambda _path: nullcontext(),
@@ -139,21 +138,11 @@ def test_recovery_refuses_an_obligation_that_reappears_before_return(
 
     transition = memory.ClassifierTransitionPlan("old", "new", "classifier-test")
     obligations = iter((transition, transition))
-    store = SimpleNamespace(memory_dir=tmp_path, close=lambda: None)
     monkeypatch.setattr(memory, "owed_classifier_transition", lambda _cfg: next(obligations))
     monkeypatch.setattr(
         classifier_transition,
-        "_execute_classifier_transition_locked",
-        lambda **_kwargs: classifier_transition.ClassifierTransitionStatus.COMPLETED,
-    )
-    monkeypatch.setattr("daecore.memory.store.MemoryStore", lambda _cfg, **_kwargs: store)
-    monkeypatch.setattr(
-        "daecore.held_lock.acquire_held_lock",
-        lambda _path: nullcontext(),
-    )
-    monkeypatch.setattr(
-        "daecore.storage.index.generations.generation_lease",
-        lambda _path: nullcontext(),
+        "execute_classifier_transition",
+        lambda *_args, **_kwargs: classifier_transition.ClassifierTransitionStatus.COMPLETED,
     )
 
     with pytest.raises(RuntimeError, match="outstanding obligation"):

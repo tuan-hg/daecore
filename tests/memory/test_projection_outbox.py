@@ -632,9 +632,13 @@ def test_query_withdrawal_journal_shares_the_source_transaction() -> None:
     assert conn.execute('SELECT COUNT(*) FROM daecore_meta').fetchone()[0] == 0
 
 
+@pytest.mark.usefixtures('index_and_store_write_authority')
 def test_future_withdrawal_schema_is_carried_then_refused_without_acknowledgement(
+    tmp_path,
 ) -> None:
     from daecore.memory import projection_outbox
+    from daecore.storage.index import chunk_projection, connections
+    from daecore.storage.index import generations as gens
 
     result_id = corp_ref('future-withdrawal')
     payload = json.dumps({
@@ -647,11 +651,11 @@ def test_future_withdrawal_schema_is_carried_then_refused_without_acknowledgemen
     )
 
     serving = sqlite3.connect(':memory:')
-    target = sqlite3.connect(':memory:')
-    for conn in (serving, target):
-        conn.execute(
-            'CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
-        )
+    serving.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    base = tmp_path / 'index.db'
+    generation = gens.begin_generation(base)
+    target = connections.open_db(generation)
+    chunk_projection.init_schema(target, embed_dim=3)
     serving.execute(
         'INSERT INTO daecore_meta(key, value) VALUES (?, ?)',
         (key, payload),
@@ -659,15 +663,21 @@ def test_future_withdrawal_schema_is_carried_then_refused_without_acknowledgemen
 
     assert projection_outbox.carry_query_result_withdrawals(target, serving) == 1
     carried = target.execute(
-        'SELECT key, value FROM daecore_meta'
+        'SELECT key, value FROM daecore_meta WHERE key = ?', (key,),
     ).fetchone()
-    assert carried == (key, payload)
+    assert tuple(carried) == (key, payload)
+    target.commit()
+    target.close()
+    serving.close()
+    gens.commit_generation(base, generation)
 
     with pytest.raises(projection_outbox.QueryWithdrawalJournalError):
-        projection_outbox._decode_query_withdrawal(*carried)
-    assert target.execute('SELECT COUNT(*) FROM daecore_meta').fetchone()[0] == 1
-    serving.close()
-    target.close()
+        projection_outbox.IndexQueryWithdrawalJournal(base).pending()
+    target = connections.open_db_readonly(base)
+    try:
+        assert target.execute('SELECT value FROM daecore_meta WHERE key = ?', (key,)).fetchone()[0] == payload
+    finally:
+        target.close()
 
 
 def test_query_withdrawal_replays_after_cleanup_commit_before_ack() -> None:

@@ -77,13 +77,15 @@ def test_long_chain_does_not_cut_off_old_history_or_decode_every_payload(backend
                for i in range(count)]
     commit_test_records(backend, records)
     decoded = []
-    original = SqlcipherBackend._decode_or_hold
+    from daecore.memory.canonical import record_holds
 
-    def decode(owner, row):
-        decoded.append(row['id'])
-        return original(owner, row)
+    original = record_holds.decode_record
 
-    monkeypatch.setattr(SqlcipherBackend, '_decode_or_hold', decode)
+    def decode(record_id, payload):
+        decoded.append(record_id)
+        return original(record_id, payload)
+
+    monkeypatch.setattr(record_holds, 'decode_record', decode)
     items, outside = _resolve([_selected(records[-1])], T0, backend)
     assert outside == []
     assert items[0]['memory_id'] == records[0].id

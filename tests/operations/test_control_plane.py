@@ -816,7 +816,7 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from daecore.memory.store import _resolve_memory_store_key
+    from daecore.memory.store import ensure_master_key_provisioned
     from daecore.security import key_material as keystore
 
     home = tmp_path / "encrypted-home"
@@ -840,9 +840,8 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
     monkeypatch.setattr(keystore, "provisioning_order", order)
     monkeypatch.setattr(keystore, "adapter", lambda _provider: stub)
     with operation_scope("daecore.cli.absorb", initiator=Initiator.CLI):
-        resolved = _resolve_memory_store_key(config)
+        ensure_master_key_provisioned(config)
 
-    assert resolved is not None
     assert observed == [INTERNAL_OPERATION_TYPES["key-material-provision"]]
 
 

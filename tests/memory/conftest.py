@@ -10,6 +10,8 @@ as live-state damage.
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 
 
@@ -34,7 +36,14 @@ def store(tmp_path):
 def frozen_forget_clock(request, monkeypatch):
     """Freeze the forget protocol's clock at the requesting module's ``_NOW``."""
     now = request.module._NOW
-    monkeypatch.setattr('daecore.memory.forget._utc_now', lambda: now)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            frozen = now.astimezone(tz)
+            return frozen if tz is not None else frozen.replace(tzinfo=None)
+
+    monkeypatch.setattr('daecore.memory.forget.datetime', FrozenDateTime)
 
 
 @pytest.fixture

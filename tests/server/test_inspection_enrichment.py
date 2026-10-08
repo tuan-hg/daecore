@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.evidence_inspection import _record_payload
+from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.inspection import read_inspection_extras
 from daecore.server.reply_views import InspectionExtras
@@ -47,7 +47,11 @@ def test_shared_creator_read_selects_first_creation_and_preserves_unknown():
 @pytest.mark.parametrize('changed', [False, True])
 def test_memory_enrichment_uses_the_shared_read_and_refuses_changed_evidence(changed):
     record = make_record('creator evidence', created_at=datetime(2026, 1, 1, tzinfo=UTC))
-    payload = {'record': _record_payload(record)}
+    payload = inspect_evidence(record.id, store=SimpleNamespace(
+        get=lambda _id: record, subject_events_for_record=lambda _id: [],
+        backend=SimpleNamespace(has_pending_classification=lambda _id: False),
+        predecessors_of=lambda _id: [],
+    ))
     if changed:
         payload['record']['revision_identity'] = 'unrelated-revision'
     before = copy.deepcopy(payload)
