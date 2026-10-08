@@ -30,17 +30,6 @@
         ]
       ]
     },
-    "config": {
-      "owner": "configuration authority",
-      "reason": "Authority loading is contained inside the configuration interface.",
-      "remove_when": "Remove when authority loading no longer imports its loader in both directions.",
-      "groups": [
-        [
-          "daecore.config.authority",
-          "daecore.config.loader"
-        ]
-      ]
-    },
     "daemon": {
       "owner": "maintenance records",
       "reason": "Maintenance validation stays inside the record layer.",

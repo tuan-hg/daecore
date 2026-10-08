@@ -62,7 +62,7 @@ def setup_stamp_path() -> Path:
 
 def runtime_config_stamp_payload(doc, registry=None) -> dict[str, object]:
     """Identity of process-stable values accepted at daemon boot."""
-    from daecore.config.authority import semantic_group_identities
+    from daecore.config.changes import semantic_group_identities
 
     groups = semantic_group_identities(doc, registry)
     return {
@@ -208,7 +208,7 @@ def inspect_config_application(
     from daecore.config.authority import AuthorityConfigError
 
     try:
-        from daecore.config.authority import (
+        from daecore.config.changes import (
             semantic_group_identities,
             validate_authority_document,
         )

@@ -308,7 +308,7 @@ def _ws_source_manifest_key(workspace_id: str) -> str:
 def sources_to_manifest_data(sources) -> dict:
     """Serialize a resolved source tuple to a source-payload `data` dict.
 
-    Emits exactly the fields `loader._parse_source` reads, so a round-trip through
+    Emits exactly the fields `config.parse_sources` reads, so a round-trip through
     `config_from_source_payload` reproduces the same SourceConfig set. `parser` is omitted (it
     is internal/always `auto`; emitting it would trip the parser-pin warning).
     """

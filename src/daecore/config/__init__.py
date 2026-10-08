@@ -23,17 +23,14 @@ from daecore.config.authority import (
     AuthorityMissingError,
     WorkspaceStanza,
     authority_config_path,
-    classify_change,
     load_authority_document,
     packaged_authority_template_bytes,
     packaged_default_ignore_patterns,
     parse_authority_document,
     recovery_copy_path,
     resolve_workspace_policy,
-    semantic_group_identities,
     setup_identity,
     validate_against_registry,
-    validate_authority_document,
     workspace_policy_hash,
 )
 from daecore.config.authority_store import (
@@ -43,13 +40,17 @@ from daecore.config.authority_store import (
     restore_validated_authority,
     update_recovery_copy,
 )
+from daecore.config.changes import (
+    classify_change,
+    semantic_group_identities,
+    validate_authority_document,
+)
 from daecore.config.loader import (
     config_from_authority,
     config_from_source_payload,
     load_authority,
     load_config,
     load_daemon_config,
-    parse_sources,
     pin_daemon_config,
     registry_signature,
     resolve_daemon_authority,
@@ -73,6 +74,7 @@ from daecore.config.schema import (
     build_setup_config,
     effective_embedder_max_seq,
 )
+from daecore.config.source_parsing import parse_sources
 
 __all__ = [
     # models and constants
