@@ -194,7 +194,8 @@ def test_actual_allocation_contention_cannot_revoke_update_completion(installati
         elapsed = time.monotonic() - started[0]
     result = json.loads((item.directory / 'result.json').read_bytes())
     assert result['status'] == 'committed'
-    assert 'cleanup is pending' in result['detail']
+    assert result['detail'].endswith(
+        '; cleanup is pending; automatic maintenance or a later update can retry eligible removals')
     assert elapsed < 1.0, 'housekeeping must not wait on a busy allocation lock'
     assert transaction._state(item.directory)['completion_reported'] is True
     assert (item.directory / 'preimage').exists()

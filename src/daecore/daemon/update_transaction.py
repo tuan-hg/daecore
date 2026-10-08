@@ -1244,7 +1244,10 @@ def _execute(request, directory, *, restart_service: bool = True):
         if result['completed_order'] is None:
             result['detail'] += '; cleanup could not establish the result order, so this receipt is retained'
         if state.get('cleanup_notes'):
-            result['detail'] += '; cleanup is pending; protected files were kept'
+            # Usually the bounded pass ran out of time on an old runtime tree.
+            # Maintenance retries saved removals and an update selects new ones;
+            # files whose ownership is unproven stay protected.
+            result['detail'] += '; cleanup is pending; automatic maintenance or a later update can retry eligible removals'
     _write(directory / "result.json", result)
     if not service_error:
         active_path().unlink()
