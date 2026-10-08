@@ -21,6 +21,7 @@ from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from daecore.file_hash import sha256_file
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
@@ -91,10 +92,7 @@ def _path_preimage(path: Path) -> tuple | None:
         if path.is_symlink() or getattr(stat, 'st_file_attributes', 0) & 0x400:
             return None
         if not path.is_dir():
-            digest = hashlib.sha256()
-            with path.open('rb') as handle:
-                while chunk := handle.read(1024 * 1024):
-                    digest.update(chunk)
+            digest = sha256_file(path)
             after = path.stat()
             if (
                 (after.st_dev, after.st_ino) != (stat.st_dev, stat.st_ino)
@@ -107,7 +105,7 @@ def _path_preimage(path: Path) -> tuple | None:
                 stat.st_dev, stat.st_ino,
                 stat.st_size,
                 int(stat.st_mtime_ns),
-                digest.hexdigest(),
+                digest,
             )
 
         digest = hashlib.sha256()

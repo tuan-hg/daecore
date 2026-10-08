@@ -7,7 +7,6 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
-from pathlib import Path
 
 from daecore.documents.identity import normalize_path
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
@@ -418,15 +417,6 @@ def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def sha256_file(path: Path | str) -> str:
-    """Stream a file's SHA-256 without loading it fully into RAM."""
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        while block := handle.read(1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def normalize_content(value: str) -> str:
     return str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
 
@@ -625,7 +615,6 @@ __all__ = [
     "normalized_source_projection",
     "passage_content_hash",
     "memory_projection_identity",
-    "sha256_file",
     "sha256_text",
     "stable_atom_identity",
     "stable_qrel_target_id",

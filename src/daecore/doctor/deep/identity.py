@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from daecore.assurance.deep import sqlite_wal_identity
+from daecore.file_hash import sha256_file
 
 _SMALL_FILE_LIMIT = 4 * 1024 * 1024
 
@@ -20,11 +21,7 @@ def _digest_file(path: Path) -> str | None:
         stat = path.stat()
         if not stat_module.S_ISREG(stat.st_mode) or stat.st_size > _SMALL_FILE_LIMIT:
             return None
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            for block in iter(lambda: handle.read(128 * 1024), b""):
-                digest.update(block)
-        return digest.hexdigest()
+        return sha256_file(path)
     except OSError:
         return None
 

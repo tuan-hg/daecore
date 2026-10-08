@@ -19,6 +19,7 @@ from daecore.document_formats import (
     CONVENTION_DOCUMENT_SUFFIXES,
     EVALUATION_REPORT_SUFFIXES,
 )
+from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import (
     INTRINSIC_SKIP_DIRS,
     TraversalLimits,
@@ -29,15 +30,6 @@ from daecore.filesystem_walk import (
     usable_path,
     walk_files,
 )
-
-
-def _sha256_file(path: Path | str) -> str:
-    """Canonical file hash. Lazy: the discovery walker runs early and must
-    not pull the storage package in at module level (layering contract)."""
-    from daecore.storage.index.schema import sha256_file
-
-    return sha256_file(path)
-
 
 # Intrinsic safety boundaries (`filesystem_walk.INTRINSIC_SKIP_DIRS`, imported
 # above): never walked, never configurable, and a `!` negation in ignore
@@ -485,7 +477,7 @@ class DiscoveryContentSnapshotStore:
         if self._closed:
             raise RuntimeError('discovery content snapshot store is closed')
         for key, path in self._paths.items():
-            if _sha256_file(path) != self._hashes[key]:
+            if sha256_file(path) != self._hashes[key]:
                 raise OSError(f'approved source snapshot changed: {path}')
 
     def snapshot_for(self, repo_root: Path, source_path: str | Path) -> Path | None:
@@ -534,7 +526,7 @@ def fingerprint_discovery_candidates(
         for candidate in candidates:
             fingerprints.append(CandidateFingerprint(
                 rel_path=str(candidate.rel_path).replace('\\', '/'),
-                sha256=_sha256_file(candidate.path),
+                sha256=sha256_file(candidate.path),
             ))
     except OSError as exc:
         return DiscoveryInventory(

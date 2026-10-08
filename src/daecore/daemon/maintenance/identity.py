@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.daemon.maintenance.manifest import InstallationIdentity
+from daecore.file_hash import sha256_file
 from daecore.time_utils import format_time, utc_now
 
 
@@ -42,9 +43,6 @@ def _runtime_fingerprint() -> str:
 
 
 def _sha256_file(path: Path) -> str:
-    # Lazy: daemon -> storage is not a module-level layering edge.
-    from daecore.storage.index.schema import sha256_file
-
     try:
         return sha256_file(path)
     except OSError as exc:

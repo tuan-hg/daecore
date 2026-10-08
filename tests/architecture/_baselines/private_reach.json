@@ -516,9 +516,6 @@
   "_record_last_index_duration",
   "_resolve_rebuild_source"
  ],
- "daecore.retrieval.build.identity": [
-  "_file_sha256"
- ],
  "daecore.retrieval.build.ingest": [
   "_collect_chunks",
   "_collect_source_chunks",

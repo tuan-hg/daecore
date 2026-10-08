@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from daecore import envconf
+from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
@@ -45,7 +46,6 @@ from daecore.inference.model.assets import (
     artifact_verified,
     bundle_ready,
     bundle_staging_dir,
-    file_sha256,
     model_stage_lock,
     quiet_hub_progress,
     read_only_model_home,
@@ -765,7 +765,7 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
         try:
             if (
                 fetched.stat().st_size != tokenizer_artifact.download_bytes
-                or file_sha256(fetched) != tokenizer_artifact.source_sha256
+                or sha256_file(fetched) != tokenizer_artifact.source_sha256
             ):
                 raise RuntimeError(
                     f"staging reranker {model_id}: tokenizer bytes do not match "

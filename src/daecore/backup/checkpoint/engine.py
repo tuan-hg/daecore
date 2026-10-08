@@ -40,6 +40,7 @@ from daecore.backup.core import (
     EncryptedStoreSnapshot,
     backup_encrypted_store,
 )
+from daecore.file_hash import sha256_file
 from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -48,7 +49,6 @@ from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
 from daecore.storage.database import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
-from daecore.storage.index.schema import sha256_file
 from daecore.storage.meta_store import open_meta_store
 from daecore.time_utils import utc_now
 from daecore.work import WorkArea, WorkError, WorkResult

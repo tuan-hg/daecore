@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import sys
 import time
 from pathlib import Path
 
 from daecore.config import Config
+from daecore.file_hash import sha256_file
 from daecore.parsers import expand_paths
 from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import discovery, facets
@@ -1046,11 +1046,7 @@ def _bump_index_watermark(config: Config) -> None:
 def _file_sha256_for_delta(path: Path) -> str | None:
     """Raw-bytes digest for the delta sandwich, or ``None`` when unreadable."""
 
-    digest = hashlib.sha256()
     try:
-        with open(path, 'rb') as handle:
-            while block := handle.read(1024 * 1024):
-                digest.update(block)
+        return sha256_file(path)
     except OSError:
         return None
-    return digest.hexdigest()

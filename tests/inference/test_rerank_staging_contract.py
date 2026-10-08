@@ -68,9 +68,9 @@ def test_verified_bundle_fast_path_does_not_rehash_unchanged_bytes(
     reranker._stage_rerank_bundle(spec)
     ma._VERIFIED_MEMO.clear()
 
-    real_sha256 = ma.file_sha256
+    real_sha256 = ma.sha256_file
     hashes = mock.Mock(side_effect=real_sha256)
-    monkeypatch.setattr(ma, "file_sha256", hashes)
+    monkeypatch.setattr(ma, "sha256_file", hashes)
 
     assert reranker.rerank_bundle_ready(spec) is True
     first = hashes.call_count

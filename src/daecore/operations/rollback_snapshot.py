@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore.file_hash import sha256_file
+
 
 @dataclass(frozen=True)
 class TreeSnapshotEntry:
@@ -85,10 +87,7 @@ def tree_snapshot_entries(
             elif is_file:
                 try:
                     size = child.stat(follow_symlinks=False).st_size
-                    file_digest = hashlib.sha256()
-                    with path.open("rb") as stream:
-                        for block in iter(lambda: stream.read(1024 * 1024), b""):
-                            file_digest.update(block)
+                    content_sha256 = sha256_file(path)
                 except OSError as exc:
                     raise error(f"{label} contains an unreadable file") from exc
                 entries.append(
@@ -96,7 +95,7 @@ def tree_snapshot_entries(
                         relative,
                         "file",
                         size=size,
-                        content_sha256=file_digest.hexdigest(),
+                        content_sha256=content_sha256,
                     )
                 )
             else:

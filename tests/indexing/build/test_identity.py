@@ -118,7 +118,7 @@ def test_semantic_contract_does_not_hash_arbitrary_source_files(
     config = SimpleNamespace(
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
     )
-    original_digest = build_identity._file_sha256
+    original_digest = build_identity.sha256_file
 
     def _digest(version: str):
         def _for_path(path: Path) -> str:
@@ -128,7 +128,7 @@ def test_semantic_contract_does_not_hash_arbitrary_source_files(
 
         return _for_path
 
-    monkeypatch.setattr(build_identity, "_file_sha256", _digest("v1"))
+    monkeypatch.setattr(build_identity, "sha256_file", _digest("v1"))
     first = semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,
@@ -138,7 +138,7 @@ def test_semantic_contract_does_not_hash_arbitrary_source_files(
         passage_total_tokens=1024,
         embedder_bundle_path=bundle,
     )
-    monkeypatch.setattr(build_identity, "_file_sha256", _digest("v2"))
+    monkeypatch.setattr(build_identity, "sha256_file", _digest("v2"))
     second = semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,

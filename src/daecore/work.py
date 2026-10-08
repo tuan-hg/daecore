@@ -32,6 +32,7 @@ from daecore._exclusive_lock import (
     acquire_lease,
     exclusive_lock_held,
 )
+from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
 
 Retention = Literal["resumable", "retained", "ready"]
@@ -895,12 +896,8 @@ class WorkArea:
         info = path.lstat()
         if _linked(info) or not stat.S_ISREG(info.st_mode):
             raise WorkError('publication file was replaced or linked')
-        digest = hashlib.sha256()
-        with path.open('rb') as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b''):
-                digest.update(chunk)
         return WorkRemoval(path, 'released publication work', (
-            info.st_dev, info.st_ino, f'{info.st_size}:{info.st_mtime_ns}:{digest.hexdigest()}',
+            info.st_dev, info.st_ino, f'{info.st_size}:{info.st_mtime_ns}:{sha256_file(path)}',
         ))
 
     def _remove_atomic(self, path: Path, candidate: WorkRemoval | None = None,

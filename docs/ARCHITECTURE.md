@@ -290,7 +290,7 @@ and removal conditions; the published interfaces of deep modules remain valid.
 
 ```
 root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · document_formats · filesystem_walk
-              · documents · json_records · evidence_identity · chunk_identity · health_readiness
+              · documents · file_hash · json_records · evidence_identity · chunk_identity · health_readiness
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
               · _branding · schema_versions · _durable_file
               · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock
@@ -301,8 +301,10 @@ root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · 
               owns what an indexed document's normalized text, outline,
               GitHub anchors, fingerprints and written links are, and where
               a written link lands, so indexing and reads apply one
-              definition. `source_identity` owns the local import-source ID
-              grammar shared by discovery, consent, memory and document reads.
+              definition. `file_hash` owns the one streamed file hash that
+              producers and verifiers share. `source_identity` owns
+              the local import-source ID grammar shared by discovery,
+              consent, memory and document reads.
               `chunk_identity` owns the chunk and passage identity hashes over
               `evidence_identity`'s grammar. The cross-process locks every
               package shares sit at the root: the exclusive and daemon locks,

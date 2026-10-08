@@ -14,7 +14,6 @@ before reuse, and publication/collection serialize on one bounded lock stripe.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -25,6 +24,7 @@ from pathlib import Path
 from typing import IO
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore.file_hash import sha256_file
 from daecore.inference.model._file_identity import FileStamp, file_stamp
 from daecore.inference.model._locking import retry_exclusive
 from daecore.paths import models_home
@@ -106,14 +106,6 @@ def blob_guard(sha256: str) -> Iterator[IO]:
         yield handle
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _receipt_bytes(
     sha256: str,
     size: int,
@@ -158,7 +150,7 @@ def _verified_under_guard(sha256: str, size: int) -> bool:
     if receipt == _receipt_bytes(digest, size, stamp):
         return True
     try:
-        if _sha256(path) != digest:
+        if sha256_file(path) != digest:
             return False
     except OSError:
         return False

@@ -155,14 +155,6 @@
     }
   },
   "deferred_pairs": {
-    "admission": {
-      "owner": "admission module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
-      "targets": [
-        "storage"
-      ]
-    },
     "agent_use": {
       "owner": "agent_use module interfaces",
       "reason": "These existing calls run after import and participate in package-level cycles.",

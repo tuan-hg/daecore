@@ -40,6 +40,7 @@ from daecore._exclusive_lock import (
     acquire_exclusive,
     exclusive_lock_held,
 )
+from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
 from daecore.inference.model._file_identity import FileStamp
 from daecore.inference.model._file_identity import file_stamp as _artifact_stamp
@@ -168,14 +169,6 @@ def artifact_path(root: Path, relative: str) -> Path:
     return Path(root).joinpath(*parsed.parts)
 
 
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _verified_artifact_stamp(
     path: Path,
     *,
@@ -195,7 +188,7 @@ def _verified_artifact_stamp(
     if before is None or before[2] != expected_bytes:
         return None
     try:
-        digest = file_sha256(path)
+        digest = sha256_file(path)
     except OSError:
         return None
     after = _artifact_stamp(path)
@@ -1162,7 +1155,6 @@ __all__ = [
     "cleanup_bundle_staging",
     "expected_download_bytes",
     "expected_installed_bytes",
-    "file_sha256",
     "managed_bundle_status",
     "model_stage_in_progress",
     "model_stage_lock",

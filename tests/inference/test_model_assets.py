@@ -424,10 +424,10 @@ def test_stage_hashes_each_artifact_only_as_the_evidence_requires(
         'huggingface_hub.hf_hub_download',
         _fake_download({'model.onnx': b'graph-bytes', 'tc.json': raw}),
     )
-    real = ma.file_sha256
+    real = ma.sha256_file
     counted: list[Path] = []
     monkeypatch.setattr(
-        ma, 'file_sha256', lambda p: counted.append(Path(p)) or real(p),
+        ma, 'sha256_file', lambda p: counted.append(Path(p)) or real(p),
     )
 
     dest = stage_managed_bundle(
@@ -454,8 +454,8 @@ def test_status_memoizes_hashing_behind_the_file_identity_stamp(
     # free of payload I/O.
     assert managed_bundle_status(bundle).state == 'verified'
     hashed: list[Path] = []
-    real = ma.file_sha256
-    monkeypatch.setattr(ma, 'file_sha256', lambda p: hashed.append(p) or real(p))
+    real = ma.sha256_file
+    monkeypatch.setattr(ma, 'sha256_file', lambda p: hashed.append(p) or real(p))
     assert managed_bundle_status(bundle).state == 'verified'
     assert hashed == [], 'a bundle verified this process must not re-stream digests'
     # Any file change invalidates the identity stamp and forces the digest.
@@ -480,8 +480,8 @@ def test_a_fresh_process_reuses_the_persisted_stamp_without_rehashing(
     assert (bundle.dir() / ma._VERIFIED_STAMP).is_file()
     ma._VERIFIED_MEMO.clear()  # simulate a fresh process
     hashed: list[Path] = []
-    real = ma.file_sha256
-    monkeypatch.setattr(ma, 'file_sha256', lambda p: hashed.append(p) or real(p))
+    real = ma.sha256_file
+    monkeypatch.setattr(ma, 'sha256_file', lambda p: hashed.append(p) or real(p))
     assert bundle_ready(bundle)
     assert hashed == [], 'an unchanged bundle must answer from the stamp'
     # Any metadata drift — here a same-sized rewrite bumping mtime — forces
@@ -511,11 +511,11 @@ def test_the_engine_serves_from_the_stamp_but_repairs_on_drift(
     assert bundle_ready(bundle)  # hashes once, persists the stamp
     ma._VERIFIED_MEMO.clear()  # simulate a fresh process
     hashed: list[Path] = []
-    real = ma.file_sha256
-    monkeypatch.setattr(ma, 'file_sha256', lambda p: hashed.append(p) or real(p))
+    real = ma.sha256_file
+    monkeypatch.setattr(ma, 'sha256_file', lambda p: hashed.append(p) or real(p))
     assert stage_managed_bundle(bundle, quiet=True) == bundle.dir()
     assert hashed == [], 'a stamped unchanged bundle must not re-hash'
-    monkeypatch.setattr(ma, 'file_sha256', real)
+    monkeypatch.setattr(ma, 'sha256_file', real)
     # Same-size corruption bumps the stamp: the engine re-hashes and repairs.
     (bundle.dir() / 'model.onnx').write_bytes(b'grapX')
     ma._VERIFIED_MEMO.clear()

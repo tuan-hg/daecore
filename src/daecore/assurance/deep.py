@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import ProviderResult
+from daecore.file_hash import sha256_file
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
@@ -62,15 +63,10 @@ def path_identity(
         and hash_content_at_most > 0
         and stat.st_size <= hash_content_at_most
     ):
-        digest = hashlib.sha256()
         try:
-            with target.open("rb") as handle:
-                for block in iter(lambda: handle.read(128 * 1024), b""):
-                    digest.update(block)
+            result["sha256"] = sha256_file(target)
         except OSError as exc:
             result["content_error"] = type(exc).__name__
-        else:
-            result["sha256"] = digest.hexdigest()
     if target.is_symlink():
         try:
             link = os.readlink(target)

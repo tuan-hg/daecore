@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
+from daecore.file_hash import sha256_file
 from daecore.retrieval.build.contract import (
     BUILD_STATE_VERSION,
     ArtifactDigest,
@@ -111,14 +112,6 @@ def resolved_config_sha256_from_configs(configs: Iterable[object]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while block := handle.read(1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _bundle_artifacts(root: Path) -> tuple[ArtifactDigest, ...]:
     """Digest the MODEL files under a bundle directory.
 
@@ -132,7 +125,7 @@ def _bundle_artifacts(root: Path) -> tuple[ArtifactDigest, ...]:
     if not root.is_dir():
         raise ValueError(f"model bundle is not a directory: {root}")
     return tuple(
-        ArtifactDigest(path.relative_to(root).as_posix(), _file_sha256(path))
+        ArtifactDigest(path.relative_to(root).as_posix(), sha256_file(path))
         for path in sorted(root.rglob("*"))
         if path.is_file()
         and ".tmp." not in path.name
