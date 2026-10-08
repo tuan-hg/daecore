@@ -7,7 +7,8 @@ imports do not count, as in the loop checks, and a probe that runs in another
 interpreter is not an import. A module of a layered package that no layer holds
 fails too, so a new module takes its layer deliberately.
 
-Storage: the database is one deep module that opens encrypted databases and
+Storage: the native companion interface has no storage dependencies; the
+database is one deep module that opens encrypted databases and
 checks where they may live; the retrieval index builds on it; and the modules
 at storage's root (the metadata store and its schema, store integrity,
 assurance and artifact cleanup) build on both.
@@ -107,6 +108,7 @@ LAYERS = {
         ),
     },
     'daecore.storage': {
+        'native': ('daecore.storage.native',),
         'database': ('daecore.storage.database',),
         'index': ('daecore.storage.index',),
         'root': (
@@ -173,6 +175,7 @@ def test_imports_point_down_the_layers(package):
         ('daecore.inference.profile.state', 'daecore.inference.model.registry', 'deferred'),
         ('daecore.inference.model.cache', 'daecore.inference.sessions.accelerator_worker', 'deferred'),
         ('daecore.inference.roles.classifier', 'daecore.inference.model_status', 'string'),
+        ('daecore.storage.native', 'daecore.storage.index.lexical', 'deferred'),
         ('daecore.storage.database.fs_probe', 'daecore.storage.index.errors', 'module'),
         ('daecore.storage.database.encrypted', 'daecore.storage.index', 'deferred'),
         ('daecore.storage.index.connections', 'daecore.storage.janitor', 'deferred'),

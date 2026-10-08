@@ -9,6 +9,7 @@ import numpy as np
 from daecore.retrieval import dense
 from daecore.retrieval.channel_fusion import RERANK_MAX
 from daecore.retrieval.dense import _eligibility_mask
+from daecore.storage import native
 from daecore.storage.index import lexical as storage
 
 MAX_TERMS = 32
@@ -22,7 +23,7 @@ READER_PAGE_SHARE = 16
 
 
 def ranking_policy():
-    return json.loads(storage.native_module().ranking_policy())
+    return json.loads(native.load().ranking_policy())
 
 
 def _terms(conn, queries, *, chronology=False):
@@ -45,8 +46,8 @@ def _reader(connection, owner):
         bound = storage.PAGE_CACHE_BYTES if owner is None else min(
             storage.native_bytes(conn), max(storage.PAGE_CACHE_BYTES, dense.DENSE_CACHE.capacity // READER_PAGE_SHARE))
         try:
-            return storage.native_module().Reader(storage.Directory(connection), count, bound)
-        except storage.native_module().LexicalIndexError as exc:
+            return native.load().Reader(storage.Directory(connection), count, bound)
+        except native.load().LexicalIndexError as exc:
             raise storage.SchemaMismatchError('Index keyword components are unreadable; run `daecore refresh --all`.') from exc
 
     reader = load() if owner is None else dense.DENSE_CACHE.get(
@@ -75,7 +76,7 @@ def retrieve(connection, owner, queries, selection, *, eligibility_revision=None
         mask_bytes += mask.nbytes + 256
         if mask.any():
             masks.append((block, np.packbits(mask, bitorder='little').tobytes()))
-    ranked = reader.rank(forms, length / count if count else 0, masks, storage.BLOCK_ROWS, RERANK_MAX, list(watched))
+    ranked = reader.rank(forms, length / count if count else 0, masks, native.BLOCK_ROWS, RERANK_MAX, list(watched))
     if stats is not None:
         # Both figures reserve the page-cache bound: the live one is what the
         # envelope charges now, the peak the most the reader has ever held or
@@ -92,7 +93,7 @@ def matching(connection, queries, *, owner=None):
     if len(terms) > MAX_TERMS:
         raise ValueError('keyword queries accept at most 32 distinct terms')
     reader, _, _ = _reader(connection, owner)
-    return reader.matching(terms, storage.BLOCK_ROWS)
+    return reader.matching(terms, native.BLOCK_ROWS)
 
 
 def matching_query(connection, query, *, owner=None):
@@ -119,7 +120,7 @@ def matching_query(connection, query, *, owner=None):
                 blocks = {}
                 break
             current = {int(block): np.frombuffer(bytes(bits), dtype=np.uint8)
-                       for block, bits in reader.matching([word], storage.BLOCK_ROWS)}
+                       for block, bits in reader.matching([word], native.BLOCK_ROWS)}
             if blocks is None:
                 blocks = current
             else:

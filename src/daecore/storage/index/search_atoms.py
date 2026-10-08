@@ -13,7 +13,7 @@ import sqlite3
 from itertools import islice
 
 from daecore.sqlite_identity import sql_contract_tokens
-from daecore.storage.index.lexical import BLOCK_ROWS as CODE_BLOCK_ROWS
+from daecore.storage import native
 from daecore.storage.index.lexical import DDL as LEXICAL_DDL
 from daecore.storage.index.lexical import DELETE_BODY, INSERT_BODY
 from daecore.storage.index.lexical import initialize as initialize_lexical
@@ -22,7 +22,6 @@ from daecore.storage.index.vector_encoding import _vector_dimension, code_bytes,
 # Float32 rows are invalidated per block so a write retires a bounded set of
 # cached accurate rows, never the whole generation.
 DENSE_BLOCK_ROWS = 2048
-# Sign-code blocks and keyword eligibility use the same atom bitmap geometry.
 
 # The fields read by ChunkSelection. Keep the hot membership scan separate
 # from the much wider provenance row, with one transactional projection.
@@ -110,7 +109,7 @@ def _withdraw_scope_sql(alias: str, condition: str = '1') -> str:
 
 
 def _code_block_sql(scope_sql: str, atom_sql: str) -> str:
-    return f"'codes:' || ({scope_sql}) || ':' || ({atom_sql} / {CODE_BLOCK_ROWS})"
+    return f"'codes:' || ({scope_sql}) || ':' || ({atom_sql} / {native.BLOCK_ROWS})"
 
 
 def _vector_revision_sql(alias: str) -> str:
@@ -158,8 +157,8 @@ def _partition_revision_sql(alias: str) -> str:
         'ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision; '
         f'DELETE FROM search_scope_revisions WHERE scope={key} AND NOT EXISTS ('
         'SELECT 1 FROM search_scope_codes s '
-        f'WHERE s.scope={alias}.scope AND s.atom_id>=({alias}.atom_id/{CODE_BLOCK_ROWS})*{CODE_BLOCK_ROWS} '
-        f'AND s.atom_id<({alias}.atom_id/{CODE_BLOCK_ROWS}+1)*{CODE_BLOCK_ROWS}); '
+        f'WHERE s.scope={alias}.scope AND s.atom_id>=({alias}.atom_id/{native.BLOCK_ROWS})*{native.BLOCK_ROWS} '
+        f'AND s.atom_id<({alias}.atom_id/{native.BLOCK_ROWS}+1)*{native.BLOCK_ROWS}); '
     )
 
 

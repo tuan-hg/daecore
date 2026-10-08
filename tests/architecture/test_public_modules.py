@@ -231,6 +231,7 @@ PUBLIC_MODULES = {
         'daecore.storage.integrity',
         'daecore.storage.janitor',
         'daecore.storage.meta_store',
+        'daecore.storage.native',
     }),
     'daecore.storage.database': frozenset({'daecore.storage.database'}),
 }

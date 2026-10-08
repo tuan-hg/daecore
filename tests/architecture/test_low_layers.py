@@ -1,4 +1,4 @@
-"""The lowest layers of memory and inference import only the Daecore modules their tables record.
+"""The lowest layers of memory, inference and storage import only the Daecore modules their tables record.
 
 Every other module of their package builds on them, so their own imports are a
 contract. Memory's records (the record and event types, their lifecycle,
@@ -35,6 +35,7 @@ LAYERS = {
     'records': 'daecore.memory.records',
     'consent': 'daecore.memory.consent',
     'hardware': 'daecore.inference.hardware',
+    'native': 'daecore.storage.native',
 }
 # Layer -> what its modules import from outside it at module level.
 MODULE_LEVEL = {
@@ -54,6 +55,7 @@ MODULE_LEVEL = {
     }),
     # Probes run their tools without a console window.
     'hardware': frozenset({'daecore.subprocesses'}),
+    'native': frozenset(),
 }
 # Layer -> what its modules import from outside it only when a function runs.
 CALL_TIME = {
@@ -77,6 +79,7 @@ CALL_TIME = {
     }),
     # The memory probe's off switch.
     'hardware': frozenset({'daecore.envconf'}),
+    'native': frozenset(),
 }
 # Layer -> the packages outside its own that importing it loads; root modules aside.
 LOADED_PACKAGES = {
@@ -84,6 +87,7 @@ LOADED_PACKAGES = {
     # The provider identities qualify names through the workspace identity.
     'consent': frozenset({'daecore.workspace'}),
     'hardware': frozenset(),
+    'native': frozenset(),
 }
 # Top-level modules that importing a low layer must never load.
 HEAVY = frozenset({'numpy', 'onnxruntime', 'daecore_core'})
@@ -144,6 +148,7 @@ def test_a_low_layer_imports_only_what_its_tables_record(layer):
         ('records', 'daecore.memory.records.origin_rights', 'daecore.chunking.structural', 'module'),
         ('consent', 'daecore.memory.consent', 'daecore.sync.consent', 'deferred'),
         ('consent', 'daecore.memory.consent', 'daecore.memory.native_import', 'module'),
+        ('native', 'daecore.storage.native', 'daecore.storage.index.lexical', 'module'),
         ('hardware', 'daecore.inference.hardware', 'daecore.inference.execution', 'module'),
         ('hardware', 'daecore.inference.hardware', 'daecore.inference.accelerator', 'deferred'),
     ],

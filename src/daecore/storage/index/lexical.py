@@ -11,13 +11,12 @@ from contextlib import nullcontext
 from functools import cache
 from threading import RLock
 
+from daecore.storage import native
 from daecore.storage.index.errors import SchemaMismatchError
 
+# Matches native/src/directory.rs: both sides address the same persisted pages.
+# This byte size is independent of the shared atom-bitmap row count.
 PAGE_BYTES = 65536
-BLOCK_ROWS = 65536
-# The widest sign-code sweep the native kernel accepts; the kernel exports
-# the same cap and the loader refuses a build whose cap differs.
-SWEEP_THREADS_MAX = 64
 WRITER_BYTES = 32 << 20
 BATCH_ROWS = 512
 # Decrypted pages a native directory keeps for one operation: indexing,
@@ -53,47 +52,8 @@ def initialize(conn) -> None:
     conn.execute('INSERT INTO lexical_state SELECT 1,0,0,0 WHERE NOT EXISTS (SELECT 1 FROM lexical_state)')
 
 
-def native_module():
-    """The compiled keyword companion, checked against this package's geometry.
-
-    Returns the module itself: its file path is what loads the SQLite
-    tokenizer extension.
-    """
-    from daecore_core import _native as module
-
-    if module.BLOCK_ROWS != BLOCK_ROWS:
-        raise RuntimeError('Native keyword block geometry differs from Daecore; reinstall the matching package.')
-    if getattr(module, 'SWEEP_THREADS_MAX', None) != SWEEP_THREADS_MAX:
-        raise RuntimeError('Native sign-code kernel is missing or differs from Daecore; reinstall the matching package.')
-    return module
-
-
-def hamming_distances(matrix, query_codes, width: int, threads: int):
-    """Exact Hamming distances of every query form against one code block, form-major uint64.
-
-    ``matrix`` holds the block's packed codes as ``<u8`` words and
-    ``query_codes`` one row per form in the same layout; ``width`` is the
-    code width in bytes and ``threads`` the sweep width, at most
-    ``SWEEP_THREADS_MAX``. Equal to popcount(matrix ^ query).sum(axis=1)
-    per form; the kernel scores the block once for all forms.
-    """
-    import numpy as np
-
-    # Whole cached blocks already own immutable bytes. Borrow them directly;
-    # filtered or joined arrays need an immutable snapshot before native
-    # workers release the interpreter. A read-only array flag alone cannot
-    # prevent another alias from changing its underlying buffer.
-    backing = matrix
-    while isinstance(backing, np.ndarray) and backing.base is not None:
-        backing = backing.base
-    codes = backing if (isinstance(backing, bytes) and matrix.flags.c_contiguous
-                        and len(backing) == matrix.nbytes) else matrix.tobytes()
-    packed = native_module().hamming_distances(codes, width, query_codes.tobytes(), threads)
-    return np.frombuffer(packed, dtype='<u8').reshape(len(query_codes), len(matrix))
-
-
 def tokenizer(conn):
-    module = native_module()
+    module = native.load()
     return module.open_tokenizer(conn, module.__file__)
 
 
@@ -120,7 +80,7 @@ def read_state(conn) -> tuple[int, int, int]:
 def _verify_blocks(conn) -> None:
     expected = list(conn.execute(
         'SELECT atom_id / ?, count(*) FROM lexical_documents GROUP BY atom_id / ? ORDER BY 1',
-        (BLOCK_ROWS, BLOCK_ROWS),
+        (native.BLOCK_ROWS, native.BLOCK_ROWS),
     ))
     actual = list(conn.execute('SELECT block,documents FROM lexical_blocks ORDER BY block'))
     if [tuple(row) for row in actual] != [tuple(row) for row in expected]:
@@ -289,8 +249,8 @@ def verify_integrity(conn) -> None:
         raise SchemaMismatchError('Lexical counts differ from source membership; run `daecore refresh --all`.')
     _verify_blocks(conn)
     try:
-        native_module().Reader(Directory(lambda: conn), count, PAGE_CACHE_BYTES).verify()
-    except native_module().LexicalIndexError as exc:
+        native.load().Reader(Directory(lambda: conn), count, PAGE_CACHE_BYTES).verify()
+    except native.load().LexicalIndexError as exc:
         raise SchemaMismatchError('Lexical components failed integrity checks; run `daecore refresh --all`.') from exc
 
 
@@ -308,10 +268,10 @@ def prepare_commit(conn) -> None:
         "SELECT 1 FROM lexical_files WHERE name='meta.json' AND complete=1"
     ).fetchone() is None):
         raise SchemaMismatchError('Index keyword state is missing; run `daecore refresh --all`.')
-    native = native_module()
+    module = native.load()
     words = tokenizer(conn)
     directory = Directory(lambda: conn, writable=True)
-    writer = native.Writer(directory, WRITER_BYTES, PAGE_CACHE_BYTES)
+    writer = module.Writer(directory, WRITER_BYTES, PAGE_CACHE_BYTES)
     changed = False
     while True:
         pending = conn.execute(
@@ -346,7 +306,7 @@ def prepare_commit(conn) -> None:
                 token_delta -= previous_tokens
                 frequencies.subtract(terms)
                 conn.execute('DELETE FROM lexical_documents WHERE atom_id=?', (atom,))
-                block = atom // BLOCK_ROWS
+                block = atom // native.BLOCK_ROWS
                 conn.execute('DELETE FROM lexical_blocks WHERE block=? AND documents=1', (block,))
                 conn.execute('UPDATE lexical_blocks SET documents=documents-1 WHERE block=?', (block,))
             else:
@@ -356,7 +316,7 @@ def prepare_commit(conn) -> None:
                 frequencies.update(terms)
                 conn.execute('INSERT INTO lexical_documents VALUES(?,?)', (atom, len(tokens)))
                 conn.execute('INSERT INTO lexical_blocks VALUES(?,1) ON CONFLICT(block) DO UPDATE SET documents=documents+1',
-                             (atom // BLOCK_ROWS,))
+                             (atom // native.BLOCK_ROWS,))
         for term, delta in frequencies.items():
             if delta > 0:
                 conn.execute('INSERT INTO lexical_terms VALUES(?,?) ON CONFLICT(term) DO UPDATE SET documents=documents+excluded.documents', (term, delta))

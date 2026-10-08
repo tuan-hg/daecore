@@ -10,6 +10,7 @@ import pytest
 from daecore_core import sqlcipher
 
 from daecore.retrieval.channel_fusion import RERANK_MAX
+from daecore.storage import native
 from daecore.storage.index import lexical
 from daecore.storage.index.connections import open_db, open_db_readonly
 from daecore.storage.index.errors import SchemaMismatchError
@@ -62,7 +63,7 @@ def test_unfinished_keyword_tail_cannot_escape_its_transaction(catalog):
 
 
 def _rank(conn, queries, *, reader=None, watched=()):
-    native = lexical.native_module()
+    module = native.load()
     _, count, length = lexical.read_state(conn)
     words = lexical.tokenizer(conn)
     forms = []
@@ -75,11 +76,11 @@ def _rank(conn, queries, *, reader=None, watched=()):
     rows = conn.execute('SELECT atom_id FROM search_atoms ORDER BY atom_id').fetchall()
     masks = {}
     for (atom,) in rows:
-        mask = masks.setdefault(atom // lexical.BLOCK_ROWS, bytearray(lexical.BLOCK_ROWS // 8))
-        mask[(atom % lexical.BLOCK_ROWS) // 8] |= 1 << (atom % 8)
+        mask = masks.setdefault(atom // native.BLOCK_ROWS, bytearray(native.BLOCK_ROWS // 8))
+        mask[(atom % native.BLOCK_ROWS) // 8] |= 1 << (atom % 8)
     if reader is None:
-        reader = native.Reader(lexical.Directory(lambda: conn), count, lexical.PAGE_CACHE_BYTES)
-    return reader.rank(forms, length / count if count else 0, [(block, bytes(mask)) for block, mask in masks.items()], lexical.BLOCK_ROWS, RERANK_MAX, list(watched))
+        reader = module.Reader(lexical.Directory(lambda: conn), count, lexical.PAGE_CACHE_BYTES)
+    return reader.rank(forms, length / count if count else 0, [(block, bytes(mask)) for block, mask in masks.items()], native.BLOCK_ROWS, RERANK_MAX, list(watched))
 
 
 def test_sqlite_and_sqlcipher_tokenizers_keep_independent_provider_state(catalog):
@@ -146,7 +147,7 @@ def test_complete_match_bits_join_sql_in_a_readonly_snapshot(catalog):
 def test_membership_rejects_malformed_or_repeated_blocks(catalog):
     conn, _, _ = catalog
     lexical.tokenizer(conn)
-    block = (0).to_bytes(8, 'little') + bytes(lexical.BLOCK_ROWS // 8)
+    block = (0).to_bytes(8, 'little') + bytes(native.BLOCK_ROWS // 8)
     for value in (b'x', block + block, (2**63).to_bytes(8, 'little') + block[8:]):
         with pytest.raises(sqlcipher.DatabaseError):
             conn.execute('SELECT * FROM daecore_matches(?)', (value,)).fetchall()
@@ -186,15 +187,15 @@ def test_query_terms_are_normalized_and_deduplicated_before_the_limit(catalog):
     assert 'native_version' not in ranking_policy()
     with pytest.raises(ValueError, match='at most 32'):
         matching(lambda: conn, [' '.join(f'word{i}' for i in range(33))])
-    reader = lexical.native_module().Reader(lexical.Directory(lambda: conn), 1, lexical.PAGE_CACHE_BYTES)
+    reader = native.load().Reader(lexical.Directory(lambda: conn), 1, lexical.PAGE_CACHE_BYTES)
     with pytest.raises(ValueError, match='at most 32'):
-        reader.matching([f'word{i}' for i in range(33)], lexical.BLOCK_ROWS)
+        reader.matching([f'word{i}' for i in range(33)], native.BLOCK_ROWS)
 
 
 @pytest.mark.parametrize('damage', ['missing', 'wrong_count', 'wrong_block'])
 def test_keyword_block_inventory_is_verified_across_block_boundaries(catalog, damage):
     conn, _, _ = catalog
-    for atom in (1, lexical.BLOCK_ROWS, lexical.BLOCK_ROWS + 1):
+    for atom in (1, native.BLOCK_ROWS, native.BLOCK_ROWS + 1):
         _put(conn, atom, f'anchor {atom}')
     conn.commit()
     lexical.require_coverage(conn)
@@ -220,11 +221,11 @@ def test_full_tie_rank_counts_only_eligible_matches(catalog):
     for atom in range(1, 201):
         _put(conn, atom, f'anchor common{atom}')
     conn.commit()
-    native = lexical.native_module().Reader(lexical.Directory(lambda: conn), 200, lexical.PAGE_CACHE_BYTES)
-    bits = bytearray(lexical.BLOCK_ROWS // 8)
+    reader = native.load().Reader(lexical.Directory(lambda: conn), 200, lexical.PAGE_CACHE_BYTES)
+    bits = bytearray(native.BLOCK_ROWS // 8)
     for atom in range(1, 81):
         bits[atom // 8] |= 1 << (atom % 8)
-    lexical_head = native.rank([[('anchor', 200)]], 2., [(0, bytes(bits))], lexical.BLOCK_ROWS, RERANK_MAX, [])[0]
+    lexical_head = reader.rank([[('anchor', 200)]], 2., [(0, bytes(bits))], native.BLOCK_ROWS, RERANK_MAX, [])[0]
     assert len(lexical_head) == 50
     assert {rank for _, _, rank in lexical_head} == {40.5}
     scores = SemanticSearcher._rrf_scores([[(atom, rank) for atom, _, rank in lexical_head], [(150, 1)]])
@@ -239,11 +240,11 @@ def test_dense_peers_receive_equal_keyword_credit_across_the_cutoff(catalog, siz
     for atom in range(1, size + 1):
         _put(conn, atom, f'anchor marker{atom}')
     conn.commit()
-    reader = lexical.native_module().Reader(lexical.Directory(lambda: conn), size, lexical.PAGE_CACHE_BYTES)
-    mask = bytearray(lexical.BLOCK_ROWS // 8)
+    reader = native.load().Reader(lexical.Directory(lambda: conn), size, lexical.PAGE_CACHE_BYTES)
+    mask = bytearray(native.BLOCK_ROWS // 8)
     for atom in range(1, size + 1):
         mask[atom // 8] |= 1 << (atom % 8)
-    args = ([[('anchor', size)]], 2., [(0, bytes(mask))], lexical.BLOCK_ROWS, RERANK_MAX)
+    args = ([[('anchor', size)]], 2., [(0, bytes(mask))], native.BLOCK_ROWS, RERANK_MAX)
     head = reader.rank(*args, [])[0]
     inside = head[0][0]
     outside = next(atom for atom in range(1, size + 1) if atom not in {row[0] for row in head})
@@ -263,8 +264,8 @@ def test_native_pages_bound_read_amplification_across_merges(catalog, monkeypatc
     conn, _, _ = catalog
     pages_read, writes = [], []
     read, write = lexical.Directory.read, lexical.Directory.write
-    native = lexical.native_module()
-    writer_type, passes = native.Writer, [0]
+    module = native.load()
+    writer_type, passes = module.Writer, [0]
 
     class CountedWriter:
         def __init__(self, *args):
@@ -284,7 +285,7 @@ def test_native_pages_bound_read_amplification_across_merges(catalog, monkeypatc
         writes.append(len(data))
         return write(self, name, offset, data)
 
-    monkeypatch.setattr(native, 'Writer', CountedWriter)
+    monkeypatch.setattr(module, 'Writer', CountedWriter)
     monkeypatch.setattr(lexical.Directory, 'read', measured_read)
     monkeypatch.setattr(lexical.Directory, 'write', measured_write)
     for atom in range(1, 4609):
@@ -312,13 +313,13 @@ def test_repeated_recalls_reuse_native_pages_within_the_bound(catalog, monkeypat
         return original(self, name, start, end)
 
     monkeypatch.setattr(lexical.Directory, 'read', measured)
-    cached = lexical.native_module().Reader(lexical.Directory(lambda: conn), 200, lexical.PAGE_CACHE_BYTES)
+    cached = native.load().Reader(lexical.Directory(lambda: conn), 200, lexical.PAGE_CACHE_BYTES)
     first = _rank(conn, ['anchor marker3'], reader=cached)
     warm = len(reads)
     assert warm > 0 and 0 < cached.cached_bytes <= cached.cache_capacity == lexical.PAGE_CACHE_BYTES
     assert _rank(conn, ['anchor marker3'], reader=cached) == first
     assert len(reads) == warm, 'a warm recall reads nothing through Python'
-    unbounded = lexical.native_module().Reader(lexical.Directory(lambda: conn), 200, 0)
+    unbounded = native.load().Reader(lexical.Directory(lambda: conn), 200, 0)
     del reads[:]
     assert _rank(conn, ['anchor marker3'], reader=unbounded) == first
     cold = len(reads)
@@ -347,7 +348,7 @@ def test_native_buffers_report_retained_and_peak_memory(catalog):
     for atom in range(1, 81):
         _put(conn, atom, f'anchor marker{atom}')
     conn.commit()
-    reader = lexical.native_module().Reader(lexical.Directory(lambda: conn), 80, lexical.PAGE_CACHE_BYTES)
+    reader = native.load().Reader(lexical.Directory(lambda: conn), 80, lexical.PAGE_CACHE_BYTES)
     retained = reader.resident_bytes
     _rank(conn, ['anchor marker1', 'anchor marker2'], reader=reader)
     assert reader.resident_bytes == retained

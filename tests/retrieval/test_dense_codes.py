@@ -10,9 +10,9 @@ import pytest
 from daecore.retrieval import dense
 from daecore.retrieval.searcher import _DenseCacheOwner
 from daecore.retrieval.selection import ChunkSelection
+from daecore.storage import native
 from daecore.storage.index import chunk_projection, errors, metadata, vector_encoding
 from daecore.storage.index.search_atoms import (
-    CODE_BLOCK_ROWS,
     replace_chunk_vector,
     search_integrity_faults,
 )
@@ -216,7 +216,7 @@ def test_equal_vector_repair_restores_codes_and_invalidates_cached_candidates(na
 def test_only_changed_partitions_reload_and_rolled_back_writes_never_enter_the_cache(native_text_searcher, monkeypatch):
     searcher = native_text_searcher
     first = _put(searcher, 'a.md', 'first text')
-    searcher.conn.payloads.catalog._conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (CODE_BLOCK_ROWS, 'text_atoms'))
+    searcher.conn.payloads.catalog._conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (native.BLOCK_ROWS, 'text_atoms'))
     searcher.conn.payloads.catalog._conn.commit()
     second = _put(searcher, 'b.md', 'second text', vector=(0., 1., 0.))
     loads = []
@@ -275,7 +275,7 @@ def test_scoped_queries_scan_only_their_partitions(native_text_searcher, monkeyp
 def test_partition_directory_is_read_in_one_statement(native_text_searcher):
     searcher = native_text_searcher
     _put(searcher, 'first.md', 'first revision block')
-    searcher.conn.payloads.catalog._conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (CODE_BLOCK_ROWS, 'text_atoms'))
+    searcher.conn.payloads.catalog._conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (native.BLOCK_ROWS, 'text_atoms'))
     searcher.conn.payloads.catalog._conn.commit()
     _put(searcher, 'second.md', 'second revision block')
     statements = []
@@ -513,7 +513,7 @@ def test_a_full_replacement_resets_the_capacity_latch(native_text_searcher, monk
     assert searcher._dense_retrieve([1., 0., 0.], 1)
     snapshot = dense.capacity_snapshot(searcher._dense_cache_owner)
     assert snapshot['blocked'] is False
-    assert dense.CODE_BLOCK_ROWS <= snapshot['working_set_bytes'] <= dense.CODE_BLOCK_ROWS + 8 * 1024
+    assert native.BLOCK_ROWS <= snapshot['working_set_bytes'] <= native.BLOCK_ROWS + 8 * 1024
 
 
 def _put_from_source(searcher, path, text, *, source, vector):
@@ -648,7 +648,7 @@ def test_code_cache_offsets_preserve_every_sqlite_identity(native_text_searcher,
                  (atom, bytes.fromhex(digest), len(text)))
     conn.execute('INSERT INTO search_scope_codes(scope,atom_id,code) VALUES(?,?,?)',
                  ('corpus:x', atom, bytes(8)))
-    block = dense._load_code_block(conn, 'corpus:x', atom // dense.CODE_BLOCK_ROWS, 8)
+    block = dense._load_code_block(conn, 'corpus:x', atom // native.BLOCK_ROWS, 8)
     assert block.ids.tolist() == [atom]
     assert block.offsets.dtype.itemsize == block.prefixes.dtype.itemsize == 2
     assert block.prefixes.tolist() == [int(digest[:4], 16)]
@@ -798,7 +798,7 @@ def test_native_sweep_matches_the_array_chain_bit_for_bit(rows, forms):
     matrix = rng.integers(0, 2 ** 63, size=(rows, width // 8), dtype=np.int64).astype('<u8')
     queries = rng.integers(0, 2 ** 63, size=(forms, width // 8), dtype=np.int64).astype('<u8')
     expected = np.stack([np.bitwise_count(matrix ^ query).sum(axis=1) for query in queries])
-    actual = dense.hamming_distances(matrix, queries, width, dense.sweep_threads())
+    actual = native.hamming_distances(matrix, queries, width, dense.sweep_threads())
     assert actual.dtype == expected.dtype == np.dtype('<u8')
     assert actual.shape == (forms, rows)
     assert np.array_equal(actual, expected)
@@ -808,40 +808,36 @@ def test_native_sweep_refuses_a_ragged_or_misaligned_buffer():
     matrix = np.zeros((3, 12), '<u8')
     threads = dense.sweep_threads()
     with pytest.raises(ValueError, match='whole rows'):
-        dense.hamming_distances(matrix, np.zeros(95, np.uint8), 96, threads)
+        native.hamming_distances(matrix, np.zeros(95, np.uint8), 96, threads)
     with pytest.raises(ValueError, match='multiple of eight'):
-        dense.hamming_distances(matrix, np.zeros(12, np.uint8), 12, threads)
-    with pytest.raises(ValueError, match=f'between one and {dense.SWEEP_THREADS_MAX}'):
-        dense.hamming_distances(matrix, np.zeros((1, 12), '<u8'), 96, 0)
+        native.hamming_distances(matrix, np.zeros(12, np.uint8), 12, threads)
+    with pytest.raises(ValueError, match=f'between one and {native.SWEEP_THREADS_MAX}'):
+        native.hamming_distances(matrix, np.zeros((1, 12), '<u8'), 96, 0)
 
 
 def test_native_sweep_refuses_buffers_that_can_change_while_the_interpreter_is_released():
-    from daecore.storage.index.lexical import native_module
-
     # A read-only view is still mutable through another alias of its owner.
     mutable = bytearray(8)
     for buffer in (mutable, memoryview(mutable).toreadonly(), np.zeros(8, dtype=np.uint8)):
         with pytest.raises(TypeError):
-            native_module().hamming_distances(buffer, 8, bytes(8), 1)
-    assert native_module().hamming_distances(bytes(8), 8, bytes(8), 1) == bytes(8)
+            native.load().hamming_distances(buffer, 8, bytes(8), 1)
+    assert native.load().hamming_distances(bytes(8), 8, bytes(8), 1) == bytes(8)
 
 
 def test_sweep_borrows_a_whole_immutable_block_and_copies_only_other_views(monkeypatch):
-    from daecore.storage.index import lexical
-
     data = bytes(range(64))
     matrix = np.frombuffer(data, dtype='<u8').reshape(4, 2)
     queries = np.zeros((1, 2), dtype='<u8')
-    original = lexical.native_module().hamming_distances
+    original = native.load().hamming_distances
     received = []
 
     def record(codes, width, query_codes, threads):
         received.append(codes)
         return original(codes, width, query_codes, threads)
 
-    monkeypatch.setattr(lexical.native_module(), 'hamming_distances', record)
+    monkeypatch.setattr(native.load(), 'hamming_distances', record)
     for rows in (matrix, matrix[1:3], matrix[::2], matrix.copy()):
-        actual = lexical.hamming_distances(rows, queries, 16, 1)
+        actual = native.hamming_distances(rows, queries, 16, 1)
         assert np.array_equal(actual[0], np.bitwise_count(rows).sum(axis=1))
     assert received[0] is data, 'cached full blocks cross the native boundary without a copy'
     assert all(isinstance(value, bytes) for value in received)
@@ -850,8 +846,8 @@ def test_sweep_borrows_a_whole_immutable_block_and_copies_only_other_views(monke
 def test_sweep_thread_policy_honours_the_override_and_a_physical_core_floor(monkeypatch):
     monkeypatch.setenv('DAECORE_SEARCH_THREADS', '3')
     assert dense.sweep_threads() == 3
-    monkeypatch.setenv('DAECORE_SEARCH_THREADS', str(dense.SWEEP_THREADS_MAX + 10))
-    assert dense.sweep_threads() == dense.SWEEP_THREADS_MAX
+    monkeypatch.setenv('DAECORE_SEARCH_THREADS', str(native.SWEEP_THREADS_MAX + 10))
+    assert dense.sweep_threads() == native.SWEEP_THREADS_MAX
     monkeypatch.setenv('DAECORE_SEARCH_THREADS', '0')
     automatic = dense.sweep_threads()
     try:
@@ -860,7 +856,7 @@ def test_sweep_thread_policy_honours_the_override_and_a_physical_core_floor(monk
         physical = psutil.cpu_count(logical=False) or max(1, (os.cpu_count() or 2) // 2)
     except ImportError:
         physical = max(1, (os.cpu_count() or 2) // 2)
-    assert automatic == max(1, min(physical // 2, dense.SWEEP_THREADS_MAX))
+    assert automatic == max(1, min(physical // 2, native.SWEEP_THREADS_MAX))
     assert dense.sweep_threads() == automatic
 
 

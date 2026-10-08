@@ -31,14 +31,14 @@ from daecore.retrieval.resource_budget import (
     derive_search_budget,
 )
 from daecore.retrieval.selection import scope_matches
+from daecore.storage import native
 from daecore.storage.database import (
     PAYLOAD_PAGE_CACHE_KIB,
     READ_PAGE_CACHE_KIB,
     READ_POOL_CAPACITY,
     ReadPoolUnavailable,
 )
-from daecore.storage.index.lexical import SWEEP_THREADS_MAX, hamming_distances
-from daecore.storage.index.search_atoms import CODE_BLOCK_ROWS, DENSE_BLOCK_ROWS
+from daecore.storage.index.search_atoms import DENSE_BLOCK_ROWS
 from daecore.storage.index.vector_encoding import (
     code_bytes,
     decode_rows,
@@ -93,7 +93,7 @@ def sweep_threads() -> int:
 def _sweep_threads(configured: int) -> int:
     # The host topology cannot change within the process; probe it once.
     if configured > 0:
-        return min(configured, SWEEP_THREADS_MAX)
+        return min(configured, native.SWEEP_THREADS_MAX)
     try:
         import psutil
 
@@ -103,7 +103,7 @@ def _sweep_threads(configured: int) -> int:
     if not physical:
         # Logical CPUs cannot reveal SMT topology; assume two per core.
         physical = max(1, (os.cpu_count() or 2) // 2)
-    return max(1, min(physical // 2, SWEEP_THREADS_MAX))
+    return max(1, min(physical // 2, native.SWEEP_THREADS_MAX))
 
 
 # Every cache key is (owner, kind, identity..., epoch, revision). The kind tag
@@ -477,14 +477,14 @@ class _CodeBlock:
 
 
 def _load_code_block(conn, scope, block, width):
-    start = block * CODE_BLOCK_ROWS
+    start = block * native.BLOCK_ROWS
     # The hash prefix comes from the stored digest bytes so the covering index
     # serves it; the hex column is virtual and would force a row read.
     rows = conn.execute(
         'SELECT c.atom_id, c.code, substr(a.text_sha256_bytes,1,2) FROM search_scope_codes c '
         'LEFT JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=c.atom_id '
         'WHERE c.scope=? AND c.atom_id>=? AND c.atom_id<=? ORDER BY c.atom_id',
-        (scope, start, start + CODE_BLOCK_ROWS - 1),
+        (scope, start, start + native.BLOCK_ROWS - 1),
     ).fetchall()
     if not rows:
         return _CodeBlock(start, np.empty(0, dtype=np.uint16),
@@ -709,12 +709,12 @@ def _directory(conn):
 
 
 def _eligibility_mask(conn, selection, block):
-    start = block * CODE_BLOCK_ROWS
-    mask = np.zeros(CODE_BLOCK_ROWS, dtype=bool)
+    start = block * native.BLOCK_ROWS
+    mask = np.zeros(native.BLOCK_ROWS, dtype=bool)
     for (atom,) in conn.execute(
         'SELECT DISTINCT c.atom_id FROM search_occurrences c '
         f'WHERE c.atom_id>=? AND c.atom_id<=? AND ({selection.sql})',
-        (start, start + CODE_BLOCK_ROWS - 1, *selection.parameters),
+        (start, start + native.BLOCK_ROWS - 1, *selection.parameters),
     ):
         mask[int(atom) - start] = True
     mask.flags.writeable = False
@@ -774,7 +774,7 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
         # One bounded eligibility mask serves every scope and query form.
         # The SQL predicate applies to the same occurrence, before any head
         # is limited. A bitmap also collapses cross-scope copies immediately.
-        start = block * CODE_BLOCK_ROWS
+        start = block * native.BLOCK_ROWS
         if owner is None or eligibility_revision is None:
             mask = _eligibility_mask(conn, selection, block)
         else:
@@ -826,7 +826,7 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
         ids = _joined(block_ids)
         matrix = _joined(block_codes)
         prefixes = _joined(block_prefixes)
-        block_distances = hamming_distances(matrix, query_codes, width, threads)
+        block_distances = native.hamming_distances(matrix, query_codes, width, threads)
         for form in range(len(forms)):
             distances = block_distances[form]
             candidates = ids

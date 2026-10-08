@@ -211,7 +211,7 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
 
     rowid = int(selected[0])
     from daecore.retrieval.lexical import matching
-    from daecore.storage.index.lexical import BLOCK_ROWS
+    from daecore.storage.native import BLOCK_ROWS
 
     try:
         masks = dict(matching(lambda: connection, [' '.join(tokens)]))
