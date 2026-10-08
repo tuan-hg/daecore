@@ -518,7 +518,8 @@ def test_unsendable_tool_name_answers_invalid_params():
 def test_unavailable_daemon_at_the_handshake_is_answered_without_tools(monkeypatch, updating):
     """Hosts do not retry a failed handshake: the relay accepts it without
     tools, never waiting for a daemon start, and lists none until the
-    conversation worker announces them."""
+    conversation worker announces them. The host's initialized notification
+    neither probes nor starts the daemon ahead of its tool list."""
     relay = _load_relay()
     calls = []
 
@@ -534,7 +535,11 @@ def test_unavailable_daemon_at_the_handshake_is_answered_without_tools(monkeypat
     )
     out = _run_pump(
         relay,
-        [dict(_INIT_FRAME), {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}],
+        [
+            dict(_INIT_FRAME),
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        ],
         _transport,
     )
     by_id = {f.get("id"): f for f in out if "id" in f}

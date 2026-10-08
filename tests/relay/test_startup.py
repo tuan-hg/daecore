@@ -207,6 +207,37 @@ def test_attachment_thread_start_failure_does_not_kill_the_pump(
     assert "conversation attachment unavailable" in capsys.readouterr().err
 
 
+def test_without_its_worker_a_relay_refuses_a_handshake_it_cannot_serve(relay, monkeypatch):
+    """Nothing can announce tools later, so the handshake is refused as for an
+    explicit endpoint instead of being answered without tools that never come."""
+
+    class _Attachment:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("thread unavailable")
+
+    monkeypatch.setattr(relay, "_ConversationAttachment", _Attachment)
+    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "disabled")
+    initialize = {
+        "jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "host", "version": "0"}},
+    }
+    out = io.StringIO()
+
+    relay.run_relay(
+        io.StringIO(json.dumps(initialize) + "\n"), out,
+        url="http://127.0.0.1:7424/mcp", host="127.0.0.1", port=7424,
+        timeout=1.0, spawn_timeout=1.0, hold_conversation=True,
+    )
+
+    answer = json.loads(out.getvalue())
+    assert answer["error"]["code"] == -32000
+    assert "daecore enable" in answer["error"]["message"]
+
+
 def test_parent_watchdog_thread_failure_is_best_effort(relay, monkeypatch):
     class _Thread:
         def __init__(self, **_kwargs):
@@ -318,6 +349,44 @@ def test_main_answers_the_handshake_while_a_slow_start_continues(relay, monkeypa
     assert spawned == [("127.0.0.1", 7424, 60.0)]
     assert len(pumped) == 1
     assert elapsed < 5.0
+
+
+def test_main_answers_the_handshake_at_once_when_no_start_thread_can_run(relay, monkeypatch):
+    """Run inline, the daemon start could hold the handshake for its whole
+    budget; the conversation worker starts the daemon instead."""
+    pumped = []
+
+    class _NoThread:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(
+        relay,
+        "_resolve_daemon_url",
+        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+    )
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(relay.threading, "Thread", _NoThread)
+    monkeypatch.setattr(
+        relay, "_maybe_spawn_daemon", lambda *_a: pytest.fail("the handshake must not wait on an inline start"),
+    )
+    monkeypatch.setattr(
+        relay, "start_readiness_reporter",
+        lambda *_a, **_k: pytest.fail("no daemon to report readiness for"),
+    )
+    monkeypatch.setattr(relay, "run_relay", lambda **kwargs: pumped.append(kwargs))
+
+    relay.main()
+
+    assert len(pumped) == 1
+    assert pumped[0]["hold_conversation"] is True and pumped[0]["allow_spawn"] is True
 
 
 def _spawn_guards_open(relay, monkeypatch):

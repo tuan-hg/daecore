@@ -1646,6 +1646,11 @@ def _forward_request(
         # A disabled installation or workspace is never probed or proxied.
         _settle_unavailable(out, state, session, frame)
         return
+    if _is_notification(frame):
+        # Nothing forwards a notification, so it neither probes the daemon
+        # nor starts one ahead of the requests queued behind it.
+        _RETRY_ME_COUNT += 1
+        return
     probed = _preflight_attach(url, frame, state, session, out)
     if (
         method == "initialize" and rid is not None
@@ -1682,9 +1687,6 @@ def _forward_request(
             "jsonrpc": "2.0", "id": rid,
             "result": _initialize_result_from_discover(discover, frame),
         })
-        return
-    if _is_notification(frame):
-        _RETRY_ME_COUNT += 1  # dropped: nothing reached the daemon
         return
     if method == "ping":
         _answer_locally(out, state, rid, {})
@@ -2038,6 +2040,9 @@ def run_relay(
                 file=sys.stderr,
             )
             attachment = None
+            # Nothing can announce tools later, so a handshake the daemon
+            # cannot answer is refused rather than accepted without them.
+            session["installation_endpoint"] = False
     try:
         for raw_line in in_stream:
             line = raw_line.strip()
@@ -2202,7 +2207,9 @@ def _start_daemon_for_handshake(host: str, port: int, spawn_timeout: float) -> b
     try:
         threading.Thread(target=_start, name="daecore-relay-start", daemon=True).start()
     except RuntimeError:
-        _start()
+        # Run inline, the start could outlast the handshake; the conversation
+        # worker starts the daemon and announces its tools instead.
+        return False
     finished.wait(_HANDSHAKE_START_WAIT_SEC)
     return started.is_set()
 

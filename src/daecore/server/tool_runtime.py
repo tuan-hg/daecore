@@ -275,13 +275,18 @@ def run_mcp_tool(
         _release_worker_slot()
         raise
     # A worker that raises TimeoutError itself has finished: since Python 3.11 that class is also the futures
-    # timeout, so the deadline is decided by whether the future is done, never by the exception type.
+    # timeout, so the deadline is decided by whether the future is done, never by the exception type. A wait
+    # beyond threading.TIMEOUT_MAX raises OverflowError, so a longer deadline is waited out in slices.
     try:
-        finished = future in wait((future,), timeout=remaining_sec).done
+        finished = False
+        while not finished and remaining_sec > 0:
+            step = min(remaining_sec, threading.TIMEOUT_MAX)
+            finished = future in wait((future,), timeout=step).done
+            remaining_sec -= step
         result = future.result() if finished else None
     except Exception as exc:
         executor.shutdown(wait=False, cancel_futures=True)
-        _release_worker_slot()
+        _release_slot_once_stopped(future)
         if isinstance(exc, MCPError):
             raise
         known_error = content_access.content_error(tool_name, client_id, exc)
@@ -290,7 +295,7 @@ def run_mcp_tool(
         raise
     except BaseException:
         executor.shutdown(wait=False, cancel_futures=True)
-        _release_worker_slot()
+        _release_slot_once_stopped(future)
         raise
     if not finished:
         elapsed_ms = (time.perf_counter() - deadline_started) * 1000
@@ -449,6 +454,14 @@ def _release_worker_slot() -> None:
         _ACTIVE_TIMED_WORKERS = max(0, _ACTIVE_TIMED_WORKERS - 1)
 
 
+def _release_slot_once_stopped(future: Future) -> None:
+    """Release a slot whose wait failed; a body still running keeps it until it ends."""
+    if future.done() or future.cancel():
+        _release_worker_slot()
+    else:
+        future.add_done_callback(lambda _future: _release_worker_slot())
+
+
 def _release_slot_when_done(
     future: Future,
     tool_name: str,
@@ -486,10 +499,18 @@ def _schedule_timeout_hard_exit(
     cancel = threading.Event()
 
     def _watchdog() -> None:
-        if cancel.wait(timeout=hard_exit_after_sec):
-            return
-        tool_audit.emit_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec)
-        _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
+        # A wait beyond threading.TIMEOUT_MAX raises OverflowError, so a longer
+        # grace is waited out in slices.
+        remaining = hard_exit_after_sec
+        while True:
+            step = min(remaining, threading.TIMEOUT_MAX)
+            if cancel.wait(timeout=step):
+                return
+            remaining -= step
+            if remaining <= 0:
+                tool_audit.emit_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec)
+                _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
+                return
 
     watchdog = threading.Thread(
         target=_watchdog,

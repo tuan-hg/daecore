@@ -781,6 +781,18 @@ def test_unlimited_tool_deadline_uses_a_finite_transport_safe_readiness_budget(m
     assert waits[0] < 90.0
 
 
+def test_a_deadline_beyond_the_platform_wait_limit_parks_within_it(monkeypatch, warm):
+    _require_models(monkeypatch)
+    warm.blocking = True
+    coordinator = serving_context().readiness
+    coordinator.begin()
+    assert warm.started.wait(5)
+    waits = []
+    monkeypatch.setattr(coordinator, 'wait', lambda timeout: (waits.append(timeout), coordinator.snapshot())[1])
+    content_access.wait_content_path_ready(1e20)
+    assert waits == [threading.TIMEOUT_MAX]
+
+
 def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.10')

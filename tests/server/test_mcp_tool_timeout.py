@@ -430,16 +430,91 @@ def test_a_timeout_raised_inside_the_tool_is_the_tools_own_error(monkeypatch, tm
     assert tool_runtime._active_worker_count() == 0
 
 
-def test_a_wait_that_fails_releases_the_worker_slot(monkeypatch):
-    """A timeout beyond the platform's wait limit makes the wait raise OverflowError; the slot is not lost."""
+@pytest.mark.parametrize('timeout', ['1e20', 'inf'])
+def test_a_deadline_beyond_the_platform_wait_limit_still_runs_the_tool(monkeypatch, timeout):
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', timeout)
+    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_args, **_kwargs: None)
+
+    assert tool_runtime.run_mcp_tool('health', None, lambda: 'done') == 'done'
+    assert tool_runtime._active_worker_count() == 0
+
+
+def test_a_deadline_longer_than_one_platform_wait_still_holds(monkeypatch):
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '30')
+    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(threading, 'TIMEOUT_MAX', 0.05)
+
+    assert tool_runtime.run_mcp_tool('health', None, lambda: time.sleep(0.3) or 'done') == 'done'
+
+
+def test_a_hard_exit_grace_longer_than_one_platform_wait_is_not_cut_short(monkeypatch):
+    exits = []
+    monkeypatch.setattr(threading, 'TIMEOUT_MAX', 0.05)
+    monkeypatch.setattr(tool_runtime, '_hard_exit', exits.append)
+
+    cancel = tool_runtime._schedule_timeout_hard_exit('health', 'client', 10.0)
+    watchdog = next(t for t in threading.enumerate() if t.name == 'daecore-timeout-hard-exit-health')
+    watchdog.join(timeout=0.5)
+    assert watchdog.is_alive() and exits == []
+    cancel.set()
+    watchdog.join(timeout=5)
+    assert not watchdog.is_alive() and exits == []
+
+
+def test_a_hard_exit_grace_beyond_the_platform_wait_limit_still_waits(monkeypatch):
+    errors = []
+    monkeypatch.setattr(threading, 'excepthook', lambda args: errors.append(args.exc_type))
+    monkeypatch.setattr(tool_runtime, '_hard_exit', lambda _code: errors.append('hard exit'))
+
+    cancel = tool_runtime._schedule_timeout_hard_exit('health', 'client', 1e20)
+    for thread in threading.enumerate():
+        if thread.name == 'daecore-timeout-hard-exit-health':
+            cancel.set()
+            thread.join(timeout=5)
+
+    assert cancel.is_set() and errors == []
+
+
+def test_a_wait_that_fails_after_the_body_ends_releases_its_slot(monkeypatch):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
     monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_args, **_kwargs: None)
 
-    def _overflow(*_args, **_kwargs):
+    def _fails_after_the_body(futures, **_kwargs):
+        for future in futures:
+            future.result()
         raise OverflowError('timeout value is too large')
 
-    monkeypatch.setattr(tool_runtime, 'wait', _overflow)
+    monkeypatch.setattr(tool_runtime, 'wait', _fails_after_the_body)
 
     with pytest.raises(OverflowError):
         tool_runtime.run_mcp_tool('health', None, lambda: 'done')
+    assert tool_runtime._active_worker_count() == 0
+
+
+def test_a_wait_that_fails_keeps_a_running_bodys_slot_until_it_ends(monkeypatch):
+    """A body the failed wait left running still holds its slot, so the cap counts it."""
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
+    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_args, **_kwargs: None)
+    entered, release, ended = threading.Event(), threading.Event(), threading.Event()
+    waited = []
+
+    def body():
+        entered.set()
+        release.wait(5)
+        return 'done'
+
+    def _fails_while_running(futures, **_kwargs):
+        assert entered.wait(5)
+        waited.extend(futures)
+        raise OverflowError('timeout value is too large')
+
+    monkeypatch.setattr(tool_runtime, 'wait', _fails_while_running)
+
+    with pytest.raises(OverflowError):
+        tool_runtime.run_mcp_tool('health', None, body)
+    assert tool_runtime._active_worker_count() == 1
+    # Done callbacks run in order, so this one follows the slot release.
+    waited[0].add_done_callback(lambda _future: ended.set())
+    release.set()
+    assert ended.wait(5)
     assert tool_runtime._active_worker_count() == 0
