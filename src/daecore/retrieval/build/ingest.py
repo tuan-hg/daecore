@@ -204,8 +204,8 @@ def _reconcile_discovered_admission(
             parallel=None,
         ))
 
+    from daecore.admission.identity import admission_embedder_fingerprint
     from daecore.admission.prototypes import admission_bands
-    from daecore.inference.model.registry import admission_embedder_fingerprint
 
     # An embedder without qualified bands is a permanent configuration fault;
     # it must not be relabelled as a transient build retry below.

@@ -351,7 +351,6 @@
   "_protected_runtime_paths"
  ],
  "daecore.inference.model.registry": [
-  "_admission_runtime_identity",
   "_register_custom",
   "_stage_model"
  ],

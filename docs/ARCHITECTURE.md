@@ -378,8 +378,9 @@ retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                                         header-boundary validator)
               chunking ─→ storage      (geometry identity anchors to
                                         storage.index.schema hash primitives)
-              admission ─→ config      (discovery and admission share one
-                                        package and the configured ignore rules)
+              admission ─→ config, inference
+                                       (configured discovery rules and the
+                                        deterministic model realization fingerprint)
 
 policy        agent_use  (continuity constitution + stable policy + compiled
                            feature-owned capability guidance)
