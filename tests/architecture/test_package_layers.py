@@ -115,6 +115,7 @@ LAYERS = {
             'daecore.storage.assurance',
             'daecore.storage.assurance_provider',
             'daecore.storage.encrypted_meta_schema',
+            'daecore.storage.encrypted_snapshot',
             'daecore.storage.integrity',
             'daecore.storage.janitor',
             'daecore.storage.meta_store',

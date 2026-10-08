@@ -9,8 +9,8 @@ import pytest
 
 from daecore import exit_codes
 from daecore.backup.checkpoint.contracts import CheckpointRestoreResult, CheckpointResult
-from daecore.backup.core import BackupRestoreError
 from daecore.cli import backup_commands
+from daecore.storage.encrypted_snapshot import BackupRestoreError
 
 PLAN_LINES = ["checkpoint: <path>", "contains: stores=1, records=2"]
 

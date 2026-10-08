@@ -11,11 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from daecore.backup import core as backup_core
-from daecore.backup.core import BackupRestoreError, backup_encrypted_store
 from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.file_hash import sha256_file
 from daecore.operations.contract import Authority, Effect
 from daecore.security.key_material import derive_meta_key
+from daecore.storage.encrypted_snapshot import BackupRestoreError, backup_encrypted_store
 
 from . import inspection
 from .contracts import (

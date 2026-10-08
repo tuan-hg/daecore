@@ -721,8 +721,8 @@ class SqlcipherBackend:
     def backup_to(self, destination: Path | str) -> Path:
         """Create a consistent same-key encrypted snapshot."""
 
-        from daecore.backup.core import backup_encrypted_store
         from daecore.storage.database import store_home_for_db
+        from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
         return backup_encrypted_store(
             self.store_path,

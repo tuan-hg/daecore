@@ -215,6 +215,7 @@ PUBLIC_MODULES = {
         'daecore.storage',
         'daecore.storage.database',
         'daecore.storage.encrypted_meta_schema',
+        'daecore.storage.encrypted_snapshot',
         'daecore.storage.index',
         'daecore.storage.index.chunk_projection',
         'daecore.storage.index.citation_reading',

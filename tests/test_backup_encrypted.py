@@ -100,7 +100,7 @@ class BackupEncryptedTests:
         """
         import sqlite3 as std_sqlite3
 
-        from daecore.backup.core import backup_encrypted_store
+        from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
         key = b'\xab' * 32
         src = tmp_path / 'source.enc'
@@ -126,7 +126,7 @@ class BackupEncryptedTests:
 
     def test_backup_never_split_copies_the_database_and_wal(self, tmp_path) -> None:
         """A snapshot must not assemble independently raced filesystem copies."""
-        from daecore.backup.core import backup_encrypted_store
+        from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
         key = b'\x9a' * 32
         src = tmp_path / 'online-source.enc'
@@ -134,7 +134,7 @@ class BackupEncryptedTests:
         _seed_store(src, key, n=4)
 
         with patch(
-            'daecore.backup.core.shutil.copy2',
+            'shutil.copy2',
             side_effect=AssertionError('raw split-copy path used'),
         ):
             backup_encrypted_store(src, dst, key)
@@ -156,8 +156,8 @@ class BackupEncryptedTests:
         own page-encryption state. Both databases must decrypt cleanly; byte
         identity is neither required nor tested.
         """
-        from daecore.backup.core import backup_encrypted_store
         from daecore.storage.database import open_encrypted_db
+        from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
         key = b'\xcd' * 32
         src = tmp_path / 'source2.enc'
@@ -223,8 +223,8 @@ class BackupEncryptedTests:
         If sqlcipher3's implicit-transaction semantics auto-commit at
         backup time, the test observes that and asserts it explicitly.
         """
-        from daecore.backup.core import backup_encrypted_store
         from daecore.storage.database import open_encrypted_db
+        from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
         key = b'\x12' * 32
         src = tmp_path / 'source4.enc'

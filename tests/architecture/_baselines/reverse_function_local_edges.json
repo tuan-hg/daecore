@@ -48,9 +48,6 @@
  "inference->daemon": [
   "inference/model/cache.py"
  ],
- "memory->backup": [
-  "memory/canonical/backend.py"
- ],
  "memory->daemon": [
   "memory/canonical/record_holds.py",
   "memory/forget.py",

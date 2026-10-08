@@ -806,9 +806,10 @@ In code, storage has three layers, each importing only the ones below it:
 `storage.database`, one deep module whose interface in its `__init__` opens
 encrypted databases and checks where they may live; `storage.index`, one
 module per concern of the retrieval index; and the modules at storage's root,
-for the metadata store and its schema, store integrity, assurance and
-recovery cleanup. Code outside storage, tests and eval included, imports only
-the modules storage publishes, and the database only through its interface.
+for the metadata store and its schema, store integrity, consistent online
+snapshots of an encrypted store, assurance and recovery cleanup. Code outside
+storage, tests and eval included, imports only the modules storage publishes,
+and the database only through its interface.
 Storage's own `__init__` re-exports nothing, so a test patches the attribute of
 the module that owns a name. A short list in
 `tests/architecture/test_public_modules.py` names the

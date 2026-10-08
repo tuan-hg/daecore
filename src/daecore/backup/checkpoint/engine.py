@@ -31,17 +31,17 @@ from daecore.backup.checkpoint.contracts import (
     require_aware,
     retained_checkpoint_ids,
 )
-from daecore.backup.core import (
-    BackupRestoreError,
-    EncryptedStoreSnapshot,
-    backup_encrypted_store,
-)
 from daecore.file_hash import sha256_file
 from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
 from daecore.security.key_material import derive_meta_key
+from daecore.storage.encrypted_snapshot import (
+    BackupRestoreError,
+    EncryptedStoreSnapshot,
+    backup_encrypted_store,
+)
 from daecore.storage.meta_store import open_meta_store
 from daecore.time_utils import utc_now
 from daecore.work import WorkArea, WorkError, WorkResult

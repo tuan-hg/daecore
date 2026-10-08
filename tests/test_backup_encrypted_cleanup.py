@@ -12,8 +12,8 @@ pytestmark = [pytest.mark.usefixtures("offline_store_replacement_authority"), py
 def test_interrupted_snapshot_pin_closes_its_read_transaction(tmp_path, monkeypatch, interruption):
     from daecore_core import sqlcipher
 
-    from daecore.backup.core import EncryptedStoreSnapshot
     from daecore.storage import database
+    from daecore.storage.encrypted_snapshot import EncryptedStoreSnapshot
 
     source, key = tmp_path / 'source.enc', b'i' * 32
     connection = database.open_encrypted_db(source, key)
@@ -56,8 +56,8 @@ def test_interrupted_snapshot_pin_closes_its_read_transaction(tmp_path, monkeypa
 @pytest.mark.skipif(os.name != 'nt', reason='requires the real Windows publication primitive')
 def test_backup_requests_write_through_publication(tmp_path, monkeypatch):
     from daecore import _durable_file
-    from daecore.backup.core import backup_encrypted_store
     from daecore.storage.database import open_encrypted_db
+    from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
     source, destination = tmp_path / 'source.enc', tmp_path / 'backup.enc'
     key = b'w' * 32
@@ -86,9 +86,9 @@ def test_backup_requests_write_through_publication(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('replaced', [False, True])
 def test_backup_publication_failure_preserves_visible_destination(tmp_path, monkeypatch, replaced):
-    from daecore.backup import core
-    from daecore.backup.core import BackupRestoreError
+    from daecore.storage import encrypted_snapshot
     from daecore.storage.database import open_encrypted_db
+    from daecore.storage.encrypted_snapshot import BackupRestoreError
 
     source, destination = tmp_path / 'source.enc', tmp_path / 'backup.enc'
     key = b'f' * 32
@@ -98,16 +98,16 @@ def test_backup_publication_failure_preserves_visible_destination(tmp_path, monk
     connection.commit()
     connection.close()
     destination.write_bytes(b'previous backup')
-    publish = core.durable_replace
+    publish = encrypted_snapshot.durable_replace
 
     def interrupted(source, target):
         if replaced:
             publish(source, target)
         raise OSError('publication barrier interrupted')
 
-    monkeypatch.setattr(core, 'durable_replace', interrupted)
+    monkeypatch.setattr(encrypted_snapshot, 'durable_replace', interrupted)
     with pytest.raises(BackupRestoreError, match='could not confirm durability'):
-        core.backup_encrypted_store(source, destination, key, owner_home=tmp_path)
+        encrypted_snapshot.backup_encrypted_store(source, destination, key, owner_home=tmp_path)
     if not replaced:
         assert destination.read_bytes() == b'previous backup'
     else:
@@ -123,8 +123,8 @@ def test_published_backup_survives_sidecar_cleanup_failure(
     tmp_path,
     caplog,
 ) -> None:
-    from daecore.backup.core import backup_encrypted_store
     from daecore.storage.database import open_encrypted_db
+    from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
     key = b"s" * 32
     source = tmp_path / "source.enc"
@@ -153,8 +153,8 @@ def test_published_backup_survives_sidecar_cleanup_failure(
 
 
 def test_snapshot_uses_its_explicit_home_before_resolving_an_ambient_home(tmp_path, monkeypatch):
-    from daecore.backup.core import backup_encrypted_store
     from daecore.storage.database import open_encrypted_db
+    from daecore.storage.encrypted_snapshot import backup_encrypted_store
     from daecore.work import WorkArea
 
     owner = tmp_path / 'selected-home'
@@ -165,7 +165,6 @@ def test_snapshot_uses_its_explicit_home_before_resolving_an_ambient_home(tmp_pa
     connection.execute("INSERT INTO t VALUES ('selected home')")
     connection.commit()
     connection.close()
-    monkeypatch.setattr('daecore.backup.core.default_home', lambda: pytest.fail('ambient home was consulted'))
     monkeypatch.setattr('daecore._atomic_file.publication_area', lambda *_a, **_k: pytest.fail('ambient publication owner was consulted'))
     assert backup_encrypted_store(source, destination, key, owner_home=owner) == destination
     assert (owner / 'work').is_dir()
@@ -173,7 +172,7 @@ def test_snapshot_uses_its_explicit_home_before_resolving_an_ambient_home(tmp_pa
 
 
 def test_snapshot_publication_owner_failure_preserves_the_backup_error_contract(tmp_path, monkeypatch):
-    from daecore.backup.core import BackupRestoreError, backup_encrypted_store
+    from daecore.storage.encrypted_snapshot import BackupRestoreError, backup_encrypted_store
 
     source, destination = tmp_path / 'source.enc', tmp_path / 'destination.enc'
     source.write_bytes(b'publication fails before database inspection')
@@ -186,8 +185,8 @@ def test_snapshot_publication_owner_failure_preserves_the_backup_error_contract(
 
 
 def test_snapshot_includes_committed_wal_without_copying_independent_files(tmp_path, monkeypatch):
-    from daecore.backup.core import backup_encrypted_store
     from daecore.storage.database import open_encrypted_db
+    from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
     key = b'w' * 32
     source = tmp_path / 'with-wal.enc'
@@ -211,8 +210,8 @@ def test_snapshot_includes_committed_wal_without_copying_independent_files(tmp_p
 
 
 def test_backup_refuses_a_destination_with_committed_wal_without_changing_it(tmp_path):
-    from daecore.backup.core import BackupRestoreError, backup_encrypted_store
     from daecore.storage.database import open_encrypted_db
+    from daecore.storage.encrypted_snapshot import BackupRestoreError, backup_encrypted_store
 
     key = b'q' * 32
     source, destination = tmp_path / 'source.enc', tmp_path / 'destination.enc'
@@ -248,8 +247,8 @@ def test_process_death_before_backup_publication_preserves_target_and_reclaims_s
     child = subprocess.run([sys.executable, '-c', '''
 import os
 from pathlib import Path
-from daecore.backup import core
-from daecore.backup.core import backup_encrypted_store
+from daecore.storage import encrypted_snapshot
+from daecore.storage.encrypted_snapshot import backup_encrypted_store
 from daecore.paths import home
 from daecore.storage.database import open_encrypted_db
 key = b's' * 32
@@ -259,12 +258,12 @@ conn.execute('CREATE TABLE t (v TEXT)')
 conn.execute('INSERT INTO t VALUES (?)', ('new snapshot',))
 conn.commit()
 conn.close()
-original = core.durable_replace
+original = encrypted_snapshot.durable_replace
 def crash(source, target):
     if Path(target) == home() / 'backup.enc':
         os._exit(77)
     return original(source, target)
-core.durable_replace = crash
+encrypted_snapshot.durable_replace = crash
 backup_encrypted_store(source, home() / 'backup.enc', key)
 '''], env=dict(os.environ), capture_output=True, text=True, timeout=30)
     assert child.returncode == 77, child.stderr
