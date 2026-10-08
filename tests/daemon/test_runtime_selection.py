@@ -225,9 +225,9 @@ def test_partial_current_uses_intact_receipt(tmp_path, monkeypatch, fault):
 
 @pytest.mark.parametrize('pointer', ['missing', 'empty', 'outside'])
 def test_custody_and_registered_recipe_repair_to_receipt(tmp_path, monkeypatch, pointer):
-    from daecore.assurance.repair.builtin import build_builtin_repair_registry
     from daecore.assurance.repair.contracts import VerificationVerdict
     from daecore.assurance.repair.registry import RepairInvocation
+    from daecore.assurance_runtime.repair import build_builtin_repair_registry
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import REPAIR_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
@@ -254,9 +254,9 @@ def test_custody_and_registered_recipe_repair_to_receipt(tmp_path, monkeypatch, 
 
 
 def test_runtime_provider_reports_missing_committed_pointer(tmp_path, monkeypatch):
-    from daecore.assurance.builtin import build_builtin_catalog
-    from daecore.assurance.provider_set import build_assurance_provider_set
     from daecore.assurance.providers import ObservationVerdict
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import build_assurance_provider_set
     from daecore.config import packaged_authority_template_bytes
 
     good = make_runtime_target(tmp_path)

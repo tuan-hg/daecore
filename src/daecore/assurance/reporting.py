@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from daecore.assurance.builtin import build_builtin_catalog
+from daecore.assurance.catalog import AssuranceCatalog
 from daecore.assurance.integrity.proof import (
     IntegrityProof,
     IntegrityProofLevel,
@@ -75,7 +75,9 @@ def _event_row(event: AssuranceLedgerEvent) -> dict[str, Any]:
     }
 
 
-def build_monitoring_report(ledger, proof: IntegrityProof) -> dict[str, Any]:
+def build_monitoring_report(
+    ledger, proof: IntegrityProof, *, catalog: AssuranceCatalog,
+) -> dict[str, Any]:
     _require_proof(proof, IntegrityProofLevel.CONSISTENCY)
     snapshot = ledger.projection_snapshot_at_boundary(
         sequence=proof.ledger_sequence,
@@ -88,7 +90,6 @@ def build_monitoring_report(ledger, proof: IntegrityProof) -> dict[str, Any]:
             "assurance_scans",
         ),
     )
-    catalog = build_builtin_catalog()
     names = {
         health_id: (contract.public_name, contract.area.value)
         for health_id, contract in catalog.health_contracts.items()

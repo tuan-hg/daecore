@@ -8,9 +8,9 @@ import sys
 
 import pytest
 
-from daecore.assurance.repair.builtin import build_builtin_repair_registry
 from daecore.assurance.repair.contracts import StepObservation, VerificationVerdict
 from daecore.assurance.repair.registry import RepairInvocation
+from daecore.assurance_runtime.repair import build_builtin_repair_registry
 from daecore.daemon import runtime
 from tests._helpers.runtime_targets import make_runtime_target
 

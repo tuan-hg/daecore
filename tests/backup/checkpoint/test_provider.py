@@ -200,7 +200,7 @@ def test_deep_recovery_provider_plans_space_and_defers_verified_receipt(tmp_path
         ),
         clock=lambda: now,
     )
-    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
 
     health = next(
         item

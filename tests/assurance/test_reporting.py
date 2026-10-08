@@ -11,6 +11,7 @@ def test_audit_and_monitoring_reports_read_the_ledger_and_projections(tmp_path) 
     from daecore.assurance.events import AssuranceEventType
     from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
     from daecore.assurance.reporting import build_audit_report, build_monitoring_report
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.storage.meta_store import open_meta_store
 
     master_key = b"a" * 32
@@ -41,7 +42,7 @@ def test_audit_and_monitoring_reports_read_the_ledger_and_projections(tmp_path) 
             ledger,
             proof,
         )
-        monitoring = build_monitoring_report(ledger, proof)
+        monitoring = build_monitoring_report(ledger, proof, catalog=build_builtin_catalog())
 
         assert (audit["schema_version"], audit["report"]) == (2, "audit")
         assert audit["completed"] is True
@@ -90,6 +91,7 @@ def test_reports_refuse_rows_beyond_the_consistency_proof(tmp_path) -> None:
     from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
     from daecore.assurance.ledger import LedgerIntegrityError
     from daecore.assurance.reporting import build_audit_report, build_monitoring_report
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.storage.meta_store import open_meta_store
 
     master_key = b"b" * 32
@@ -116,6 +118,6 @@ def test_reports_refuse_rows_beyond_the_consistency_proof(tmp_path) -> None:
         with pytest.raises(LedgerIntegrityError, match="report boundary"):
             build_audit_report(ledger, proof)
         with pytest.raises(LedgerIntegrityError, match="report boundary"):
-            build_monitoring_report(ledger, proof)
+            build_monitoring_report(ledger, proof, catalog=build_builtin_catalog())
     finally:
         store.close()

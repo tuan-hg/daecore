@@ -138,8 +138,8 @@ def _runner(
     scratch_bytes=0,
     **runner_kwargs,
 ):
-    from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.providers import ProviderRegistry
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.doctor.deep.runner import DeepCampaignRunner
 
     catalog = build_builtin_catalog()
@@ -201,7 +201,7 @@ def test_complete_campaign_runs_catalog_order_and_seals_one_integrity_proof() ->
 
 
 def test_partial_campaign_seals_valid_observations_before_receipt() -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
 
     missing = build_builtin_catalog().provider_ids[0]
     runner, catalog, _calls = _runner(missing=(missing,))
@@ -242,7 +242,7 @@ def test_changed_identity_invalidates_without_sealing_observation_or_repair() ->
 
 
 def test_provider_crash_is_partial_and_does_not_create_success_shaped_evidence() -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
 
     failed = build_builtin_catalog().provider_ids[0]
     runner, _catalog, _calls = _runner(errors={failed: RuntimeError("boom")})
@@ -260,7 +260,7 @@ def test_provider_crash_is_partial_and_does_not_create_success_shaped_evidence()
 
 
 def test_keyboard_interrupt_seals_interrupted_receipt_without_evidence_or_repair() -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
 
     interrupted = build_builtin_catalog().provider_ids[0]
     runner, _catalog, _calls = _runner(errors={interrupted: KeyboardInterrupt()})

@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.assurance.builtin import build_builtin_catalog
 from daecore.assurance.monitoring import AssuranceMonitor
 from daecore.assurance.providers import ProviderRegistry
+from daecore.assurance_runtime.builtin import build_builtin_catalog
 from daecore.doctor.standard.runner import StandardDoctorRunner
 from daecore.retrieval.assurance_provider import RetrievalInspection, RetrievalProvider
 from daecore.storage.index.pointer import generation_path, pointer_path, read_pointer

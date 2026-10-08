@@ -186,7 +186,7 @@ def _connection_with_record(
 
 
 def test_memory_deep_identity_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.memory.assurance_provider import MemoryLifecycleProvider
 
     home = tmp_path / "home"

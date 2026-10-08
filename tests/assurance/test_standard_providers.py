@@ -6,7 +6,7 @@ import pytest
 
 
 def _health(health_id: str):
-    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
 
     return build_builtin_catalog().health_contracts[health_id]
 
@@ -373,7 +373,7 @@ def test_missing_runtime_artifacts_cannot_trigger_the_pointer_only_repair(tmp_pa
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.assurance.repair.builtin import build_builtin_repair_registry
+    from daecore.assurance_runtime.repair import build_builtin_repair_registry
     from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))

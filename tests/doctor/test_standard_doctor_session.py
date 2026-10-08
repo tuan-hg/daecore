@@ -26,9 +26,9 @@ def test_standard_doctor_displays_recorded_task_failure_without_running_it(
 ) -> None:
     import io
 
-    from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.monitoring import AssuranceMonitor
     from daecore.assurance.providers import ProviderRegistry
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
     from daecore.daemon.scheduler import Scheduler
     from daecore.doctor.standard.render import render_human

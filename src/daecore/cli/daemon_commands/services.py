@@ -333,15 +333,15 @@ def _start_assurance_monitor_loop(
     import threading
     import time
 
-    from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.intent import load_validated_intent_registry
     from daecore.assurance.monitoring import AssuranceMonitor
-    from daecore.assurance.provider_set import (
+    from daecore.assurance.repair.engine import RepairEngine
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import (
         build_assurance_provider_set,
         load_assurance_runtime_context,
     )
-    from daecore.assurance.repair.builtin import build_builtin_repair_registry
-    from daecore.assurance.repair.engine import RepairEngine
+    from daecore.assurance_runtime.repair import build_builtin_repair_registry
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.verify import reap_stale_checkpoint_scratch
     from daecore.storage.meta_store import open_meta_store

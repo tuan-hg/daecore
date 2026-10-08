@@ -358,6 +358,12 @@ assurance     assurance ─→ operations  (durable health contracts, ledger,
               · setup · storage ─→ assurance
                                         (each feature owns and publishes its
                                         bounded health provider)
+              assurance_runtime ─→ assurance, operations
+                                        (the built-in assembly loads each
+                                        feature's declarations, providers and
+                                        repairs by name; Doctor and the CLI
+                                        run it, so the framework imports no
+                                        feature)
               backup ─→ assurance, daemon, memory, operations, security, storage, work
                                         (canonical checkpoints include health
                                         state; restore owns the offline fence;
@@ -406,7 +412,7 @@ serving       server ─→ retrieval, memory, storage, workspace,
                                         and offline refresh recovery over
                                         the registered workspaces)
 
-operator      doctor ─→ assurance, backup
+operator      doctor ─→ assurance, assurance_runtime, backup
                                         (standard reads bounded evidence;
                                         Deep creates a coherent proof session;
                                         feature probes stay lazy)
@@ -414,8 +420,8 @@ operator      doctor ─→ assurance, backup
                                         fingerprint, and planning authority;
                                         execution stays with update and the
                                         owner commands each rule names)
-              cli ─→ doctor, assurance, status, retrieval, package_install and the
-                     subsystems it fronts
+              cli ─→ doctor, assurance, assurance_runtime, status, retrieval,
+                     package_install and the subsystems it fronts
                                         (the update verb resolves runtime
                                         executables through the installer's
                                         pip helper)

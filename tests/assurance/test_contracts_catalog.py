@@ -190,8 +190,8 @@ def test_assurance_areas_are_closed_and_stably_ordered() -> None:
 
 
 def test_builtin_catalog_covers_the_live_runtime_census() -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
-    from daecore.assurance.census import collect_runtime_census
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.census import collect_runtime_census
 
     catalog = build_builtin_catalog()
     report = catalog.compare_census(collect_runtime_census())
@@ -211,9 +211,10 @@ def test_the_census_declares_the_tables_each_store_schema_expects() -> None:
 
 
 def test_census_rejects_a_new_unregistered_surface() -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.catalog import CatalogCoverageError
-    from daecore.assurance.census import CensusItem, CensusKind, collect_runtime_census
+    from daecore.assurance.census import CensusItem, CensusKind
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.census import collect_runtime_census
 
     census = collect_runtime_census().with_item(
         CensusItem(CensusKind.CLI, "cli:future-command")

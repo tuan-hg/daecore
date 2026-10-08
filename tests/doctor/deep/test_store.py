@@ -8,7 +8,6 @@ pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 
 def test_receipt_store_seals_typed_events_anchors_and_counts(tmp_path) -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.events import AssuranceEventType
     from daecore.assurance.monitoring import AssuranceMonitor
     from daecore.assurance.providers import (
@@ -17,6 +16,7 @@ def test_receipt_store_seals_typed_events_anchors_and_counts(tmp_path) -> None:
         ProviderRegistry,
         ProviderResult,
     )
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.doctor.deep.contracts import (
         DeepProviderRecord,
         DeepScanResult,

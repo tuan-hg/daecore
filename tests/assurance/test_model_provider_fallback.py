@@ -2,7 +2,7 @@ from __future__ import annotations
 
 
 def _health(provider_id: str):
-    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
 
     return next(
         health

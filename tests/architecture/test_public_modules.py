@@ -41,8 +41,8 @@ Values computed at run time, names bound more than once, and anything else
 that needs evaluation are beyond a static check.
 
 Each package's ``assurance`` and ``assurance_provider`` modules are plug-ins
-the assurance package loads by name, so they stay public to that package and
-its tests only.
+the built-in assurance assembly loads by name, so they stay public to that
+assembly and the assurance tests only.
 """
 from __future__ import annotations
 
@@ -353,7 +353,7 @@ FAULT_TEST_INTERNALS = {
     },
 }
 PLUGIN_MODULES = frozenset({'assurance', 'assurance_provider'})
-PLUGIN_IMPORTERS = ('src/daecore/assurance/', 'tests/assurance/')
+PLUGIN_IMPORTERS = ('src/daecore/assurance_runtime/', 'tests/assurance/')
 # Files whose string literals are data, not code: their imports still count.
 DATA_STRING_FILES = frozenset({
     # Rename-map fixtures: module paths as input for the baseline writer.
@@ -914,6 +914,7 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         ('tests/cli/test_example.py', "CODE = '''\n    from daecore.config import loader\n'''\n"),
         ('tests/architecture/test_baseline_renames.py', 'from daecore.config.loader import load_config\n'),
         ('src/daecore/daemon/example.py', 'from daecore.config.assurance import assurance_declarations\n'),
+        ('src/daecore/assurance/example.py', 'from daecore.config.assurance import assurance_declarations\n'),
         ('src/daecore/cli/example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
         ('scripts/example.py', 'from daecore.retrieval.build.pipeline import run_candidate_pipeline\n'),
         ('tests/indexing/test_example.py', 'from daecore.retrieval.document_projection import document_for_file\n'),
@@ -989,7 +990,7 @@ def test_a_private_module_reach_is_refused(rel, source):
          "load('.loader', 'daecore.config')\n"),
         ('tests/cli/test_example.py', "mock.patch('daecore.config.load_config')\n"),
         ('src/daecore/config/example.py', 'from daecore.config.loader import load_config\n'),
-        ('src/daecore/assurance/example.py', 'from daecore.config.assurance import assurance_declarations\n'),
+        ('src/daecore/assurance_runtime/example.py', 'from daecore.config.assurance import assurance_declarations\n'),
         ('tests/assurance/test_example.py', 'from daecore.config.assurance import assurance_declarations\n'),
         ('tests/architecture/test_baseline_renames.py', "RENAMES = {'daecore.config.loader': ['x']}\n"),
         ('src/daecore/cli/example.py', 'from daecore.retrieval.searcher import Searcher\n'),

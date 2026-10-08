@@ -52,8 +52,8 @@ class _UnchangedEvidence:
 
 
 def test_standard_runner_reads_each_persisted_snapshot_once_and_never_repairs() -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.providers import ObservationVerdict
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.doctor.standard.runner import StandardDoctorRunner
 
     catalog = build_builtin_catalog()
@@ -79,8 +79,8 @@ def test_standard_runner_reads_each_persisted_snapshot_once_and_never_repairs() 
 
 
 def test_standard_runner_reports_unproven_persisted_evidence_as_failed() -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.providers import ObservationVerdict
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.doctor.standard.runner import StandardDoctorRunner
 
     catalog = build_builtin_catalog()

@@ -11,6 +11,7 @@ from daecore.assurance.reporting import (
     build_audit_report,
     build_monitoring_report,
 )
+from daecore.assurance_runtime.builtin import build_builtin_catalog
 from daecore.cli import data
 
 
@@ -53,6 +54,7 @@ def cmd_monitoring(args) -> int:
             report = build_monitoring_report(
                 authority.ledger,
                 authority.integrity.prove_consistency(),
+                catalog=build_builtin_catalog(),
             )
     except (AssuranceAuthorityError, RuntimeError, ValueError) as exc:
         return _report_error("monitoring", exc, machine=bool(args.json))

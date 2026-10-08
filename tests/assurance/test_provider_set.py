@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 
 def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
-    from daecore.assurance.provider_set import build_assurance_provider_set
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import build_assurance_provider_set
     from daecore.observability.assurance_provider import EventSchemaDeepProvider
 
     catalog = build_builtin_catalog()
@@ -32,8 +32,8 @@ def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) 
 
 
 def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
-    from daecore.assurance.provider_set import build_assurance_provider_set
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import build_assurance_provider_set
 
     home = tmp_path / "home"
     store = home / "projects" / "default" / "store.enc"
@@ -80,8 +80,8 @@ def test_sqlite_wal_identity_keeps_a_linked_empty_sidecar_exact(tmp_path) -> Non
 def test_encryption_subject_is_stable_across_a_real_read_only_open(tmp_path):
     import sqlite3
 
-    from daecore.assurance.builtin import build_builtin_catalog
-    from daecore.assurance.provider_set import build_assurance_provider_set
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import build_assurance_provider_set
 
     database = tmp_path / 'meta.enc'
     with sqlite3.connect(database) as connection:
@@ -114,7 +114,7 @@ def test_runtime_context_uses_registered_workspaces_independent_of_cwd(
     monkeypatch,
     tmp_path,
 ) -> None:
-    from daecore.assurance.provider_set import load_assurance_runtime_context
+    from daecore.assurance_runtime.provider_set import load_assurance_runtime_context
 
     registered = (tmp_path / "workspace-a").resolve()
     elsewhere = tmp_path / "invocation-directory"
@@ -138,7 +138,7 @@ def test_runtime_context_uses_configured_root_when_registry_is_unreadable(
     monkeypatch,
     tmp_path,
 ) -> None:
-    from daecore.assurance.provider_set import load_assurance_runtime_context
+    from daecore.assurance_runtime.provider_set import load_assurance_runtime_context
 
     configured = tmp_path / "configured-root"
     monkeypatch.setattr(

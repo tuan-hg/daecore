@@ -62,6 +62,10 @@ ALLOWED: dict[str, set[str]] = {
     # Assurance owns the durable contract/ledger/repair control plane;
     # admitted mutations bind the shared operation authority.
     "assurance": {"operations"},
+    # The built-in assembly composes the shipped features' declarations,
+    # providers, census and repairs over the framework; its repair recipes
+    # bind the operation registry.
+    "assurance_runtime": {"assurance", "operations"},
     # Canonical checkpoints cover memory plus assurance state. Restore owns
     # the daemon fence and storage publication boundary; operations provides
     # journal-bound rollback-snapshot integrity primitives, while security
@@ -82,6 +86,7 @@ ALLOWED: dict[str, set[str]] = {
     "cli": {
         "_atomic_file",
         "assurance",
+        "assurance_runtime",
         "backup",
         "config",
         "daemon",
@@ -119,7 +124,7 @@ ALLOWED: dict[str, set[str]] = {
     # Doctor reads durable assurance evidence for the fast tier and owns the
     # explicit backup-backed Deep proof session. Feature-specific probes are
     # function-scoped so importing Doctor stays neutral.
-    "doctor": {"assurance", "backup"},
+    "doctor": {"assurance", "assurance_runtime", "backup"},
     "eval": {"memory", "retrieval"},
     "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "work"},
     # inference: native_import's classifier warmup. The facet names both

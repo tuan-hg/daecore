@@ -12,7 +12,6 @@ from daecore.assurance.access import (
     open_assurance_authority,
     resolve_assurance_home,
 )
-from daecore.assurance.builtin import build_builtin_catalog
 from daecore.assurance.catalog import AssuranceCatalog
 from daecore.assurance.intent import (
     IntentRegistry,
@@ -20,15 +19,16 @@ from daecore.assurance.intent import (
     resolve_capability_intent,
 )
 from daecore.assurance.monitoring import AssuranceMonitor
-from daecore.assurance.provider_set import (
-    build_assurance_provider_set,
-    load_assurance_runtime_context,
-)
 from daecore.assurance.providers import (
     ObservationVerdict,
     ProviderRegistry,
     ProviderResult,
     digest_evidence,
+)
+from daecore.assurance_runtime.builtin import build_builtin_catalog
+from daecore.assurance_runtime.provider_set import (
+    build_assurance_provider_set,
+    load_assurance_runtime_context,
 )
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.doctor.guidance import action_for_reason

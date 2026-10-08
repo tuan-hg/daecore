@@ -1,43 +1,6 @@
 {
- "assurance->backup": [
-  "assurance/builtin.py",
-  "assurance/provider_set.py"
- ],
- "assurance->config": [
-  "assurance/builtin.py",
-  "assurance/provider_set.py"
- ],
- "assurance->daemon": [
-  "assurance/builtin.py",
-  "assurance/provider_set.py",
-  "assurance/repair/builtin.py"
- ],
- "assurance->inference": [
-  "assurance/builtin.py",
-  "assurance/census.py",
-  "assurance/provider_set.py"
- ],
- "assurance->memory": [
-  "assurance/builtin.py",
-  "assurance/provider_set.py"
- ],
- "assurance->observability": [
-  "assurance/builtin.py",
-  "assurance/provider_set.py"
- ],
- "assurance->retrieval": [
-  "assurance/builtin.py",
-  "assurance/provider_set.py"
- ],
- "assurance->setup": [
-  "assurance/builtin.py",
-  "assurance/provider_set.py"
- ],
  "assurance->storage": [
-  "assurance/access.py",
-  "assurance/builtin.py",
-  "assurance/census.py",
-  "assurance/provider_set.py"
+  "assurance/access.py"
  ],
  "daemon->backup": [
   "daemon/update_transaction.py"

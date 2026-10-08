@@ -79,6 +79,7 @@
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "assurance",
+        "assurance_runtime",
         "operations"
       ]
     },
@@ -87,6 +88,15 @@
       "reason": "These existing calls run after import and participate in package-level cycles.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
+        "security",
+        "storage"
+      ]
+    },
+    "assurance_runtime": {
+      "owner": "built-in assurance assembly",
+      "reason": "The assembly loads each shipped feature's declarations, providers and repairs after import; setup and agent guidance read the built-in declarations back, which closes the loop.",
+      "remove_when": "Remove each target when that feature no longer reaches the assembly back.",
+      "targets": [
         "backup",
         "config",
         "daemon",
@@ -94,7 +104,6 @@
         "memory",
         "observability",
         "retrieval",
-        "security",
         "setup",
         "storage",
         "workspace"
@@ -224,6 +233,7 @@
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "admission",
+        "assurance_runtime",
         "daemon",
         "doctor",
         "inference",

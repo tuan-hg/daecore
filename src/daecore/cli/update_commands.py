@@ -907,7 +907,7 @@ def _assurance_intent_reconciliation_pending() -> bool:
 
 def _reconcile_assurance_intents() -> str | None:
     from daecore import __version__
-    from daecore.assurance.intent import reconcile_builtin_intents
+    from daecore.assurance_runtime.builtin import reconcile_builtin_intents
 
     try:
         reconcile_builtin_intents(

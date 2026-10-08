@@ -390,7 +390,7 @@ def build_adoption_snapshot(
     capability intent so optional features are never described as available
     merely because their code ships in the wheel.
     """
-    from daecore.assurance.builtin import (
+    from daecore.assurance_runtime.builtin import (
         build_catalog_from_declarations,
         builtin_feature_declarations,
     )

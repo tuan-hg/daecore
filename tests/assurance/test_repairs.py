@@ -143,8 +143,8 @@ def _binding(
 
 
 def test_builtin_recipe_catalog_and_operation_descriptors_are_closed_and_exact() -> None:
-    from daecore.assurance.builtin import build_builtin_catalog
-    from daecore.assurance.repair.builtin import build_builtin_repair_registry
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.repair import build_builtin_repair_registry
     from daecore.operations.registry import REPAIR_OPERATION_TYPES, descriptor_for
 
     catalog = build_builtin_catalog()

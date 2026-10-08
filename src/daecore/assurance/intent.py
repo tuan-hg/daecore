@@ -366,28 +366,6 @@ def intent_registry_path(home_dir: Path | str | None = None) -> Path:
     return Path(home_dir) / "assurance-intent.json"
 
 
-def reconcile_builtin_intents(
-    *,
-    source: str,
-    source_version: str,
-    managed_capability_ids: frozenset[str],
-    enabled_capability_ids: frozenset[str] = frozenset(),
-    home_dir: Path | str | None = None,
-) -> IntentRegistry:
-    """Reconcile built-in intent owned by an explicit lifecycle action."""
-    from daecore.assurance.builtin import build_builtin_catalog
-
-    catalog = build_builtin_catalog()
-    return reconcile_lifecycle_intents(
-        intent_registry_path(home_dir),
-        capabilities=catalog.capabilities.values(),
-        source=source,
-        source_version=source_version,
-        managed_capability_ids=managed_capability_ids,
-        enabled_capability_ids=enabled_capability_ids,
-    )
-
-
 __all__ = [
     "ActivationIntent",
     "CapabilityIntentRecord",
@@ -400,7 +378,6 @@ __all__ = [
     "IntentResolution",
     "StaleIntentRevisionError",
     "reconcile_lifecycle_intents",
-    "reconcile_builtin_intents",
     "intent_registry_path",
     "inspect_validated_intent_registry",
     "load_validated_intent_registry",

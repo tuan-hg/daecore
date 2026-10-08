@@ -15,13 +15,13 @@ from daecore.agent_use.capabilities import (
     build_adoption_snapshot,
     render_compact_capability_summary,
 )
-from daecore.assurance.builtin import build_builtin_catalog
 from daecore.assurance.contracts import AgentCapabilityDeclaration
 from daecore.assurance.intent import (
     ActivationIntent,
     intent_registry_path,
     write_capability_intent,
 )
+from daecore.assurance_runtime.builtin import build_builtin_catalog
 from daecore.operations.registry import (
     CLI_ENTRYPOINT_OPERATION_TYPES,
     MCP_ENTRYPOINT_OPERATION_TYPES,
@@ -70,7 +70,7 @@ def test_semantic_declaration_requires_positive_and_negative_boundaries() -> Non
 
 
 def test_missing_feature_guidance_fails_closed(monkeypatch) -> None:
-    from daecore.assurance import builtin
+    from daecore.assurance_runtime import builtin
 
     declarations = builtin.builtin_feature_declarations()
     first = dataclasses.replace(declarations[0], agent_capabilities=())
@@ -87,7 +87,7 @@ def test_missing_feature_guidance_fails_closed(monkeypatch) -> None:
 
 
 def test_guidance_cannot_move_outside_its_owning_feature(monkeypatch) -> None:
-    from daecore.assurance import builtin
+    from daecore.assurance_runtime import builtin
 
     declarations = builtin.builtin_feature_declarations()
     owner, recipient, *remaining = declarations
@@ -314,7 +314,7 @@ def test_summary_owns_fragment_punctuation_instead_of_trusting_declarations() ->
 
 
 def test_catalog_digest_changes_only_for_agent_relevant_contracts(monkeypatch) -> None:
-    from daecore.assurance import builtin
+    from daecore.assurance_runtime import builtin
 
     baseline = build_adoption_snapshot()
     declarations = builtin.builtin_feature_declarations()

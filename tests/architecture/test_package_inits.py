@@ -17,6 +17,7 @@ from tests.architecture import _census
 PURPOSE_ONLY = (
     'agent_use',
     'assurance',
+    'assurance_runtime',
     'backup',
     'backup/checkpoint',
     'chunking',

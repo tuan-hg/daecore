@@ -1113,8 +1113,8 @@ class TransferHomes:
         """
         from types import SimpleNamespace
 
-        from daecore.assurance.builtin import build_builtin_catalog
-        from daecore.assurance.provider_set import build_assurance_provider_set
+        from daecore.assurance_runtime.builtin import build_builtin_catalog
+        from daecore.assurance_runtime.provider_set import build_assurance_provider_set
 
         catalog = build_builtin_catalog()
         providers = build_assurance_provider_set(

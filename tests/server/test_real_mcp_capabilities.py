@@ -57,7 +57,7 @@ def test_catalog_drift_does_not_break_real_server_import(tmp_path) -> None:
     probe = (
         "import dataclasses, os\n"
         f"os.environ['DAECORE_HOME'] = {str(home)!r}\n"
-        "from daecore.assurance import builtin\n"
+        "from daecore.assurance_runtime import builtin\n"
         "declarations = builtin.builtin_feature_declarations()\n"
         "broken = dataclasses.replace(declarations[0], agent_capabilities=())\n"
         "builtin.builtin_feature_declarations = lambda: (broken, *declarations[1:])\n"

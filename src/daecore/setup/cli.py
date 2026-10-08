@@ -785,7 +785,7 @@ def _apply_setup_plan_locked(
     if rc == 0:
         try:
             from daecore import __version__
-            from daecore.assurance.intent import reconcile_builtin_intents
+            from daecore.assurance_runtime.builtin import reconcile_builtin_intents
 
             reconcile_builtin_intents(
                 source="setup",

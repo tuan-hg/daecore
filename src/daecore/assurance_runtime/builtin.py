@@ -1,7 +1,8 @@
-"""Built-in feature declaration discovery and operation-surface projection."""
+"""Built-in feature declaration discovery, operation-surface projection and lifecycle intents."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from daecore.assurance.catalog import (
     AssuranceCatalog,
@@ -10,6 +11,11 @@ from daecore.assurance.catalog import (
     ExclusionReason,
 )
 from daecore.assurance.declarations import FeatureDeclarations
+from daecore.assurance.intent import (
+    IntentRegistry,
+    intent_registry_path,
+    reconcile_lifecycle_intents,
+)
 
 
 def _declaration_factories() -> tuple[Callable[[], FeatureDeclarations], ...]:
@@ -182,9 +188,30 @@ def build_builtin_catalog() -> AssuranceCatalog:
     return build_catalog_from_declarations(builtin_feature_declarations())
 
 
+def reconcile_builtin_intents(
+    *,
+    source: str,
+    source_version: str,
+    managed_capability_ids: frozenset[str],
+    enabled_capability_ids: frozenset[str] = frozenset(),
+    home_dir: Path | str | None = None,
+) -> IntentRegistry:
+    """Reconcile built-in intent owned by an explicit lifecycle action."""
+    catalog = build_builtin_catalog()
+    return reconcile_lifecycle_intents(
+        intent_registry_path(home_dir),
+        capabilities=catalog.capabilities.values(),
+        source=source,
+        source_version=source_version,
+        managed_capability_ids=managed_capability_ids,
+        enabled_capability_ids=enabled_capability_ids,
+    )
+
+
 __all__ = [
     "build_catalog_from_declarations",
     "build_builtin_catalog",
     "builtin_feature_declarations",
     "builtin_registry_ids",
+    "reconcile_builtin_intents",
 ]

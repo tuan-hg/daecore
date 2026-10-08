@@ -221,10 +221,8 @@ def test_lifecycle_reconciliation_repairs_defaults_but_preserves_operator_choice
 
 
 def test_builtin_update_scope_does_not_decide_host_integration_intent(tmp_path) -> None:
-    from daecore.assurance.intent import (
-        ActivationIntent,
-        reconcile_builtin_intents,
-    )
+    from daecore.assurance.intent import ActivationIntent
+    from daecore.assurance_runtime.builtin import reconcile_builtin_intents
 
     registry = reconcile_builtin_intents(
         source="update",
