@@ -9,8 +9,21 @@ finishes its publication and re-observes the one verified served generation.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
+
+from daecore.daemon.maintenance.identity import capture_installation_identity
+from daecore.daemon.maintenance.verification import (
+    installation_identity_sha256,
+    operation_evidence_sha256,
+)
+from daecore.operations.recovery_contracts import (
+    OperationRecoveryError,
+    OperationRecoveryPlan,
+    OperationRecoveryVerification,
+)
+from daecore.workspace.registry import load_registry
 
 # The maintenance journal kind for an offline resource-escalated refresh. The
 # recovery adapter is keyed on ``(REFRESH_OFFLINE_OPERATION_TYPE, this)``.
@@ -19,7 +32,6 @@ RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND = "resource-escalated-refresh-v1"
 
 def _verified_served_generation(config: Any) -> int:
     """Return one schema-current, quick-checked served generation."""
-    from daecore.operations.recovery_contracts import OperationRecoveryError
     from daecore.storage.index import connections, model_policy, profiles
     from daecore.storage.index.generations import verify_index_file
     from daecore.storage.index.pointer import generation_path, read_pointer
@@ -57,19 +69,6 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
 
     @staticmethod
     def inspect(config: Any, request):
-        import hashlib
-
-        from daecore.daemon.maintenance.identity import (
-            capture_installation_identity,
-        )
-        from daecore.daemon.maintenance.verification import (
-            installation_identity_sha256,
-        )
-        from daecore.operations.recovery_contracts import (
-            OperationRecoveryError,
-            OperationRecoveryPlan,
-        )
-
         if (
             request.operation_type != "daecore.cli.refresh.offline"
             or request.journal_kind != RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND
@@ -131,8 +130,6 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
         operation_context,
         recovery_fence,
     ) -> None:
-        from daecore.operations.recovery_contracts import OperationRecoveryError
-
         if operation_context.descriptor.operation_type != plan.request.operation_type:
             raise OperationRecoveryError(
                 "resource-escalated refresh recovery context belongs to "
@@ -142,7 +139,6 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
         if plan.disposition == "roll_back":
             return
         from daecore.retrieval.rebuild import complete_interrupted_publication
-        from daecore.workspace.registry import load_registry
 
         try:
             outcome = complete_interrupted_publication(config, load_registry())
@@ -157,16 +153,6 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
 
     @staticmethod
     def verify(config: Any, plan):
-        from daecore.daemon.maintenance.identity import capture_installation_identity
-        from daecore.daemon.maintenance.verification import (
-            installation_identity_sha256,
-            operation_evidence_sha256,
-        )
-        from daecore.operations.recovery_contracts import (
-            OperationRecoveryError,
-            OperationRecoveryVerification,
-        )
-
         current = _ResourceEscalatedRefreshRecoveryAdapter.inspect(
             config,
             plan.request,

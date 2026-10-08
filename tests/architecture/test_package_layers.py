@@ -26,7 +26,8 @@ update state record and the version helpers; the maintenance records, runtime
 custody and the uninstall transaction, whose loops stay inside them; the runtime
 switch steps, the update's staging, status and the spawn guard; process control;
 the maintenance drivers above it (the fence, recovery, quiescence, and the
-continuation and home-relocation recovery adapters); the update transaction; the flows that start it, activation and automatic recovery;
+continuation, home-relocation and offline-refresh recovery adapters); the
+update transaction; the flows that start it, activation and automatic recovery;
 and the retrieval client, which demand-starts the daemon. The daemon's services
 take the top layer together, since no layered module imports them.
 """
@@ -65,6 +66,7 @@ LAYERS = {
             'daecore.daemon.fence',
             'daecore.daemon.quiescence',
             'daecore.daemon.recovery',
+            'daecore.daemon.refresh_recovery',
             'daecore.daemon.relocation_recovery',
         ),
         'update_transaction': ('daecore.daemon.update_transaction',),

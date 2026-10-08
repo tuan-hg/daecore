@@ -156,7 +156,7 @@ def test_offline_recovery_verifies_the_generation_a_daemon_is_serving(
     """Recovery after an escalated refresh checks the served generation while
     the daemon may still be up; refusing its WAL failed every such recovery
     as "not verifiable"."""
-    from daecore.operations import refresh_recovery
+    from daecore.daemon import refresh_recovery
     from daecore.storage.index import pointer as _pointer
 
     pointer = SimpleNamespace(generation=7, path=served_index_with_live_wal)

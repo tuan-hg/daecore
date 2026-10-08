@@ -83,6 +83,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.process_control',
         'daecore.daemon.quiescence',
         'daecore.daemon.recovery',
+        'daecore.daemon.refresh_recovery',
         'daecore.daemon.relocation_recovery',
         'daecore.daemon.relocation_state',
         'daecore.daemon.retrieval_client',

@@ -59,17 +59,10 @@
  ],
  "operations->daemon": [
   "operations/admission.py",
-  "operations/recovery.py",
-  "operations/refresh_recovery.py"
+  "operations/recovery.py"
  ],
  "operations->observability": [
   "operations/trace.py"
- ],
- "operations->retrieval": [
-  "operations/refresh_recovery.py"
- ],
- "operations->storage": [
-  "operations/refresh_recovery.py"
  ],
  "operations->transfer": [
   "operations/recovery.py"

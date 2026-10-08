@@ -113,6 +113,7 @@ ALLOWED: dict[str, set[str]] = {
         "retrieval",
         "subprocesses",
         "work",
+        "workspace",  # Offline refresh recovery completes publication for the registry.
     },
     # Doctor reads durable assurance evidence for the fast tier and owns the
     # explicit backup-backed Deep proof session. Feature-specific probes are

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.operations import refresh_recovery as rr
+from daecore.daemon import refresh_recovery as rr
 from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
 
 
@@ -43,12 +43,10 @@ def test_adapter_finishes_and_reobserves_a_published_generation(
     (memory_dir / "edges.jsonl").write_text("", encoding="utf-8")
     config = SimpleNamespace(memory_root=memory_dir, index_path=tmp_path / "index.db")
     identity = SimpleNamespace()
+    monkeypatch.setattr(rr, "capture_installation_identity", lambda _config: identity)
     monkeypatch.setattr(
-        "daecore.daemon.maintenance.identity.capture_installation_identity",
-        lambda _config: identity,
-    )
-    monkeypatch.setattr(
-        "daecore.daemon.maintenance.verification.installation_identity_sha256",
+        rr,
+        "installation_identity_sha256",
         lambda value: "c" * 64 if value is identity else "d" * 64,
     )
     monkeypatch.setattr(rr, "_verified_served_generation", lambda _config: 7)
@@ -75,7 +73,7 @@ def test_adapter_finishes_and_reobserves_a_published_generation(
         "daecore.retrieval.build.publication.complete_interrupted_publication",
         lambda _config, _registry: SimpleNamespace(complete=True),
     )
-    monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: object())
+    monkeypatch.setattr(rr, "load_registry", lambda: object())
     rr.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER.apply(
         config,
         plan,
@@ -117,7 +115,7 @@ def test_offline_recovery_cannot_attest_a_publication_that_requires_rebuild(monk
     from daecore.operations.recovery_contracts import OperationRecoveryError
     from daecore.retrieval.build.reconcile import PublicationOutcome
 
-    monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: object())
+    monkeypatch.setattr(rr, 'load_registry', lambda: object())
     monkeypatch.setattr('daecore.retrieval.build.publication.complete_interrupted_publication',
                         lambda *_: PublicationOutcome(complete=False, requires_rebuild=True, reason='root unavailable'))
     descriptor = SimpleNamespace(operation_type=REFRESH_OFFLINE_OPERATION_TYPE)
@@ -142,14 +140,8 @@ def test_adapter_apply_refuses_a_foreign_operation_context(tmp_path, monkeypatch
     for name in ("records.jsonl", "events.jsonl", "edges.jsonl"):
         (memory_dir / name).write_text("", encoding="utf-8")
     config = SimpleNamespace(memory_root=memory_dir, index_path=tmp_path / "index.db")
-    monkeypatch.setattr(
-        "daecore.daemon.maintenance.identity.capture_installation_identity",
-        lambda _config: SimpleNamespace(),
-    )
-    monkeypatch.setattr(
-        "daecore.daemon.maintenance.verification.installation_identity_sha256",
-        lambda _value: "c" * 64,
-    )
+    monkeypatch.setattr(rr, "capture_installation_identity", lambda _config: SimpleNamespace())
+    monkeypatch.setattr(rr, "installation_identity_sha256", lambda _value: "c" * 64)
     monkeypatch.setattr(rr, "_verified_served_generation", lambda _config: 7)
     request = OperationRecoveryRequest(
         operation_type=REFRESH_OFFLINE_OPERATION_TYPE,

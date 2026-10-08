@@ -55,7 +55,7 @@ _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
     (
         "daecore.cli.refresh.offline",
         "resource-escalated-refresh-v1",
-    ): ("daecore.operations.refresh_recovery", "RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER"),
+    ): ("daecore.daemon.refresh_recovery", "RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER"),
 }
 
 

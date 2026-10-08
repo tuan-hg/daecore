@@ -336,7 +336,8 @@ file lifetime work                    (shared disposable files and publication)
               backup · daemon · inference · setup · storage ─→ work
 
 control       operations               (operation registry, admission,
-                                        authority contexts, recovery adapters)
+                                        authority contexts, recovery contracts
+                                        and adapter routing)
               daemon · memory · setup · storage ─→ operations
                                         (guarded writers bind admitted
                                         operation authority)
@@ -399,6 +400,11 @@ serving       server ─→ retrieval, memory, storage, workspace,
                         daemon, mcp, config, observability
               server ─→ inference       (the query-embedder warmup selects the
                                         query path's execution providers)
+              daemon ─→ retrieval, observability, workspace
+                                        (the retrieval client, health
+                                        evidence, and offline refresh
+                                        recovery over the registered
+                                        workspaces)
 
 operator      doctor ─→ assurance, backup
                                         (standard reads bounded evidence;

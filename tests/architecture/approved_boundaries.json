@@ -187,10 +187,7 @@
         "backup",
         "daemon",
         "observability",
-        "retrieval",
-        "storage",
-        "transfer",
-        "workspace"
+        "transfer"
       ]
     },
     "reconcile": {
