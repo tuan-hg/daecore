@@ -515,7 +515,7 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
             ignore_rules=policy.ignore_rules,
             policy_hash=policy.policy_hash,
         )
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - discovery failure becomes the plan's error
         return WorkspaceIntakePlan(
             'error',
             root,

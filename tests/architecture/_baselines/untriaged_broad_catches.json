@@ -22,65 +22,8 @@
  "src/daecore/cli/workspace_commands.py": {
   "cmd_unregister: except Exception as exc": 1
  },
- "src/daecore/doctor/deep/identity.py": {
-  "DeepSubjectIdentity.capture: except Exception as exc": 1
- },
- "src/daecore/doctor/deep/runner.py": {
-  "DeepCampaignRunner._interrupted_result: except Exception": 1,
-  "DeepCampaignRunner.run: except Exception": 7
- },
- "src/daecore/eval/retrieval.py": {
-  "_read_index_meta: except Exception": 1
- },
- "src/daecore/eval/shadow_replay/fixture_store.py": {
-  "RealDaemonFixtureStore._close_mcp_session: except Exception": 1
- },
- "src/daecore/scripts/mcp_launcher.py": {
-  "_RelayTelemetry._record_continuity: except Exception": 1,
-  "_RelayTelemetry.closed: except Exception": 1,
-  "_RelayTelemetry.opened: except Exception": 1,
-  "_run_proxy_hard: except Exception as exc": 1
- },
- "src/daecore/setup/install/native_memory.py": {
-  "_apply_native_memory_plan: except Exception as exc": 2,
-  "_prompt_native_memory_sources: except Exception": 1,
-  "_resolve_native_memory_plan: except Exception as exc": 2
- },
- "src/daecore/setup/install/planning.py": {
-  "_resolve_workspace_intake_plan: except Exception as exc": 1
- },
- "src/daecore/term/_prompt.py": {
-  "ask: except Exception": 1,
-  "choose: except Exception": 1
- },
- "src/daecore/term/progress.py": {
-  "_PhaseStream._set_state: except Exception": 1
- },
- "src/daecore/transfer/cleanup.py": {
-  "collect_transfer_artifacts: except Exception as exc": 1
- },
- "src/daecore/transfer/snapshot.py": {
-  "SenderStaging.__init__: except Exception as cleanup_failure": 1,
-  "capture_source_snapshot: except Exception as cleanup_failure": 1
- },
  "tests/cli/test_cli_data_output.py": {
   "_cross_process_exclusive_worker: except BaseException as exc": 1,
   "_cross_process_publish_worker: except BaseException as exc": 1
- },
- "tests/daemon/test_pidfile_contract.py": {
-  "WriterTests.test_concurrent_publishers_never_expose_partial_json._writer: except BaseException as exc": 1
- },
- "tests/memory/test_memory_concurrency.py": {
-  "MemoryStoreConcurrencyTests.test_a_batch_write_does_not_deadlock.run: except Exception as exc": 1,
-  "MemoryStoreConcurrencyTests.test_two_threads_no_lost_writes.worker: except Exception as exc": 1
- },
- "tests/setup/test_bootstrap_ordering.py": {
-  "test_pidfile_written_after_bind: except Exception": 1
- },
- "scripts/installation_verifier/runner.py": {
-  "free_memory_mb: except Exception": 1
- },
- "scripts/verify_installation.py": {
-  "_finish: except BaseException as exc": 1
  }
 }

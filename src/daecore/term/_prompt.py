@@ -76,7 +76,7 @@ def ask(prompt: str, *, default: str | None = None, stream=None, input_fn=None) 
         try:
             if not sys.stdin.isatty():
                 return default
-        except Exception:  # noqa: BLE001 untriaged
+        except (AttributeError, OSError, ValueError):  # no stdin, or a closed one
             return default
     input_fn = _require_interactive('input', input_fn)
     suffix = '  ' + style(f'[{default}]', 'dim', stream=out) if default is not None else ''
@@ -122,7 +122,7 @@ def choose(
         try:
             if not sys.stdin.isatty():
                 return default
-        except Exception:  # noqa: BLE001 untriaged
+        except (AttributeError, OSError, ValueError):  # no stdin, or a closed one
             return default
     input_fn = _require_interactive('a selection', input_fn)
 

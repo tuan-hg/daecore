@@ -117,7 +117,7 @@ class DeepSubjectIdentity:
                     generation.path.with_name(generation.path.name + "-wal")
                 ),
             }
-        except Exception as exc:  # noqa: BLE001 untriaged - identity must represent malformed authority too
+        except Exception as exc:  # noqa: BLE001 - identity must represent malformed authority too
             generation_identity = {
                 "state": "invalid",
                 "error": type(exc).__name__,

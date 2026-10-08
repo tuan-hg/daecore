@@ -133,5 +133,5 @@ def test_pidfile_written_after_bind(tmp_path):
         try:
             proc.stdout.read()
             proc.stderr.read()
-        except Exception:  # noqa: BLE001 untriaged
+        except (OSError, ValueError):
             pass

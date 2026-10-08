@@ -1034,7 +1034,7 @@ def free_memory_mb() -> float | None:
         return None
     try:
         return round(psutil.virtual_memory().available / (1024 * 1024), 1)
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - free memory is optional evidence; None reads unknown
         return None
 
 

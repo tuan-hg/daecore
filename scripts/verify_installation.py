@@ -1720,7 +1720,7 @@ def _finish(
             # A clean run must not leave a previous run's failures sitting
             # under this run's name.
             transcript.unlink(missing_ok=True)
-    except BaseException as exc:  # noqa: BLE001 untriaged
+    except BaseException as exc:  # noqa: BLE001 - the failed aid is recorded; the receipt still seals
         # A local troubleshooting aid may fail, but it must never prevent the
         # durable receipt from sealing. The failed diagnostic is itself part
         # of the verdict.

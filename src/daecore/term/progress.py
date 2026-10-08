@@ -289,7 +289,7 @@ class _PhaseStream:
                 return
             try:
                 self._live = _start_state_line(self._s)
-            except Exception:  # noqa: BLE001 untriaged
+            except Exception:  # noqa: BLE001 - rendering must never break the work
                 _release_live(self._s)
                 self._live = None
                 self._animate = False
