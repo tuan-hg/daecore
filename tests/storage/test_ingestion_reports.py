@@ -1,6 +1,7 @@
 """Durable, generation-scoped ingestion report contracts."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -338,7 +339,7 @@ def test_path_delete_and_refinalize_removes_stale_explanation(tmp_path):
         conn.close()
 
 
-def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch, tmp_path):
+def test_single_path_finalization_does_not_rescan_the_workspace(tmp_path):
     conn = _connection(tmp_path)
     try:
         _begin(conn)
@@ -384,26 +385,24 @@ def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch, tmp
             ),
         ])
 
-        def _unexpected_rescan(*_args, **_kwargs):
-            raise AssertionError("single-path finalization rescanned all report rows")
-
-        original = ingestion_reports._recompute_report_state
-        monkeypatch.setattr(
-            ingestion_reports,
-            "_recompute_report_state",
-            _unexpected_rescan,
-        )
+        statements = []
+        conn.set_trace_callback(statements.append)
         summary = ingestion_reports.finalize_ingestion_report(
             conn,
             "ws-a",
             changed_paths=(target_path,),
             previous_report_sha256=previous.report_sha256,
         )
-        monkeypatch.setattr(
-            ingestion_reports,
-            "_recompute_report_state",
-            original,
-        )
+        conn.set_trace_callback(None)
+        reads = [
+            ' '.join(sql.lower().split()) for sql in statements
+            if sql.lstrip().lower().startswith('select') and 'ingestion_report_entries' in sql
+        ]
+        assert reads, 'the changed path must still be checked'
+        for sql in reads:
+            where = sql.partition('where')[2]
+            where = re.split(r'\b(?:order\s+by|group\s+by|limit)\b', where)[0]
+            assert re.search(r'\bsource_path\s*(?:=|in\b)', where), sql
 
         assert summary.complete is True
         assert summary.emitted_chunks == 101

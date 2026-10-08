@@ -720,22 +720,7 @@
   "_served_generation"
  ],
  "daecore.storage.database.fs_safety": [
-  "_drive_type",
-  "_is_windows",
-  "_linux_mount_kind",
-  "_macos_mount_kind",
-  "_macos_statfs",
-  "_monotonic",
-  "_posix_mount_kind",
-  "_read_proc_mounts",
-  "_resolve_final",
-  "_stat_no_follow"
- ],
- "daecore.storage.index.generations": [
-  "_write_activation_marker"
- ],
- "daecore.storage.index.ingestion_reports": [
-  "_recompute_report_state"
+  "_monotonic"
  ],
  "daecore.storage.janitor": [
   "_is_hard_excluded"

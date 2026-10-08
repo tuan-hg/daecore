@@ -19,6 +19,7 @@ Pinned contracts:
 from __future__ import annotations
 
 import hashlib
+import re
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -307,24 +308,32 @@ class DeltaUpdateTests:
 
     def test_delta_report_update_does_not_scan_unrelated_evidence(self) -> None:
         """One changed path must not trigger full report-row recomputation."""
-        from daecore.storage.index import ingestion_reports
-
         self.f.write_text(
             f"## Section A\n\n{BODY_A}\n\n"
             f"## Section B\n\n{BODY_B}\n\n"
             f"## Section C\n\n{BODY_C}\n",
             encoding="utf-8",
         )
-        with (
-            _stub_embedder(),
-            patch.object(
-                ingestion_reports,
-                "_recompute_report_state",
-                side_effect=AssertionError("delta rescanned the full report"),
-            ),
-        ):
+        statements = []
+        open_db = connections.open_db
+
+        def traced_open(*args, **kwargs):
+            conn = open_db(*args, **kwargs)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        with _stub_embedder(), patch.object(connections, 'open_db', traced_open):
             result = delta.delta_update_for_file(self.cfg, self.f)
 
+        reads = [
+            ' '.join(sql.lower().split()) for sql in statements
+            if sql.lstrip().lower().startswith('select') and 'ingestion_report_entries' in sql
+        ]
+        assert reads, 'the changed path must still be checked'
+        for sql in reads:
+            where = sql.partition('where')[2]
+            where = re.split(r'\b(?:order\s+by|group\s+by|limit)\b', where)[0]
+            assert re.search(r'\bsource_path\s*(?:=|in\b)', where), sql
         assert result["action"] == "modified"
         conn = connections.open_db(str(self.cfg.index_path))
         try:

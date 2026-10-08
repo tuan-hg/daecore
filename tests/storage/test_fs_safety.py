@@ -1,7 +1,9 @@
 """Filesystem-safety verdicts without touching real network or reparse paths."""
 from __future__ import annotations
 
+import ctypes
 import json
+import os
 import stat
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -10,13 +12,19 @@ import pytest
 
 
 def _configure_safe_windows(monkeypatch, fs_safety) -> None:
-    monkeypatch.setattr(fs_safety, '_is_windows', lambda: True)
-    monkeypatch.setattr(fs_safety, '_drive_type', lambda _root: 3)
-    monkeypatch.setattr(
-        fs_safety,
-        '_stat_no_follow',
-        lambda _path: SimpleNamespace(st_file_attributes=0, st_reparse_tag=0),
-    )
+    # Replace this owner's OS collaborator, not the process-wide os.name.
+    monkeypatch.setattr(fs_safety, 'os', SimpleNamespace(**{
+        **vars(os), 'name': 'nt',
+        'stat': lambda _path, **_kwargs: SimpleNamespace(st_file_attributes=0, st_reparse_tag=0),
+    }))
+    monkeypatch.setattr(ctypes, 'windll', SimpleNamespace(
+        kernel32=SimpleNamespace(GetDriveTypeW=lambda _root: 3),
+    ), raising=False)
+
+
+def _configure_posix(monkeypatch, fs_safety, platform) -> None:
+    monkeypatch.setattr(fs_safety, 'os', SimpleNamespace(**{**vars(os), 'name': 'posix'}))
+    monkeypatch.setattr(fs_safety, 'sys', SimpleNamespace(platform=platform))
 
 
 def _fake_mounts(*lines: str) -> str:
@@ -35,11 +43,12 @@ def _clear_fs_safety_cache():
 def test_unc_final_is_hard_unsafe(monkeypatch):
     from daecore.storage.database import fs_safety
 
-    monkeypatch.setattr(fs_safety, '_is_windows', lambda: True)
+    _configure_safe_windows(monkeypatch, fs_safety)
+    resolve = Path.resolve
     monkeypatch.setattr(
-        fs_safety,
-        '_resolve_final',
-        lambda _path: Path(r'\\server\share\.daecore'),
+        Path, 'resolve',
+        lambda path, *args, **kwargs: (Path(r'\\server\share\.daecore')
+                                     if path == Path('ignored') else resolve(path, *args, **kwargs)),
     )
     monkeypatch.setattr(
         fs_safety,
@@ -58,7 +67,7 @@ def test_remote_drive_is_hard_unsafe(monkeypatch, tmp_path):
     from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
-    monkeypatch.setattr(fs_safety, '_drive_type', lambda _root: 4)
+    monkeypatch.setattr(ctypes.windll.kernel32, 'GetDriveTypeW', lambda _root: 4)
 
     verdict = fs_safety.probe_path_safety(tmp_path)
 
@@ -71,7 +80,7 @@ def test_missing_drive_root_is_indeterminate(monkeypatch, tmp_path):
     from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
-    monkeypatch.setattr(fs_safety, '_drive_type', lambda _root: 1)
+    monkeypatch.setattr(ctypes.windll.kernel32, 'GetDriveTypeW', lambda _root: 1)
 
     verdict = fs_safety.probe_path_safety(tmp_path)
 
@@ -101,7 +110,7 @@ def test_cloud_backed_reparse_tag_on_ancestor_is_hard_unsafe(
     final = tagged / 'nested' / '.daecore'
     final.mkdir(parents=True)
 
-    def fake_stat(path):
+    def fake_stat(path, **_kwargs):
         if path == tagged:
             return SimpleNamespace(
                 st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
@@ -109,7 +118,7 @@ def test_cloud_backed_reparse_tag_on_ancestor_is_hard_unsafe(
             )
         return SimpleNamespace(st_file_attributes=0, st_reparse_tag=0)
 
-    monkeypatch.setattr(fs_safety, '_stat_no_follow', fake_stat)
+    monkeypatch.setattr(fs_safety.os, 'stat', fake_stat)
 
     verdict = fs_safety.probe_path_safety(final)
 
@@ -127,9 +136,9 @@ def test_structural_reparse_tag_is_not_denied(monkeypatch, tmp_path, tag):
     final.mkdir(parents=True)
 
     monkeypatch.setattr(
-        fs_safety,
-        '_stat_no_follow',
-        lambda _path: SimpleNamespace(
+        fs_safety.os,
+        'stat',
+        lambda _path, **_kwargs: SimpleNamespace(
             st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
             st_reparse_tag=tag,
         ),
@@ -148,9 +157,9 @@ def test_unknown_reparse_tag_is_indeterminate_and_refused(monkeypatch, tmp_path)
     final = tmp_path / '.daecore'
     final.mkdir()
     monkeypatch.setattr(
-        fs_safety,
-        '_stat_no_follow',
-        lambda _path: SimpleNamespace(
+        fs_safety.os,
+        'stat',
+        lambda _path, **_kwargs: SimpleNamespace(
             st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
             st_reparse_tag=0x80000042,
         ),
@@ -202,19 +211,19 @@ def test_retired_marker_refuses_active_use(monkeypatch, tmp_path):
 def test_probe_memo_skips_drive_and_stat_probes_on_second_call(monkeypatch, tmp_path):
     from daecore.storage.database import fs_safety
 
-    monkeypatch.setattr(fs_safety, '_is_windows', lambda: True)
+    _configure_safe_windows(monkeypatch, fs_safety)
     calls = {'drive': 0, 'stat': 0}
 
     def fake_drive(_root):
         calls['drive'] += 1
         return 3
 
-    def fake_stat(_path):
+    def fake_stat(_path, **_kwargs):
         calls['stat'] += 1
         return SimpleNamespace(st_file_attributes=0, st_reparse_tag=0)
 
-    monkeypatch.setattr(fs_safety, '_drive_type', fake_drive)
-    monkeypatch.setattr(fs_safety, '_stat_no_follow', fake_stat)
+    monkeypatch.setattr(ctypes.windll.kernel32, 'GetDriveTypeW', fake_drive)
+    monkeypatch.setattr(fs_safety.os, 'stat', fake_stat)
 
     first = fs_safety.probe_path_safety(tmp_path)
     after_first = calls.copy()
@@ -229,7 +238,7 @@ def test_probe_memo_skips_drive_and_stat_probes_on_second_call(monkeypatch, tmp_
 def test_cached_safe_verdict_reprobes_after_ttl(monkeypatch, tmp_path):
     from daecore.storage.database import fs_safety
 
-    monkeypatch.setattr(fs_safety, '_is_windows', lambda: True)
+    _configure_safe_windows(monkeypatch, fs_safety)
     now = [0.0]
     remote = [False]
     drive_calls = [0]
@@ -239,11 +248,11 @@ def test_cached_safe_verdict_reprobes_after_ttl(monkeypatch, tmp_path):
         return fs_safety.DRIVE_REMOTE if remote[0] else 3
 
     monkeypatch.setattr(fs_safety, '_monotonic', lambda: now[0], raising=False)
-    monkeypatch.setattr(fs_safety, '_drive_type', drive_type)
+    monkeypatch.setattr(ctypes.windll.kernel32, 'GetDriveTypeW', drive_type)
     monkeypatch.setattr(
-        fs_safety,
-        '_stat_no_follow',
-        lambda _path: SimpleNamespace(st_file_attributes=0, st_reparse_tag=0),
+        fs_safety.os,
+        'stat',
+        lambda _path, **_kwargs: SimpleNamespace(st_file_attributes=0, st_reparse_tag=0),
     )
 
     assert fs_safety.probe_path_safety(tmp_path).status == 'safe'
@@ -276,208 +285,109 @@ def test_retired_marker_writer_invalidates_cached_safe_verdict(monkeypatch, tmp_
 # --- POSIX/macOS network-filesystem detection must fail closed ---
 
 
-def test_posix_network_mount_is_hard_unsafe(monkeypatch, tmp_path):
-    """Through the ``_posix_mount_kind`` seam — no real mount involved."""
+def test_unsupported_posix_probe_is_indeterminate_and_refused(monkeypatch, tmp_path):
     from daecore.storage.database import fs_safety
 
-    monkeypatch.setattr(fs_safety, '_is_windows', lambda: False)
-    monkeypatch.setattr(fs_safety, '_posix_mount_kind', lambda _final: 'network')
-
+    _configure_posix(monkeypatch, fs_safety, 'unsupported')
     verdict = fs_safety.probe_path_safety(tmp_path)
 
-    assert verdict.status == 'unsafe'
-    assert verdict.rule == 'network-fs'
-    with pytest.raises(fs_safety.StoreFsUnsafeError, match='network-fs'):
-        fs_safety.ensure_active_store_fs(tmp_path)
-
-
-def test_posix_mount_probe_unknown_is_indeterminate_and_refused(monkeypatch, tmp_path):
-    """'unknown' ("could not determine") must fail closed, never fall
-    through to "confirmed local" — that conflation was the bug."""
-    from daecore.storage.database import fs_safety
-
-    monkeypatch.setattr(fs_safety, '_is_windows', lambda: False)
-    monkeypatch.setattr(fs_safety, '_posix_mount_kind', lambda _final: 'unknown')
-
-    verdict = fs_safety.probe_path_safety(tmp_path)
-
-    assert verdict.status == 'indeterminate'
-    assert verdict.rule == 'mount-probe-failed'
+    assert (verdict.status, verdict.rule) == ('indeterminate', 'mount-probe-failed')
     with pytest.raises(fs_safety.StoreFsUnsafeError, match='mount-probe-failed'):
         fs_safety.ensure_active_store_fs(tmp_path)
 
 
-def test_posix_mount_kind_local_is_safe(monkeypatch, tmp_path):
+@pytest.mark.parametrize('mount_kind,status,rule', [
+    ('network', 'unsafe', 'network-fs'),
+    ('local', 'safe', 'ok'),
+    ('no-match', 'indeterminate', 'mount-probe-failed'),
+    ('unreadable', 'indeterminate', 'mount-probe-failed'),
+])
+def test_linux_mount_probe_selects_longest_prefix_and_fails_closed(
+    monkeypatch, tmp_path, mount_kind, status, rule,
+):
     from daecore.storage.database import fs_safety
 
-    monkeypatch.setattr(fs_safety, '_is_windows', lambda: False)
-    monkeypatch.setattr(fs_safety, '_posix_mount_kind', lambda _final: 'local')
+    _configure_posix(monkeypatch, fs_safety, 'linux')
+    requested = tmp_path / 'nested' / 'store'
 
+    class PosixSpelling(type(tmp_path)):
+        # Keep real temporary filesystem operations on Windows while giving
+        # the Linux mount parser the spelling it receives on Linux.
+        def __str__(self):
+            return super().__str__().replace('\\', '/')
+
+    final = PosixSpelling(requested)
+    resolve, read_text = Path.resolve, Path.read_text
+    monkeypatch.setattr(Path, 'resolve', lambda path, *a, **kw: final if path == requested else resolve(path, *a, **kw))
+    posix = PurePosixPath(str(final))
+    root = posix.anchor or posix.parts[0]
+    mounts = _fake_mounts(f'/dev/sda1 {root} ext4 rw 0 0')
+    if mount_kind == 'network':
+        mounts += _fake_mounts(f'server:/export {final.parent} nfs4 rw 0 0')
+    elif mount_kind == 'no-match':
+        mounts = _fake_mounts(f'/dev/sda1 {final.parent / "elsewhere"} ext4 rw 0 0')
+
+    def read_mounts(path, *args, **kwargs):
+        if path == Path('/proc/mounts'):
+            if mount_kind == 'unreadable':
+                raise OSError('mount table unavailable')
+            return mounts
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', read_mounts)
+    verdict = fs_safety.probe_path_safety(requested)
+
+    assert (verdict.status, verdict.rule) == (status, rule)
+    assert not verdict.overridable
+    if status != 'safe':
+        with pytest.raises(fs_safety.StoreFsUnsafeError, match=rule):
+            fs_safety.ensure_active_store_fs(requested)
+
+
+def _install_statfs(monkeypatch, *, flags, fstype, result=0):
+    probed = []
+
+    def statfs(path, buffer):
+        probed.append(Path(os.fsdecode(path)))
+        buffer._obj.f_flags = flags
+        buffer._obj.f_fstypename = fstype
+        return result
+
+    monkeypatch.setattr(ctypes, 'CDLL', lambda *_a, **_kw: SimpleNamespace(statfs=statfs))
+    return probed
+
+
+@pytest.mark.parametrize('flags,fstype,result,status,rule', [
+    (0, b'hfs', 0, 'unsafe', 'network-fs'),
+    (0x1000, b'apfs', 0, 'safe', 'ok'),
+    (0x1000, b'nfs', 0, 'unsafe', 'network-fs'),
+    (0x1000, b'apfs', -1, 'indeterminate', 'mount-probe-failed'),
+])
+def test_macos_mount_probe_uses_flags_and_fstype_and_fails_closed(
+    monkeypatch, tmp_path, flags, fstype, result, status, rule,
+):
+    from daecore.storage.database import fs_safety
+
+    _configure_posix(monkeypatch, fs_safety, 'darwin')
+    probed = _install_statfs(monkeypatch, flags=flags, fstype=fstype, result=result)
     verdict = fs_safety.probe_path_safety(tmp_path)
 
-    assert verdict.status == 'safe'
-    assert verdict.rule == 'ok'
+    assert (verdict.status, verdict.rule) == (status, rule)
+    assert probed == [tmp_path]
+    assert not verdict.overridable
+    if status != 'safe':
+        with pytest.raises(fs_safety.StoreFsUnsafeError, match=rule):
+            fs_safety.ensure_active_store_fs(tmp_path)
 
 
-def test_linux_mount_kind_network_fstype_is_network(monkeypatch):
+def test_macos_mount_probe_uses_the_nearest_existing_ancestor(monkeypatch, tmp_path):
     from daecore.storage.database import fs_safety
 
-    monkeypatch.setattr(
-        fs_safety,
-        '_read_proc_mounts',
-        lambda: _fake_mounts(
-            '/dev/sda1 / ext4 rw,relatime 0 0',
-            'nfs-server:/export /mnt/nfs nfs4 rw,relatime 0 0',
-        ),
-    )
-
-    kind = fs_safety._linux_mount_kind(PurePosixPath('/mnt/nfs/store/.daecore'))
-
-    assert kind == 'network'
-
-
-def test_linux_mount_kind_local_fstype_is_local(monkeypatch):
-    from daecore.storage.database import fs_safety
-
-    monkeypatch.setattr(
-        fs_safety,
-        '_read_proc_mounts',
-        lambda: _fake_mounts('/dev/sda1 / ext4 rw,relatime 0 0'),
-    )
-
-    kind = fs_safety._linux_mount_kind(PurePosixPath('/home/user/.daecore'))
-
-    assert kind == 'local'
-
-
-def test_linux_mount_kind_longest_prefix_match_wins(monkeypatch):
-    from daecore.storage.database import fs_safety
-
-    monkeypatch.setattr(
-        fs_safety,
-        '_read_proc_mounts',
-        lambda: _fake_mounts(
-            '/dev/sda1 / ext4 rw,relatime 0 0',
-            'nfs-server:/export /mnt/nfs nfs4 rw,relatime 0 0',
-        ),
-    )
-
-    # "/" is ext4 (local); "/mnt/nfs" is the deeper, network mount — the
-    # longest-prefix match must win over the shallower "/" match.
-    kind = fs_safety._linux_mount_kind(PurePosixPath('/mnt/nfs/store/.daecore'))
-
-    assert kind == 'network'
-
-
-def test_linux_mount_kind_no_match_is_unknown_not_local(monkeypatch):
-    """The historical bug: the old function returned None on BOTH a read
-    failure and a no-match, so a readable /proc/mounts with no matching
-    prefix line was silently treated as "confirmed local". It must be
-    'unknown' instead.
-    """
-    from daecore.storage.database import fs_safety
-
-    monkeypatch.setattr(
-        fs_safety,
-        '_read_proc_mounts',
-        lambda: _fake_mounts('/dev/sda1 /home ext4 rw,relatime 0 0'),
-    )
-
-    kind = fs_safety._linux_mount_kind(PurePosixPath('/mnt/other/.daecore'))
-
-    assert kind == 'unknown'
-
-
-def test_linux_mount_kind_unreadable_mounts_is_unknown(monkeypatch):
-    from daecore.storage.database import fs_safety
-
-    def raise_oserror():
-        raise OSError('simulated /proc/mounts read failure')
-
-    monkeypatch.setattr(fs_safety, '_read_proc_mounts', raise_oserror)
-
-    kind = fs_safety._linux_mount_kind(PurePosixPath('/some/path/.daecore'))
-
-    assert kind == 'unknown'
-
-
-def test_macos_mount_kind_mnt_local_unset_is_network(monkeypatch, tmp_path):
-    from daecore.storage.database import fs_safety
-
-    monkeypatch.setattr(
-        fs_safety,
-        '_macos_statfs',
-        lambda _path: SimpleNamespace(f_flags=0, f_fstypename=b'hfs'),
-    )
-
-    kind = fs_safety._macos_mount_kind(tmp_path)
-
-    assert kind == 'network'
-
-
-def test_macos_mount_kind_local_flag_and_local_fstype_is_local(monkeypatch, tmp_path):
-    from daecore.storage.database import fs_safety
-
-    monkeypatch.setattr(
-        fs_safety,
-        '_macos_statfs',
-        lambda _path: SimpleNamespace(
-            f_flags=fs_safety._MNT_LOCAL, f_fstypename=b'apfs',
-        ),
-    )
-
-    kind = fs_safety._macos_mount_kind(tmp_path)
-
-    assert kind == 'local'
-
-
-def test_macos_mount_kind_network_fstype_overrides_local_flag(monkeypatch, tmp_path):
-    """A known network ``f_fstypename`` is 'network' even when the
-    ``MNT_LOCAL`` flag happens to be set."""
-    from daecore.storage.database import fs_safety
-
-    monkeypatch.setattr(
-        fs_safety,
-        '_macos_statfs',
-        lambda _path: SimpleNamespace(
-            f_flags=fs_safety._MNT_LOCAL, f_fstypename=b'nfs',
-        ),
-    )
-
-    kind = fs_safety._macos_mount_kind(tmp_path)
-
-    assert kind == 'network'
-
-
-def test_macos_mount_kind_statfs_failure_is_unknown(monkeypatch, tmp_path):
-    from daecore.storage.database import fs_safety
-
-    monkeypatch.setattr(fs_safety, '_macos_statfs', lambda _path: None)
-
-    kind = fs_safety._macos_mount_kind(tmp_path)
-
-    assert kind == 'unknown'
-
-
-def test_macos_mount_kind_walks_up_to_existing_ancestor(monkeypatch, tmp_path):
-    """A not-yet-created relocate/install target: statfs is probed against
-    the nearest EXISTING ancestor, not the (nonexistent) leaf — mirrors
-    the Windows reparse-tag probe's parent walk for the same reason.
-    """
-    from daecore.storage.database import fs_safety
-
-    probed: list[Path] = []
-
-    def fake_statfs(path):
-        probed.append(path)
-        return SimpleNamespace(f_flags=fs_safety._MNT_LOCAL, f_fstypename=b'apfs')
-
-    monkeypatch.setattr(fs_safety, '_macos_statfs', fake_statfs)
-
+    _configure_posix(monkeypatch, fs_safety, 'darwin')
+    probed = _install_statfs(monkeypatch, flags=0x1000, fstype=b'apfs')
     leaf = tmp_path / 'not-yet-created' / 'nested' / '.daecore'
-    kind = fs_safety._macos_mount_kind(leaf)
 
-    assert kind == 'local'
+    assert fs_safety.probe_path_safety(leaf).status == 'safe'
     assert probed == [tmp_path]
 
 

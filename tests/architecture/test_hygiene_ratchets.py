@@ -144,12 +144,6 @@ DUPLICATE_BODY_DEFERRALS = {
         'tests/eval/test_retrieval_workspace_structure.py::'
         'test_retired_retrieval_implementations_are_not_live',
     ): 'The active classifier and retrieval evaluation workstreams own this pair.',
-    (
-        'tests/storage/test_fs_safety.py::'
-        'test_linux_mount_kind_longest_prefix_match_wins',
-        'tests/storage/test_fs_safety.py::'
-        'test_linux_mount_kind_network_fstype_is_network',
-    ): 'The filesystem-safety and backup-custody pass owns this pair.',
 }
 
 
