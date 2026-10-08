@@ -14,7 +14,7 @@ Coverage:
   and rejects missing targets; the journaled activation transaction owns
   every consumer of that marker.
 - ``find_repair_target`` orders by mtime, not version-string lex.
-- ``_read_pid_state`` parses legacy integer form and current JSON form.
+- ``health`` exposes published process state and refuses unreadable pidfiles.
 - POSIX symlink / Windows text-marker dual mode is transparent to
   callers.
 """
@@ -202,7 +202,9 @@ class RuntimeStateEnumTests:
 class HealthStateMachineTests:
     def test_down_when_no_lock_no_pid_no_pointer(self):
         with _Sandbox():
-            assert health().state == RuntimeState.DOWN
+            snapshot = health()
+            assert snapshot.state == RuntimeState.DOWN
+            assert snapshot.pid is None
 
     def test_orphan_when_no_pointer_but_pid_present(self):
         with _Sandbox() as home_dir:
@@ -406,40 +408,20 @@ class FindRepairTargetTests:
 # === Drain sentinel + pid parsing ===========================================
 
 
-class PidStateParsingTests:
-    def test_returns_none_when_file_absent(self):
-        with _Sandbox():
-            assert runtime._read_pid_state() is None
-
-    def test_returns_none_when_file_empty(self):
-        with _Sandbox() as home_dir:
-            _write_pid(home_dir, "")
-            assert runtime._read_pid_state() is None
-
-    def test_parses_legacy_integer_form_as_running(self):
-        with _Sandbox() as home_dir:
-            _write_pid(home_dir, "12345")
-            assert runtime._read_pid_state() == ("running", 12345)
-
-    def test_parses_pre_schema_json_form(self):
-        with _Sandbox() as home_dir:
-            _write_pid(home_dir, json.dumps({"state": "alive", "pid": 12345}))
-            assert runtime._read_pid_state() == ("alive", 12345)
-
-    def test_parses_json_draining_form(self):
-        with _Sandbox() as home_dir:
-            _write_pid(home_dir, json.dumps({"state": "draining", "pid": 12345}))
-            assert runtime._read_pid_state() == ("draining", 12345)
-
-    def test_returns_none_on_garbage(self):
-        with _Sandbox() as home_dir:
-            _write_pid(home_dir, "this is not pid content")
-            assert runtime._read_pid_state() is None
+@pytest.mark.parametrize("raw", ["", "this is not pid content"])
+def test_unreadable_pidfile_cannot_claim_a_process(tmp_path, monkeypatch, raw):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    (tmp_path / "daemon.pid").write_text(raw, encoding="utf-8")
+    snapshot = health()
+    assert snapshot.pid is None
+    assert snapshot.state is RuntimeState.DOWN
 
 
 class DrainSentinelLifecycleTests:
-    def test_transition_to_draining_is_visible_to_read_pid_state(self):
+    def test_transition_to_draining_is_visible_in_runtime_health(self):
         with _Sandbox() as home_dir:
+            target = _make_target(home_dir)
+            (home_dir / "runtime" / "current").write_text(str(target))
             pid_path = home_dir / "daemon.pid"
             pid_path.write_text(json.dumps({
                 "schema": 2,
@@ -447,10 +429,14 @@ class DrainSentinelLifecycleTests:
                 "pid": 12345,
             }))
             transition_state(pid_path, STATE_DRAINING, pid=12345)
-            assert runtime._read_pid_state() == ("draining", 12345)
+            snapshot = runtime.health()
+            assert snapshot.pid == 12345
+            assert snapshot.state is RuntimeState.DRAINING
 
     def test_transition_preserves_identity_fields(self):
         with _Sandbox() as home_dir:
+            target = _make_target(home_dir)
+            (home_dir / "runtime" / "current").write_text(str(target))
             pid_path = home_dir / "daemon.pid"
             record = {"schema": 2, "state": "running", "pid": 12345, "host": "127.0.0.1", "port": 7424}
             pid_path.write_text(json.dumps(record))
@@ -458,7 +444,9 @@ class DrainSentinelLifecycleTests:
             data = json.loads(pid_path.read_text())
             assert (data["state"], data["host"], data["port"]) == ("draining", "127.0.0.1", 7424)
             transition_state(pid_path, STATE_RUNNING, pid=12345)
-            assert runtime._read_pid_state() == ("running", 12345)
+            snapshot = runtime.health()
+            assert snapshot.pid == 12345
+            assert snapshot.state is RuntimeState.ORPHAN
 
 
 # === _read_pointer + dual-mode (symlink vs text-marker) =====================

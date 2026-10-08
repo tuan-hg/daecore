@@ -192,7 +192,6 @@ def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
     from daecore.daemon import quiescence
     from daecore.storage.index import generations as gens
 
-    monkeypatch.setattr(quiescence, '_durable_gate_closed', lambda: False)
     monkeypatch.setattr(
         gens, 'manual_build_priority_requested_by_other', lambda: True,
     )
@@ -218,7 +217,6 @@ def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(
     from daecore.daemon import quiescence
     from daecore.storage.index import generations as gens
 
-    monkeypatch.setattr(quiescence, '_durable_gate_closed', lambda: False)
 
     def _unknown_fence():
         raise gens.BuildPriorityFenceError('unsupported fence schema')

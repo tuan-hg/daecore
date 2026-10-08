@@ -470,7 +470,7 @@ def test_current_package_data_convergence_preserves_options_and_probes_before_ha
     installation, monkeypatch, skip_models, restart_daemon,
 ):
     from daecore.cli import update_commands
-    from daecore.daemon.switching import ActivationOutcome, _candidate_exe
+    from daecore.daemon.switching import ActivationOutcome, candidate_exe
 
     item = installation
     order, requests = [], []
@@ -490,7 +490,7 @@ def test_current_package_data_convergence_preserves_options_and_probes_before_ha
     monkeypatch.setattr(transaction, 'prepare_request', prepare)
     monkeypatch.setattr(transaction, 'dispatch', dispatch)
     result = update_commands._converge_data_migrations(
-        _candidate_exe(item.old),
+        candidate_exe(item.old),
         [update_commands._ReconcileAction('classifier', ('memory', 'reclassify'))],
         expected_version='0.2.0', update_lock=object(),
         skip_models=skip_models, restart_daemon=restart_daemon,
@@ -512,9 +512,9 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
     state = transaction._state(item.directory)
     assert state["rolled_back"] and state["decided"]
     assert runtime.current_target() == item.old
-    from daecore.daemon.switching import _profile_payload_matches
+    from daecore.daemon.switching import profile_payload_matches
 
-    assert _profile_payload_matches(profile.load_state_strict().payload(), item.record.payload())
+    assert profile_payload_matches(profile.load_state_strict().payload(), item.record.payload())
     assert update_state.read_update_state() == item.receipt
     assert not read_maintenance_status().active
     result = json.loads((item.directory / "result.json").read_text())
@@ -637,7 +637,7 @@ def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp
 
     import packaging
 
-    from daecore.daemon.switching import _candidate_exe
+    from daecore.daemon.switching import candidate_exe
 
     candidate = tmp_path / "candidate"
     venv.EnvBuilder(with_pip=False).create(candidate)
@@ -663,7 +663,7 @@ def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp
     )
     monkeypatch.chdir(shadow)
     exposed = subprocess.run(
-        [_candidate_exe(candidate, "python"), "-m", transaction.__name__, "--protocol"],
+        [candidate_exe(candidate, "python"), "-m", transaction.__name__, "--protocol"],
         capture_output=True,
         text=True,
         timeout=30,
@@ -723,7 +723,7 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
     expected_target = item.old if rollback else item.candidate
     assert runtime.current_target() == expected_target
     should_start = restart_service and (restart or rollback) and not disabled
-    assert starts == ([switching._candidate_exe(expected_target)] if should_start else [])
+    assert starts == ([switching.candidate_exe(expected_target)] if should_start else [])
     result = json.loads((item.directory / "result.json").read_text())
     expected_status = (
         ("restoration-failed" if rollback else "committed-incomplete")

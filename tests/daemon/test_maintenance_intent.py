@@ -211,7 +211,11 @@ def test_unreadable_intent_is_not_treated_as_absent(
     def fail_read(_path: Path) -> bytes:
         raise PermissionError("denied")
 
-    monkeypatch.setattr(intent_module, "_read_path", fail_read)
+    read_bytes = Path.read_bytes
+    target = maintenance_intent_path()
+    monkeypatch.setattr(
+        Path, "read_bytes", lambda path: fail_read(path) if path == target else read_bytes(path),
+    )
 
     with pytest.raises(MaintenanceIntentIntegrityError, match="cannot read"):
         read_maintenance_intent()
@@ -527,11 +531,15 @@ def test_unlink_failure_preserves_intent(
     try:
         begin_maintenance_intent(lease=lease)
         before = maintenance_intent_path().read_bytes()
-        monkeypatch.setattr(
-            intent_module,
-            "_unlink_path",
-            lambda _path: (_ for _ in ()).throw(PermissionError("denied")),
-        )
+        unlink = Path.unlink
+        target = maintenance_intent_path()
+
+        def deny_intent(path, *args, **kwargs):
+            if path == target:
+                raise PermissionError("denied")
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", deny_intent)
 
         with pytest.raises(MaintenanceIntentError, match="remove"):
             clear_maintenance_intent(lease=lease)

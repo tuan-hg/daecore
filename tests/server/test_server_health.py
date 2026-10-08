@@ -354,8 +354,8 @@ class TestHealthSnapshot:
 
     def test_in_flight_reflects_the_drain_controllers_count(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore.daemon.drain import get_controller
-        monkeypatch.setattr('daecore.daemon.drain._global_controller', None)
+        from daecore.daemon.drain import get_controller, reset_controller_for_tests
+        reset_controller_for_tests()
         controller = get_controller()
         assert controller.try_admit_request()
         assert server_health._build_health_snapshot()['in_flight'] == 1
@@ -364,14 +364,14 @@ class TestHealthSnapshot:
 
     def test_attachments_is_none_outside_a_serve_context(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr('daecore.daemon.attachments._registry', None)
+        from daecore.daemon.attachments import reset_registry_for_tests
+        reset_registry_for_tests()
         assert server_health._build_health_snapshot()['attachments'] is None
 
     def test_attachments_carries_the_registry_snapshot(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.daemon import attachments
-        # Patch first so teardown restores whatever registry was installed.
-        monkeypatch.setattr(attachments, '_registry', None)
+        attachments.reset_registry_for_tests()
         attachments.install_registry(attachments.AttachmentRegistry()).acquire('conversation')
         block = server_health._build_health_snapshot()['attachments']
         # Content-free lifetime facts: counts and posture, never lease ids.
@@ -380,10 +380,11 @@ class TestHealthSnapshot:
 
     def test_drain_block_includes_state(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr('daecore.daemon.drain._global_controller', None)
+        from daecore.daemon.drain import reset_controller_for_tests
+        reset_controller_for_tests()
         snap = server_health._build_health_snapshot()
         assert 'state' in snap['drain']
-        assert snap['drain']['state'] in ('active', 'draining', 'drained', 'forced')
+        assert snap['drain']['state'] == 'active'
 
     def test_update_history_is_no_longer_a_health_field(self, monkeypatch, tmp_path):
         # Update history left the product surface: /health carries no

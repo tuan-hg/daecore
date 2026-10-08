@@ -61,25 +61,37 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
 
 
 @pytest.fixture
-def wire_response(monkeypatch):
-    """Supply HTTP bytes while retaining the client's read, decode and lease paths."""
+def wire_response(monkeypatch, tmp_path):
+    """Read a scratch identity, then decode HTTP bytes and settle its lease."""
+    from daecore.daemon import pidfile, process_control
+    from daecore.relay_support import identity
 
-    monkeypatch.setattr(retrieval_client, 'ensure_daemon_for_demand',
-                        lambda **_: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False))
-    monkeypatch.setattr(retrieval_client, '_credentials',
-                        lambda *_, **__: ('127.0.0.1', 7424, 'token'))
-    monkeypatch.setattr(retrieval_client, 'credential_header', lambda *_, **__: {'X-Test': 'ticket'})
+    endpoint = ('http://127.0.0.1:12346/mcp', '127.0.0.1', 12346, False)
+    path = tmp_path / 'daemon.pid'
+    pidfile.write_pidfile(path, dict(
+        schema=2, state='running', pid=123, host=endpoint[1], port=endpoint[2],
+        version='0.2.0', runtime_fingerprint='test-runtime', started_at=1.0,
+        attach_token='test-token',
+    ))
+    monkeypatch.setattr(process_control, 'pidfile_path', lambda: path)
+    monkeypatch.setattr(process_control, 'daemon_health', lambda *a, **kw: {
+        'pid': 123, 'version': '0.2.0', 'drain': {},
+    })
+    monkeypatch.setattr(retrieval_client, 'ensure_daemon_for_demand', lambda **kw: endpoint)
+    monkeypatch.setattr(identity, 'credential_header_detail', lambda *a, **kw: ({'X-Test': 'ticket'}, ''))
 
-    def supply(raw):
+    def supply(raw, *, status=200, calls=None):
         paths = []
 
         def open_response(request, **_kwargs):
-            path = request.full_url.removeprefix('http://127.0.0.1:7424')
-            paths.append(path)
+            route = request.full_url.removeprefix('http://127.0.0.1:12346')
+            paths.append(route)
+            if calls is not None:
+                calls.append(json.loads(request.data))
             body = {'/attach': b'{"attachment_id":"lease"}',
-                    '/retrieval': raw, '/attach/release': b'{"released":true}'}[path]
+                    '/retrieval': raw, '/attach/release': b'{"released":true}'}[route]
             response = io.BytesIO(body)
-            response.status = 200
+            response.status = status if route == '/retrieval' else 200
             return response
 
         monkeypatch.setattr(retrieval_client, 'urlopen', open_response)
@@ -133,49 +145,22 @@ def test_oversized_response_is_refused_and_releases_lease(wire_response, mode, l
     assert paths == ['/attach', '/retrieval', '/attach/release']
 
 
-def test_one_shot_search_acquires_and_releases_one_operation_lease(
-    tmp_path,
-    monkeypatch,
-) -> None:
-
+def test_one_shot_search_acquires_and_releases_one_operation_lease(tmp_path, wire_response):
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
-    monkeypatch.setattr(
-        retrieval_client,
-        'ensure_daemon_for_demand',
-        lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
-    )
-    monkeypatch.setattr(
-        retrieval_client,
-        '_credentials',
-        lambda _host, _port, **_kwargs: ('127.0.0.1', 7424, 'token'),
-    )
     calls = []
-
-    def post(url, token, payload, **_kwargs):
-        calls.append((url, token, payload))
-        if url.endswith('/attach'):
-            return 200, {'attachment_id': 'lease'}
-        if url.endswith('/retrieval'):
-            return 200, _response(request).to_payload()
-        assert url.endswith('/attach/release')
-        return 200, {'released': True}
-
-    monkeypatch.setattr(retrieval_client, '_post_json', post)
-
+    paths = wire_response(json.dumps(_response(request).to_payload()).encode(), calls=calls)
     result = retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
-
     assert result == _response(request)
-    assert [call[2] for call in calls] == [
-        {'kind': 'operation'},
-        request.to_payload(),
-        {'attachment_id': 'lease'},
-    ]
+    assert paths == ['/attach', '/retrieval', '/attach/release']
+    assert calls == [{'kind': 'operation'}, request.to_payload(), {'attachment_id': 'lease'}]
 
 
 def test_explicit_daemon_url_refuses_before_reading_attachment_credentials(
     tmp_path,
     monkeypatch,
 ) -> None:
+
+    from daecore.daemon import pidfile
 
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     monkeypatch.setattr(
@@ -184,8 +169,8 @@ def test_explicit_daemon_url_refuses_before_reading_attachment_credentials(
         lambda **_kwargs: ('https://example.test/mcp', 'example.test', 443, True),
     )
     monkeypatch.setattr(
-        retrieval_client,
-        '_credentials',
+        pidfile,
+        'read_pidfile',
         lambda *_args: pytest.fail('credentials must not be read'),
     )
 
@@ -212,145 +197,36 @@ def test_deadline_expires_before_daemon_start(monkeypatch, tmp_path) -> None:
         retrieval_client.execute_daemon_retrieval(request, deadline_sec=0)
 
 
-def test_incompatible_daemon_response_still_releases_the_lease(
-    tmp_path,
-    monkeypatch,
-) -> None:
-
+def test_incompatible_daemon_response_still_releases_the_lease(tmp_path, wire_response):
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
-    monkeypatch.setattr(
-        retrieval_client,
-        'ensure_daemon_for_demand',
-        lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
-    )
-    monkeypatch.setattr(
-        retrieval_client,
-        '_credentials',
-        lambda _host, _port, **_kwargs: ('127.0.0.1', 7424, 'token'),
-    )
-    paths = []
-
-    def post(url, _token, _payload, **_kwargs):
-        paths.append(url.rsplit('/', 1)[-1])
-        if url.endswith('/attach'):
-            return 200, {'attachment_id': 'lease'}
-        if url.endswith('/retrieval'):
-            return 200, {'not': 'the contract'}
-        return 200, {'released': True}
-
-    monkeypatch.setattr(retrieval_client, '_post_json', post)
-
-    with pytest.raises(
-        retrieval_client.DaemonRetrievalError,
-        match='incompatible retrieval response',
-    ):
+    paths = wire_response(b'{"not":"the contract"}')
+    with pytest.raises(retrieval_client.DaemonRetrievalError, match='incompatible retrieval response'):
         retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
-    assert paths == ['attach', 'retrieval', 'release']
+    assert paths == ['/attach', '/retrieval', '/attach/release']
 
 
-def test_http_status_cannot_contradict_a_success_envelope(
-    tmp_path,
-    monkeypatch,
-) -> None:
-
+def test_http_status_cannot_contradict_a_success_envelope(tmp_path, wire_response):
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
-    monkeypatch.setattr(
-        retrieval_client,
-        'ensure_daemon_for_demand',
-        lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
-    )
-    monkeypatch.setattr(
-        retrieval_client,
-        '_credentials',
-        lambda _host, _port, **_kwargs: ('127.0.0.1', 7424, 'token'),
-    )
-    released = []
-
-    def post(url, _token, _payload, **_kwargs):
-        if url.endswith('/attach'):
-            return 200, {'attachment_id': 'lease'}
-        if url.endswith('/retrieval'):
-            return 503, _response(request).to_payload()
-        released.append(True)
-        return 200, {'released': True}
-
-    monkeypatch.setattr(retrieval_client, '_post_json', post)
-
-    with pytest.raises(
-        retrieval_client.DaemonRetrievalError,
-        match='status contradicted',
-    ):
+    paths = wire_response(json.dumps(_response(request).to_payload()).encode(), status=503)
+    with pytest.raises(retrieval_client.DaemonRetrievalError, match='status contradicted'):
         retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
-    assert released == [True]
+    assert paths == ['/attach', '/retrieval', '/attach/release']
 
 
-def test_response_for_another_request_is_rejected_and_releases_the_lease(
-    tmp_path,
-    monkeypatch,
-) -> None:
-
+def test_response_for_another_request_is_rejected_and_releases_the_lease(tmp_path, wire_response):
     request = RetrievalRequest.search('expected query', cwd=str(tmp_path))
     other = RetrievalRequest.search('different query', cwd=str(tmp_path))
-    monkeypatch.setattr(
-        retrieval_client,
-        'ensure_daemon_for_demand',
-        lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
-    )
-    monkeypatch.setattr(
-        retrieval_client,
-        '_credentials',
-        lambda _host, _port, **_kwargs: ('127.0.0.1', 7424, 'token'),
-    )
-    released = []
-
-    def post(url, _token, _payload, **_kwargs):
-        if url.endswith('/attach'):
-            return 200, {'attachment_id': 'lease'}
-        if url.endswith('/retrieval'):
-            return 200, _response(other).to_payload()
-        released.append(True)
-        return 200, {'released': True}
-
-    monkeypatch.setattr(retrieval_client, '_post_json', post)
-
-    with pytest.raises(
-        retrieval_client.DaemonRetrievalError,
-        match='belongs to another request',
-    ):
+    paths = wire_response(json.dumps(_response(other).to_payload()).encode())
+    with pytest.raises(retrieval_client.DaemonRetrievalError, match='belongs to another request'):
         retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
-    assert released == [True]
+    assert paths == ['/attach', '/retrieval', '/attach/release']
 
 
-def test_pre_execution_failure_need_not_echo_the_request(tmp_path, monkeypatch) -> None:
-
+def test_pre_execution_failure_need_not_echo_the_request(tmp_path, wire_response):
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     refusal = RetrievalResponse.failure(
-        None,
-        mode='search',
-        error='retrieval authentication failed',
-        code='authentication_failed',
+        None, mode='search', error='retrieval authentication failed', code='authentication_failed',
     )
-    monkeypatch.setattr(
-        retrieval_client,
-        'ensure_daemon_for_demand',
-        lambda **_kwargs: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
-    )
-    monkeypatch.setattr(
-        retrieval_client,
-        '_credentials',
-        lambda _host, _port, **_kwargs: ('127.0.0.1', 7424, 'token'),
-    )
-
-    def post(url, _token, _payload, **_kwargs):
-        if url.endswith('/attach'):
-            return 200, {'attachment_id': 'lease'}
-        if url.endswith('/retrieval'):
-            return 403, refusal.to_payload()
-        return 200, {'released': True}
-
-    monkeypatch.setattr(retrieval_client, '_post_json', post)
-
-    assert (
-        retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
-        == refusal
-    )
+    paths = wire_response(json.dumps(refusal.to_payload()).encode(), status=403)
+    assert retrieval_client.execute_daemon_retrieval(request, deadline_sec=10) == refusal
+    assert paths == ['/attach', '/retrieval', '/attach/release']

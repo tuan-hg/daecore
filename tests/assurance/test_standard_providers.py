@@ -312,16 +312,50 @@ def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_
     assert result.reason_code == "transport_credential_unproven"
 
 
-def test_probe_counts_are_read_from_the_authenticated_health_blocks() -> None:
-    from daecore.daemon.assurance_provider import _legacy_relay_refusals, _posture_items_in
+@pytest.mark.parametrize("transport,posture,expected", [
+    ({"mcp_unauthenticated": 2}, {"items": [{"state": "exposed"}, {"state": "private"}, "junk"]}, (2, 1)),
+    ({"mcp_unauthenticated": True}, {"items": "junk"}, (0, 0)),
+    (None, None, (0, 0)),
+])
+def test_probe_counts_are_read_from_the_authenticated_health_blocks(
+    tmp_path, monkeypatch, transport, posture, expected,
+):
+    import io
+    import json
+    from contextlib import nullcontext
 
-    assert _legacy_relay_refusals({"mcp_unauthenticated": 2}) == 2
-    assert _legacy_relay_refusals({"mcp_unauthenticated": True}) == 0
-    assert _legacy_relay_refusals(None) == 0
-    assert _posture_items_in({
-        "items": [{"state": "exposed"}, {"state": "private"}, "junk"],
-    }, "exposed") == 1
-    assert _posture_items_in({"items": "junk"}, "exposed") == 0
+    from daecore import __version__
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider
+    from daecore.daemon.pidfile import write_pidfile
+    from daecore.relay_support import identity
+
+    write_pidfile(tmp_path / 'daemon.pid', dict(
+        schema=2, state='running', pid=123, host='127.0.0.1', port=12346,
+        version=__version__, runtime_fingerprint='test-runtime', started_at=1.0,
+        attach_token='test-token',
+    ))
+    payload = dict(pid=123, version=__version__, drain={}, transport=transport, posture=posture)
+    requests = []
+
+    class Connection:
+        def __init__(self, host, port, **kwargs):
+            assert (host, port) == ('127.0.0.1', 12346)
+
+        def request(self, method, route, *, headers):
+            requests.append((method, route, headers))
+
+        def getresponse(self):
+            return io.BytesIO(json.dumps(payload).encode())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr('socket.create_connection', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr('http.client.HTTPConnection', Connection)
+    monkeypatch.setattr(identity, 'credential_header_detail', lambda *a, **kw: ({'X-Test': 'ticket'}, ''))
+    result = BackgroundServicesProvider(tmp_path).observe(_health('background.services.health'))
+    assert (result.counts['legacy_relay_refusals'], result.counts['posture_exposed']) == expected
+    assert requests == [('GET', '/health', {'X-Test': 'ticket'})]
 
 
 def test_background_deep_provider_validates_durable_work_state(tmp_path) -> None:

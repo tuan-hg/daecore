@@ -35,7 +35,7 @@ def update_lock_path(home: Path | None = None) -> Path:
     return (home if home is not None else paths.home()) / "update.lock"
 
 
-def _profile_payload_matches(actual: dict, expected: dict) -> bool:
+def profile_payload_matches(actual: dict, expected: dict) -> bool:
     """Compare profile authority while allowing recovery's write timestamp."""
     left = dict(actual)
     right = dict(expected)
@@ -80,7 +80,7 @@ def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
     expected_fingerprint = runtime_fingerprint_for_install(candidate_root)
     if expected_fingerprint is None:
         return False
-    candidate_python = _candidate_exe(candidate_root, "python")
+    candidate_python = candidate_exe(candidate_root, "python")
     probe_code = (
         "import json\n"
         "from daecore.daemon.status import build_snapshot\n"
@@ -556,7 +556,7 @@ def restart_runtime_daemon(exe: str) -> bool:
         return False
 
 
-def _candidate_exe(candidate: Path, name: str = "daecore") -> str:
+def candidate_exe(candidate: Path, name: str = "daecore") -> str:
     sub = "Scripts" if os.name == "nt" else "bin"
     suffix = ".exe" if os.name == "nt" else ""
     return str(candidate / sub / f"{name}{suffix}")
@@ -580,8 +580,10 @@ def durable_pending_target(home: Path | None = None) -> Path | None:
 
 __all__ = [
     "ActivationOutcome",
+    "candidate_exe",
     "durable_pending_target",
     "gc_runtimes",
+    "profile_payload_matches",
     "restart_runtime_daemon",
     "update_lock_path",
     "verify_activated_daemon",

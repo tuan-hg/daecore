@@ -3,8 +3,8 @@
 Real child processes prove the cross-platform contract; the Windows
 process-object semantics are proved against real handles. Two Windows
 fallbacks that no real process can reproduce in a test (an undecidable
-process wait and a termination that ``os.kill`` cannot deliver) are pinned
-on the owner's internal seams and are the only private names reached here.
+process wait and a termination that ``os.kill`` cannot deliver) are injected
+through Win32 calls and exercised through the public process-control API.
 """
 from __future__ import annotations
 
@@ -100,64 +100,65 @@ class WindowsProcessObjectTests:
         assert control.process_alive(4) is True
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows fallbacks no real process reproduces")
-class WindowsInternalSeamTests:
-    """Internal seams of the owner: the only private names this suite reaches."""
+@pytest.fixture
+def windows_kernel(monkeypatch):
+    """Fault the Win32 calls, while process-control's handle policy still runs."""
+    import ctypes
+    from types import SimpleNamespace
+    from unittest.mock import Mock
 
-    def test_executable_lookup_keeps_the_query_only_access_mask(self, monkeypatch):
-        # The liveness path widened its mask to add SYNCHRONIZE. Every other
-        # handle consumer must keep asking for only what it reads: a wider
-        # mask fails with ACCESS_DENIED on a sandboxed client and silently
-        # loses the interpreter evidence a pidfile without one relies on.
-        import ctypes
+    kernel = SimpleNamespace(
+        OpenProcess=Mock(return_value=1234), CloseHandle=Mock(return_value=1),
+        WaitForSingleObject=Mock(return_value=0xFFFFFFFF),
+        TerminateProcess=Mock(return_value=1),
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: kernel)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel))
+    return kernel
 
-        requested: list[int] = []
-        real_windll = ctypes.WinDLL
 
-        class _Recording:
-            def __init__(self, name, **kwargs):
-                self._real = real_windll(name, **kwargs)
+@pytest.mark.skipif(os.name != "nt", reason="Windows process API fault injection")
+class WindowsApiFailureTests:
+    def test_executable_lookup_keeps_the_query_only_access_mask(self, monkeypatch, windows_kernel):
+        from types import SimpleNamespace
 
-            def OpenProcess(self, access, inherit, pid):  # noqa: N802 - Win32 name
-                requested.append(access)
-                return 0
+        from daecore.config import authority_config_path
+        from daecore.relay_support import identity, protocol
 
-            def __getattr__(self, name):
-                return getattr(self._real, name)
+        windows_kernel.OpenProcess.return_value = 0
+        payload = dict(pid=123, host="127.0.0.1", port=12345,
+                       config=str(authority_config_path()))
+        monkeypatch.setattr(control, "pidfile_record", lambda: SimpleNamespace(kind="current", fields=payload))
+        monkeypatch.setattr(control, "process_alive", lambda pid: True)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *a: True)
+        monkeypatch.setattr(control, "daemon_health", lambda *a: dict(
+            pid=123, version="test", drain={}, protocol_version=protocol.RELAY_PROTOCOL_VERSION,
+        ))
+        assert control.daemon_trusted("127.0.0.1", 12345, explicit_url=False, adopt_compatible=True)
+        windows_kernel.OpenProcess.assert_called_once_with(0x1000, False, 123)
 
-        monkeypatch.setattr(ctypes, "WinDLL", _Recording)
+    def test_undecidable_wait_stays_on_the_alive_side(self, windows_kernel):
+        assert control.process_alive(123) is True
+        windows_kernel.WaitForSingleObject.assert_called_once_with(1234, 0)
+        windows_kernel.CloseHandle.assert_called_once_with(1234)
 
-        assert control._process_executable(123) is None
-        assert requested == [control._PROCESS_QUERY_LIMITED_INFORMATION]
+    def test_terminate_uses_the_windows_fallback_when_sigterm_does_not_stop(self, monkeypatch, windows_kernel):
+        from unittest.mock import Mock
 
-    def test_undecidable_wait_stays_on_the_alive_side(self, monkeypatch):
-        # WAIT_FAILED (or any unrecognised wait result) proves nothing. Reporting
-        # dead there would let a second daemon spawn past the pidfile ownership
-        # check; reporting alive only costs another wait.
-        monkeypatch.setattr(control, "_windows_liveness_handle_with_error", lambda pid: (1234, 0))
-        monkeypatch.setattr(control, "_close_windows_handle", lambda _handle: None)
-        monkeypatch.setattr(control, "_windows_process_object_exited", lambda _handle: None)
-
-        assert control.process_alive(123)
-
-    def test_terminate_uses_the_windows_fallback_when_sigterm_does_not_stop(self, monkeypatch):
-        wait_results = iter([False, True])
-        calls = []
-        monkeypatch.setattr(
-            os, "kill", lambda pid, sig: (_ for _ in ()).throw(OSError("access denied")),
-        )
-        monkeypatch.setattr(
-            control, "wait_for_process_exit", lambda pid, timeout_sec: next(wait_results),
-        )
-        monkeypatch.setattr(
-            control, "_terminate_pid_windows", lambda pid: calls.append(("windows", pid)) or True,
-        )
-
+        monkeypatch.setattr(os, "kill", Mock(side_effect=OSError("access denied")))
+        monkeypatch.setattr(control, "wait_for_process_exit", Mock(side_effect=[False, True]))
         assert control.terminate(4321) is True
-        assert calls == [("windows", 4321)]
+        windows_kernel.OpenProcess.assert_called_once_with(0x0001, False, 4321)
+        windows_kernel.TerminateProcess.assert_called_once_with(1234, 1)
+        windows_kernel.CloseHandle.assert_called_once_with(1234)
 
-    def test_taskkill_fallback_never_opens_a_console_window(self, monkeypatch):
+    def test_taskkill_fallback_never_opens_a_console_window(self, monkeypatch, windows_kernel):
+        from unittest.mock import Mock
+
         captured = {}
+        monkeypatch.setattr(os, "kill", Mock(side_effect=OSError("access denied")))
+        monkeypatch.setattr(control, "wait_for_process_exit", Mock(side_effect=[False, True]))
+        windows_kernel.OpenProcess.return_value = 0
         monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
 
         def fake_run(command, **kwargs):
@@ -165,7 +166,6 @@ class WindowsInternalSeamTests:
             return type("Completed", (), {"returncode": 0})()
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-
-        assert control._taskkill_pid_windows(4321) is True
+        assert control.terminate(4321) is True
         assert captured["command"] == ["taskkill", "/PID", "4321", "/T", "/F"]
         assert captured["kwargs"]["creationflags"] == 0x08000000

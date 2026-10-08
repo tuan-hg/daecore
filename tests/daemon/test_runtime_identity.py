@@ -144,7 +144,8 @@ def test_runtime_fingerprint_uses_exact_receipt_when_dist_info_is_unreadable(
         runtime_target=str(runtime),
     ))
 
-    expected = identity._fingerprint(
-        package.resolve(), '0.2.0', identity._source_tree_snapshot(package.resolve()),
-    )
+    stat = (package / '__init__.py').stat()
+    source_evidence = f'__init__.py:{stat.st_size}:{stat.st_mtime_ns}'
+    payload = '\0'.join((str(package.resolve()), '0.2.0', source_evidence))
+    expected = hashlib.sha256(payload.encode('utf-8')).hexdigest()[:32]
     assert identity.runtime_fingerprint_for_install(runtime) == expected

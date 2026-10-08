@@ -714,7 +714,6 @@ def test_complete_reopen_removes_manifest_before_spawn_barrier(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from daecore.daemon.maintenance import manifest as manifest_module
 
     lease, intent, manifest = _begin_pair()
     fenced = _transition(
@@ -737,13 +736,14 @@ def test_complete_reopen_removes_manifest_before_spawn_barrier(
         verification_sha256="c" * 64,
     )
     removed: list[Path] = []
-    real_unlink = manifest_module._unlink_path
+    real_unlink = Path.unlink
 
-    def record_unlink(path: Path) -> None:
-        removed.append(path)
-        real_unlink(path)
+    def record_unlink(path: Path, *args, **kwargs) -> None:
+        if path in {maintenance_manifest_path(), maintenance_intent_path()}:
+            removed.append(path)
+        real_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(manifest_module, "_unlink_path", record_unlink)
+    monkeypatch.setattr(Path, "unlink", record_unlink)
     try:
         assert complete_maintenance_reopen(
             lease=lease,
@@ -762,7 +762,6 @@ def test_reopen_interruption_leaves_recoverable_intent_barrier(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from daecore.daemon.maintenance import manifest as manifest_module
 
     lease, intent, manifest = _begin_pair()
     fenced = _transition(
@@ -783,14 +782,14 @@ def test_reopen_interruption_leaves_recoverable_intent_barrier(
         MaintenancePhase.REOPENING,
         verification_sha256="c" * 64,
     )
-    real_unlink = manifest_module._unlink_path
+    real_unlink = Path.unlink
 
-    def interrupt_after_manifest(path: Path) -> None:
+    def interrupt_after_manifest(path: Path, *args, **kwargs) -> None:
         if path == maintenance_intent_path():
             raise OSError("simulated interruption")
-        real_unlink(path)
+        real_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(manifest_module, "_unlink_path", interrupt_after_manifest)
+    monkeypatch.setattr(Path, "unlink", interrupt_after_manifest)
     try:
         with pytest.raises(MaintenanceManifestError, match="cannot remove maintenance intent"):
             complete_maintenance_reopen(
@@ -804,7 +803,7 @@ def test_reopen_interruption_leaves_recoverable_intent_barrier(
     assert read_maintenance_manifest() is None
     assert maintenance_intent_path().exists()
 
-    monkeypatch.setattr(manifest_module, "_unlink_path", real_unlink)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
     decision = adjudicate_maintenance_recovery(object(), intent=intent)
     recovery_lease = _lease()
     try:

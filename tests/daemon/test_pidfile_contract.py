@@ -282,15 +282,6 @@ class ClassificationTests:
 class CrossReaderTrustTests:
     """The named readers keep working against the one written schema."""
 
-    def test_runtime_state_reader_sees_state_and_pid(self, tmp_path, monkeypatch):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore.daemon import runtime
-
-        write_pidfile(tmp_path / 'daemon.pid', _record())
-        assert runtime._read_pid_state() == (STATE_RUNNING, 4321)
-        transition_state(tmp_path / 'daemon.pid', STATE_DRAINING, pid=4321)
-        assert runtime._read_pid_state() == (STATE_DRAINING, 4321)
-
     def test_launcher_reader_resolves_endpoint_from_current_record(
         self, tmp_path, monkeypatch,
     ):

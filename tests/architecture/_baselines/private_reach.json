@@ -192,18 +192,8 @@
   "_update_receipt",
   "_venv_root"
  ],
- "daecore.daemon.assurance_provider": [
-  "_legacy_relay_refusals",
-  "_posture_items_in"
- ],
- "daecore.daemon.attachments": [
-  "_registry"
- ],
  "daecore.daemon.automatic_recovery": [
   "_recovery_config"
- ],
- "daecore.daemon.drain": [
-  "_global_controller"
  ],
  "daecore.daemon.fence": [
   "_SafeMaintenanceEntryError",
@@ -213,33 +203,6 @@
   "_quiesce_and_stop_daemon",
   "_request_daemon_quiescence",
   "_restart_daemon"
- ],
- "daecore.daemon.identity": [
-  "_fingerprint",
-  "_source_tree_snapshot"
- ],
- "daecore.daemon.maintenance.identity": [
-  "_capture_index_identity",
-  "_capture_store_identity",
-  "_runtime_fingerprint"
- ],
- "daecore.daemon.maintenance.intent": [
-  "_read_path",
-  "_unlink_path"
- ],
- "daecore.daemon.maintenance.manifest": [
-  "_unlink_path"
- ],
- "daecore.daemon.process_control": [
-  "_close_windows_handle",
-  "_process_executable",
-  "_taskkill_pid_windows",
-  "_terminate_pid_windows",
-  "_windows_liveness_handle_with_error",
-  "_windows_process_object_exited"
- ],
- "daecore.daemon.quiescence": [
-  "_durable_gate_closed"
  ],
  "daecore.daemon.recovery": [
   "_daemon_lock_context",
@@ -253,28 +216,8 @@
   "_journal_bound_backups",
   "_restore_backup_if_absent"
  ],
- "daecore.daemon.retrieval_client": [
-  "_credentials",
-  "_post_json"
- ],
- "daecore.daemon.runtime": [
-  "_read_pid_state",
-  "_read_pointer"
- ],
  "daecore.daemon.spawn_guard": [
   "_wait_for_successor_bind"
- ],
- "daecore.daemon.status": [
-  "_fetch_health"
- ],
- "daecore.daemon.switching": [
-  "_candidate_exe",
-  "_profile_payload_matches"
- ],
- "daecore.daemon.update": [
-  "_default_pip_install",
-  "_initial_published_state",
-  "_newer_committed_revision"
  ],
  "daecore.daemon.update_transaction": [
   "_capture_preimage",

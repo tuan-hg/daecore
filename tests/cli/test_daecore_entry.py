@@ -57,12 +57,12 @@ def test_stub_publishes_a_launcher_protocol_version():
     assert _daecore_entry.LAUNCHER_PROTOCOL_VERSION >= 1
 
 
-# === Pointer-parity against daecore.daemon.runtime._read_pointer ===========
+# === Pointer-parity against daecore.daemon.runtime.pointer_target ===========
 
 
 def _real_read_pointer(pointer: Path):
-    from daecore.daemon.runtime import _read_pointer
-    return _read_pointer(pointer)
+    from daecore.daemon.runtime import pointer_target
+    return pointer_target(pointer.parent)
 
 
 def test_resolver_matches_runtime_read_pointer_for_text_marker(tmp_path):

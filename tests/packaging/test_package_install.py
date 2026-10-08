@@ -65,12 +65,16 @@ def test_installer_failure_stops_instead_of_retrying_with_another_installer(monk
 
 
 def test_published_updates_use_the_shared_installer(monkeypatch, tmp_path):
-    from daecore.daemon.update import _default_pip_install
+    from daecore.daemon.update import install_side_by_side
 
     calls = []
     monkeypatch.setattr(package_install, 'install_packages', lambda *args, **kwargs: calls.append((args, kwargs)))
-    _default_pip_install(tmp_path, '0.2.0')
+    result = install_side_by_side(
+        target_version="0.2.0", runtime_root=tmp_path,
+        create_venv=lambda path: path.mkdir(), validate=lambda path: None,
+    )
+    assert result.status == "staged"
     (python, requirements), options = calls[0]
-    assert Path(python).parent.parent == tmp_path
+    assert Path(python).parent.parent == tmp_path / "daecore-0.2.0"
     assert requirements == ('daecore==0.2.0',)
     assert options == {'prefer_uv': True, 'compile': True}, 'published installs use the installer source installs use'

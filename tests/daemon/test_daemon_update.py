@@ -223,7 +223,7 @@ class UpdateStateTests:
         assert before is not None
         assert committed_revision(source) == before
 
-    def test_local_notice_requires_a_descendant_commit(self, tmp_path):
+    def test_local_notice_requires_a_descendant_commit(self, tmp_path, monkeypatch):
         source = tmp_path / "source"
         source.mkdir()
         subprocess.run(["git", "init", "-q", str(source)], check=True)
@@ -245,25 +245,35 @@ class UpdateStateTests:
         descendant = committed_revision(source)
 
         assert base is not None and descendant is not None
-        assert update._newer_committed_revision(source, base) == (descendant, None)
+        state_path = tmp_path / "update-state.json"
+        monkeypatch.setattr(update_state, "update_state_path", lambda: state_path)
+        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
+        monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
+        original = UpdateState(
+            source_kind="local", installed_version="1.0.0", runtime_target=str(tmp_path / "runtime"),
+            source_path=str(source), source_revision=base, source_hash="f" * 64,
+        )
+        update_state.write_update_state(original)
+        assert update.refresh_release_notice(now=100.0)
+        notice = update_state.read_update_state()
+        assert (notice.latest_revision, notice.check_error) == (descendant, None)
 
         subprocess.run(["git", "-C", str(source), "checkout", "-q", "--detach", base], check=True)
-        assert update._newer_committed_revision(source, descendant) == (None, None)
+        update_state.write_update_state(replace(original, source_revision=descendant))
+        assert update.refresh_release_notice(now=200.0)
+        notice = update_state.read_update_state()
+        assert (notice.latest_revision, notice.check_error) == (None, None)
 
     def test_passive_refresh_records_notice_and_never_installs(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
         monkeypatch.setattr(update_state, "update_state_path", lambda: path)
         monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
-        monkeypatch.setattr(
-            update,
-            "_initial_published_state",
-            lambda: UpdateState(
-                source_kind="published",
-                installed_version="1.0.0",
-                runtime_target=str(tmp_path / "runtime"),
-            ),
-        )
+        import daecore
+        from daecore.daemon import runtime
+
+        monkeypatch.setattr(daecore, "__version__", "1.0.0")
+        monkeypatch.setattr(runtime, "current_target", lambda: tmp_path / "runtime")
         monkeypatch.setattr(
             update,
             "install_side_by_side",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 
 import pytest
@@ -10,7 +11,7 @@ from daecore.daemon.status import (
 )
 
 
-def _pidfile(home, *, pid: int = 12345, host: str = "127.0.0.1") -> None:
+def _pidfile(home, *, pid: int = 12345, host: str = "127.0.0.1", token="token") -> None:
     (home / "daemon.pid").write_text(
         json.dumps(
             {
@@ -22,11 +23,30 @@ def _pidfile(home, *, pid: int = 12345, host: str = "127.0.0.1") -> None:
                 "version": "0.2.0",
                 "runtime_fingerprint": "runtime-a",
                 "started_at": 900.0,
-                "attach_token": "token",
+                "attach_token": token,
             }
         ),
         encoding="utf-8",
     )
+
+
+def _serve_health(monkeypatch, payload):
+    """Feed wire bytes through the real health decoder and snapshot identity check."""
+    from daecore.relay_support import identity
+
+    seen = []
+    monkeypatch.setattr(identity, "credential_header_detail", lambda *a, **kw: ({}, None))
+
+    def urlopen(request, *, timeout):
+        seen.append((request.host, timeout))
+        if isinstance(payload, Exception):
+            raise payload
+        response = io.BytesIO(json.dumps(payload).encode())
+        response.status = 200
+        return response
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    return seen
 
 
 def test_empty_home_is_bounded_and_does_not_create_files(tmp_path) -> None:
@@ -44,16 +64,13 @@ def test_live_pid_without_heartbeat_still_gets_one_identity_probe(
 ) -> None:
     _pidfile(tmp_path)
     monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
-    monkeypatch.setattr(
-        "daecore.daemon.status._fetch_health",
-        lambda _host, _port, _token=None: {
+    _serve_health(monkeypatch, {
             "pid": 12345,
             "version": "0.2.1",
             "drain": {"state": "active"},
             "models_warm": True,
             "accelerator": {"label": "CPU"},
-        },
-    )
+        })
 
     snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
 
@@ -62,29 +79,15 @@ def test_live_pid_without_heartbeat_still_gets_one_identity_probe(
     assert snapshot["models_warm"] is True
 
 
-def test_live_pid_with_stale_heartbeat_still_gets_one_identity_probe(
-    tmp_path,
-    monkeypatch,
-) -> None:
+def test_live_pid_with_stale_heartbeat_still_gets_one_identity_probe(tmp_path, monkeypatch):
     _pidfile(tmp_path)
-    (tmp_path / "daemon.last_seen").write_text(
-        "1",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
-    calls = []
-
-    def _health(host, port, _token=None):
-        calls.append((host, port))
-        return {"pid": 12345, "version": "0.2.1", "drain": {"state": "active"}}
-
-    monkeypatch.setattr("daecore.daemon.status._fetch_health", _health)
-
+    (tmp_path / "daemon.last_seen").write_text("1", encoding="utf-8")
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda pid: True)
+    calls = _serve_health(monkeypatch, {"pid": 12345, "version": "0.2.1", "drain": {"state": "active"}})
     snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
-
     assert snapshot["alive"] is True
     assert snapshot["version"] == "0.2.1"
-    assert calls == [("127.0.0.1", 7423)]
+    assert calls == [("127.0.0.1:7423", HEALTH_PROBE_TIMEOUT_SEC)]
 
 
 def test_live_pid_stays_visible_when_the_health_probe_times_out(
@@ -93,10 +96,7 @@ def test_live_pid_stays_visible_when_the_health_probe_times_out(
 ) -> None:
     _pidfile(tmp_path)
     monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
-    monkeypatch.setattr(
-        "daecore.daemon.status._fetch_health",
-        lambda *_args: (_ for _ in ()).throw(TimeoutError("busy")),
-    )
+    _serve_health(monkeypatch, TimeoutError("busy"))
 
     snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
 
@@ -104,35 +104,17 @@ def test_live_pid_stays_visible_when_the_health_probe_times_out(
     assert snapshot["health_error"] == "TimeoutError"
 
 
-def test_health_probe_uses_the_bounded_one_second_budget(monkeypatch) -> None:
-    from daecore.daemon.status import _fetch_health
-
-    observed = []
-
-    class Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self, _limit):
-            return b'{"pid": 12345}'
-
-    def _urlopen(_request, *, timeout):
-        observed.append(timeout)
-        return Response()
-
-    monkeypatch.setattr("urllib.request.urlopen", _urlopen)
-
-    assert _fetch_health("127.0.0.1", 7423) == {"pid": 12345}
-    assert observed == [HEALTH_PROBE_TIMEOUT_SEC]
+def test_health_probe_uses_the_bounded_one_second_budget(monkeypatch, tmp_path):
+    _pidfile(tmp_path)
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda pid: True)
+    observed = _serve_health(monkeypatch, {"pid": 12345, "version": "0.2.1", "drain": {}})
+    assert build_snapshot(daecore_home=tmp_path)["alive"] is True
+    assert observed == [("127.0.0.1:7423", HEALTH_PROBE_TIMEOUT_SEC)]
 
 
-def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch) -> None:
+def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch, tmp_path) -> None:
     import json
 
-    from daecore.daemon.status import _fetch_health
     from daecore.relay_support import protocol
 
     seen = []
@@ -163,20 +145,18 @@ def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch) -> Non
 
     monkeypatch.setattr("urllib.request.urlopen", _urlopen)
 
-    _fetch_health("127.0.0.1", 7423)
-    _fetch_health("127.0.0.1", 7423, "run-secret")
-    _fetch_health("127.0.0.1", 7423, "")
-
-    assert seen[0] is None and seen[2] is None
-    assert protocol.parse_ticket(seen[1].split(" ", 1)[1]) is not None
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda pid: True)
+    _pidfile(tmp_path, token="run-secret")
+    build_snapshot(daecore_home=tmp_path)
+    assert len(seen) == 1
+    assert protocol.parse_ticket(seen[0].split(" ", 1)[1]) is not None
 
 
 def test_health_probe_reports_an_unproven_listener_instead_of_reading_its_public_tier(
-    monkeypatch,
+    monkeypatch, tmp_path,
 ) -> None:
     import json
 
-    from daecore.daemon.status import DaemonCredentialUnprovenError, _fetch_health
     from daecore.relay_support import protocol
 
     seen = []
@@ -209,17 +189,19 @@ def test_health_probe_reports_an_unproven_listener_instead_of_reading_its_public
 
     # A listener that cannot prove the secret its pidfile publishes is a fact
     # about the daemon, not a reason to read its public tier as if healthy.
-    with pytest.raises(DaemonCredentialUnprovenError):
-        _fetch_health("127.0.0.1", 7423, "run-secret")
+    _pidfile(tmp_path, token="run-secret")
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda pid: True)
+    snapshot = build_snapshot(daecore_home=tmp_path)
+    assert snapshot["alive"] is False
+    assert snapshot["health_error"] == "daemon_credential_unproven"
     assert seen == []
 
 
-@pytest.mark.parametrize("payload", [b"[]", b"not-json"])
+@pytest.mark.parametrize("payload", [b"[]", b"null", b"not-json"])
 def test_health_probe_rejects_malformed_or_non_object_payloads(
     monkeypatch,
-    payload,
+    payload, tmp_path,
 ) -> None:
-    from daecore.daemon.status import _fetch_health
 
     class Response:
         def __enter__(self):
@@ -233,17 +215,20 @@ def test_health_probe_rejects_malformed_or_non_object_payloads(
 
     monkeypatch.setattr("urllib.request.urlopen", lambda *_args, **_kwargs: Response())
 
-    with pytest.raises(ValueError):
-        _fetch_health("127.0.0.1", 7423)
+    from daecore.relay_support import identity
+
+    _pidfile(tmp_path)
+    monkeypatch.setattr(identity, "credential_header_detail", lambda *a, **kw: ({}, None))
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda pid: True)
+    snapshot = build_snapshot(daecore_home=tmp_path)
+    assert snapshot["alive"] is False
+    assert snapshot["health_error"] == "daemon_health_invalid"
 
 
 def test_foreign_health_cannot_claim_the_daemon(tmp_path, monkeypatch) -> None:
     _pidfile(tmp_path)
     monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
-    monkeypatch.setattr(
-        "daecore.daemon.status._fetch_health",
-        lambda *_args: {"pid": 999, "version": "foreign", "drain": {}},
-    )
+    _serve_health(monkeypatch, {"pid": 999, "version": "foreign", "drain": {}})
 
     snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
 
@@ -258,10 +243,7 @@ def test_a_pre_schema_pidfile_never_claims_a_running_daemon(tmp_path, monkeypatc
     empty home."""
     (tmp_path / "daemon.pid").write_text("12345", encoding="utf-8")
     monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
-    monkeypatch.setattr(
-        "daecore.daemon.status._fetch_health",
-        lambda *_args: (_ for _ in ()).throw(AssertionError("must not probe")),
-    )
+    _serve_health(monkeypatch, AssertionError("must not probe"))
 
     snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
 
@@ -270,21 +252,13 @@ def test_a_pre_schema_pidfile_never_claims_a_running_daemon(tmp_path, monkeypatc
     assert snapshot["health_error"] == "daemon_pidfile_unreadable"
 
 
-def test_an_absent_pidfile_reports_no_error(tmp_path) -> None:
-    snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
 
-    assert snapshot["alive"] is False
-    assert snapshot["health_error"] is None
 
 
 def test_non_loopback_pidfile_endpoint_is_never_probed(tmp_path, monkeypatch) -> None:
     _pidfile(tmp_path, host="example.invalid")
     monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
-    calls = []
-    monkeypatch.setattr(
-        "daecore.daemon.status._fetch_health",
-        lambda *args: calls.append(args),
-    )
+    calls = _serve_health(monkeypatch, {})
 
     snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
 
@@ -293,15 +267,15 @@ def test_non_loopback_pidfile_endpoint_is_never_probed(tmp_path, monkeypatch) ->
     assert snapshot["health_error"] == "daemon_endpoint_not_loopback"
 
 
-def test_non_object_health_response_is_an_explicit_identity_failure(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    _pidfile(tmp_path)
-    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
-    monkeypatch.setattr("daecore.daemon.status._fetch_health", lambda *_args: None)
 
-    snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
 
+
+@pytest.mark.parametrize("token", [None, ""])
+def test_a_missing_pidfile_secret_refuses_before_health_read(tmp_path, monkeypatch, token):
+    _pidfile(tmp_path, token=token)
+    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda pid: True)
+    seen = _serve_health(monkeypatch, AssertionError("must not probe"))
+    snapshot = build_snapshot(daecore_home=tmp_path)
     assert snapshot["alive"] is False
-    assert snapshot["health_error"] == "daemon_health_invalid"
+    assert snapshot["health_error"] == "daemon_identity_unavailable"
+    assert seen == []

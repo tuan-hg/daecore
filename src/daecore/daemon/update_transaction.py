@@ -231,11 +231,11 @@ def _child_environment() -> dict[str, str]:
 
 def verify_protocol(candidate: Path) -> None:
     """Reject unsupported candidates before publishing a durable request."""
-    from daecore.daemon.switching import _candidate_exe
+    from daecore.daemon.switching import candidate_exe
     from daecore.subprocesses import no_window_kwargs
 
     probe = subprocess.run(
-        [_candidate_exe(candidate, "python"), "-I", "-m", __name__, "--protocol"],
+        [candidate_exe(candidate, "python"), "-I", "-m", __name__, "--protocol"],
         env=_child_environment(),
         capture_output=True,
         text=True,
@@ -266,7 +266,7 @@ def _progress_stage(label: str) -> None:
 def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
     """Run the selected candidate once; custody and execution use real locks."""
     from daecore import term
-    from daecore.daemon.switching import ActivationOutcome, _candidate_exe, update_lock_path
+    from daecore.daemon.switching import ActivationOutcome, candidate_exe, update_lock_path
     from daecore.lifecycle_gate import process_start_identity
     from daecore.operations.runtime import yield_operation_admission
     from daecore.subprocesses import console_handoff_kwargs
@@ -281,7 +281,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
     with yield_operation_admission(), term.suspend_live_output(stream=sys.stdout):
         completed = subprocess.run(
             [
-                _candidate_exe(Path(request["candidate"]), "python"),
+                candidate_exe(Path(request["candidate"]), "python"),
                 "-I",
                 "-u",
                 "-m",
@@ -342,14 +342,14 @@ def recover_pending(*, update_lock=None, restart_service: bool = True):
 
 
 def _select_profile(request):
-    from daecore.daemon.switching import _candidate_exe
+    from daecore.daemon.switching import candidate_exe
     from daecore.inference import profile
 
     previous = profile.load_state_strict()
     return profile.select_update_target(
         request["requested_mode"] if request["explicit_accelerator"] else None,
         previous,
-        _candidate_exe(Path(request["predecessor_exe"]).parent.parent, "python")
+        candidate_exe(Path(request["predecessor_exe"]).parent.parent, "python")
         if request["predecessor_exe"]
         else sys.executable,
     )
@@ -586,7 +586,7 @@ def _converge(config, request, directory, state, fence) -> None:
 
 def _verify_candidate(config, request, state, *, check_data: bool = True) -> None:
     from daecore.daemon import runtime, update_state
-    from daecore.daemon.switching import _profile_payload_matches
+    from daecore.daemon.switching import profile_payload_matches
     from daecore.inference import profile
     from daecore.reconcile import plan_current
 
@@ -596,7 +596,7 @@ def _verify_candidate(config, request, state, *, check_data: bool = True) -> Non
     expected = profile.record_from_payload(state["new_profile"])
     if (
         record is None
-        or not _profile_payload_matches(record.payload(), expected.payload())
+        or not profile_payload_matches(record.payload(), expected.payload())
         or record.pending is not None
     ):
         raise RuntimeError("selected profile does not match the update candidate")
@@ -687,7 +687,7 @@ def _rollback(config, request, directory, state, fence) -> None:
 
 def _verify_predecessor(request, state) -> None:
     from daecore.daemon import runtime, update_state
-    from daecore.daemon.switching import _profile_payload_matches
+    from daecore.daemon.switching import profile_payload_matches
     from daecore.inference import profile
 
     expected_runtime = Path(request["old_runtime"]) if request["old_runtime"] else None
@@ -696,7 +696,7 @@ def _verify_predecessor(request, state) -> None:
     observed = profile.load_state_strict()
     expected = state["previous_profile"]
     if (observed is None) != (expected is None) or (
-        observed is not None and not _profile_payload_matches(observed.payload(), expected)
+        observed is not None and not profile_payload_matches(observed.payload(), expected)
     ):
         raise RuntimeError("predecessor profile did not read back after restoration")
     for read, name in (
@@ -1180,7 +1180,7 @@ def _execute(request, directory, *, restart_service: bool = True):
     # the pre-update checkpoint, including a daemon startup or cleanup failure.
     from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
     from daecore.daemon.switching import (
-        _candidate_exe,
+        candidate_exe,
         restart_runtime_daemon,
         verify_activated_daemon,
     )
@@ -1217,7 +1217,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         and user_disabled_spawn_refusal() is None
     ):
         _progress_stage("Restarting Daecore and checking readiness")
-        exe = _candidate_exe(target)
+        exe = candidate_exe(target)
         restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)
         if not restarted:
             service_error = "data update is complete, but daemon startup failed; retry update to restore service"
